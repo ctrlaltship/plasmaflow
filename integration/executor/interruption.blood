@@ -1,0 +1,73 @@
+namespace executorcheck
+
+/// Inject failures at claim and observation boundaries. Only the owner thread
+/// can access either journal.
+priv layer Interruption(mode: Mode, stop: view std.tasks.CancelToken, second: u64): plasmaflow.store.Journal
+    needs { std.tasks.Tasks, plasmaflow.store.Journal, Checkpoints } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        if run == RUN && Checkpoints.take_interrupt() {
+            defer Checkpoints.release_first()
+            if mode is .HostStop | .SerialStop | .RetryStop {
+                stop.cancel()
+            } else {
+                interrupt(mode) catch { _ => fail .InvalidData }
+            }
+        }
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        let receipt = plasmaflow.store.Journal.append(change, create)?
+        if refused_claim(mode) && change.expected.run == RUN
+            && change.expected.revision == second && receipt is .Fresh(_) {
+            defer Checkpoints.release_first()
+            if !Checkpoints.first_started() { fail .InvalidData }
+            if mode == .LostClaim { fail .AmbiguousCommit }
+            if mode == .ClaimStop { stop.cancel() }
+            else { withdraw_authority() catch { _ => fail .InvalidData } }
+        }
+        receipt
+    }
+}
+
+/// The run already committed the claim. Its coordinator closes before the
+/// dispatcher can hand that fresh permit to a second callback.
+priv fn withdraw_authority() needs { plasmaflow.store.Journal } fails { plasmaflow.coordination.Error } {
+    let owner = plasmaflow.coordination.Owner { handle: handle(), epoch: 0 }
+    let log = plasmaflow.coordination.open()?
+    let _ = log.close_owner(owner, .Cancel, NOW)?
+}
+
+priv fn interrupt(mode: Mode) needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let other = plasmaflow.durable.open(handle())?
+    defer other.close()
+    let applied = if mode == .Cancel {
+        other.advance(NOW, .Control(.Cancel))?
+    } else {
+        other.advance(NOW, .Handoff)?
+    }
+    let _ = plasmaflow.durable.Applied.passive(move applied)?
+}
+
+priv fn interrupted(mut session: plasmaflow.durable.Session, mode: Mode) -> plasmaflow.runner.Progress
+    needs { std.tasks.Tasks, plasmaflow.store.Journal, plasmaflow.executor.Provider, Checkpoints }
+    fails { plasmaflow.api.Error } {
+    let outcome = scope {
+        let stop = std.tasks.scope_token()
+        let second = session.fence().revision + 1
+        let log = plasmaflow.coordination.Session.new()
+        provide { Interruption(mode, stop, second) } {
+            try plasmaflow.executor.drive_with<Query, u64, Reads>(mut session, mut log, binding(), NOW, SLICE, 2)
+        }
+    }
+    outcome?
+}

@@ -1,0 +1,87 @@
+namespace executorcheck
+
+priv fn read(value: u64) -> plasmaflow.Call<u64> { plasmaflow.operation("read", .Reconcile, value) }
+
+priv fn batch(mut ctx: plasmaflow.Context, mode: Mode, input: u64) -> u64 fails { plasmaflow.Exit } {
+    if mode == .Authority {
+        let _ = ctx.acquire("hold", .{ name: "permit", expires_ms: NOW + 100 })?
+    }
+    let items: Vec<plasmaflow.ParallelItem<plasmaflow.Call<u64>>> = [
+        plasmaflow.item("left", read(input)), plasmaflow.item("right", read(input + 1)),
+    ]
+    if !(mode is .Handoff | .HostStop) && !refused_claim(mode) {
+        items.push(plasmaflow.item("spare", read(input + 2)))
+    }
+    let replies = ctx.each("pair", 2, move items)?
+    if replies.len() < 2 { fail plasmaflow.Exit {} }
+    if mode is .Failure | .LostClaim | .ClaimStop { return partial_batch(mode, replies)? }
+    if mode == .Refill && replies[1].ordinal != 1 { fail plasmaflow.Exit {} }
+    let sum: u64 = 0
+    for index in 0..replies.len() {
+        let .Value(result) = replies[index].outcome else { fail plasmaflow.Exit {} }
+        if result != input + index { fail plasmaflow.Exit {} }
+        sum += result
+    }
+    sum
+}
+
+priv fn partial_batch(mode: Mode, replies: Vec<plasmaflow.Settled<u64>>) -> u64 fails { plasmaflow.Exit } {
+    if replies.len() != 2 || !(replies[0].outcome is .Value(1)) { fail plasmaflow.Exit {} }
+    if mode == .Failure {
+        if !(replies[1].outcome is .Failed { reason: "refused", partial: .Some("2") })
+            || replies[0].ordinal != 2 || replies[1].ordinal != 1 { fail plasmaflow.Exit {} }
+    } else {
+        if !(replies[1].outcome is .Failed { reason: "fenced absence", partial: .None })
+            || replies[0].ordinal != 1 || replies[1].ordinal != 2 { fail plasmaflow.Exit {} }
+    }
+    1
+}
+
+priv fn selected(winner: plasmaflow.parallel.Winner) -> bool {
+    winner.key == "fast" && winner.target == .Started(2) && winner.completion.ordinal == 1
+}
+
+// The first operation only unblocks after a third operation starts. This
+// requires committing the second reply and driving the race while it runs.
+priv fn competition(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let slow = ctx.start("slow", read(input))?
+    let fast = ctx.start("fast", read(input + 1))?
+    let winner = ctx.race("first", [slow.entry("slow"), fast.entry("fast")])?
+    if !selected(winner) { fail plasmaflow.Exit {} }
+    ctx.stop("stop slow", slow)?
+    let release = ctx.start("release", read(input + 2))?
+    let replies = ctx.join("settled", [slow, fast, release])?
+    if !(replies[0].outcome is .Stopped(.None)) || !(replies[1].outcome is .Value(2))
+        || !(replies[2].outcome is .Value(3)) { fail plasmaflow.Exit {} }
+    2
+}
+
+priv fn serial(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let first = ctx.step("first", read(input))?
+    let second = ctx.step("second", read(input + 1))?
+    first + second
+}
+
+priv fn protected_read(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let task = ctx.start("queued", read(input))?
+    let _ = ctx.acquire("hold", .{ name: "shared", expires_ms: NOW + 100 })?
+    let results = ctx.join("after lock", [task])?
+    let .Value(value) = results[0].outcome else { fail plasmaflow.Exit {} }
+    value
+}
+
+@derive(Copy, std.Json)
+priv struct Query { priv mode: Mode, priv input: u64 }
+
+@derive(Copy)
+priv struct Reads {}
+
+impl plasmaflow.executor.Workflow<Query, u64> for Reads {
+    fn activate(mut ctx: plasmaflow.Context, request: Query) -> Result<u64, plasmaflow.Exit> {
+        if request.mode == .SerialStop { return try serial(mut ctx, request.input) }
+        if request.mode == .Race { return try competition(mut ctx, request.input) }
+        if request.mode == .LockWait { return try protected_read(mut ctx, request.input) }
+        if request.mode == .RetryStop { return try ctx.step("retry", read(request.input)) }
+        try batch(mut ctx, request.mode, request.input)
+    }
+}

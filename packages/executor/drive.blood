@@ -1,0 +1,146 @@
+namespace plasmaflow.executor
+
+pub const MAX_WORKERS: u64 = 64
+
+/// A typed workflow selected by its pinned binding. All durable data comes from the input.
+pub trait Workflow<I, O> {
+    fn activate(mut ctx: plasmaflow.Context, input: I) -> Result<O, plasmaflow.Exit> from {};
+}
+
+/// Run one bounded activation slice, joining every operation callback before returning.
+pub fn drive<I: std.Json, O: std.Json, W: Workflow<I, O>>(
+    mut session: plasmaflow.durable.Session, binding: plasmaflow.runner.Binding, now_ms: u64, budget: u64,
+    workers: u64 = MAX_WORKERS,
+) -> plasmaflow.runner.Progress needs { std.tasks.Tasks, plasmaflow.store.Journal, Provider }
+    fails { plasmaflow.api.Error } {
+    let coordinator = plasmaflow.coordination.Session.new()
+    drive_with<I, O, W>(mut session, mut coordinator, binding, now_ms, budget, workers)?
+}
+
+/// The caller retains both projections. Only this owner may advance their journals.
+pub fn drive_with<I: std.Json, O: std.Json, W: Workflow<I, O>>(
+    mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    binding: plasmaflow.runner.Binding, now_ms: u64, budget: u64,
+    workers: u64 = MAX_WORKERS,
+) -> plasmaflow.runner.Progress needs { std.tasks.Tasks, plasmaflow.store.Journal, Provider }
+    fails { plasmaflow.api.Error } {
+    if workers == 0 || workers > MAX_WORKERS { fail .Invalid }
+    let available = if std.tasks.scope_cancelled() { 0u64 } else { budget }
+    let slice = Slice { binding, now_ms, budget: available }
+    let progress = plan<I, O, W>(mut session, mut coordinator, slice, available)?
+    if progress.activations == available || std.tasks.scope_cancelled()
+        || plasmaflow.runner.next_claim(session).is_none() { return progress }
+    let limit = std.num.min(workers, session.start_request().limits.parallelism.to_u64())
+    let channels = open_channels(std.num.min(limit, available - progress.activations))
+    defer close_channels(move channels)
+    run_claims<I, O, W>(mut session, mut coordinator, slice, channels, mut progress)?
+    // A cancelled wait can finish before its in-flight callbacks. Their reports
+    // are still useful while this session retains its authority.
+    while move channels.replies.try_recv() is .Ok(report) {
+        publish(mut session, now_ms, mut progress, move report)?
+    }
+    progress.reason = plasmaflow.runner.stopped(session, progress.activations == available)
+    progress
+}
+
+@derive(Copy)
+priv struct Slice {
+    priv binding: view plasmaflow.runner.Binding,
+    priv now_ms: u64,
+    priv budget: u64,
+}
+
+priv fn plan<I: std.Json, O: std.Json, W: Workflow<I, O>>(
+    mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    slice: Slice, remaining: u64,
+) -> plasmaflow.runner.Progress needs { plasmaflow.store.Journal, Provider } fails { plasmaflow.api.Error } {
+    provide { Local } {
+        plasmaflow.runner.park_with<I, O>(mut session, mut coordinator, slice.binding, slice.now_ms, remaining,
+            { mut ctx, input => Workflow.activate<W>(mut ctx, input) }, .Some(std.tasks.scope_cancelled))?
+    }
+}
+
+priv fn run_claims<I: std.Json, O: std.Json, W: Workflow<I, O>>(
+    mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    slice: Slice, channels: Channels, mut progress: plasmaflow.runner.Progress,
+) needs { std.tasks.Tasks, plasmaflow.store.Journal, Provider } fails { plasmaflow.api.Error } {
+    let inbox = channels.inbox
+    let replies = channels.replies
+    scope {
+        let jobs = open_jobs(channels.width)
+        let unsuccessful = true
+        defer close_jobs(move jobs, unsuccessful)
+        let resume = false
+        loop {
+            let remaining = slice.budget - progress.activations
+            let next = select_action(session, jobs, replies, resume, remaining)?
+            match move next {
+                .Stop => break,
+                .Resume => {
+                    let more = plan<I, O, W>(mut session, mut coordinator, slice, remaining)?
+                    progress.activations += more.activations
+                    progress.dispatches += more.dispatches
+                    resume = false
+                },
+                .Claim(id) => {
+                    let ticket = progress.activations
+                    let grant = plasmaflow.runner.claim_task(mut session, mut coordinator, slice.now_ms, id)?
+                    progress.activations += 1
+                    if std.tasks.scope_cancelled() {
+                        abandon(move grant)
+                        break
+                    }
+                    submit(inbox, move grant)?
+                    let work = fork { invoke(ticket, inbox, replies) }
+                    jobs.active.push(Job { ticket, work })
+                },
+                .Complete(report) => {
+                    retire(mut jobs, report.ticket)?
+                    publish(mut session, slice.now_ms, mut progress, move report)?
+                    // A blocked batch can refill without decoding the workflow input again.
+                    resume = session.parked_id().is_none() || session.drive_ready()
+                },
+            }
+        }
+        unsuccessful = false
+    }
+}
+
+priv fn publish(mut session: plasmaflow.durable.Session, now_ms: u64,
+    mut progress: plasmaflow.runner.Progress, move report: Report)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    plasmaflow.runner.report_task(mut session, now_ms, report.identity, move report.observation)?
+    if report.sent { progress.dispatches += 1 }
+}
+
+priv enum Action { Resume, Claim(u64), Complete(Report), Stop }
+
+/// Prioritize completed evidence, then any resulting workflow decisions, then
+/// fresh claims. Once the budget is spent, only collect outstanding callbacks.
+priv fn select_action(session: plasmaflow.durable.Session, jobs: Jobs, replies: std.sync.Channel<Report>,
+    resume: bool, remaining: u64) -> Action fails { plasmaflow.api.Error } {
+    if std.tasks.scope_cancelled() { return .Stop }
+    let pending = pending_reply(replies)?
+    if move pending is .Some(report) { return .Complete(move report) }
+    if remaining > 0 {
+        if resume { return .Resume }
+        if jobs.active.len() < jobs.width && plasmaflow.runner.next_claim(session) is .Some(id) {
+            return .Claim(id)
+        }
+    }
+    if jobs.active.is_empty() { return .Stop }
+    let report = replies.recv() catch {
+        _ => {
+            if std.tasks.scope_cancelled() { return .Stop }
+            fail .Corrupt
+        },
+    }
+    .Complete(move report)
+}
+
+priv fn pending_reply(replies: std.sync.Channel<Report>) -> Option<Report> fails { plasmaflow.api.Error } {
+    let fetched = replies.try_recv()
+    if fetched is .Err(.Closed) { fail .Corrupt }
+    let .Ok(report) = move fetched else { return .None }
+    .Some(move report)
+}

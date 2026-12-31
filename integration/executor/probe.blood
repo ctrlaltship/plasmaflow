@@ -1,0 +1,153 @@
+namespace executorcheck
+
+// Timeouts turn a broken scheduling dependency into a failed check. The
+// assertions concern arrivals at the barriers, never elapsed time.
+priv const WATCHDOG_SECONDS: i64 = 20
+
+@derive(Copy)
+priv struct Counts {
+    priv active: u64,
+    priv overlap: bool,
+    priv sends: u64,
+    priv lookups: u64,
+    priv invalid: bool,
+}
+
+priv shareable service Checkpoints {
+    fn counts() -> Counts
+    fn take_interrupt() -> bool
+    fn release_first()
+    fn first_started() -> bool
+}
+
+priv struct Receipt {
+    priv step: std.sync.Atomic<u64>,
+    priv execution: std.sync.Atomic<u64>,
+}
+
+priv fn receipt() -> Receipt {
+    Receipt { step: std.sync.Atomic.new(0), execution: std.sync.Atomic.new(0) }
+}
+
+priv struct Witness {
+    priv pair: std.sync.Latch,
+    priv release: std.sync.Latch,
+    priv active: std.sync.Atomic<u64>,
+    priv overlap: std.sync.Atomic<bool>,
+    priv sends: std.sync.Atomic<u64>,
+    priv receipts: [Receipt; 3],
+    priv lookups: std.sync.Atomic<u64>,
+    priv interrupt: std.sync.Atomic<bool>,
+    priv invalid: std.sync.Atomic<bool>,
+}
+
+priv fn witness(mode: Mode) -> Witness {
+    let arrivals: u64 = if refused_claim(mode) { 1 } else { 2 }
+    Witness {
+        pair: std.sync.Latch.new(arrivals), release: std.sync.Latch.new(1),
+        active: std.sync.Atomic.new(0), sends: std.sync.Atomic.new(0), lookups: std.sync.Atomic.new(0),
+        receipts: [receipt(), receipt(), receipt()],
+        overlap: std.sync.Atomic.new(false), interrupt: std.sync.Atomic.new(false), invalid: std.sync.Atomic.new(false),
+    }
+}
+
+priv fn valid_grant(work: plasmaflow.activation.Pending) -> bool {
+    let .Some(fence) = work.dispatch else { return false }
+    fence.run == RUN && fence.program == PROGRAM && fence.revision == work.identity.execution
+        && work.identity.run == RUN && work.identity.attempt == 1 && !work.cancelling
+        && work.operation.name == "read" && work.operation.recovery == .Reconcile
+}
+
+priv fn slot(input: str) -> Option<u64> {
+    match input { "1" => .Some(0), "2" => .Some(1), "3" => .Some(2), _ => .None }
+}
+
+priv fn remember(state: Witness, work: plasmaflow.activation.Pending) -> bool {
+    let .Some(index) = slot(work.operation.input) else { return false }
+    state.receipts[index].step.swap(work.identity.step, .SeqCst) == 0
+        && state.receipts[index].execution.swap(work.identity.execution, .SeqCst) == 0
+}
+
+priv fn matching_receipt(state: Witness, mode: Mode, work: plasmaflow.activation.Pending) -> bool {
+    let .Some(index) = slot(work.operation.input) else { return false }
+    if work.dispatch.is_some() || work.cancelling != (mode == .Authority) || work.identity.run != RUN
+        || work.operation.name != "read" { return false }
+    let step = state.receipts[index].step.load(.SeqCst)
+    let execution = state.receipts[index].execution.load(.SeqCst)
+    if mode == .RetryStop {
+        return index == 0 && work.identity.attempt == 2 && step == work.identity.step
+            && execution > 0 && execution < work.identity.execution
+    }
+    if work.identity.attempt != 1 { return false }
+    if refused_claim(mode) && index == 1 { return step == 0 && execution == 0 }
+    step == work.identity.step && execution == work.identity.execution
+}
+
+priv fn enter(state: Witness, work: plasmaflow.activation.Pending) {
+    let previous = state.active.fetch_add(1, .SeqCst)
+    let _ = state.sends.fetch_add(1, .SeqCst)
+    if previous == 1 { state.overlap.store(true, .SeqCst) }
+    if previous >= 2 || !valid_grant(work) || !remember(state, work) {
+        state.invalid.store(true, .SeqCst)
+    }
+}
+
+priv fn leave(state: Witness) { let _ = state.active.fetch_sub(1, .SeqCst) }
+
+priv fn arrived(latch: std.sync.Latch, state: Witness) -> bool {
+    if latch.wait_timeout(std.time.seconds(WATCHDOG_SECONDS)) { return true }
+    state.invalid.store(true, .SeqCst)
+    false
+}
+
+priv layer Probe(mode: Mode, move state: Witness): plasmaflow.executor.Provider, Checkpoints {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        enter(state, request)
+        defer leave(state)
+        let input = request.operation.input
+        if (mode is .SerialStop | .RetryStop) && input == "1" { state.interrupt.store(true, .SeqCst) }
+        if mode == .RetryStop { return .FencedAbsent }
+        if mode is .Budget | .SerialStop | .LockWait { return .Confirmed(input.clone()) }
+        if input == "3" {
+            state.release.count_down()
+            return .Confirmed(input.clone())
+        }
+        state.pair.count_down()
+        if !arrived(state.pair, state) { return .Inconclusive }
+        if mode == .Failure {
+            if input == "1" { return .Inconclusive }
+            return .Failed(.{ disposition: .Final, reason: "refused", partial: .Some("2") })
+        }
+        if input == "1" {
+            if !arrived(state.release, state) { return .Inconclusive }
+            if mode == .Race { return .FencedAbsent }
+        } else if mode is .Cancel | .Handoff | .HostStop {
+            state.interrupt.store(true, .SeqCst)
+        }
+        .Confirmed(input.clone())
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let _ = state.lookups.fetch_add(1, .SeqCst)
+        if !matching_receipt(state, mode, request) {
+            state.invalid.store(true, .SeqCst)
+            return .Inconclusive
+        }
+        if mode == .RetryStop || (refused_claim(mode) && request.operation.input == "2") { return .FencedAbsent }
+        .Confirmed(request.operation.input.clone())
+    }
+
+    fn counts() -> Counts {
+        .{
+            active: state.active.load(.SeqCst), overlap: state.overlap.load(.SeqCst),
+            sends: state.sends.load(.SeqCst), lookups: state.lookups.load(.SeqCst),
+            invalid: state.invalid.load(.SeqCst),
+        }
+    }
+
+    fn take_interrupt() -> bool { state.interrupt.swap(false, .SeqCst) }
+
+    fn release_first() { state.release.count_down() }
+
+    fn first_started() -> bool { arrived(state.pair, state) }
+}

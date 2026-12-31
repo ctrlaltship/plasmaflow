@@ -43,20 +43,26 @@ pub fn drive_with<I: std.Json, O: std.Json>(
 
 /// Leave group claims in the journal queue for a structured concurrent executor.
 /// Serial operations and observations use the same path as an embedded runner.
+/// The host can stop admission before another activation without discarding evidence.
 pub fn park_with<I: std.Json, O: std.Json>(
     mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     binding: Binding, now_ms: u64, budget: u64,
     workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
+    cancelled: Option<fn() -> bool> = .None,
 ) -> Progress needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
-    run_slice(mut session, mut coordinator, binding, now_ms, budget, .External, workflow)?
+    run_slice(mut session, mut coordinator, binding, now_ms, budget, .External(cancelled), workflow)?
 }
 
-@derive(Copy, Eq)
-priv enum Claims { Inline, External }
+@derive(Copy)
+priv enum Scheduling { Inline, External(Option<fn() -> bool>) }
+
+priv fn host_cancelled(mode: Scheduling) -> bool {
+    mode is .External(.Some(stop)) && stop()
+}
 
 priv fn run_slice<I: std.Json, O: std.Json>(
     mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
-    binding: Binding, now_ms: u64, budget: u64, claims: Claims,
+    binding: Binding, now_ms: u64, budget: u64, mode: Scheduling,
     workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
 ) -> Progress needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     if !binding.matches(session.start_request()) { fail .WrongVersion }
@@ -66,6 +72,7 @@ priv fn run_slice<I: std.Json, O: std.Json>(
     let slices: u64 = 0
     let sends: u64 = 0
     while slices < budget && !session.paused() {
+        if host_cancelled(mode) { break }
         let next = if session.status() == .Ready {
             let snapshot = session.snapshot() catch { reason => fail plasmaflow.durable.public_error(reason) }
             let proposal = plasmaflow.worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
@@ -74,12 +81,12 @@ priv fn run_slice<I: std.Json, O: std.Json>(
             let .Some(event) = resume(session, mut coordinator, now_ms)? else { break }
             move event
         }
-        if claims == .External && next is .Parallel(.Claim(_)) { break }
+        if mode is .External(_) && next is .Parallel(.Claim(_)) { break }
         if session.coordinated() && requires_authority(next) {
             confirm_authority(session, mut coordinator, now_ms)?
         }
         let permit = commit(mut session, now_ms, move next)?
-        sends += dispatch(mut session, mut coordinator, now_ms, move permit)?
+        sends += dispatch(mut session, mut coordinator, now_ms, mode, move permit)?
         slices += 1
     }
     Progress { reason: stopped(session, slices == budget), activations: slices, dispatches: sends }
@@ -87,7 +94,7 @@ priv fn run_slice<I: std.Json, O: std.Json>(
 
 priv fn resume(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session, now_ms: u64)
     -> Option<plasmaflow.engine.Event> needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
-    if session.obligation().is_some() || session.closing().is_some() {
+    if coordinating(session) {
         return coordinate(session, mut coordinator, now_ms)?
     }
     if session.drive_ready() { return .Some(.Parallel(.Drive)) }
@@ -108,10 +115,8 @@ priv fn resume(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.
 
 pub fn stopped(session: plasmaflow.durable.Session, spent: bool) -> Stop {
     if session.paused() { return .Blocked }
+    if coordinating(session) { return if spent { .Yielded } else { .Blocked } }
     if session.drive_ready() || session.next_claim().is_some() { return .Yielded }
-    if session.closing().is_some() || session.obligation().is_some() {
-        return if spent { .Yielded } else { .Blocked }
-    }
     if session.active_tasks() > 0 { return .NeedsEvidence }
     match session.status() {
         .Ready => .Yielded,

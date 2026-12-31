@@ -28,7 +28,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Unhandled operation failure](../../verification/settlement_tests.blood) | Two attempts, delayed retry, cancellation, typed failure and propagation | 19 | 65 | 6 |
 | [Settled operation failure](../../verification/settlement_tests.blood) | Same evidence with an explicit handling branch | 20 | 62 | 6 |
 | [Parallel claims and replay](../../verification/fanout_tests.blood) | Claim order, cancellation and pending execution ownership across restores | 31 | 82 | 8 |
-| [Cross-run lock ownership](../../verification/relations_tests.blood) | Two workers, revocation, queued acquisition and restart at journal boundaries | 47 | 97 | 12 |
+| [Cross-run lock ownership](../../verification/relations_tests.blood) | One protected workflow, inline and scoped drivers, expiry, cancellation and restart at journal boundaries. Counts per driver. | 47 | 97 | 12 |
 | [Child ownership](../../integration/relationsproof) | Parent, child and coordinator on native memory storage | 35 | 60 | 7 |
 | [Operator resolution](../../packages/resolution/refinement_tests.blood) | Interrupted sends, attestation, duplicate decisions and recovery | 10 | 62 | 4 |
 | [Manual retry lineage](../../verification/lineage_tests.blood) | Two scoped occurrences, propagation, one authorized branch, competing outcomes and replay | 24 | 75 | 10 |
@@ -77,7 +77,7 @@ The [reopen contract](../../integration/settlement) exercises the runner and all
 
 ### Ownership across journals
 
-The pure [lock refinement](../../verification/relations_tests.blood) checks one activation per journal boundary. The native [child refinement](../../integration/relationsproof) reopens all three streams over the real memory adapter. The tests must catch four broken lock transitions and three broken child transitions. Run the latter with `blood run relationsproof.main --release --frozen`. The [live contracts](../../integration/relations) separately exercise both SQL adapters. Interleaving and abrupt process termination have distinct coverage.
+The pure [lock refinement](../../verification/relations_tests.blood) checks one activation per journal boundary. Both the inline and scoped drivers must refine every edge. Before each of the 47 reachable states advances, a stopped host must preserve both revisions, the query result and the operation count. The native [child refinement](../../integration/relationsproof) reopens all three streams over the real memory adapter. The tests must catch four broken lock transitions, an ignored stop and three broken child transitions. Run the latter with `blood run relationsproof.main --release --frozen`. The [live contracts](../../integration/relations) separately exercise both SQL adapters. Interleaving and abrupt process termination have distinct coverage.
 
 ### Retry lineages
 

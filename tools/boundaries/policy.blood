@@ -699,6 +699,38 @@ priv fn policy() -> Vec<Rule> {
             ],
         },
         .{
+            name: "plasmaflow.executor",
+            path: "packages/executor",
+            deps: [
+                "plasmaflow",
+                "plasmaflow.activation",
+                "plasmaflow.api",
+                "plasmaflow.coordination",
+                "plasmaflow.durable",
+                "plasmaflow.runner",
+                "plasmaflow.store",
+                "plasmaflow.worker",
+            ],
+        },
+        .{
+            name: "executorcheck",
+            path: "integration/executor",
+            deps: [
+                "plasmaflow",
+                "plasmaflow.activation",
+                "plasmaflow.api",
+                "plasmaflow.coordination",
+                "plasmaflow.durable",
+                "plasmaflow.executor",
+                "plasmaflow.memory",
+                "plasmaflow.parallel",
+                "plasmaflow.runner",
+                "plasmaflow.store",
+                "plasmaflow.types",
+            ],
+            caps: ["Scheduler"],
+        },
+        .{
             name: "profiles",
             path: "integration/profiles",
             deps: [

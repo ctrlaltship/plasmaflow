@@ -1,0 +1,118 @@
+namespace executorcheck
+
+priv const PROGRAM: u64 = 81
+priv const RUN: u64 = 8101
+priv const NOW: u64 = 100
+priv const SLICE: u64 = 64
+
+@derive(Copy, Eq, std.Name, std.Variants, std.Json)
+priv enum Mode {
+    Refill, Race, Failure, Cancel, Handoff, Budget, HostStop, LostClaim, SerialStop, Authority,
+    RetryStop, LockWait, ClaimStop,
+}
+
+priv fn refused_claim(mode: Mode) -> bool { mode is .LostClaim | .Authority | .ClaimStop }
+
+@derive(Show)
+priv struct Failure { priv rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle() -> plasmaflow.api.Handle { .{ run: RUN, program: PROGRAM } }
+
+priv fn binding() -> plasmaflow.runner.Binding { .{ program: PROGRAM, workflow: "reads", version: "reads/v1" } }
+
+pub fn main() fails { Failure } {
+    provide { std.tasks.PoolTasks } {
+        for mode in Mode.values() { scenario(mode)? }
+    }
+}
+
+priv fn scenario(mode: Mode) needs { std.tasks.Tasks } fails { Failure } {
+    provide { plasmaflow.memory.Journal, Probe(mode, witness(mode)) } {
+        exercise(mode) catch {
+            Failure { rule } => fail Failure { rule: "${mode.name()} $rule" },
+            plasmaflow.durable.Error.Storage(reason) => fail Failure { rule: "${mode.name()} journal $reason" },
+            _ => fail Failure { rule: "${mode.name()} could not advance the session" },
+        }
+        verify_counts(mode, Checkpoints.counts())?
+    }
+}
+
+priv fn verify_counts(mode: Mode, final: Counts) fails { Failure } {
+    let sends: u64 = match mode {
+        .Refill | .Race | .Budget => 3,
+        .LostClaim | .Authority | .RetryStop | .LockWait | .ClaimStop => 1,
+        _ => 2,
+    }
+    let overlap = mode is .Refill | .Race | .Failure | .Cancel | .Handoff | .HostStop
+    let lookups: u64 = match mode {
+        .Failure | .RetryStop | .ClaimStop => 1,
+        .Handoff | .LostClaim | .Authority => 2,
+        _ => 0,
+    }
+    require(!final.invalid && final.active == 0 && final.overlap == overlap && final.sends == sends
+        && final.lookups == lookups, "${mode.name()} missed overlap or repeated an effect")?
+}
+
+priv fn drive(mut session: plasmaflow.durable.Session, budget: u64 = SLICE, workers: u64 = 2)
+    -> plasmaflow.runner.Progress needs { std.tasks.Tasks, plasmaflow.store.Journal, plasmaflow.executor.Provider }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.executor.drive<Query, u64, Reads>(mut session, binding(), NOW, budget, workers)?
+}
+
+priv fn exercise(mode: Mode)
+    needs { std.tasks.Tasks, plasmaflow.store.Journal, plasmaflow.executor.Provider, Checkpoints }
+    fails { Failure, plasmaflow.durable.Error, plasmaflow.api.Error } {
+    let start = plasmaflow.api.Start {
+        handle: handle(), workflow: "reads", version: "reads/v1", input: std.json.encode(Query { mode, input: 1 }),
+        limits: .{ parallelism: 2 },
+    }
+    require(plasmaflow.durable.start(start)? is .Fresh(_), "journal not empty")?
+    let session = plasmaflow.durable.open(handle())?
+    defer session.close()
+    match mode {
+        .Handoff => handoff(mut session)?,
+        .LostClaim | .Authority | .ClaimStop => interrupt_claim(mut session, mode)?,
+        .Failure => failed_pair(mut session)?,
+        .Budget => budgeted(mut session)?,
+        .HostStop => stop_host(mut session)?,
+        .SerialStop => stop_serial(mut session)?,
+        .RetryStop => stop_retry(mut session)?,
+        .LockWait => wait_for_lock(mut session)?,
+        .Cancel => {
+            let progress = interrupted(mut session, mode)?
+            require(progress.reason == .Terminal, "workflow cancellation left a live task")?
+        },
+        _ => {
+            let progress = drive(mut session)?
+            require(progress.reason == .Terminal, "callbacks left the workflow parked")?
+        },
+    }
+    verify_replay(mode)?
+}
+
+priv fn verify_replay(mode: Mode)
+    needs { std.tasks.Tasks, plasmaflow.store.Journal, plasmaflow.executor.Provider }
+    fails { Failure, plasmaflow.durable.Error, plasmaflow.api.Error } {
+    let restored = plasmaflow.durable.open(handle())?
+    defer restored.close()
+    let expected_status: plasmaflow.api.Status = match mode {
+        .Cancel | .Authority => .Cancelled,
+        .RetryStop => .Failed,
+        _ => .Complete,
+    }
+    require(restored.status() == expected_status, "wrong terminal status on replay")?
+    let expected: Option<str> = match mode {
+        .Cancel | .Authority | .RetryStop => .None,
+        .Failure | .LostClaim | .LockWait | .ClaimStop => .Some("1"),
+        .Race => .Some("2"),
+        .Handoff | .HostStop | .SerialStop => .Some("3"),
+        _ => .Some("6"),
+    }
+    require(restored.query().output == expected && restored.outstanding().is_empty(), "wrong output or leaked task")?
+    let replayed = drive(mut restored)?
+    require(replayed.dispatches == 0 && replayed.activations == 0, "terminal replay repeated work")?
+}

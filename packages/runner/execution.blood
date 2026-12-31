@@ -26,16 +26,22 @@ priv fn recover(mut session: plasmaflow.durable.Session, now_ms: u64, request: p
     if result is .Inconclusive { return 0 }
     let next = commit(mut session, now_ms, .Observe { identity: request.identity, outcome: move result })?
     let coordinator = plasmaflow.coordination.Session.new()
-    dispatch(mut session, mut coordinator, now_ms, move next)?
+    dispatch(mut session, mut coordinator, now_ms, .Inline, move next)?
 }
 
 priv fn dispatch(mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
-    now_ms: u64, move permit: Option<plasmaflow.activation.Permit>) -> u64
+    now_ms: u64, mode: Scheduling, move permit: Option<plasmaflow.activation.Permit>) -> u64
     needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     let count: u64 = 0
     while move permit is .Some(work) {
         let identity = work.identity
         let checked = guarded(session, mut coordinator, now_ms, move work)?
+        // Committing negative evidence can authorize a retry in this same
+        // activation. A stopped host leaves that attempt for reconciliation.
+        if host_cancelled(mode) {
+            leave_pending(move checked)
+            return count
+        }
         let observation = plasmaflow.worker.dispatch(move checked)
         count += 1
         refresh(mut session, observation.base.epoch, identity)?
@@ -58,13 +64,17 @@ priv fn commit(mut session: plasmaflow.durable.Session, now_ms: u64, move event:
     plasmaflow.durable.Applied.take(move applied)
 }
 
+priv fn leave_pending(move permit: plasmaflow.activation.Permit) {
+    let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+}
+
 priv fn guarded(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     now_ms: u64, move permit: plasmaflow.activation.Permit)
     -> plasmaflow.activation.Permit needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     if session.coordinated() {
         confirm_authority(session, mut coordinator, now_ms) catch {
             reason => {
-                let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+                leave_pending(move permit)
                 fail reason
             },
         }

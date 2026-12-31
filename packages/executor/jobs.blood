@@ -1,0 +1,38 @@
+namespace plasmaflow.executor
+
+priv linear struct Job {
+    priv ticket: u64,
+    priv work: std.tasks.Task<(), std.tasks.NoError>,
+}
+
+priv linear struct Jobs {
+    priv active: Vec<Job>,
+    priv width: u64,
+}
+
+priv fn open_jobs(width: u64) -> Jobs {
+    Jobs { active: Vec.with_capacity<Job>(width), width }
+}
+
+/// Completion tickets identify their own forks even when workers take queued
+/// permits in a different order. Only the finishing callback is joined here.
+priv fn retire(mut jobs: Jobs, ticket: u64) needs { std.tasks.Tasks } fails { plasmaflow.api.Error } {
+    for index in 0..jobs.active.len() {
+        if jobs.active[index].ticket != ticket { continue }
+        let done = jobs.active.swap_remove(index) catch { _ => fail .Corrupt }
+        let Job { work, .. } = move done
+        std.tasks.Task.join_ok(move work)
+        return
+    }
+    fail .Corrupt
+}
+
+/// Cancellation requests stop. The enclosing scope still joins every fork.
+priv fn close_jobs(move jobs: Jobs, cancel: bool) needs { std.tasks.Tasks } {
+    let Jobs { active, .. } = move jobs
+    for entry in move active {
+        let Job { work, .. } = move entry
+        if cancel { std.tasks.Task.cancel(move work) }
+        else { std.tasks.Task.join_ok(move work) }
+    }
+}

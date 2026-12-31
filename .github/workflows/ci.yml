@@ -88,6 +88,7 @@ jobs:
         run: |
           blood run memorycheck.main --release --frozen
           blood run relationsproof.main --release --frozen
+          blood run executorcheck.main --release --frozen
           blood run historybench.main --release --frozen
 
       - name: Check authenticated loopback calls and bounded shutdown

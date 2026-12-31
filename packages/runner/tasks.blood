@@ -1,9 +1,20 @@
 namespace plasmaflow.runner
 
+priv fn coordinating(session: plasmaflow.durable.Session) -> bool {
+    session.obligation().is_some() || session.closing().is_some()
+}
+
+/// Queued work stays parked while the workflow awaits a coordinator decision.
+pub fn next_claim(session: plasmaflow.durable.Session) -> Option<u64> {
+    if coordinating(session) { return .None }
+    session.next_claim()
+}
+
 /// A task can be handed to one callback only after the claim wins the journal CAS.
 pub fn claim_task(mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     now_ms: u64, id: u64) -> plasmaflow.activation.Permit
     needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    if coordinating(session) { fail .Conflict }
     if session.coordinated() { confirm_authority(session, mut coordinator, now_ms)? }
     let permit = commit(mut session, now_ms, .Parallel(.Claim(id)))?
     let .Some(work) = move permit else { fail .Corrupt }

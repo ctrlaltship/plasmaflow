@@ -165,7 +165,7 @@ priv layer DenyOperations: plasmaflow.worker.Operations {
 }
 
 @derive(Copy, Eq)
-priv enum Fault { None, ExtendLease, AlterValue, SkipCleanup, AcceptOldFence }
+priv enum Fault { None, ExtendLease, AlterValue, SkipCleanup, AcceptOldFence, IgnoreHostStop }
 
 priv fn reserve(mut ctx: plasmaflow.Context, value: u64, fault: Fault) -> u64 fails { plasmaflow.Exit } {
     let expires_ms = if fault == .ExtendLease { EXPIRES_MS + 1 } else { EXPIRES_MS }
@@ -198,14 +198,36 @@ priv fn challenge(log: plasmaflow.coordination.Session, parent: plasmaflow.types
     fail verify.Refused {}
 }
 
+@derive(Copy, Eq)
+priv enum Host { Inline, Scoped, Stopped }
+
+priv fn running() -> bool { false }
+
+priv fn stopped() -> bool { true }
+
+/// Both scheduling paths see the same pinned workflow and activation budget.
+/// A stopped task scope may inspect the binding but must not advance either stream.
+priv fn activate(mut run: plasmaflow.durable.Session, mut log: plasmaflow.coordination.Session, now: u64,
+    host: Host, fault: Fault) -> plasmaflow.runner.Progress
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    if host != .Inline {
+        let cancelled: Option<fn() -> bool> = if host == .Stopped && fault != .IgnoreHostStop {
+            .Some(stopped)
+        } else { .Some(running) }
+        return plasmaflow.runner.park_with<u64, u64>(mut run, mut log, binding(), now, 1,
+            { mut ctx, value => try reserve(mut ctx, value, fault) }, cancelled)?
+    }
+    plasmaflow.runner.drive_with<u64, u64>(mut run, mut log, binding(), now, 1,
+        { mut ctx, value => try reserve(mut ctx, value, fault) })?
+}
+
 priv fn drive(mut run: plasmaflow.durable.Session, mut log: plasmaflow.coordination.Session, now: u64,
-    action: Action, fault: Fault) -> Reply fails { plasmaflow.durable.Error, verify.Refused } {
+    action: Action, fault: Fault, host: Host) -> Reply fails { plasmaflow.durable.Error, verify.Refused } {
     provide { Cut(run.fence(), authority(log), action == .Unavailable), DenyOperations } {
         if action == .Cancel { return commit(mut run, now, .Control(.Cancel))? }
         if action == .OldFence { return challenge(log, run.fence(), now, fault)? }
         if fault == .SkipCleanup && run.closing().is_some() { return commit(mut run, now, .Closed)? }
-        let progress = plasmaflow.runner.drive_with<u64, u64>(mut run, mut log, binding(), now, 1,
-            { mut ctx, value => try reserve(mut ctx, value, fault) }) catch {
+        let progress = activate(mut run, mut log, now, host, fault) catch {
             plasmaflow.api.Error.Stale => return .Stale,
             plasmaflow.api.Error.Unavailable => return .Unavailable,
             _ => fail verify.Refused {},
@@ -280,6 +302,7 @@ priv struct Prefix {
 
 priv struct Machine {
     priv fault: Fault,
+    priv host: Host,
     priv prefix: Prefix = .{},
     priv permission: Permission = .Active,
     priv result: Reply = .Idle,
@@ -309,13 +332,21 @@ impl verify.Sut<State, Action> for Machine {
         let now = START_MS
         for prior in sut.prefix.trace {
             now = timestamp(run, now, prior)
-            let _ = drive(mut run, mut log, now, prior, sut.fault) catch { _ => fail verify.Refused {} }
+            let _ = drive(mut run, mut log, now, prior, sut.fault, sut.host) catch { _ => fail verify.Refused {} }
         }
         if project(run, log, now)? != sut.prefix.state { fail verify.Refused {} }
         now = timestamp(run, now, action)
         let before = run.query()
         let revision = log.revision()
-        let result = drive(mut run, mut log, now, action, sut.fault) catch { _ => fail verify.Refused {} }
+        // Every reachable state admits Next. Check the stopped observation
+        // on that same restored prefix before advancing with an active scope.
+        if sut.host == .Scoped && action == .Next {
+            let halted = drive(mut run, mut log, now, action, sut.fault, .Stopped) catch {
+                _ => fail verify.Refused {},
+            }
+            if halted != .Idle || run.query() != before || log.revision() != revision { fail verify.Refused {} }
+        }
+        let result = drive(mut run, mut log, now, action, sut.fault, sut.host) catch { _ => fail verify.Refused {} }
         if result != .Advanced && (run.query() != before || log.revision() != revision) { fail verify.Refused {} }
         // Uncommitted probes are self-loops. Only an expiry changes the caller's clock.
         if result == .Advanced || action == .Expire { sut.prefix.trace.push(action) }
@@ -346,13 +377,13 @@ priv fn justified(before: State, action: Action, sut: Machine) -> bool {
         && sut.wake == wake && sut.output == output && sut.stock == value
 }
 
-priv fn prove(fault: Fault) -> verify.Proof<Action> needs { std.test.Asserts } {
+priv fn prove(fault: Fault, host: Host = .Inline) -> verify.Proof<Action> needs { std.test.Asserts } {
     let spec = verify.spec<Contract, State, Action>(Contract {})
     let found = spec.try_explore(.{ name: "protected workflow" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
     assert found.verdict is .Proved { stats: .Graph { states: 47, edges: 97, depth: 12, .. } }
-    let sut = Machine { fault }
+    let sut = Machine { fault, host }
     spec.try_refine_out(
         found.space, mut sut, .{ name: "runner and coordinator" },
         { state => state },
@@ -360,8 +391,12 @@ priv fn prove(fault: Fault) -> verify.Proof<Action> needs { std.test.Asserts } {
     )
 }
 
-test "runner and bridge preserve live grants, stale refusal, write order and cancellation cleanup" {
+test "inline runner preserves live grants, stale refusal, write order and cancellation cleanup" {
     prove(.None).assert_proved()
+}
+
+test "scoped runner preserves coordinator decisions and honors a stopped host at every state" {
+    prove(.None, .Scoped).assert_proved()
 }
 
 test "reservation refinement catches a longer lease, altered write, bypassed cleanup and reused fence" {
@@ -369,4 +404,8 @@ test "reservation refinement catches a longer lease, altered write, bypassed cle
     assert prove(.AlterValue) is .Violated { .. }
     assert prove(.SkipCleanup) is .Violated { .. }
     assert prove(.AcceptOldFence) is .Violated { .. }
+}
+
+test "the coordinator check detects a runner that ignores a stopped host" {
+    assert prove(.IgnoreHostStop, .Scoped) is .Violated { .. }
 }

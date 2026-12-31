@@ -1,0 +1,15 @@
+Package {
+    name: "plasmaflow.executor"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.coordination" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.runner" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.worker" }
+    ]
+}

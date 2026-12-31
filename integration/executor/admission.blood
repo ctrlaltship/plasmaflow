@@ -1,0 +1,56 @@
+namespace executorcheck
+
+/// The first observation immediately authorizes a second attempt. Host
+/// cancellation prevents dispatch but must retain that precise obligation.
+priv fn stop_retry(mut session: plasmaflow.durable.Session)
+    needs { std.tasks.Tasks, plasmaflow.store.Journal, plasmaflow.executor.Provider, Checkpoints }
+    fails { Failure, plasmaflow.api.Error } {
+    let stopped = interrupted(mut session, .RetryStop)?
+    require(stopped.reason == .NeedsEvidence && stopped.activations == 1 && stopped.dispatches == 1
+        && session.pending() is .Some(work) && work.dispatch.is_none() && work.identity.attempt == 2,
+        "host stop retried immediately or lost the original absence evidence")?
+    require(drive(mut session)?.dispatches == 0, "resumption resent an unobserved retry")?
+    provide { plasmaflow.executor.Local } {
+        require(plasmaflow.runner.reconcile(mut session, binding(), NOW)? == 0, "exhausted retry sent again")?
+    }
+    let query = session.query()
+    require(query.status == .Failed && query.failure is .Some(reason) && reason.cause.disposition == .Exhausted,
+        "a second fenced absence did not exhaust the operation")?
+}
+
+priv fn wait_for_lock(mut session: plasmaflow.durable.Session)
+    needs { std.tasks.Tasks, plasmaflow.store.Journal, plasmaflow.executor.Provider }
+    fails { Failure, plasmaflow.api.Error } {
+    let log = plasmaflow.coordination.Session.new()
+    let owner = plasmaflow.coordination.Owner { handle: .{ run: RUN + 1, program: PROGRAM }, epoch: 0 }
+    let grant = log.submit(.{ key: 1, at_ms: NOW, action: .Acquire(.{
+        owner, scope: .Shared, name: "shared", capacity: 1, expires_ms: NOW + 50,
+    }) }) catch { _ => fail Failure { rule: "could not occupy the lock" } }
+    verify_parked(mut session, mut log)?
+    let _ = log.submit(.{ key: 2, at_ms: NOW, action: .Release(.{ owner, ticket: grant.revision }) }) catch {
+        _ => fail Failure { rule: "could not release the lock" },
+    }
+    let resumed = drive(mut session)?
+    require(resumed.reason == .Terminal && resumed.dispatches == 1, "promotion lost the queued task")?
+}
+
+priv fn verify_parked(mut session: plasmaflow.durable.Session, mut log: plasmaflow.coordination.Session)
+    needs { std.tasks.Tasks, plasmaflow.store.Journal, plasmaflow.executor.Provider }
+    fails { Failure, plasmaflow.api.Error } {
+    let paused = plasmaflow.executor.drive_with<Query, u64, Reads>(mut session, mut log, binding(), NOW, SLICE)?
+    require(paused.reason == .Blocked && paused.dispatches == 0 && session.obligation().is_some()
+        && session.next_claim() == .Some(1), "waiting for a lock admitted work or requested an immediate retry")?
+    let before = session.fence()
+    require(plasmaflow.runner.next_claim(session).is_none(), "coordinator wait exposed a claim")?
+    match try plasmaflow.runner.claim_task(mut session, mut log, NOW, 1) {
+        .Err(.Conflict) => (),
+        .Err(_) => fail Failure { rule: "wrong response to a blocked claim" },
+        .Ok(work) => {
+            let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+            fail Failure { rule: "coordinator wait granted a callback" }
+        },
+    }
+    let again = drive(mut session)?
+    require(again.reason == .Blocked && again.activations == 0 && session.fence() == before,
+        "a blocked scheduler spun on its queued start")?
+}
