@@ -93,12 +93,12 @@ Use `"Success"` for a trigger on `Return(true)` and `Forbid` for an earlier fact
 
 ## Read the result
 
-`check FILE [--workflow ID] [--paths N] [--json]` prints an ordered result for each property. The JSON report has `format: 1` and carries the same status and exit code as the program.
+`check FILE [--workflow ID] [--paths N] [--require-progress] [--assume-signals] [--assume-operations] [--json]` prints an ordered result for each property. The JSON report has `format: 1` and carries the same status and exit code as the program.
 
 | Exit | Status | Interpretation |
 | --- | --- | --- |
 | 0 | `proved` or `replayed` | The finite check completed and every declared property was exercised and held, or the selected replay reached a worker endpoint. |
-| 1 | `violated` | At least one property failed. Inspect `counterexample`. |
+| 1 | `violated` | A safety rule failed, or required progress failed. Inspect `counterexample` for safety and `progress.stall` for a repeating wait. |
 | 2 | `invalid` | Correct the invocation, declaration, input or trace. The diagnostic includes a machine-readable error and a suggested correction. |
 | 3 | `inconclusive` | A trigger was unreachable, a bound prevented a complete check, or the worker and reference disagreed. |
 | 4 | `unavailable` | Reading a requested file or writing output failed. A failed output stream may prevent delivery of the diagnostic. |

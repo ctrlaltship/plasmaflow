@@ -49,3 +49,10 @@ pub fn History.project(history: History, owner: plasmaflow.reports.Owner, budget
     }
     move index
 }
+
+priv fn truncate(mut history: History, count: u64) -> bool {
+    if count > history.entries.len() || history.bytes.len() != history.entries.len() { return false }
+    history.entries.truncate(count)
+    history.bytes.truncate(count)
+    true
+}

@@ -1,0 +1,42 @@
+namespace plasmaflow.history
+
+priv fn decision(name: str, approved: bool) -> Entry {
+    .{
+        step: .{ name: name.clone(), action: .Signal("decision") },
+        result: .Value(if approved { "true" } else { "false" }),
+    }
+}
+
+test "rewinding a synthetic prefix preserves entries and exact encoded byte counters" {
+    let path = ReplayPath.new(3)
+    let expected = History.new()
+    for name in ["draft", "check"] {
+        path.push(decision(name, true))
+        expected.append(decision(name, true))
+    }
+    let bytes = path.history().bytes_through(2)
+    path.push(decision("rejected", false))
+    assert !path.rewind(4) && path.history().len() == 3 && path.history().bytes_through(3) > bytes
+    assert path.rewind(2) && path.history() == expected
+    assert path.history().at(2).is_none() && path.history().bytes_through(3) == bytes
+    path.push(decision("accepted", true))
+    expected.append(decision("accepted", true))
+    assert path.history() == expected
+    assert path.rewind(0) && path.history() == History.new()
+    assert path.rewind(0)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn replace_reply(mut path: ReplayPath, move reply: Entry) -> bool {
+    if !path.rewind(1) { return false }
+    path.push(move reply)
+    path.history().len() == 2
+}
+
+test "switching alternatives in a prepared path reuses its buffers" {
+    let path = ReplayPath.new(2)
+    path.push(decision("keep", true))
+    path.push(decision("choice", false))
+    assert replace_reply(mut path, decision("choice", true))
+    assert path.history().at(1) is .Some(entry) && entry.result == .Value("true")
+}

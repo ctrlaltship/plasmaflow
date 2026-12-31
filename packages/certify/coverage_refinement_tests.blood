@@ -119,6 +119,6 @@ test "all sixteen layouts distinguish input exclusions from unreachable requests
 }
 
 test "merging by target or suppressing an unreachable step violates the coverage partition" {
-    assert refine_coverage(.MergeByTarget) is .Violated { .. }
-    assert refine_coverage(.OmitSkippedStep) is .Violated { .. }
+    verify.breaks("merge-target", refine_coverage(.MergeByTarget), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("skip-step", refine_coverage(.OmitSkippedStep), kind: .Some(.ConformOutput)).assert_caught()
 }

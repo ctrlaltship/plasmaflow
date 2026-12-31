@@ -44,7 +44,7 @@ priv fn monitors(code: Vec<Instruction>, invariants: Vec<Invariant>) -> Vec<Moni
     move bound
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Visit { priv pc: u64, priv branch: Option<bool> }
 
 priv fn triggered(monitor: Monitor, pc: u64, succeeded: bool) -> bool {

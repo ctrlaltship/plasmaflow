@@ -11,7 +11,7 @@ priv fn endpoint(decision: plasmaflow.definition.Decision) -> Endpoint fails { E
 
 priv fn verified_transition(plan: Plan, prefix: Prefix) -> view Transition from { plan } fails { Error } {
     let .Some(rule) = plan.rules.get_view(prefix.pc) else { fail .Divergence }
-    if observe(plan.nodes, prefix.history) != rule.expected { fail .Divergence }
+    if observe(plan.nodes, prefix.trail.history()) != rule.expected { fail .Divergence }
     rule
 }
 
@@ -29,7 +29,7 @@ priv fn advance(mut prefix: Prefix, rule: Transition, hop: Hop) fails { Error } 
 
 priv fn replay_plan(plan: Plan, trace: Trace) -> Endpoint fails { Error } {
     if trace.steps.len() >= plan.nodes.len() { fail .InvalidTrace }
-    let prefix = Prefix { pc: 0, history: plasmaflow.history.History.new() }
+    let prefix = root(trace.steps.len(), false)
     for hop in trace.steps {
         let rule = verified_transition(plan, prefix)?
         advance(mut prefix, rule, hop)?

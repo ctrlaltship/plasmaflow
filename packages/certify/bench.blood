@@ -10,15 +10,24 @@ priv fn gates(count: u64) -> Vec<Instruction> {
     move code
 }
 
-/// Five Boolean observations with merged destinations have 63 distinct prefixes.
-pub fn bench_check_63_prefixes(mut b: std.perf.Bencher) -> u64 {
-    let code = gates(5)
+priv fn check_prefixes(mut b: std.perf.Bencher, count: u64) -> u64 {
+    let code = gates(count)
     let visited: u64 = 0
     while b.step() {
         let .Ok(program) = try check(code, .{}, [], local_limits()) else { assert false; return 0 }
         visited = visited.wrapping_add(program.evidence().prefixes.black_box())
     }
     visited
+}
+
+/// Five Boolean observations with merged destinations have 63 distinct prefixes.
+pub fn bench_check_63_prefixes(mut b: std.perf.Bencher) -> u64 {
+    check_prefixes(mut b, 5)
+}
+
+/// The largest complete binary tree that fits the prefix limit.
+pub fn bench_check_4095_prefixes(mut b: std.perf.Bencher) -> u64 {
+    check_prefixes(mut b, 11)
 }
 
 /// Check five prior facts at all 32 successful returns in the same graph.

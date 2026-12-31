@@ -1,0 +1,24 @@
+namespace plasmaflow.history
+
+/// Own a synthetic history while exploring alternative replies. A caller
+/// can borrow it for worker replay but cannot rewind a run's live history.
+@derive(Eq)
+pub struct ReplayPath {
+    priv prefix: History,
+}
+
+pub fn ReplayPath.new(capacity: u64) -> ReplayPath {
+    let prefix = History { entries: Vec.with_capacity<Entry>(capacity), bytes: Vec.with_capacity<u64>(capacity) }
+    ReplayPath { prefix }
+}
+
+pub fn ReplayPath.history(path: ReplayPath) -> view History { path.prefix }
+
+pub fn ReplayPath.push(mut path: ReplayPath, move entry: Entry) {
+    path.prefix.append(move entry)
+}
+
+/// Retain exactly the shared prefix. Invalid depths leave the path unchanged.
+pub fn ReplayPath.rewind(mut path: ReplayPath, depth: u64) -> bool {
+    truncate(mut path.prefix, depth)
+}

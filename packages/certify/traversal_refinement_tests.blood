@@ -1,0 +1,132 @@
+namespace plasmaflow.certify
+
+/// Independent preorder numbering. Index 1 is the root, 2n and 2n+1 are its
+/// children, 8 through 15 are leaves, and 0 means traversal has finished.
+@derive(Copy)
+priv struct Tree {}
+
+@derive(Copy, Eq)
+priv enum Move { Advance }
+
+impl verify.Named<Move> for Tree {
+    fn action_name(_model: Self, _action: Move) -> str { "advance" }
+}
+
+priv fn successor_index(index: u64) -> u64 {
+    if index < 8 { return index * 2 }
+    let ancestor = index
+    while ancestor % 2 == 1 { ancestor /= 2 }
+    if ancestor == 0 { 0 } else { ancestor + 1 }
+}
+
+impl verify.Model<u64, Move> for Tree {
+    fn init(_model: Self, mut out: Vec<u64>) { out.push(1) }
+
+    fn actions(_model: Self, index: u64, mut out: Vec<Move>) {
+        if index != 0 { out.push(.Advance) }
+    }
+
+    fn step(_model: Self, index: u64, _action: Move) -> Option<u64> {
+        if index == 0 { .None } else { .Some(successor_index(index)) }
+    }
+
+    fn check(_model: Self, index: u64, mut violations: Vec<verify.FailureId>) {
+        if index > 15 { violations.push(verify.FailureId.invariant("path index", .Custom("depth"))) }
+    }
+}
+
+@derive(Eq)
+priv struct Walk {
+    priv current: Prefix,
+    priv pending: Vec<Alternative> = [],
+    priv done: bool = false,
+}
+
+priv struct Walker {
+    priv rules: Vec<Transition>,
+    priv walk: Walk,
+    priv track: bool,
+    priv skip_sibling: bool,
+}
+
+impl verify.Snapshot<Walk> for Walker {
+    fn save(sut: Self) -> Walk { sut.walk.clone() }
+    fn restore(mut sut: Self, move saved: Walk) { sut.walk = move saved }
+}
+
+priv fn index_of(history: plasmaflow.history.History) -> u64 {
+    let index: u64 = 1
+    for ordinal in 0..history.len() {
+        let .Some(entry) = history.at(ordinal) else { return 16 }
+        index *= 2
+        if entry.result == .Value("true") { index += 1 }
+        else if entry.result != .Value("false") { return 16 }
+    }
+    index
+}
+
+impl verify.Sut<u64, Move> for Walker {
+    fn reset(mut sut: Self) { sut.walk = Walk { current: root(3, sut.track) } }
+
+    fn apply(mut sut: Self, _action: Move) fails { verify.Refused } {
+        if sut.walk.done { fail verify.Refused {} }
+        if sut.skip_sibling && sut.walk.current.pc == 3 && !sut.walk.pending.is_empty() {
+            let _ = sut.walk.pending.pop() catch { _ => fail verify.Refused {} }
+        }
+        let more = next_prefix(mut sut.walk.current, mut sut.walk.pending, sut.rules, sut.track) catch {
+            _ => fail verify.Refused {},
+        }
+        sut.walk.done = !more
+    }
+
+    fn observe(sut: Self) -> u64 {
+        if sut.walk.done { 0 } else { index_of(sut.walk.current.trail.history()) }
+    }
+}
+
+/// Rebuild the entire expected history from the binary path number. Comparing
+/// History also checks every cumulative byte counter retained across a fork.
+priv fn path_matches(sut: Walker, index: u64) -> bool {
+    if index == 0 { return sut.walk.done && sut.walk.pending.is_empty() }
+    let bits: Vec<bool> = []
+    let value = index
+    while value > 1 { bits.push(value % 2 == 1); value /= 2 }
+    bits.reverse()
+    let prefix = sut.walk.current
+    if prefix.pc != bits.len() { return false }
+    if prefix.path.len() != (if sut.track { bits.len() } else { 0 }) { return false }
+    let expected = plasmaflow.history.History.new()
+    for i in 0..bits.len() {
+        let visit = Visit { pc: i, branch: .Some(bits[i]) }
+        if sut.track && prefix.path[i] != visit { return false }
+        let reply = if bits[i] { "true" } else { "false" }
+        expected.append(.{ step: .{ name: "gate-$i", action: .Signal("input") }, result: .Value(reply) })
+    }
+    prefix.trail.history() == expected
+}
+
+priv fn prove_walk(track: bool, skip_sibling: bool) -> verify.Proof<Move> needs { std.test.Asserts } fails { Error } {
+    let spec = verify.spec<Tree, u64, Move>(Tree {})
+    let found = spec.try_explore(.{ name: "merged signal prefixes" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 16, edges: 15, depth: 15, .. } }
+    let rules: Vec<Transition> = []
+    for instruction in gates(3) {
+        rules.push(specification(instruction, .{}, [])?)
+    }
+    let sut = Walker { rules, walk: .{ current: root(3, track) }, track, skip_sibling }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "reused history and optional branch path" },
+        { state => state }, { state, _action, machine => path_matches(machine, successor_index(state)) },
+    )
+}
+
+test "shared history visits every prefix and preserves each sibling in both modes" {
+    prove_walk(false, false)?.assert_proved()
+    prove_walk(true, false)?.assert_proved()
+}
+
+test "a walker that forgets an unvisited sibling fails refinement" {
+    verify.breaks("skipped-sibling", prove_walk(true, true)?, kind: .Some(.ConformDrift)).assert_caught()
+}
