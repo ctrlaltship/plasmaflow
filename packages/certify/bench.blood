@@ -1,11 +1,16 @@
 namespace plasmaflow.certify
 
-priv fn gates(count: u64) -> Vec<Instruction> {
+priv fn gate_sequence(count: u64) -> Vec<Instruction> {
     let code: Vec<Instruction> = []
     for pc in 0..count {
         let next = pc + 1
         code.push(.Signal { name: "gate-$pc", channel: "input", branch: .{ yes: next, no: next } })
     }
+    move code
+}
+
+priv fn gates(count: u64) -> Vec<Instruction> {
+    let code = gate_sequence(count)
     code.push(.Return(true))
     move code
 }

@@ -1,0 +1,48 @@
+namespace plasmaflow.certify
+
+priv const GATE_COUNT: u64 = 4
+priv const RETURN_INDEX: u64 = GATE_COUNT + 7
+priv const REPLIES_PER_CHECK: u64 = 16
+
+/// Four Boolean gates then seven records and a return. Each checkpoint
+/// requires both outcomes of every gate as independent rules. All 64 rules
+/// fail, with witnesses of lengths four through eleven.
+priv fn checkpoints() -> Vec<Instruction> {
+    let code = gate_sequence(GATE_COUNT)
+    for pc in GATE_COUNT..RETURN_INDEX {
+        code.push(.Record { name: "record-$pc", value: .Literal(.Boolean(true)), next: pc + 1 })
+    }
+    code.push(.Return(true))
+    move code
+}
+
+priv fn obligations() -> Vec<Invariant> {
+    let policies = Vec.with_capacity<Invariant>(MAX_INVARIANTS)
+    let end = RETURN_INDEX + 1
+    for pc in GATE_COUNT..end {
+        for gate in 0..GATE_COUNT {
+            for bit in [false, true] {
+                let when: Trigger = if pc == RETURN_INDEX { .Success } else { .Before("record-$pc") }
+                let fact = Fact { step: "gate-$gate", branch: .Some(bit) }
+                policies.push(.{ name: "check-$pc-$gate-$bit", when, rule: .Require(fact) })
+            }
+        }
+    }
+    move policies
+}
+
+pub fn bench_replay_64_violations(mut b: std.perf.Bencher) -> u64 {
+    let code = checkpoints()
+    let policies = obligations()
+    let steps: u64 = 0
+    while b.step() {
+        let report = inspect(code, .{}, [], local_limits(), policies)
+        assert report.findings.len() == MAX_INVARIANTS
+        for finding in report.findings {
+            let .Some(witness) = finding.witness else { assert false; return 0 }
+            assert finding.verdict == .Violated && finding.checks == REPLIES_PER_CHECK
+            steps = steps.wrapping_add(witness.steps.len().black_box())
+        }
+    }
+    steps
+}
