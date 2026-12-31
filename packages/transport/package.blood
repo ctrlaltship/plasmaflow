@@ -1,0 +1,13 @@
+Package {
+    name: "plasmaflow.transport"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.codec" }
+        Dep { name: "plasmaflow.inbox" }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

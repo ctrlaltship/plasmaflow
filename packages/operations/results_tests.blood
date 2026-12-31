@@ -35,3 +35,20 @@ test "the page byte limit stops before copying the first excess record" {
     let second = results_page(history, base, 1, first.next, MAX_PAGE_SIZE)?
     assert second.entries.len() == 1 && second.next.is_none()
 }
+
+test "result projections omit call inputs and preserve the original ordinal, address and reply" {
+    let history = plasmaflow.history.History.new()
+    let base = plasmaflow.types.Fence { run: 7, program: 2, revision: 5 }
+    let entry = plasmaflow.history.Entry {
+        step: .{
+            name: "check", scope: "batch/", depth: 1, occurrence: 2,
+            action: .Call(.{ name: "lookup", input: r#"{"private":"original-request"}"#, recovery: .Repeatable }),
+        },
+        result: .Value("true"),
+    }
+    let address = entry.step.address()
+    history.append(move entry)
+    let page = results_page(history, base, 1, .None, 1)?
+    assert !std.json.encode(page).contains("original-request")
+    assert page.entries[0] == ResultEntry { ordinal: 0, address, result: .Value("true") }
+}

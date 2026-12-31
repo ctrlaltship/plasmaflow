@@ -1,0 +1,553 @@
+namespace plasmaflow.proofs.inbox
+
+/// A workflow sleeps, requests review, collects a keyed message and resumes a conversation.
+/// The model chooses events. Only the implementation side constructs SDK calls.
+@derive(Copy, Eq, Hash)
+priv enum Stage {
+    Start, Sleeping, Awake, Reviewing, Approved, ReviewExpired, Waiting, TimedOut, Collecting,
+    Received, Opened, Resumed, Posted, Read, Ended, Complete, Cancelled,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Signal { Missing, Early, Delayed, Delivered, Late }
+
+@derive(Copy, Eq, Hash)
+priv enum Vote { Missing, Accepted, Late }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv stage: Stage = .Start,
+    priv signal: Signal = .Missing,
+    priv vote: Vote = .Missing,
+    priv steps: u64 = 0,
+    priv revision: u64 = 1,
+    priv epoch: u64 = 0,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Input {
+    Activate, EarlySignal, Schedule, PrematureWake, Wake, Approve, LateVote, Unauthorized,
+    Available, Deliver, LateSignal, Post, OldSession, EndedSession, Handoff, OldWorker, Cancel, Restart,
+}
+
+@derive(Copy, Eq)
+priv enum ResultKind { Accepted, Restart, NotDue, Unauthorized, StaleEpoch, StaleSession, Ended }
+
+priv const TIMER: u64 = 10
+priv const REVIEW_BY: u64 = 30
+priv const AVAILABLE: u64 = 40
+priv const SIGNAL_BY: u64 = 50
+
+@derive(Copy)
+priv struct Contract {}
+
+impl verify.Named<Input> for Contract {
+    fn action_name(_model: Self, event: Input) -> str { event.name().clone() }
+}
+
+impl verify.Model<State, Input> for Contract {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Input>) {
+        out.push(.Restart)
+        match state.stage {
+            .Sleeping | .Reviewing | .Waiting => { out.push(.PrematureWake); out.push(.Cancel); out.push(.Wake) },
+            .Resumed => { out.push(.OldSession); out.push(.Post) },
+            .Collecting => out.push(.Deliver),
+            .Complete | .Cancelled => (),
+            _ => out.push(.Activate),
+        }
+        if state.signal == .Missing && (state.stage == .Sleeping || state.stage == .Reviewing) {
+            out.push(.EarlySignal)
+            out.push(.Schedule)
+        }
+        if state.epoch == 1 && (state.stage == .Reviewing || state.stage == .Waiting || state.stage == .Resumed) {
+            out.push(.OldWorker)
+        }
+        match state.stage {
+            .Reviewing => {
+                if state.epoch == 0 { out.push(.Handoff) }
+                out.push(.Unauthorized)
+                out.push(.Approve)
+                out.push(.LateVote)
+            },
+            .ReviewExpired => if state.vote == .Missing { out.push(.LateVote) },
+            .Waiting => {
+                if state.signal == .Delayed { out.push(.Available) }
+                else { out.push(.Deliver); out.push(.LateSignal) }
+            },
+            .TimedOut => if state.signal == .Missing { out.push(.LateSignal) },
+            .Ended => out.push(.EndedSession),
+            _ => (),
+        }
+    }
+
+    fn step(_model: Self, state: State, input: Input) -> Option<State> { .Some(successor(state, input)) }
+
+    fn check(_model: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        let eligible = state.signal == .Missing || state.signal == .Delayed
+        if state.steps > 8 || state.epoch > 1 || (state.stage == .Waiting && !eligible)
+            || (state.stage == .Received && state.signal == .Missing)
+            || (state.stage == .Collecting && state.signal != .Missing)
+            || (state.stage == .Approved && state.vote != .Accepted) {
+            broken.push(verify.FailureId.invariant("inbox", .Custom("ownership")))
+        }
+    }
+}
+
+priv fn expected(input: Input) -> ResultKind {
+    match input {
+        .Restart => .Restart,
+        .PrematureWake => .NotDue,
+        .Unauthorized => .Unauthorized,
+        .OldWorker => .StaleEpoch,
+        .OldSession => .StaleSession,
+        .EndedSession => .Ended,
+        _ => .Accepted,
+    }
+}
+
+priv fn activation(mut next: State) {
+    match next.stage {
+        .Start => next.stage = .Sleeping,
+        .Awake => next.stage = .Reviewing,
+        .Approved => {
+            if next.signal == .Early { next.stage = .Received; next.steps += 1 }
+            else { next.stage = .Waiting }
+        },
+        .TimedOut => {
+            if next.signal == .Missing { next.stage = .Collecting }
+            else { next.stage = .Received; next.steps += 1 }
+        },
+        .Received => { next.stage = .Opened; next.steps += 1 },
+        .Opened => { next.stage = .Resumed; next.steps += 1 },
+        .Posted => { next.stage = .Read; next.steps += 1 },
+        .Read => { next.stage = .Ended; next.steps += 1 },
+        .Ended | .ReviewExpired => next.stage = .Complete,
+        _ => (),
+    }
+}
+
+priv fn successor(state: State, event: Input) -> State {
+    if expected(event) != .Accepted { return state }
+    let next = State { revision: state.revision + 1, ..state }
+    match event {
+        .Activate => activation(mut next),
+        .EarlySignal => next.signal = .Early,
+        .Schedule => next.signal = .Delayed,
+        .Wake => {
+            next.steps += 1
+            next.stage = match state.stage {
+                .Sleeping => .Awake,
+                .Reviewing => .ReviewExpired,
+                _ => .TimedOut,
+            }
+        },
+        .Approve => { next.vote = .Accepted; next.stage = .Approved; next.steps += 1 },
+        .LateVote => {
+            next.vote = .Late
+            next.stage = .ReviewExpired
+            if state.stage == .Reviewing { next.steps += 1 }
+        },
+        .Available => { next.stage = .Received; next.steps += 1 },
+        .Deliver => { next.signal = .Delivered; next.stage = .Received; next.steps += 1 },
+        .LateSignal => {
+            next.signal = .Late
+            next.stage = .TimedOut
+            if state.stage == .Waiting { next.steps += 1 }
+        },
+        .Post => next.stage = .Posted,
+        .Handoff => next.epoch += 1,
+        .Cancel => next.stage = .Cancelled,
+        _ => (),
+    }
+    next
+}
+
+priv fn deadline(state: State) -> Option<u64> {
+    match state.stage {
+        .Sleeping => .Some(TIMER),
+        .Reviewing => .Some(REVIEW_BY),
+        .Waiting => if state.signal == .Delayed { .Some(AVAILABLE) } else { .Some(SIGNAL_BY) },
+        _ => .None,
+    }
+}
+
+priv fn wake_at(state: State) -> Option<u64> {
+    match state.stage {
+        .Sleeping | .Reviewing | .Waiting => deadline(state),
+        .Collecting | .Complete | .Cancelled => .None,
+        _ => .Some(0),
+    }
+}
+
+priv fn review() -> plasmaflow.inbox.Approval {
+    .{
+        id: "publish", choices: ["allow"], reviewers: ["Ada"], schema: .Bool,
+        deadline_ms: .Some(REVIEW_BY), report: .Some("draft-7"),
+    }
+}
+
+priv fn route(deadline_ms: Option<u64>) -> plasmaflow.inbox.Wait {
+    .{ channel: "uploaded", key: .Some("draft-7"), deadline_ms }
+}
+
+priv fn workflow(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    ctx.sleep_until("pause", TIMER)?
+    let vote = ctx.approval<bool>("review", review())?
+    let .Delivered(choice) = vote else { return }
+    if !choice.output { return }
+    let item = ctx.wait_signal<u64>("upload", route(.Some(SIGNAL_BY)))?
+    if item == .Timeout {
+        if ctx.wait_signal<u64>("upload", route(.None))? != .Delivered(42) { return }
+    } else if item != .Delivered(42) { return }
+    let first = ctx.participant("open", .{ id: "reader", kind: .Human })?
+    let current = ctx.resume_participant("resume", first)?
+    let messages = ctx.messages("read", .{ handle: current })?
+    if messages.len() == 1 && messages[0].post.body == "ok" { ctx.end_participant("end", current)? }
+}
+
+priv fn propose(run: plasmaflow.engine.Run) -> plasmaflow.definition.Decision fails { verify.Refused } {
+    let snapshot = run.snapshot() catch { _ => fail verify.Refused {} }
+    let ctx = plasmaflow.Context.new(plasmaflow.runtime.Replay.new(snapshot.history))
+    let result = try workflow(mut ctx)
+    let decision = plasmaflow.Context.finish(move ctx, result)
+    if decision is .Reject(_) { fail verify.Refused {} }
+    move decision
+}
+
+/// Check the first unconsumed action independently of the workflow implementation.
+/// The unbounded follow-up reuses the upload name at its second occurrence.
+priv fn expected_proposal(stage: Stage, decision: plasmaflow.definition.Decision) -> bool {
+    if stage == .ReviewExpired || stage == .Ended { return decision == .Complete }
+    let .Request(step) = decision else { return false }
+    let occurrence: u64 = if stage == .TimedOut { 1 } else { 0 }
+    if step.depth != 0 || !step.scope.is_empty() || step.occurrence != occurrence { return false }
+    match stage {
+        .Start => step.name == "pause" && step.action == .SleepUntil(TIMER),
+        .Awake => step.name == "review" && step.action == .Inbox(.Approval(review())),
+        .Approved => step.name == "upload" && step.action == .Inbox(.Signal(route(.Some(SIGNAL_BY)))),
+        .TimedOut => step.name == "upload" && step.action == .Inbox(.Signal(route(.None))),
+        .Received => step.name == "open" && step.action == .Inbox(.Participant(.{ id: "reader", kind: .Human })),
+        .Opened => step.name == "resume" && step.action == .Inbox(.Resume(.{ session: 1, generation: 1 })),
+        .Resumed | .Posted => step.name == "read"
+            && step.action == .Inbox(.Messages(.{ handle: .{ session: 1, generation: 2 } })),
+        .Read => step.name == "end" && step.action == .Inbox(.End(.{ session: 1, generation: 2 })),
+        _ => false,
+    }
+}
+
+priv fn message(input: Input, generation: u64) -> plasmaflow.inbox.Command {
+    match input {
+        .EarlySignal | .Schedule | .Deliver | .LateSignal => {
+            let id = match input { .EarlySignal => "early", .Schedule => "scheduled", _ => "arrival" }
+            let available_ms: u64 = if input == .Schedule { AVAILABLE } else { 0 }
+            .Signal(.{ id, channel: "uploaded", key: .Some("draft-7"), payload: "42", available_ms })
+        },
+        .Approve | .LateVote | .Unauthorized => {
+            let actor = if input == .Unauthorized { "reader" } else { "Ada" }
+            .Decide(.{ id: "vote", approval: "publish", choice: "allow", actor, output: "true" })
+        },
+        _ => {
+            let id = if input == .EndedSession { "after" } else { "post" }
+            .Post(.{ id, handle: .{ session: 1, generation }, author: "reader", body: "ok" })
+        },
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Fault { None, LostWake, LateVote, OldWorker, OldSession }
+
+priv fn event(run: plasmaflow.engine.Run, input: Input, fault: Fault)
+    -> plasmaflow.engine.Event fails { verify.Refused } {
+    match input {
+        .Activate => .Propose(propose(run)?),
+        .Handoff | .OldWorker => .Handoff,
+        .Wake | .PrematureWake | .Available => .Wake,
+        .Cancel => .Control(.Cancel),
+        .Restart => fail verify.Refused {},
+        _ => {
+            let generation: u64 = if input == .OldSession && fault != .OldSession { 1 } else { 2 }
+            .Control(.Inbox(message(input, generation)))
+        },
+    }
+}
+
+priv fn timestamp(state: State, input: Input, fault: Fault) -> u64 {
+    match input {
+        .EarlySignal | .Schedule => if state.stage == .Sleeping { 5 } else { 14 },
+        .Approve | .Unauthorized => 20,
+        .LateVote => if fault == .LateVote { REVIEW_BY - 1 } else { REVIEW_BY },
+        .PrematureWake => match state.stage {
+            .Sleeping => TIMER - 1,
+            .Reviewing => REVIEW_BY - 1,
+            _ => AVAILABLE - 1,
+        },
+        .Wake => match state.stage { .Sleeping => TIMER, .Reviewing => REVIEW_BY, _ => SIGNAL_BY },
+        .Available => AVAILABLE,
+        .Deliver => if state.stage == .Collecting { 52 } else { 35 },
+        .LateSignal => SIGNAL_BY,
+        .Handoff | .OldWorker => 15,
+        .Activate => match state.stage {
+            .Start => 1,
+            .Awake => 11,
+            .Approved => 21,
+            .ReviewExpired => 31,
+            .TimedOut => 51,
+            _ => 55,
+        },
+        _ => 55,
+    }
+}
+
+priv fn history_stage(run: plasmaflow.engine.Run) -> Stage fails { verify.Refused } {
+    if run.completed_steps() == 0 { return .Start }
+    let .Some(entry) = run.history().at(run.completed_steps() - 1) else { fail verify.Refused {} }
+    if entry.step.name == "pause" && entry.result == .Elapsed { return .Awake }
+    let .Value(encoded) = entry.result else { fail verify.Refused {} }
+    let .Inbox(request) = entry.step.action else { fail verify.Refused {} }
+    let reply = request.decode_reply(encoded) catch { _ => fail verify.Refused {} }
+    match reply {
+        .Approved(choice) => {
+            if choice.actor != "Ada" || choice.output != "true" { fail verify.Refused {} }
+            .Approved
+        },
+        .Timeout => if entry.step.name == "review" { .ReviewExpired } else { .TimedOut },
+        .Signal(item) => {
+            if item.payload != "42" { fail verify.Refused {} }
+            .Received
+        },
+        .Participant(handle) => {
+            if handle.session != 1 || handle.generation > 2 { fail verify.Refused {} }
+            if handle.generation == 1 { .Opened }
+            else if run.delivery("post") == .Some(.Committed) { .Posted }
+            else { .Resumed }
+        },
+        .Messages(items) => {
+            if items.len() != 1 || items[0].post.id != "post" || items[0].ordinal != 1 { fail verify.Refused {} }
+            .Read
+        },
+        .Ended => .Ended,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn stage(run: plasmaflow.engine.Run) -> Stage fails { verify.Refused } {
+    match run.status() {
+        .Ready => history_stage(run)?,
+        .Sleeping => .Sleeping,
+        .Waiting => match run.question() {
+            .Some(.Approval(offer)) => {
+                if offer != review() { fail verify.Refused {} }
+                .Reviewing
+            },
+            .Some(.Signal(wait)) => {
+                if wait != route(wait.deadline_ms) { fail verify.Refused {} }
+                if wait.deadline_ms.is_some() { .Waiting } else { .Collecting }
+            },
+            _ => fail verify.Refused {},
+        },
+        .Complete => .Complete,
+        .Cancelled => .Cancelled,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn project(run: plasmaflow.engine.Run) -> State fails { verify.Refused } {
+    let signal: Signal = if run.delivery("early") == .Some(.Queued) { .Early }
+        else if run.delivery("scheduled") == .Some(.Queued) { .Delayed }
+        else if run.delivery("arrival") == .Some(.Queued) { .Late }
+        else if run.delivery("arrival") == .Some(.Delivered) { .Delivered }
+        else { .Missing }
+    let vote: Vote = match run.delivery("vote") {
+        .None => .Missing,
+        .Some(.Delivered) => .Accepted,
+        .Some(.Ended) => .Late,
+        _ => fail verify.Refused {},
+    }
+    let state = State {
+        stage: stage(run)?, steps: run.completed_steps(), revision: run.fence().revision,
+        epoch: run.fence().epoch, signal, vote,
+    }
+    if run.deadline() != deadline(state) || run.wake_at() != wake_at(state) || run.pending().is_some() {
+        fail verify.Refused {}
+    }
+    if run.status() != .Waiting && run.question().is_some() { fail verify.Refused {} }
+    state
+}
+
+@derive(Eq)
+priv struct Record {
+    priv at: u64,
+    priv event: plasmaflow.engine.Event,
+    priv target: plasmaflow.types.Fence,
+    priv wake: Option<u64>,
+}
+
+priv fn reopen(log: Vec<Record>) -> plasmaflow.engine.Run fails { verify.Refused } {
+    let run = plasmaflow.engine.Run.admitted(4, 8, .{ signals: 1 })
+    errdefer run.close()
+    for entry in log {
+        let update = run.prepare(run.fence(), entry.at, entry.event.clone()) catch { _ => fail verify.Refused {} }
+        if update.wake_at() != entry.wake { fail verify.Refused {} }
+        run.restore(move update, entry.target) catch { _ => fail verify.Refused {} }
+    }
+    move run
+}
+
+priv fn refusal(error: plasmaflow.engine.Error) -> ResultKind fails { verify.Refused } {
+    match error {
+        .NotDue => .NotDue,
+        .Conflict(.StaleEpoch) => .StaleEpoch,
+        .Inbox(.Unauthorized) => .Unauthorized,
+        .Inbox(.StaleHandle) => .StaleSession,
+        .Inbox(.Ended) => .Ended,
+        _ => fail verify.Refused {},
+    }
+}
+
+@derive(Eq)
+priv struct Prefix {
+    priv log: Vec<Record> = [],
+    priv observed: State = .{},
+}
+
+priv struct Machine {
+    priv fault: Fault,
+    priv prefix: Prefix = .{},
+    priv result: ResultKind = .Restart,
+    priv wake: Option<u64> = .None,
+}
+
+impl verify.Snapshot<Prefix> for Machine {
+    fn save(sut: Self) -> Prefix { sut.prefix.clone() }
+    fn restore(mut sut: Self, move saved: Prefix) { sut.prefix = move saved }
+}
+
+priv fn execute(mut run: plasmaflow.engine.Run, mut sut: Machine, input: Input) -> ResultKind fails { verify.Refused } {
+    if input == .Restart { return .Restart }
+    let request = event(run, input, sut.fault)?
+    if request is .Propose(plan) && !expected_proposal(sut.prefix.observed.stage, plan) { fail verify.Refused {} }
+    let at = timestamp(sut.prefix.observed, input, sut.fault)
+    let base = run.fence()
+    if input == .OldWorker && sut.fault != .OldWorker { base.epoch = 0 }
+    let candidate = run.prepare(base, at, request.clone()) catch { reason => return refusal(reason)? }
+    let target = candidate.target()
+    let wake = candidate.wake_at()
+    let grant = run.accept(move candidate, .Fresh(target)) catch { _ => fail verify.Refused {} }
+    if move grant is .Some(permit) {
+        let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+        fail verify.Refused {}
+    }
+    if wake != run.wake_at() { fail verify.Refused {} }
+    sut.prefix.log.push(Record { at, event: move request, target, wake })
+    .Accepted
+}
+
+impl verify.Sut<State, Input> for Machine {
+    fn reset(mut sut: Self) { sut.prefix = Prefix {} }
+
+    fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
+        let run = reopen(sut.prefix.log)?
+        defer run.close()
+        if project(run)? != sut.prefix.observed { fail verify.Refused {} }
+        let result = execute(mut run, mut sut, input)?
+        sut.result = result
+        sut.wake = run.wake_at()
+        if sut.fault == .LostWake && sut.wake == .Some(AVAILABLE) { sut.wake = .None }
+        if result != .Accepted {
+            if project(run)? != sut.prefix.observed { fail verify.Refused {} }
+            return
+        }
+        sut.prefix.observed = project(run)?
+        let restored = reopen(sut.prefix.log)?
+        defer restored.close()
+        if project(restored)? != sut.prefix.observed || restored.history() != run.history() { fail verify.Refused {} }
+        if restored.status() == .Ready && !expected_proposal(sut.prefix.observed.stage, propose(restored)?) {
+            fail verify.Refused {}
+        }
+    }
+
+    fn observe(sut: Self) -> State { sut.prefix.observed }
+}
+
+priv fn prove(fault: Fault) -> verify.Proof<Input> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, State, Input>(Contract {})
+    let found = spec.try_explore(.{ name: "inbox run" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 180, edges: 422, depth: 16, .. } }
+    let machine = Machine { fault }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "run and inbox" },
+        { state => state },
+        { state, input, sut => sut.result == expected(input) && sut.wake == wake_at(successor(state, input)) },
+    )
+}
+
+test "the engine and inbox recover each scheduled wake, approval, keyed signal and participant generation" {
+    prove(.None).assert_proved()
+}
+
+test "the inbox run proof rejects a missing wake, late vote, stale epoch and stale participant" {
+    assert prove(.LostWake) is .Violated { .. }
+    assert prove(.LateVote) is .Violated { .. }
+    assert prove(.OldWorker) is .Violated { .. }
+    assert prove(.OldSession) is .Violated { .. }
+}
+
+priv fn committed(mut run: plasmaflow.engine.Run, at: u64, move event: plasmaflow.engine.Event, worker: u64)
+    fails { plasmaflow.engine.Error } {
+    let candidate = run.prepare(run.fence(), at, move event, worker)?
+    let target = candidate.target()
+    run.restore(move candidate, target)?
+}
+
+test "an expired worker cannot publish a prepared wake across a lease replacement" {
+    let run = plasmaflow.engine.Run.admitted(4, 8, .{ signals: 1 })
+    defer run.close()
+    committed(mut run, 0, .Lease(.Claim(20)), 7)?
+    let wait = plasmaflow.inbox.Step.Signal(route(.Some(SIGNAL_BY)))
+    committed(mut run, 1, .Propose(.Request(.{ name: "upload", action: .Inbox(move wait) })), 7)?
+    committed(mut run, 2, .Control(.Inbox(.Signal(.{
+        id: "scheduled", channel: "uploaded", key: .Some("draft-7"), payload: "42", available_ms: TIMER,
+    }))), 0)?
+    assert run.deadline() == .Some(TIMER) && run.wake_at() == .Some(20)
+    let old = run.fence()
+    let prepared = run.prepare(old, TIMER, .Wake, 7)?
+    let target = prepared.target()
+    assert (try run.prepare(old, 20, .Wake, 7)) is .Err(.Lease(.Expired))
+    committed(mut run, 20, .Lease(.Claim(40)), 8)?
+    assert (try run.restore(move prepared, target)) is .Err(.InvalidCommit)
+    assert (try run.prepare(old, 21, .Wake, 7)) is .Err(.Conflict(.StaleEpoch))
+    assert (try run.prepare(run.fence(), 21, .Wake, 7)) is .Err(.Lease(.WrongOwner))
+    assert run.completed_steps() == 0 && run.status() == .Waiting
+    committed(mut run, 21, .Wake, 8)?
+    assert run.completed_steps() == 1 && run.status() == .Ready
+    let .Some(entry) = run.history().at(0) else { assert false; return }
+    let .Value(encoded) = entry.result else { assert false; return }
+    let reply = plasmaflow.inbox.Step.Signal(route(.Some(SIGNAL_BY))).decode_reply(encoded)?
+    assert reply is .Signal(item) && item.id == "scheduled" && item.payload == "42"
+}
+
+test "replay rejects a changed approval without consuming the signal queued during review" {
+    let run = plasmaflow.engine.Run.admitted(4, 8, .{ signals: 1 })
+    defer run.close()
+    committed(mut run, 1, .Propose(.Request(.{ name: "pause", action: .SleepUntil(TIMER) })), 0)?
+    committed(mut run, TIMER, .Wake, 0)?
+    committed(mut run, 11, .Propose(.Request(.{ name: "review", action: .Inbox(.Approval(review())) })), 0)?
+    committed(mut run, 14, .Control(.Inbox(message(.Schedule, 1))), 0)?
+    committed(mut run, 20, .Control(.Inbox(message(.Approve, 1))), 0)?
+    let before = run.fence()
+    let ctx = plasmaflow.Context.new(plasmaflow.runtime.Replay.new(run.history()))
+    ctx.sleep_until("pause", TIMER)?
+    let changed = plasmaflow.inbox.Approval { reviewers: ["Bo"], ..review() }
+    assert (try ctx.approval<bool>("review", move changed)).is_err()
+    assert plasmaflow.Context.finish(move ctx, .Err(plasmaflow.Exit {})) == .Reject(.ChangedStep)
+    assert run.fence() == before && run.completed_steps() == 2 && run.delivery("scheduled") == .Some(.Queued)
+    let .Ok(original) = try propose(run) else { assert false; return }
+    committed(mut run, 21, .Propose(move original), 0)?
+    assert run.status() == .Waiting && run.deadline() == .Some(AVAILABLE)
+    committed(mut run, AVAILABLE, .Wake, 0)?
+    assert run.status() == .Ready && run.completed_steps() == 3
+}

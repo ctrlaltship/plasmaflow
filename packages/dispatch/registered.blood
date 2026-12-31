@@ -1,0 +1,76 @@
+namespace plasmaflow.dispatch
+
+@derive(Eq)
+pub struct Operation {
+    pub name: str,
+    pub recovery: plasmaflow.definition.Recovery,
+}
+
+/// A registration authorizes a trusted general workflow implementation.
+/// Finite programs require a policy that reconstructs their checked admission.
+@derive(Eq)
+pub struct Program {
+    pub worker: u64,
+    pub program: u64,
+    pub workflow: str,
+    pub version: str,
+    pub operations: Vec<Operation> = [],
+}
+
+priv fn find(programs: Vec<Program>, worker: u64, program: u64)
+    -> view Program from { programs } fails { plasmaflow.api.Error } {
+    let index: Option<u64> = .None
+    for i in 0..programs.len() {
+        let p = programs[i]
+        if p.worker != worker || p.program != program { continue }
+        if index.is_some() { fail .Conflict }
+        index = .Some(i)
+    }
+    let .Some(selected) = index else { fail .Denied }
+    programs[selected]
+}
+
+priv fn registered(programs: Vec<Program>, worker: u64, start: plasmaflow.api.Start)
+    -> view Program from { programs } fails { plasmaflow.api.Error } {
+    if start.profile != .General { fail .Denied }
+    let program = find(programs, worker, start.handle.program)?
+    if program.workflow != start.workflow || program.version != start.version { fail .WrongVersion }
+    program
+}
+
+priv fn permitted(registered: Program, operation: plasmaflow.definition.Operation) fails { plasmaflow.api.Error } {
+    for listed in registered.operations {
+        if listed.name == operation.name && listed.recovery == operation.recovery { return }
+    }
+    fail .Denied
+}
+
+pub layer Registered(programs: view Vec<Program>): Access {
+    fn program(worker: u64, program: u64) fails { plasmaflow.api.Error } {
+        let _ = find(programs, worker, program)?
+    }
+
+    fn admit(worker: u64, start: plasmaflow.api.Start) fails { plasmaflow.api.Error } {
+        let _ = registered(programs, worker, start)?
+    }
+
+    fn propose(worker: u64, start: plasmaflow.api.Start, snapshot: plasmaflow.activation.Snapshot,
+        decision: plasmaflow.definition.Decision) fails { plasmaflow.api.Error } {
+        let program = registered(programs, worker, start)?
+        if !start.handle.matches(snapshot.base) { fail .WrongVersion }
+        if decision is .Request(step) && step.action is .Call(operation) { permitted(program, operation)? }
+    }
+
+    fn operation(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending)
+        fails { plasmaflow.api.Error } {
+        permitted(registered(programs, worker, start)?, pending.operation)?
+    }
+
+    fn reply(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending,
+        outcome: plasmaflow.activation.Outcome) fails { plasmaflow.api.Error } {
+        permitted(registered(programs, worker, start)?, pending.operation)?
+        if outcome is .Confirmed(value) {
+            plasmaflow.codec.validate(value) catch { _ => fail .Invalid }
+        }
+    }
+}

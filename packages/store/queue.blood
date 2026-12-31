@@ -1,0 +1,20 @@
+namespace plasmaflow.store
+
+pub const MAX_DUE: u32 = 256
+
+/// A scan observes work. Only a later commit against the fence may authorize it.
+@derive(Copy, Eq, std.Json)
+pub struct Due {
+    pub fence: plasmaflow.types.Fence,
+    pub at_ms: u64,
+}
+
+/// Return one program's eligible nonzero runs ordered by deadline, then run ID.
+pub service Queue {
+    fn due(program: u64, now_ms: u64, limit: u32) -> Vec<Due> fails { Fault }
+}
+
+pub fn validate_due(program: u64, now_ms: u64, limit: u32) fails { Fault } {
+    let max = std.i64.MAX.to_u64()
+    if program > max || now_ms > max || limit == 0 || limit > MAX_DUE { fail .OutOfRange }
+}

@@ -1,0 +1,10 @@
+namespace plasmaflow.transport
+
+/// Limit for one request or result, measured before transport framing.
+pub const MAX_PAYLOAD_BYTES: u64 = 4194304
+
+/// The server supplies the authenticated worker identity. The worker protocol
+/// validates the typed payload, program, lease and authorization for each call.
+pub service Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error }
+}

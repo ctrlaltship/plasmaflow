@@ -2,34 +2,52 @@ namespace plasmaflow.sql
 
 /// Run once in a dedicated database or schema, before accepting work.
 pub fn initialize() needs { sql.Db } fails { sql.Error } {
-    if sql.Db.dialect() != .Postgres && sql.Db.dialect() != .Sqlite { fail .Usage }
+    durable_write() { attempt_initialize()? }?
+}
+
+priv fn attempt_initialize() -> Option<()> needs { sql.Db } fails { sql.Error } {
     sql.tx_write({ mut tx =>
-        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS pf_runs (
-            run_id BIGINT PRIMARY KEY,
-            program BIGINT NOT NULL,
-            revision BIGINT NOT NULL,
-            epoch BIGINT NOT NULL
-        )")?
-        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS pf_events (
-            run_id BIGINT NOT NULL REFERENCES pf_runs(run_id),
-            revision BIGINT NOT NULL,
-            epoch BIGINT NOT NULL,
-            command_id BIGINT NOT NULL,
-            prior_epoch BIGINT NOT NULL,
-            event_data TEXT NOT NULL,
-            wake_at BIGINT,
-            PRIMARY KEY (run_id, revision),
-            UNIQUE (run_id, command_id)
-        )")?
+        if ready(tx)? { install_schema(tx)?; Option.Some(()) } else { Option.None }
     })?
+}
+
+priv fn install_schema(tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS pf_runs (
+        run_id BIGINT PRIMARY KEY,
+        program BIGINT NOT NULL,
+        revision BIGINT NOT NULL,
+        epoch BIGINT NOT NULL
+    )")?
+    let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS pf_events (
+        run_id BIGINT NOT NULL REFERENCES pf_runs(run_id),
+        revision BIGINT NOT NULL,
+        epoch BIGINT NOT NULL,
+        command_id BIGINT NOT NULL,
+        prior_epoch BIGINT NOT NULL,
+        event_data TEXT NOT NULL,
+        wake_at BIGINT,
+        PRIMARY KEY (run_id, revision),
+        UNIQUE (run_id, command_id)
+    )")?
+    install_queue(tx)?
 }
 
 /// False means that the run ID was already allocated.
 pub fn create(run: u64, program: u64) -> bool needs { sql.Db } fails { sql.Error } {
     check_integer(run)?
     check_integer(program)?
-    let rows = sql"INSERT INTO pf_runs(run_id, program, revision, epoch)
-        VALUES ($run, $program, 0, 0) ON CONFLICT (run_id) DO NOTHING".exec()?
+    durable_write() { attempt_reserve(run, program)? }?
+}
+
+priv fn attempt_reserve(run: u64, program: u64) -> Option<bool> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write({ mut tx =>
+        if ready(tx)? { Option.Some { value: reserve(tx, run, program)? } } else { Option.None }
+    })?
+}
+
+priv fn reserve(tx: sql.Tx, run: u64, program: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = tx.exec(sql"INSERT INTO pf_runs(run_id, program, revision, epoch)
+        VALUES ($run, $program, 0, 0) ON CONFLICT (run_id) DO NOTHING")?
     rows == 1
 }
 

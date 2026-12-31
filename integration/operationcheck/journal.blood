@@ -119,6 +119,7 @@ priv fn recover() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow
         }
     }
     session.refresh()?
+    verify_receipt(mut session, identity, QUANTITY_SCHEMA, 42u64)?
     passive(mut session, POLL_MS, .Observe { identity, outcome: .Confirmed("42") })?
     submit_document(mut session)?
     after_driver_restart()?
@@ -142,6 +143,15 @@ priv fn cancelled_wait() needs { plasmaflow.store.Journal } fails { Failure, pla
     let session = launch(CANCEL_RUN)?
     defer session.close()
     let grant = issue(mut session, START_MS, call("poll"))?
+    provide { Instant(START_MS), plasmaflow.operationhost.Journal(grant) } {
+        let ctx = plasmaflow.operations.Context.new(grant.identity)
+        passive(mut session, START_MS, .Control(.Pause))?
+        require((try ctx.assert_active()) is .Err(.Paused), "paused handler could dispatch")?
+        let write = try ctx.keep_value("during-pause", "quantity/v1", 1u64)
+        require(write is .Err(.Paused), "paused handler wrote state")?
+        passive(mut session, START_MS, .Control(.Resume))?
+        require((try ctx.assert_active()).is_ok(), "resumed handler stayed blocked")?
+    }
     let event = plasmaflow.engine.Event.Operation(.{
         identity: grant.identity, command: .Defer(.{ until_ms: .Some(DUE_MS) }),
     })
@@ -161,4 +171,21 @@ priv fn cancelled_wait() needs { plasmaflow.store.Journal } fails { Failure, pla
     passive(mut session, DUE_MS, move event)?
     passive(mut session, DUE_MS, .Control(.Cancel))?
     require(session.status() == .Cancelled && session.deferral().is_none(), "cancellation retained the slot")?
+}
+
+/// Replaying a receipt must leave cleanup capacity and the current fence intact.
+priv fn verify_receipt<T: std.Json>(mut session: plasmaflow.durable.Session,
+    identity: plasmaflow.activation.Identity, schema: str, payload: T)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let candidate = plasmaflow.operations.Value.encode(schema, payload) catch { reason => fail .Operation(reason) }
+    let base = session.fence()
+    for _ in 0..2 {
+        let request = plasmaflow.operations.Request { identity, command: .WriteReceipt(candidate.clone()) }
+        let answer = session.operation_write(move request, POLL_MS)?
+        require(answer == .Accepted && session.fence() == base, "receipt replay consumed cleanup capacity")?
+    }
+    let absent = plasmaflow.engine.Event.Observe { identity, outcome: .FencedAbsent }
+    let result = try issue(mut session, POLL_MS, move absent)
+    require(result is .Err(.Operation(.ReceiptConflict)), "confirmed receipt allowed a negative observation")?
+    require(session.fence() == base, "contradictory observation advanced the fence")?
 }

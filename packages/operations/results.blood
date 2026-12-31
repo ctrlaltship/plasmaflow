@@ -12,37 +12,49 @@ pub struct Cursor {
     pub offset: u64,
 }
 
+/// Only the recorded reply and its address cross the operation boundary.
+@derive(Eq, std.Json)
+pub struct ResultEntry {
+    pub ordinal: u64,
+    pub address: str,
+    pub result: plasmaflow.definition.Reply,
+}
+
 @derive(Eq, std.Json)
 pub struct Page {
-    pub entries: Vec<plasmaflow.history.Entry> = [],
+    pub entries: Vec<ResultEntry> = [],
     pub next: Option<Cursor> = .None,
+}
+
+priv fn bound_cursor(fence: plasmaflow.types.Fence, lineage: u64, cursor: Option<Cursor>, count: u64)
+    -> Cursor fails { Error } {
+    let offset = if cursor is .Some(previous) { previous.offset } else { 0u64 }
+    let bound = Cursor {
+        run: fence.run, program: fence.program, lineage, revision: fence.revision, offset,
+    }
+    if cursor.is_some() && (cursor != .Some(bound) || offset == 0 || offset >= count) { fail .InvalidCursor }
+    bound
 }
 
 /// An epoch handoff cannot splice different revisions into the same scan.
 pub fn results_page(history: plasmaflow.history.History, fence: plasmaflow.types.Fence, lineage: u64,
     cursor: Option<Cursor>, size: u32) -> Page fails { Error } {
     if size == 0 || size > MAX_PAGE_SIZE { fail .Limit }
-    let offset = if cursor is .Some(previous) { previous.offset } else { 0u64 }
-    let bound = Cursor {
-        run: fence.run, program: fence.program, lineage, revision: fence.revision, offset,
-    }
-    if cursor.is_some() && (cursor != .Some(bound) || offset == 0 || offset >= history.len()) {
-        fail .InvalidCursor
-    }
-    let count = std.num.min(size.to_u64(), history.len() - offset)
-    let start_bytes = history.bytes_through(offset)
+    let bound = bound_cursor(fence, lineage, cursor, history.len())?
+    let count = std.num.min(size.to_u64(), history.len() - bound.offset)
+    let remaining = MAX_PAGE_BYTES
     let page = Page { entries: Vec.with_capacity(count) }
-    for index in offset..(offset + count) {
-        let bytes = history.bytes_through(index + 1)
-        if bytes < start_bytes { fail .Corrupt }
-        if bytes - start_bytes > MAX_PAGE_BYTES {
-            if page.entries.is_empty() { fail .Limit }
-            break
-        }
-        let .Some(entry) = history.at(index) else { fail .Corrupt }
-        page.entries.push(entry.to_owned())
+    for ordinal in bound.offset..(bound.offset + count) {
+        let .Some(entry) = history.at(ordinal) else { fail .Corrupt }
+        if plasmaflow.codec.encoded_size(entry.result) > remaining { break }
+        let item = ResultEntry { ordinal, address: entry.step.address(), result: entry.result.clone() }
+        let bytes = plasmaflow.codec.encoded_size(item)
+        if bytes > remaining { break }
+        remaining -= bytes
+        page.entries.push(move item)
     }
-    let end = offset + page.entries.len()
+    if count > 0 && page.entries.is_empty() { fail .Limit }
+    let end = bound.offset + page.entries.len()
     if end < history.len() { page.next = .Some(.{ offset: end, ..bound }) }
     move page
 }

@@ -1,0 +1,65 @@
+namespace plasmaflow.transport
+
+priv fn check_call<T: std.Json>(grant: Grant, code: u8, message: T, allowed: bool)
+    needs { std.test.Asserts } {
+    let payload = std.json.encode(message)
+    let result = try decode_invocation(grant, Packet { code, payload })
+    if allowed { assert result.is_ok() } else { assert result is .Err(.Denied) }
+}
+
+priv fn exercise_scope(scope: Scope, target: plasmaflow.api.Handle, allowed: bool)
+    needs { std.test.Asserts } fails { plasmaflow.api.Error } {
+    let registry = Registry.new()
+    defer registry.close()
+    registry.add(.Client(scope), credential(ALICE, KEY_A)?)?
+    registry.add(.Reader(scope), credential(BOB, KEY_B)?)?
+    let writer = find_grant(registry, ALICE)?
+    let reader = find_grant(registry, BOB)?
+    let start = admission()
+    start.handle = target
+    check_call(writer, LAUNCH, start, allowed)
+    check_call(writer, INSPECT, target, allowed)
+    check_call(reader, INSPECT, target, allowed)
+    check_call(reader, LAUNCH, start, false)
+    let message = control()
+    message.request.expected.run = target.run
+    message.request.expected.program = target.program
+    check_call(writer, SEND, message, allowed)
+    for command in [plasmaflow.api.Command.Pause, .Resume, .Cancel] {
+        message.request.command = command.clone()
+        check_call(writer, SEND, message, allowed)
+        check_call(reader, SEND, message, false)
+    }
+}
+
+test "all run and program equality classes constrain launch query pause resume and cancellation" {
+    let assigned = handle()
+    for pattern in 0..4 {
+        let target = plasmaflow.api.Handle {
+            run: assigned.run + (pattern & 1), program: assigned.program + (pattern & 2),
+        }
+        exercise_scope(.Run(assigned), target, target == assigned)?
+        exercise_scope(.Program(assigned.program), target, target.program == assigned.program)?
+    }
+}
+
+test "a client cannot register inbox permission outside its own scope" {
+    let registry = Registry.new()
+    defer registry.close()
+    let scope = Role.Client(.Run(.{ run: 666, program: handle().program }))
+    let access = InboxAccess { actor: "Ada", grants: [permission()] }
+    assert (try registry.add(scope, credential(ALICE, KEY_A)?, .Some(move access))) is .Err(.Denied)
+}
+
+test "a scoped messenger cannot pause resume or cancel the granted run" {
+    let registry = Registry.new()
+    defer registry.close()
+    let access = InboxAccess { actor: "Ada", grants: [permission()] }
+    registry.add(.Messenger, credential(ALICE, KEY_A)?, .Some(move access))?
+    let messenger = find_grant(registry, ALICE)?
+    let message = control()
+    for command in [plasmaflow.api.Command.Pause, .Resume, .Cancel] {
+        message.request.command = command.clone()
+        check_call(messenger, SEND, message, false)
+    }
+}

@@ -1,0 +1,14 @@
+namespace plasmaflow.dispatch
+
+/// Recheck the live worker binding on every request. A valid lease identifies
+/// an owner. The access policy separately decides what that owner may execute.
+pub service Access {
+    fn program(worker: u64, program: u64) fails { plasmaflow.api.Error }
+    fn admit(worker: u64, start: plasmaflow.api.Start) fails { plasmaflow.api.Error }
+    fn propose(worker: u64, start: plasmaflow.api.Start, snapshot: plasmaflow.activation.Snapshot,
+        decision: plasmaflow.definition.Decision) fails { plasmaflow.api.Error }
+    fn operation(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending)
+        fails { plasmaflow.api.Error }
+    fn reply(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending,
+        outcome: plasmaflow.activation.Outcome) fails { plasmaflow.api.Error }
+}

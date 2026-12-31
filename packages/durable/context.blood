@@ -23,6 +23,14 @@ pub fn Session.results_page(session: Session, identity: plasmaflow.activation.Id
 pub fn Session.operation_write(mut session: Session, move request: plasmaflow.operations.Request, at_ms: u64, worker: u64 = 0)
     -> plasmaflow.operations.Answer needs { plasmaflow.store.Journal } fails { Error } {
     if request.command is .Resume { fail .Operation(.Denied) }
+    if request.command is .WriteReceipt(candidate) {
+        session.authorize_worker(at_ms, worker)?
+        let prior = session.operation_read(request.identity, .Receipt)?
+        if prior is .Value(.Some(value)) {
+            if value != candidate { fail .Operation(.ReceiptConflict) }
+            return .Accepted
+        }
+    }
     let result = session.advance(at_ms, .Operation(move request), worker)?
     let answer = result.answer.clone()
     let _ = Applied.passive(move result)?

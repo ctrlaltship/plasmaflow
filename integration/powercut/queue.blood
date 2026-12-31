@@ -1,0 +1,90 @@
+namespace powercut
+
+/// Check the exact projection as recovered, before issuing any new command.
+priv fn check_due(rows: Vec<Expected>, length: u64)
+    needs { sql.Db, plasmaflow.store.Queue } fails { Failure, sql.Error, plasmaflow.store.Fault } {
+    let count = sql.scalar<u64>("SELECT count(*) FROM pf_due", [])?
+    let at: Option<u64> = if length == 0 { .None } else { rows[length - 1].row.wake_at }
+    let .Some(deadline) = at else {
+        require(count == 0, "inactive run left in the queue")?
+        return
+    }
+    let due = plasmaflow.store.Queue.due(PROGRAM, deadline, 1)?
+    let expected = plasmaflow.store.Due { fence: rows[length - 1].row.committed, at_ms: deadline }
+    require(count == 1 && due.len() == 1 && due[0] == expected, "missing or stale due entry")?
+    if deadline > 0 {
+        require(plasmaflow.store.Queue.due(PROGRAM, deadline - 1, 1)?.is_empty(), "premature queue entry")?
+    }
+}
+
+priv fn schedule(run: u64, program: u64, at_ms: u64) -> plasmaflow.types.Fence
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.store.Fault } {
+    let created = plasmaflow.store.Journal.append(.{
+        expected: .{ run, program }, command: 0, event: "first", wake_at: .Some(at_ms),
+    }, true)?
+    let .Fresh(fence) = created else { fail Failure { rule: "cannot seed queue" } }
+    fence
+}
+
+priv fn expect_order() needs { plasmaflow.store.Queue } fails { Failure, plasmaflow.store.Fault } {
+    let due = plasmaflow.store.Queue.due(PROGRAM, 15, plasmaflow.store.MAX_DUE)?
+    require(due.len() == 3, "queue filter")?
+    require(due[0].fence.run == 4 && due[0].at_ms == 0, "immediate work")?
+    require(due[1].fence.run == 2 && due[2].fence.run == 7, "queue tie order")?
+    require(due[2].fence.revision == 2 && due[2].fence.epoch == 1, "stale queue fence")?
+    require(plasmaflow.store.Queue.due(PROGRAM, 0, 1)?.len() == 1, "zero deadline")?
+    require(plasmaflow.store.Queue.due(PROGRAM, 15, 2)? == due.slice(0, 2), "queue limit")?
+    let other = plasmaflow.store.Queue.due(PROGRAM + 1, 15, 1)?
+    require(other.len() == 1 && other[0].fence.run == 9, "queue crossed programs")?
+}
+
+priv fn check_arguments() needs { plasmaflow.store.Queue } fails { Failure } {
+    let overflow = std.i64.MAX.to_u64() + 1
+    require((try plasmaflow.store.Queue.due(PROGRAM, 0, 0)) is .Err(.OutOfRange), "empty limit")?
+    require((try plasmaflow.store.Queue.due(PROGRAM, 0, 257)) is .Err(.OutOfRange), "oversized limit")?
+    require((try plasmaflow.store.Queue.due(overflow, 0, 1)) is .Err(.OutOfRange), "program overflow")?
+    require((try plasmaflow.store.Queue.due(PROGRAM, overflow, 1)) is .Err(.OutOfRange), "clock overflow")?
+}
+
+priv fn populate() -> plasmaflow.types.Fence
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.store.Fault } {
+    let _ = schedule(0, PROGRAM, 0)?
+    let old = schedule(7, PROGRAM, 3)?
+    let _ = schedule(4, PROGRAM, 0)?
+    let current = schedule(2, PROGRAM, 15)?
+    let _ = schedule(9, PROGRAM + 1, 1)?
+    let _ = schedule(6, PROGRAM, 16)?
+    let stopped = schedule(8, PROGRAM, 5)?
+    let replacement = plasmaflow.store.Change {
+        expected: old, command: 1, event: "replaced", wake_at: .Some(15), replace_worker: true,
+    }
+    require(plasmaflow.store.Journal.append(replacement, false)? is .Fresh(_), "reschedule")?
+    require(plasmaflow.store.Journal.append(replacement, false)? is .Duplicate(_), "repeated reschedule")?
+    require(plasmaflow.store.Journal.append(.{
+        expected: stopped, command: 1, event: "stop",
+    }, false)? is .Fresh(_), "remove wake")?
+    current
+}
+
+priv fn queue_contract()
+    needs { std.sim.Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Failure, std.sys.IoError, sql.Error, plasmaflow.store.Fault } {
+    reset_disk()?
+    provide { sql.sqlite.Open(DATABASE, busy_ms: 0), plasmaflow.sql.Journal } {
+        plasmaflow.sql.initialize()?
+        let current = populate()?
+        check_arguments()?
+        expect_order()?
+        // The missing projection must abort the event and head changes too.
+        let _ = sql.exec("DROP TABLE pf_due", [])?
+        let transition = plasmaflow.store.Change { expected: current, command: 1, event: "stop" }
+        require((try plasmaflow.sql.commit(transition)).is_err(), "projection failure acknowledged")?
+        require(plasmaflow.sql.load(current.run)? == .Some(current), "head survived aborted projection")?
+        require(plasmaflow.store.Journal.lookup(current.run, 1)? == .None, "receipt survived aborted projection")?
+        // Restore the original two-table schema, then upgrade and reopen it.
+        let _ = sql.exec("DROP TABLE pf_migrations", [])?
+        plasmaflow.sql.initialize()?
+        plasmaflow.sql.initialize()?
+        expect_order()?
+    }
+}

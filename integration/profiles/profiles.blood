@@ -4,8 +4,10 @@ namespace profiles
 pub struct Failure { pub rule: str }
 
 priv const RECOVERY_RUN: u64 = 6001
+priv const DISPATCH_OFFSET: u64 = 8001
 
-pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    dispatchcheck.before_reopen(base + DISPATCH_OFFSET) catch { dispatchcheck.Failure { rule } => fail Failure { rule } }
     provide { Range(base) } {
         recovery.before_reopen(RECOVERY_RUN) catch { recovery.Failure { rule } => fail Failure { rule } }
         operationcheck.before_reopen() catch { operationcheck.Failure { rule } => fail Failure { rule } }
@@ -14,7 +16,8 @@ pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal } fails { Failu
     }
 }
 
-pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    dispatchcheck.after_reopen(base + DISPATCH_OFFSET) catch { dispatchcheck.Failure { rule } => fail Failure { rule } }
     provide { Range(base) } {
         recovery.after_reopen(RECOVERY_RUN) catch { recovery.Failure { rule } => fail Failure { rule } }
         operationcheck.after_reopen() catch { operationcheck.Failure { rule } => fail Failure { rule } }

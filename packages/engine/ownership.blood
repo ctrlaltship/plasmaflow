@@ -1,6 +1,9 @@
 namespace plasmaflow.engine
 
-pub fn Run.lease(run: Run) -> Option<plasmaflow.leases.Lease> { run.authority.lease() }
+pub fn Run.lease(run: Run) -> Option<plasmaflow.leases.Lease> {
+    if terminal(run.phase) { return .None }
+    run.authority.lease()
+}
 
 pub fn Run.authorize_worker(run: Run, at: u64, worker: u64) fails { Error } {
     run.authority.authorize(at, worker) catch { reason => fail .Lease(reason) }
@@ -40,12 +43,18 @@ priv fn terminal(phase: Phase) -> bool {
 
 /// A leased run is hidden from other workers until its lease expires. A crashed
 /// owner with an unresolved operation must become visible for reconciliation.
-priv fn availability(phase: Phase, state: plasmaflow.leases.State, due: Option<u64>) -> Option<u64> {
+priv fn availability(phase: Phase, state: plasmaflow.leases.State, due: Option<u64>,
+    recover: bool) -> Option<u64> {
     if terminal(phase) { return .None }
-    let .Some(owner) = state.lease() else { return due }
-    if due is .Some(at) { return .Some(std.num.max(at, owner.expires_ms)) }
-    if phase is .Calling { .. } { return .Some(owner.expires_ms) }
+    let earliest = if state.lease() is .Some(owner) { owner.expires_ms } else { 0u64 }
+    if due is .Some(at) { return .Some(std.num.max(at, earliest)) }
+    if recover && phase is .Calling { .. } { return .Some(earliest) }
     .None
+}
+
+priv fn deferring(run: Run, change: Change) -> bool {
+    if change.operation is .Some(update) { return update.waiting().is_some() }
+    !change.dispatch && run.deferral().is_some()
 }
 
 /// Pausing closes admission. Completed work, messages and cancellation can

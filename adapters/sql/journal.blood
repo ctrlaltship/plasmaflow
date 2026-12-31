@@ -31,10 +31,8 @@ priv fn lock_run(tx: sql.Tx, run: u64) -> Option<Head> needs { sql.Db } fails { 
 
 pub fn commit(change: plasmaflow.store.Change) -> plasmaflow.store.Commit
     needs { sql.Db } fails { sql.Error } {
-    check_integer(change.expected.run)?
-    check_integer(change.command)?
-    if change.wake_at is .Some(at) { check_integer(at)? }
-    sql.tx_write({ mut tx => append(tx, change)? })?
+    plasmaflow.store.validate(change, false) catch { _ => fail .Usage }
+    persist(change, false)?
 }
 
 priv fn append(tx: sql.Tx, change: plasmaflow.store.Change) -> plasmaflow.store.Commit
@@ -62,4 +60,5 @@ priv fn write(tx: sql.Tx, target: plasmaflow.types.Fence, change: plasmaflow.sto
         VALUES (${base.run}, ${target.revision}, ${target.epoch}, ${change.command},
             ${base.epoch}, ${change.event}, ${change.wake_at})")?
     if inserted != 1 { fail .Transaction }
+    schedule(tx, target, change.wake_at)?
 }

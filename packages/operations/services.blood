@@ -137,6 +137,7 @@ pub fn Connection.request(connection: Connection, move request: ServiceRequest) 
     authorize(connection, retained)?
     acknowledge(connection.ctx, .BeginSend(retained.clone()))?
     authorize(connection, retained)?
+    connection.ctx.assert_active()?
     let response = ServicePort.send(Dispatch { owner: connection.ctx.owner, request: move retained })?
     if response.len() > MAX_REQUEST_BYTES { fail .Limit }
     move response

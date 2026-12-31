@@ -30,9 +30,7 @@ pub fn History.bytes_through(history: History, count: u64) -> u64 {
 
 pub fn History.append(mut history: History, move entry: Entry) {
     let previous = history.bytes_through(history.len())
-    let buffer: Vec<u8> = []
-    let size: u64 = 0
-    std.Json.to_json(entry, mut buffer.view_of_mut(), mut size)
+    let size = plasmaflow.codec.encoded_size(entry)
     history.bytes.push(previous + size)
     history.entries.push(move entry)
 }

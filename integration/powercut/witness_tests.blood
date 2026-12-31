@@ -1,0 +1,115 @@
+namespace powercut
+
+/// The caller cannot see a flush. The model can, and predicts the exact set
+/// of prefixes that an observer with the same replies must allow.
+priv const MAX_WRITES: u64 = 8
+
+@derive(Copy, Eq, Hash)
+priv enum Phase { Idle, Submitted, Flushed }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv caller: Witness = .{},
+    priv durable: u64 = 0,
+    priv phase: Phase = .Idle,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Action { Append, Flush, Reply, Crash }
+
+@derive(Copy, Eq)
+priv enum Defect { None, PrematureReply, LostWrite, PhantomWrite }
+
+@derive(Copy)
+priv struct Protocol { priv defect: Defect = .None }
+
+priv fn allowed(state: State, length: u64) -> Recovery {
+    match state.phase {
+        .Idle => if length == state.durable { return .Settled },
+        .Submitted => {
+            if length == state.durable { return .Absent }
+            if length == state.durable + 1 { return .Landed }
+        },
+        .Flushed => {
+            if length + 1 == state.durable { return .Absent }
+            if length == state.durable { return .Landed }
+        },
+    }
+    .Invalid
+}
+
+impl verify.Named<Action> for Protocol {
+    fn action_name(_model: Self, action: Action) -> str { action.name().clone() }
+}
+
+impl verify.Model<State, Action> for Protocol {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Action>) {
+        out.push(.Crash)
+        match state.phase {
+            .Idle => if state.durable < MAX_WRITES { out.push(.Append) },
+            .Submitted => out.push(.Flush),
+            .Flushed => out.push(.Reply),
+        }
+    }
+
+    fn step(model: Self, state: State, action: Action) -> Option<State> {
+        let next = state
+        match action {
+            .Append => {
+                begin_append(mut next.caller)
+                if model.defect == .PrematureReply { confirm_append(mut next.caller) }
+                next.phase = .Submitted
+            },
+            .Flush => { next.durable += 1; next.phase = .Flushed },
+            .Reply => {
+                confirm_append(mut next.caller)
+                if model.defect == .LostWrite { next.durable -= 1 }
+                next.phase = .Idle
+            },
+            .Crash => {
+                next.caller = Witness { acknowledged: state.durable }
+                if model.defect == .PhantomWrite { next.durable += 1 }
+                next.phase = .Idle
+            },
+        }
+        .Some(next)
+    }
+
+    fn check(_model: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        for length in 0..MAX_WRITES + 2 {
+            if classify(state.caller, length) != allowed(state, length) {
+                broken.push(verify.FailureId.invariant("witness", .Custom("receipt-obligation")))
+                return
+            }
+        }
+    }
+}
+
+test "all visible prefixes match the acknowledgement obligations through every restart" {
+    assert script(false).len() == MAX_WRITES
+    assert script(true).len() == 5
+    let model = verify.spec<Protocol, State, Action>(Protocol {})
+    let found = model.try_explore(.{ name: "acknowledgements" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 25, edges: 49, depth: 25, .. } }
+}
+
+test "early replies, dropped writes and unsolicited receipts each violate the prefix invariant" {
+    for defect in [Defect.PrematureReply, Defect.LostWrite, Defect.PhantomWrite] {
+        let model = verify.spec<Protocol, State, Action>(Protocol { defect })
+        let verdict = model.try_explore(.{ name: "broken-acknowledgements" }).verdict
+        verify.breaks("witness", verdict, op: .Some("witness"), kind: .Some(.Custom("receipt-obligation"))).assert_caught()
+    }
+}
+
+test "seed ranges include the largest seed and reject emptiness and overflow" {
+    assert seeds([])?.count == DEFAULT_SEEDS
+    assert seeds(["18446744073709551615", "1"])?.first == std.u64.MAX
+    assert (try seeds(["18446744073709551615", "2"])).is_err()
+    assert (try seeds(["0", "0"])).is_err()
+    assert (try seeds(["0"])).is_err()
+    assert (try seeds(["wrong", "1"])).is_err()
+}

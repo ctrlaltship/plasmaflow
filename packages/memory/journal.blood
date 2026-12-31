@@ -6,11 +6,19 @@ priv struct Stream {
     priv commands: Map<u64, u64>,
 }
 
-priv struct Database { priv streams: Map<u64, Stream> }
+priv struct Database {
+    priv streams: Map<u64, Stream>,
+    priv schedule: Schedule = .{},
+}
 
 /// The layer instance owns a shared database for the duration of its provide block.
-pub layer Journal: plasmaflow.store.Journal {
+pub layer Journal: plasmaflow.store.Journal, plasmaflow.store.Queue {
     let db: std.sync.Mutex<Database> = std.sync.Mutex.new(Database { streams: Map.new() })
+
+    fn due(program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate_due(program, now_ms, limit)?
+        db.with({ mut state => eligible(state.schedule, program, now_ms, limit) })
+    }
 
     fn head(run: u64) -> Option<plasmaflow.types.Fence> {
         db.with({ mut state =>
@@ -39,30 +47,32 @@ pub layer Journal: plasmaflow.store.Journal {
     fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
         fails { plasmaflow.store.Fault } {
         plasmaflow.store.validate(change, create)?
-        db.with({ mut state => write(mut state, change, create) })
+        db.with({ mut state => try write(mut state, change, create) })?
     }
 }
 
-priv fn write(mut db: Database, change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit {
+priv fn write(mut db: Database, change: plasmaflow.store.Change, create: bool)
+    -> plasmaflow.store.Commit fails { plasmaflow.store.Fault } {
     let run = change.expected.run
     if create && !db.streams.contains(run) {
         db.streams.insert(run, Stream { head: change.expected, commands: Map.new() })
     }
-    let result: plasmaflow.store.Commit = .UnknownRun
-    let _ = db.streams.modify(run, { mut stream => result = apply(mut stream, change) })
-    result
-}
-
-priv fn apply(mut stream: Stream, change: plasmaflow.store.Change) -> plasmaflow.store.Commit {
+    let .Some(stream) = db.streams.get_view(run) else { return .UnknownRun }
     if stream.commands.lookup(change.command) is .Some(index) {
         return stream.events[index].receipt().replay(change)
     }
     let target = plasmaflow.store.next(stream.head, change) catch { reason => return .Refused(reason) }
+    let prior: Option<u64> = if stream.events.is_empty() { .None } else { stream.events[stream.events.len() - 1].wake_at }
+    reschedule(mut db.schedule, prior, target, change.wake_at)?
+    let _ = db.streams.modify(run, { mut current => append(mut current, change, target) })
+    .Fresh(target)
+}
+
+priv fn append(mut stream: Stream, change: plasmaflow.store.Change, target: plasmaflow.types.Fence) {
     stream.commands.insert(change.command, stream.events.len())
     stream.events.push(.{
         prior: stream.head, committed: target, command: change.command,
         event: change.event.clone(), wake_at: change.wake_at,
     })
     stream.head = target
-    .Fresh(target)
 }

@@ -1,0 +1,71 @@
+namespace plasmaflow.transport
+
+pub const PREFIX_BYTES: u64 = 4
+priv const TAG_BYTES: u64 = std.crypto.HMAC_SHA256_LEN
+priv const PAYLOAD_OFFSET: u64 = PREFIX_BYTES + 1
+priv const OVERHEAD: u64 = PAYLOAD_OFFSET + TAG_BYTES
+pub const MAX_FRAME_BYTES: u64 = MAX_PAYLOAD_BYTES + OVERHEAD
+
+priv const REQUEST_DOMAIN: str = "plasmaflow/request"
+priv const REPLY_DOMAIN: str = "plasmaflow/reply"
+
+/// Validate the advertised total before reserving room for any body.
+pub fn frame_size(prefix: [u8]) -> u64 fails { plasmaflow.api.Error } {
+    if prefix.len != PREFIX_BYTES { fail .Invalid }
+    let size = std.bytes.load_u32_be(prefix, 0).to_u64()
+    if size < OVERHEAD { fail .Invalid }
+    if size > MAX_FRAME_BYTES { fail .Limit }
+    size
+}
+
+/// A fixed domain separates each leg. The context is the fixed-size greeting
+/// for the challenge and the preceding authentication tag for subsequent legs.
+priv fn tag(key: Credential, domain: str, context: [u8], data: [u8]) -> [u8; 32] {
+    let mac = std.crypto.HmacSha256.new(key.secret.expose_bytes())
+    mac.update(domain)
+    mac.update(context)
+    mac.update(data)
+    mac.finish()
+}
+
+priv fn append_tag(mut out: std.bytes.Bytes, key: Credential, domain: str, context: [u8]) {
+    let value = tag(key, domain, context, out)
+    out.push_bytes(value)
+}
+
+priv fn last_tag(frame: [u8]) -> [u8] requires frame.len >= TAG_BYTES {
+    frame[(frame.len - TAG_BYTES)..frame.len]
+}
+
+priv fn authenticate(key: Credential, domain: str, context: [u8], frame: [u8])
+    fails { plasmaflow.api.Error } {
+    if frame.len < TAG_BYTES { fail .Invalid }
+    let expected = tag(key, domain, context, frame[0..(frame.len - TAG_BYTES)])
+    let valid = std.crypto.ct_eq_fixed(expected, last_tag(frame))
+    std.mem.volatile_zero(mut expected)
+    if !valid { fail .Denied }
+}
+
+priv fn frame(key: Credential, domain: str, context: [u8], code: u8, payload: str)
+    -> std.bytes.Bytes requires payload.len() <= MAX_PAYLOAD_BYTES {
+    let size = payload.len() + OVERHEAD
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_u32_be(size.to_u32())
+    out.push_byte(code)
+    out.push_str(payload)
+    append_tag(mut out, key, domain, context)
+    move out
+}
+
+@derive(Copy)
+priv struct Packet {
+    priv code: u8,
+    priv payload: [u8],
+}
+
+priv fn verify_frame(key: Credential, domain: str, context: [u8], data: [u8])
+    -> Packet from { data } fails { plasmaflow.api.Error } {
+    if data.len < PREFIX_BYTES || frame_size(data[0..PREFIX_BYTES])? != data.len { fail .Invalid }
+    authenticate(key, domain, context, data)?
+    Packet { code: data[PREFIX_BYTES], payload: data[PAYLOAD_OFFSET..(data.len - TAG_BYTES)] }
+}

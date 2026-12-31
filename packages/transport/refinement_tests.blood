@@ -1,0 +1,170 @@
+namespace plasmaflow.transport
+
+@derive(Copy, Eq)
+priv struct Input {
+    priv role: Role,
+    priv method: Method,
+    priv delivery: Delivery,
+}
+
+@derive(Copy)
+priv struct Contract {}
+
+impl verify.Model<bool, Input> for Contract {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _state: bool, mut out: Vec<Input>) {
+        for role in [Role.Reader(.Run(handle())), .Client(.Run(handle())), .Messenger, .Worker] {
+            for method in [Method.Launch, .Inspect, .Send, .Worker] {
+                for delivery in Delivery.values() { out.push(Input { role, method, delivery }) }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _input: Input) -> Option<bool> { .Some(state) }
+
+    fn check(_model: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Input> for Contract {
+    fn action_name(_model: Self, input: Input) -> str {
+        let role = match input.role {
+            .Reader(_) => "reader",
+            .Client(_) => "client",
+            .Messenger => "messenger",
+            .Worker => "worker",
+        }
+        "$role ${input.method} ${input.delivery}"
+    }
+}
+
+priv fn handle() -> plasmaflow.api.Handle { .{ run: 13, program: 23 } }
+
+priv fn admission() -> plasmaflow.api.Start {
+    .{ handle: handle(), workflow: "submit", version: "v1", input: "42" }
+}
+
+priv fn control() -> plasmaflow.api.Control {
+    .{ key: 5, at_ms: 200, request: .{
+        expected: .{ run: 13, program: 23, epoch: 19, revision: 1 },
+        command: .Signal { channel: "review", payload: "true" },
+    } }
+}
+
+priv fn body(input: Input) -> str {
+    if input.delivery == .Malformed { return "!" }
+    match input.method {
+        .Launch => std.json.encode(admission()),
+        .Inspect => std.json.encode(handle()),
+        .Send => std.json.encode(control()),
+        .Worker => "work",
+    }
+}
+
+priv fn wire(mut admitted: Option<Invocation>, input: Input, elevate: bool) -> str
+    needs { plasmaflow.api.Gateway, Workers } fails { plasmaflow.api.Error } {
+    let registry = Registry.new()
+    defer registry.close()
+    let role = if elevate && input.role is .Reader(scope) { Role.Client(scope) } else { input.role }
+    let access: Option<InboxAccess> = if role == .Messenger {
+        .Some(.{ actor: "Ada", grants: [.{ target: handle(), route: .Decide("review") }] })
+    } else { .None }
+    registry.add(role, credential(ALICE, KEY_A)?, move access)?
+    let client = credential(ALICE, if input.delivery == .WrongKey { KEY_B } else { KEY_A })?
+    defer client.close()
+    roundtrip(mut admitted, registry, client, input.method, body(input), input.delivery)?
+}
+
+// Independent policy over local API methods. The generic worker port owns
+// its own payload schema, so it receives even an opaque non-JSON string.
+priv fn local(mut admitted: Option<Invocation>, input: Input) -> str needs { plasmaflow.api.Gateway, Workers } fails { plasmaflow.api.Error } {
+    if input.delivery == .WrongKey { fail .Denied }
+    if input.delivery == .Future { fail .WrongVersion }
+    if input.delivery == .DamagedRequest { fail disconnected(input.method) }
+    if (input.method == .Worker) != (input.role == .Worker) { fail .Denied }
+    if input.role is .Reader(_) && input.method != .Inspect { fail .Denied }
+    if input.role == .Messenger && input.method != .Send { fail .Denied }
+    if input.method == .Worker {
+        admitted = .Some(.Worker { worker: ALICE, payload: body(input) })
+        return Workers.dispatch(ALICE, body(input))?
+    }
+    if input.delivery == .Malformed { fail .Invalid }
+    if input.role == .Messenger { fail .Denied }
+    match input.method {
+        .Launch => {
+            admitted = .Some(.Launch(admission()))
+            std.json.encode(plasmaflow.api.Gateway.launch(admission())?)
+        },
+        .Inspect => {
+            admitted = .Some(.Inspect(handle()))
+            std.json.encode(plasmaflow.api.Gateway.inspect(handle())?)
+        },
+        .Send => {
+            admitted = .Some(.Send(control()))
+            std.json.encode(plasmaflow.api.Gateway.send(control())?)
+        },
+        .Worker => fail .Corrupt,
+    }
+}
+
+priv fn disconnected(method: Method) -> plasmaflow.api.Error {
+    match method {
+        .Launch | .Send | .Worker => .UnknownCommit,
+        .Inspect => .Unavailable,
+    }
+}
+
+@derive(Eq)
+priv struct Observation {
+    priv admitted: Option<Invocation>,
+    priv reply: Result<str, plasmaflow.api.Error>,
+}
+
+priv fn observe(input: Input, direct: bool, elevate: bool) -> Observation {
+    let admitted: Option<Invocation> = .None
+    let reply = provide { Fixture, Echo } {
+        if direct { try local(mut admitted, input) } else { try wire(mut admitted, input, elevate) }
+    }
+    if direct && input.delivery == .DamagedReply { reply = .Err(disconnected(input.method)) }
+    Observation { admitted, reply }
+}
+
+priv struct Remote {
+    priv elevate: bool,
+    priv last: Option<Observation> = .None,
+}
+
+impl verify.Sut<bool, Input> for Remote {
+    fn reset(mut sut: Self) { sut.last = .None }
+    fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
+        sut.last = .Some(observe(input, false, sut.elevate))
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for Remote {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _snap: bool) { sut.last = .None }
+}
+
+priv fn prove(elevate: bool) -> verify.Proof<Input> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, bool, Input>(Contract {})
+    let found = spec.try_explore(.{ name: "transport" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 96, depth: 1, .. } }
+    let remote = Remote { elevate }
+    spec.try_refine_out(
+        found.space, mut remote, .{ name: "authenticated RPC" },
+        { state => state },
+        { _state, input, sut => sut.last == .Some(observe(input, true, false)) },
+    )
+}
+
+test "authenticated dispatch refines local API effects and replies for every transport class" {
+    prove(false).assert_proved()
+}
+
+test "binding a reader key to write authority violates dispatch refinement" {
+    assert prove(true) is .Violated { .. }
+}

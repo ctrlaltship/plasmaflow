@@ -1,0 +1,74 @@
+namespace plasmaflow.transport
+
+priv const ALICE: u64 = 7
+priv const BOB: u64 = 11
+priv const KEY_A: u8 = 19
+priv const KEY_B: u8 = 20
+
+priv fn credential(identity: u64, fill: u8) -> Credential fails { plasmaflow.api.Error } {
+    Credential.new(identity, Vec.filled<u8>(KEY_BYTES, fill))?
+}
+
+priv layer Fixture: plasmaflow.api.Gateway {
+    fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Ack {
+        plasmaflow.api.Ack {
+            fence: .{ run: request.handle.run, program: request.handle.program, revision: 1 }, duplicate: false,
+        }
+    }
+
+    fn inspect(handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+        if handle.run == 0 { fail .Missing }
+        plasmaflow.api.View {
+            fence: .{ run: handle.run, program: handle.program, revision: 3 }, status: .Complete,
+            steps: 2, bytes: 33, deadline_ms: .None, output: .Some("42"),
+        }
+    }
+
+    fn send(control: plasmaflow.api.Control) -> plasmaflow.api.Ack {
+        let base = control.request.expected
+        plasmaflow.api.Ack {
+            fence: .{ run: base.run, program: base.program, epoch: base.epoch, revision: 2 }, duplicate: true,
+        }
+    }
+}
+
+priv layer Echo: Workers {
+    fn dispatch(worker: u64, payload: str) -> str {
+        "$worker/$payload"
+    }
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Delivery { Normal, Malformed, Future, WrongKey, DamagedRequest, DamagedReply }
+
+priv fn roundtrip(mut admitted: Option<Invocation>, registry: Registry, client: Credential, method: Method, payload: str, delivery: Delivery)
+    -> str needs { plasmaflow.api.Gateway, Workers } fails { plasmaflow.api.Error } {
+    let versions = if delivery == .Future { Versions { min: 2, max: 2 } } else { Versions { max: 2 } }
+    let greeting = greet(client, versions, [1u8; 32])?
+    let server = challenge(registry, greeting.bytes().view_of(), [2u8; 32])?
+    let pending = request(greeting, server.bytes().view_of(), method, payload) catch {
+        error => { server.close(); fail error }
+    }
+    if delivery == .DamagedRequest { pending.bytes.set(PREFIX_BYTES, 0) }
+    let call = server.authenticate(pending.bytes().view_of()) catch { _ => fail pending.lost() }
+    if call.invocation is .Ok(action) { admitted = .Some(action.clone()) }
+    let reply = call.dispatch()
+    if delivery == .DamagedReply { reply.set(PREFIX_BYTES, 2) }
+    pending.complete(reply)?
+}
+
+test "authenticated RPC derives worker identity from the registry" {
+    let registry = Registry.new()
+    defer registry.close()
+    registry.add(.Worker, credential(ALICE, KEY_A)?)?
+    let client = credential(ALICE, KEY_A)?
+    defer client.close()
+    let admitted: Option<Invocation> = .None
+    provide { Fixture, Echo } {
+        assert roundtrip(mut admitted, registry, client, .Worker, "run", .Normal)? == "7/run"
+        assert admitted == .Some(.Worker { worker: ALICE, payload: "run" })
+        admitted = .None
+        assert (try roundtrip(mut admitted, registry, client, .Launch, "run", .Normal)) is .Err(.Denied)
+        assert admitted.is_none()
+    }
+}

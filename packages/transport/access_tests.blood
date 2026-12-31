@@ -1,0 +1,150 @@
+namespace plasmaflow.transport
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Kind { Signal, Decide, Ask, Answer, Post, End, Publish }
+
+@derive(Copy, Eq, Show)
+priv enum Alteration { None, NoGrant, Run, Program, Target, Generation, Actor, Question, NoKey }
+
+@derive(Copy, Eq)
+priv struct DeliveryCase {
+    priv granted: Kind,
+    priv submitted: Kind,
+    priv alteration: Alteration = .None,
+}
+
+@derive(Copy)
+priv struct Permissions {}
+
+impl verify.Model<bool, DeliveryCase> for Permissions {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _state: bool, mut out: Vec<DeliveryCase>) {
+        for granted in Kind.values() {
+            for submitted in Kind.values() { out.push(.{ granted, submitted }) }
+            let matching = DeliveryCase { granted, submitted: granted }
+            for alteration in [Alteration.NoGrant, .Run, .Program, .Target] {
+                out.push(.{ alteration, ..matching })
+            }
+            if granted is .Ask | .Answer | .Post | .End { out.push(.{ alteration: .Generation, ..matching }) }
+            if granted is .Post | .Decide { out.push(.{ alteration: .Actor, ..matching }) }
+            if granted == .Answer { out.push(.{ alteration: .Question, ..matching }) }
+            if granted == .Signal { out.push(.{ alteration: .NoKey, ..matching }) }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _case: DeliveryCase) -> Option<bool> { .Some(state) }
+
+    fn check(_model: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<DeliveryCase> for Permissions {
+    fn action_name(_model: Self, item: DeliveryCase) -> str {
+        "${item.granted} ${item.submitted} ${item.alteration}"
+    }
+}
+
+priv fn route_for(kind: Kind) -> Route {
+    let participant = plasmaflow.inbox.Handle { session: 1, generation: 1 }
+    match kind {
+        .Signal => .Signal { channel: "review", key: .Some("document") },
+        .Decide => .Decide("review"),
+        .Ask => .Ask(participant),
+        .Answer => .Answer { handle: participant, question: "q" },
+        .Post => .Post(participant),
+        .End => .End(participant),
+        .Publish => .Publish("review"),
+    }
+}
+
+priv fn submitted(item: DeliveryCase) -> plasmaflow.inbox.Command {
+    let wrong = item.alteration == .Target
+    let route = if wrong { "other" } else { "review" }
+    let actor = if item.alteration == .Actor { "Bo" } else { "Ada" }
+    let handle = plasmaflow.inbox.Handle {
+        session: if wrong { 2 } else { 1 },
+        generation: if item.alteration == .Generation { 2 } else { 1 },
+    }
+    match item.submitted {
+        .Signal => .Signal(.{
+            id: "s", channel: route, payload: "1",
+            key: if item.alteration == .NoKey { .None } else { .Some("document") },
+        }),
+        .Decide => .Decide(.{ id: "vote", approval: route, actor, choice: "yes" }),
+        .Ask => .Ask(.{ id: "q", handle, prompt: "Ready?" }),
+        .Answer => .Answer(.{
+            id: "a", handle, question: if item.alteration == .Question { "another" } else { "q" }, payload: "true",
+        }),
+        .Post => .Post(.{ id: "m", handle, author: actor, body: "hello" }),
+        .End => .End(handle),
+        .Publish => .Publish(.{ id: "p", key: route }),
+    }
+}
+
+priv fn accepted(item: DeliveryCase, trust_author: bool) -> bool fails { plasmaflow.api.Error } {
+    let registry = Registry.new()
+    defer registry.close()
+    let actor = if trust_author && item.alteration == .Actor { "Bo" } else { "Ada" }
+    let access: Option<InboxAccess> = if item.alteration == .NoGrant {
+        .None
+    } else {
+        .Some(.{ actor, grants: [.{ target: handle(), route: route_for(item.granted) }] })
+    }
+    let role = if access.is_none() { Role.Client(.Run(handle())) } else { Role.Messenger }
+    registry.add(role, credential(ALICE, KEY_A)?, move access)?
+    let message = control()
+    if item.alteration == .Run { message.request.expected.run += 1 }
+    if item.alteration == .Program { message.request.expected.program += 1 }
+    message.request.command = .Inbox(submitted(item))
+    let entry = find_grant(registry, ALICE)?
+    authorize_control(entry, message) catch {
+        plasmaflow.api.Error.Denied => return false,
+        reason => fail reason,
+    }
+    true
+}
+
+@derive(Copy)
+priv struct Gate {
+    priv trust_author: bool,
+    priv granted: bool = false,
+}
+
+impl verify.Sut<bool, DeliveryCase> for Gate {
+    fn reset(mut gate: Self) { gate.granted = false }
+
+    fn apply(mut gate: Self, item: DeliveryCase) fails { verify.Refused } {
+        gate.granted = accepted(item, gate.trust_author) catch { _ => fail verify.Refused {} }
+    }
+
+    fn observe(_gate: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for Gate {
+    fn save(_gate: Self) -> bool { false }
+    fn restore(mut gate: Self, move _snap: bool) { gate.granted = false }
+}
+
+priv fn prove_permissions(trust_author: bool) -> verify.Proof<DeliveryCase> needs { std.test.Asserts } {
+    let spec = verify.spec<Permissions, bool, DeliveryCase>(Permissions {})
+    let found = spec.try_explore(.{ name: "inbox routes" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 85, depth: 1, .. } }
+    let gate = Gate { trust_author }
+    spec.try_refine_out(
+        found.space, mut gate, .{ name: "access" },
+        { state => state },
+        { _state, item, sut =>
+            sut.granted == (item.granted == item.submitted && item.alteration == .None)
+        },
+    )
+}
+
+test "all inbox grant and command pairs require exact identity and route" {
+    prove_permissions(false).assert_proved()
+}
+
+test "trusting the supplied author instead of the grant violates inbox refinement" {
+    assert prove_permissions(true) is .Violated { .. }
+}

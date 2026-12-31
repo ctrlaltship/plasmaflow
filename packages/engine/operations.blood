@@ -22,6 +22,7 @@ priv fn observe(run: Run, target: plasmaflow.types.Fence, reported: plasmaflow.a
     let .Calling { step, identity, cancelling } = run.phase else { fail .WrongState }
     if identity != reported { fail .WrongExecution }
     if run.deferral().is_some() { fail .Operation(.Deferred) }
+    if outcome is .FencedAbsent && run.operations.has_receipt(identity) { fail .Operation(.ReceiptConflict) }
     let policy = plasmaflow.effects.Policy { cancelling, retry_available: identity.attempt < run.limits.attempts }
     let decision = plasmaflow.effects.resolve(evidence(outcome), policy)
     match decision {

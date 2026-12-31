@@ -1,0 +1,100 @@
+namespace plasmaflow.transport
+
+priv struct Transcript {
+    priv sent: std.bytes.Bytes,
+    priv received: std.bytes.Bytes,
+}
+
+priv fn record(registry: Registry, greeting: Greeting) -> Transcript fails { plasmaflow.api.Error } {
+    let server = challenge(registry, greeting.bytes().view_of(), [2u8; 32])?
+    let pending = request(greeting, server.bytes().view_of(), .Worker, "job") catch {
+        error => { server.close(); fail error }
+    }
+    let sent = pending.bytes.clone()
+    let call = server.authenticate(pending.bytes().view_of()) catch { _ => fail pending.lost() }
+    let received = provide { Fixture, Echo } { call.dispatch() }
+    if pending.complete(received)? != "7/job" { fail .Corrupt }
+    Transcript { sent, received }
+}
+
+priv fn replay_request(registry: Registry, greeting: Greeting, nonce: [u8], old: Transcript)
+    fails { plasmaflow.api.Error } {
+    let server = challenge(registry, greeting.bytes().view_of(), nonce)?
+    let call = server.authenticate(old.sent)?
+    call.close()
+}
+
+priv fn replay_response(registry: Registry, greeting: Greeting, nonce: [u8], old: Transcript)
+    -> str fails { plasmaflow.api.Error } {
+    let server = challenge(registry, greeting.bytes().view_of(), nonce)?
+    defer server.close()
+    let pending = request(greeting, server.bytes().view_of(), .Worker, "job")?
+    pending.complete(old.received)?
+}
+
+test "a repeated worker request and its response are bound to both connection nonces" {
+    let registry = Registry.new()
+    defer registry.close()
+    registry.add(.Worker, credential(ALICE, KEY_A)?)?
+    let client = credential(ALICE, KEY_A)?
+    defer client.close()
+    let first = greet(client, .{}, [1u8; 32])?
+    let second = greet(client, .{}, [3u8; 32])?
+    let old = record(registry, first)?
+    assert (try replay_request(registry, first, [4u8; 32], old)) is .Err(.Denied)
+    assert (try replay_request(registry, second, [2u8; 32], old)) is .Err(.Denied)
+    assert (try replay_response(registry, first, [4u8; 32], old)) is .Err(.UnknownCommit)
+    assert (try replay_response(registry, second, [2u8; 32], old)) is .Err(.UnknownCommit)
+}
+
+priv fn offer(greeting: Greeting, challenge: [u8]) fails { plasmaflow.api.Error } {
+    let pending = request(greeting, challenge, .Worker, "job")?
+    let _ = pending.lost()
+}
+
+test "server authentication covers the version offer and selection before sending a payload" {
+    let registry = Registry.new()
+    defer registry.close()
+    registry.add(.Worker, credential(ALICE, KEY_A)?)?
+    let client = credential(ALICE, KEY_A)?
+    defer client.close()
+    let original = greet(client, .{ max: 2 }, [1u8; 32])?
+    let changed = greet(client, .{ max: 3 }, [1u8; 32])?
+    let server = challenge(registry, original.bytes().view_of(), [2u8; 32])?
+    defer server.close()
+    assert (try offer(changed, server.bytes().view_of())) is .Err(.Denied)
+    server.bytes.put_u16_be(0, 0)
+    assert (try offer(original, server.bytes().view_of())) is .Err(.Denied)
+}
+
+test "a partial request cannot cross the admission boundary" {
+    let registry = Registry.new()
+    defer registry.close()
+    registry.add(.Worker, credential(ALICE, KEY_A)?)?
+    let client = credential(ALICE, KEY_A)?
+    defer client.close()
+    let greeting = greet(client, .{}, [1u8; 32])?
+    let recorded = record(registry, greeting)?
+    let size = recorded.sent.len()
+    for cut in [0u64, 1, PREFIX_BYTES, size - 1] {
+        let partial = recorded.clone()
+        partial.sent.truncate(cut)
+        assert (try replay_request(registry, greeting, [2u8; 32], partial)) is .Err(.Invalid)
+    }
+}
+
+test "closing an authenticated call before dispatch consumes it and leaves the caller uncertain" {
+    let registry = Registry.new()
+    defer registry.close()
+    registry.add(.Worker, credential(ALICE, KEY_A)?)?
+    let client = credential(ALICE, KEY_A)?
+    defer client.close()
+    let greeting = greet(client, .{}, [1u8; 32])?
+    let server = challenge(registry, greeting.bytes().view_of(), [2u8; 32])?
+    let pending = request(greeting, server.bytes().view_of(), .Worker, "job") catch {
+        error => { server.close(); fail error }
+    }
+    let call = server.authenticate(pending.bytes().view_of()) catch { _ => fail pending.lost() }
+    call.close()
+    assert pending.lost() == .UnknownCommit
+}

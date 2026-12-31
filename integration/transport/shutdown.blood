@@ -1,0 +1,61 @@
+namespace transportcheck
+
+priv const STOP_TEST_NS: i64 = 5000000000
+
+/// Wait for a complete challenge so shutdown races with an accepted socket
+/// blocked on the request body. The client sends no request.
+priv fn disconnect_on_stop(port: u16, stop: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Random } fails { Failure, std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port),
+        std.sys.poll_timespec(.Some(1000000000)))?
+    defer std.sys.Net.close_quiet(move fd)
+    let random = std.sys.Random.bytes(plasmaflow.transport.NONCE_BYTES) catch {
+        _ => fail Failure { rule: "missing challenge nonce" }
+    }
+    let greeting = std.bytes.Bytes.with_capacity(plasmaflow.transport.GREETING_BYTES)
+    greeting.push_u64_be(WRITER)
+    greeting.push_u16_be(plasmaflow.transport.VERSION)
+    greeting.push_u16_be(plasmaflow.transport.VERSION)
+    greeting.push_bytes(random)
+    std.sys.Net.send(fd, greeting)?
+    let answer = std.bytes.Bytes.new()
+    while answer.len() < plasmaflow.transport.CHALLENGE_BYTES {
+        let needed = plasmaflow.transport.CHALLENGE_BYTES - answer.len()
+        let count = std.sys.Net.recv_upto(fd, mut answer, needed)?
+        require(count > 0, "missing challenge before shutdown")?
+    }
+    stop.cancel()
+    let count = std.sys.Net.recv_upto(fd, mut answer, 1)?
+    require(count == 0, "reply to an incomplete request")?
+}
+
+priv fn bound_shutdown(port: u16, stop: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { Failure } {
+    defer stop.cancel()
+    try {
+        with_timeout(std.time.Duration { ns: STOP_TEST_NS }) { disconnect_on_stop(port, stop)? }
+    } catch {
+        std.tasks.Timeout {} => fail Failure { rule: "stop exceeded the grace period" },
+        std.sys.IoError { .. } => fail Failure { rule: "shutdown socket failed" },
+        Failure { rule } => fail Failure { rule },
+    }
+}
+
+priv fn check_shutdown(registry: plasmaflow.transport.Registry)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.api.Error } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let listener = plasmaflow.loopback.listen(.{ timeout_ms: plasmaflow.loopback.MAX_TIMEOUT_MS })?
+    let port = listener.port()
+    scope {
+        let client = fork { bound_shutdown(port, stop)? }
+        let result = provide { Probe(stop) } { try listener.serve(registry, stop) }
+        std.tasks.Task.join(move client)?
+        let stats = result?
+        require(stats.interrupted == 1 && stats.replies == 0, "stop while reading request")?
+    }
+    let idle = plasmaflow.loopback.listen(.{})?
+    let report = provide { Probe(stop) } { idle.serve(registry, stop)? }
+    require(report == plasmaflow.loopback.Stats {}, "cancelled listener accepted work")?
+}

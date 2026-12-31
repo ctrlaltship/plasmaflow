@@ -110,6 +110,7 @@ priv fn submit_document(mut session: plasmaflow.durable.Session)
         require(receipt == .Some(true), "wrong late receipt")?
     }
     session.refresh()?
+    verify_receipt(mut session, grant.identity, "store/v1", true)?
     passive(mut session, POLL_MS, .Observe { identity: grant.identity, outcome: .Confirmed("true") })?
     require(session.status() == .Cancelled && session.pending().is_none(), "unsettled cancellation")?
 }

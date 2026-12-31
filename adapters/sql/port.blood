@@ -1,7 +1,12 @@
 namespace plasmaflow.sql
 
 /// Bind to the host's outer database layer so a successful append is durable at return.
-pub layer Journal: plasmaflow.store.Journal needs { sql.Db } {
+pub layer Journal: plasmaflow.store.Journal, plasmaflow.store.Queue needs { sql.Db } {
+    fn due(program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate_due(program, now_ms, limit)?
+        read_due(program, now_ms, limit) catch { error => fail read_fault(error) }
+    }
+
     fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
         load(run) catch { error => fail read_fault(error) }
     }
@@ -36,17 +41,21 @@ priv fn read_fault(error: sql.Error) -> plasmaflow.store.Fault {
 priv fn read_page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> needs { sql.Db } fails { sql.Error } {
     let rows = read_after(run, after, plasmaflow.store.PAGE_SIZE)?
     let result: Vec<plasmaflow.store.Record> = Vec.with_capacity(rows.len())
-    for entry in move rows { result.push(into_record(move entry)?) }
+    for entry in move rows { result.push(into_record(move entry)) }
     move result
 }
 
 priv fn persist(change: plasmaflow.store.Change, opening: bool)
     -> plasmaflow.store.Commit needs { sql.Db } fails { sql.Error } {
-    if !opening { return commit(change)? }
+    durable_write() { attempt_append(change, opening)? }?
+}
+
+priv fn attempt_append(change: plasmaflow.store.Change, opening: bool)
+    -> Option<plasmaflow.store.Commit> needs { sql.Db } fails { sql.Error } {
     sql.tx_write({ mut tx =>
-        provide { sql.InTx(tx.id()) } {
-            let _ = create(change.expected.run, change.expected.program)?
-        }
-        append(tx, change)?
+        if ready(tx)? {
+            if opening { let _ = reserve(tx, change.expected.run, change.expected.program)? }
+            Option.Some { value: append(tx, change)? }
+        } else { Option.None }
     })?
 }

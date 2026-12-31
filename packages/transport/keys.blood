@@ -1,0 +1,72 @@
+namespace plasmaflow.transport
+
+pub const KEY_BYTES: u64 = 32
+pub const MAX_PRINCIPALS: u64 = 256
+
+/// A caller may own one run or the runs of one program in this namespace.
+@derive(Copy, Eq)
+pub enum Scope { Run(plasmaflow.api.Handle), Program(u64) }
+
+@derive(Copy, Eq)
+pub enum Role { Reader(Scope), Client(Scope), Messenger, Worker }
+
+pub linear struct Credential {
+    priv identity: u64,
+    priv secret: std.crypto.Secret<Vec<u8>>,
+}
+
+pub fn Credential.new(identity: u64, move key: Vec<u8>) -> Credential fails { plasmaflow.api.Error } {
+    let secret = std.crypto.Secret.new(move key)
+    errdefer secret.wipe()
+    let bytes = secret.expose_bytes()
+    if identity == 0 || bytes.len != KEY_BYTES || std.crypto.ct_eq(bytes, [0u8; 32]) { fail .Invalid }
+    Credential { identity, secret }
+}
+
+pub fn Credential.identity(credential: Credential) -> u64 { credential.identity }
+
+pub fn Credential.close(move credential: Credential) {
+    let Credential { secret, .. } = move credential
+    secret.wipe()
+}
+
+priv linear struct Grant {
+    priv credential: Credential,
+    priv role: Role,
+    priv inbox: Option<InboxAccess>,
+}
+
+/// Each endpoint owns one namespace. Both principal IDs and keys are unique
+/// within it, so a client credential cannot also be used as a worker key.
+pub linear struct Registry { priv entries: Vec<Grant> }
+
+pub fn Registry.new() -> Registry { Registry { entries: Vec.new_linear<Grant>() } }
+
+pub fn Registry.add(mut registry: Registry, role: Role, move credential: Credential,
+    move inbox: Option<InboxAccess> = .None) fails { plasmaflow.api.Error } {
+    errdefer credential.close()
+    validate_access(role, inbox)?
+    if registry.entries.len() >= MAX_PRINCIPALS { fail .Limit }
+    for entry in registry.entries {
+        if entry.credential.identity == credential.identity
+            || std.crypto.ct_eq(entry.credential.secret.expose_bytes(), credential.secret.expose_bytes()) {
+            fail .Conflict
+        }
+    }
+    registry.entries.push_linear(Grant { credential, role, inbox })
+}
+
+priv fn find_grant(registry: Registry, identity: u64) -> view Grant fails { plasmaflow.api.Error } {
+    for entry in registry.entries {
+        if entry.credential.identity == identity { return entry }
+    }
+    fail .Denied
+}
+
+pub fn Registry.close(move registry: Registry) {
+    let Registry { entries } = move registry
+    for entry in move entries {
+        let Grant { credential, .. } = move entry
+        credential.close()
+    }
+}

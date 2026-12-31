@@ -1,0 +1,112 @@
+namespace powercut
+
+/// Interrupt the first write during COMMIT, then release the fault before
+/// the pool retires its poisoned writer and opens a replacement.
+priv fn poison_writer() needs { sql.Db, std.sim.Disk } fails { sql.Error, std.sys.IoError, Failure } {
+    let id = sql.Db.begin(.Immediate)?
+    let active = true
+    defer if active { let _ = try sql.Db.rollback(id) }
+    provide { sql.InTx(id) } {
+        let _ = sql"UPDATE pf_runs SET epoch = 5 WHERE run_id = $RUN".exec()?
+    }
+    let _ = std.sim.Disk.run(.Cut { at: 1, before: true })?
+    let result = try sql.Db.commit(id)
+    active = result.is_err()
+    let hit = cut_state()?.hit
+    let _ = std.sim.Disk.run(.Cut { at: 0, before: true })?
+    require(hit && result.is_err(), "failed to interrupt commit")?
+    active = false
+    sql.Db.rollback(id)?
+}
+
+priv fn check_replacement() needs { sql.Db, sql.sqlite.Sqlite, std.sim.Disk }
+    fails { sql.Error, std.sys.IoError, Failure } {
+    plasmaflow.sql.initialize()?
+    require_stable()?
+    require(plasmaflow.sql.create(RUN, PROGRAM)?, "setup run already allocated")?
+    poison_writer()?
+    require(sql.sqlite.Sqlite.pragma_i64("synchronous")? == 1, "writer was not replaced")?
+    require(sql.sqlite.Sqlite.pragma_i64("fullfsync")? == 0, "expected default sync on replacement")?
+    let base = plasmaflow.types.Fence { run: RUN, program: PROGRAM }
+    require(plasmaflow.sql.load(RUN)? == .Some(base), "interrupted test write survived")?
+    let request = plasmaflow.store.Change { expected: base, command: 3, event: "replacement" }
+    let committed = plasmaflow.types.Fence { revision: 1, ..base }
+    require(plasmaflow.sql.commit(request)? == .Fresh(committed), "replacement commit")?
+    require_stable()?
+    require(plasmaflow.sql.commit(request)? == .Duplicate(committed), "replacement receipt")?
+}
+
+priv fn reject_bad_event(change: plasmaflow.store.Change)
+    needs { sql.Db, plasmaflow.store.Journal } fails { Failure } {
+    require((try plasmaflow.sql.commit(change)) is .Err(.Usage), "invalid raw commit accepted")?
+    let journal = try plasmaflow.store.Journal.append(change, false)
+    require(journal is .Err(.InvalidData), "invalid journal commit accepted")?
+}
+
+priv fn corrupt(event: str) needs { sql.Db, plasmaflow.store.Journal } fails { Failure, sql.Error } {
+    let changed = sql"UPDATE pf_events SET event_data = $event WHERE run_id = $RUN AND command_id = 9".exec()?
+    require(changed == 1, "corruption fixture missed the row")?
+    require((try plasmaflow.sql.read_after(RUN, 1, 1)) is .Err(.Decode), "raw suffix decoded bad data")?
+    require((try plasmaflow.store.Journal.page(RUN, 1)) is .Err(.InvalidData), "page accepted bad data")?
+    require((try plasmaflow.store.Journal.lookup(RUN, 9)) is .Err(.InvalidData), "receipt accepted bad data")?
+}
+
+priv fn check_event_bounds()
+    needs { sql.Db, plasmaflow.store.Journal } fails { Failure, sql.Error, plasmaflow.store.Fault } {
+    let base = plasmaflow.types.Fence { run: RUN, program: PROGRAM, revision: 1 }
+    let request = plasmaflow.store.Change { expected: base, command: 9, event: "short\0tail" }
+    reject_bad_event(request)?
+    let exact = "π".repeat(plasmaflow.store.MAX_EVENT_BYTES / 2)
+    request.event = "${exact}x"
+    reject_bad_event(request)?
+    require(plasmaflow.sql.load(RUN)? == .Some(base), "invalid input changed the head")?
+    request.event = exact.clone()
+    require(plasmaflow.sql.commit(request)? is .Fresh(_), "event at the byte limit was rejected")?
+    let .Some(row) = plasmaflow.store.Journal.lookup(RUN, request.command)? else {
+        fail Failure { rule: "missing full-sized event" }
+    }
+    require(row.event == exact, "full-sized event changed")?
+    corrupt("${exact}x")?
+    corrupt("short\0tail")?
+}
+
+priv fn adapter_contract()
+    needs { std.sim.Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Failure, std.sys.IoError, sql.Error, plasmaflow.store.Fault } {
+    reset_disk()?
+    provide { sql.sqlite.Open(DATABASE, busy_ms: 0), plasmaflow.sql.Journal } {
+        check_replacement()?
+        check_event_bounds()?
+    }
+}
+
+
+/// Negative control. A raw writer requests an ordered, potentially volatile
+/// drain. Its acknowledged row must disappear under at least one crash seed.
+priv fn loses_ordered_write(seed: u64) -> bool
+    needs { std.sim.Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Failure, std.sys.IoError, sql.Error } {
+    reset_disk()?
+    provide { sql.sqlite.Open(DATABASE, busy_ms: 0) } {
+        plasmaflow.sql.initialize()?
+        require_stable()?
+        sql.sqlite.Sqlite.pragma_exec("fullfsync = OFF")?
+        let inserted = sql"INSERT INTO pf_runs (run_id, program, revision, epoch)
+            VALUES ($RUN, $PROGRAM, 0, 0)".exec()?
+        require(inserted == 1, "negative control never acknowledged")?
+        block_cleanup_writes()?
+    }
+    let _ = std.sim.Disk.run(.CutCrash { seed })?
+    provide { sql.sqlite.Open(DATABASE, busy_ms: 0) } {
+        plasmaflow.sql.load(RUN)? == .None
+    }
+}
+
+priv fn check_ordered_control()
+    needs { std.sim.Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Failure, std.sys.IoError, sql.Error } {
+    for seed in 0..DEFAULT_SEEDS {
+        if loses_ordered_write(seed)? { return }
+    }
+    fail Failure { rule: "simulated power loss never detected a volatile acknowledgement" }
+}

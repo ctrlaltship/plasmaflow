@@ -68,3 +68,5 @@ pub fn Session.authorize_worker(session: Session, at_ms: u64, worker: u64) fails
 }
 
 pub fn Session.history(session: Session) -> view plasmaflow.history.History { session.run.history() }
+
+pub fn Session.wake_at(session: Session) -> Option<u64> { session.run.wake_at() }

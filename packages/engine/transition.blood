@@ -28,6 +28,7 @@ pub struct Update {
     priv wake: Option<u64>,
     priv authority: plasmaflow.leases.State,
     priv paused: bool,
+    priv distributed: bool,
 }
 
 priv fn record(move step: plasmaflow.definition.Step, move result: plasmaflow.definition.Reply,
@@ -43,7 +44,7 @@ pub fn Update.wake_at(update: Update) -> Option<u64> {
 
 pub fn Run.wake_at(run: Run) -> Option<u64> {
     if run.paused { return .None }
-    availability(run.phase, run.authority, run_due(run))
+    availability(run.phase, run.authority, run_due(run), run.distributed && run.deferral().is_none())
 }
 
 priv fn run_due(run: Run) -> Option<u64> {
@@ -94,8 +95,12 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
             Change { phase: run.phase.clone() }
         },
     }
-    let wake: Option<u64> = if paused { .None } else { availability(change.phase, owner, next_wake(run, change)) }
-    Update { base, target, change, wake, authority: owner, paused }
+    let distributed = run.distributed || owner.lease().is_some()
+    let wake: Option<u64> = if paused { .None } else {
+        let recovery = distributed && !deferring(run, change)
+        availability(change.phase, owner, next_wake(run, change), recovery)
+    }
+    Update { base, target, change, wake, authority: owner, paused, distributed }
 }
 
 priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision: plasmaflow.definition.Decision)
@@ -121,6 +126,7 @@ priv fn install(mut run: Run, move update: Update) fails { Error } {
     }
     if move append is .Some(entry) { run.history.append(move entry) }
     if dispatch { run.dispatch_revision = update.target.revision }
+    run.distributed = update.distributed
     run.paused = update.paused
     run.authority = update.authority
     run.fence = update.target

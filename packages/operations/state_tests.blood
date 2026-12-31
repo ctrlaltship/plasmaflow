@@ -121,6 +121,8 @@ test "confirmed receipts retain the original execution through cancellation and 
     assert (try command(mut state, later, 6, .WriteReceipt(integer(43)))) is .Err(.ReceiptConflict)
     assert (try command(mut state, later, 6, .BeginSend(original()))) is .Err(.ReceiptConflict)
     assert std.json.encode(state) == before
+    assert state.has_receipt(later)
+    assert !state.has_receipt(.{ run: 91, ..later })
     assert state.read(later, .Receipt)? == .Value(.Some(integer(42)))
     assert state.read(later, .ReceiptFor(identity))? == .Value(.Some(integer(42)))
     assert state.read(later, .ReceiptFor(later))? == .Value(.None)
@@ -142,4 +144,31 @@ test "invalid keys, overlong bytes and noncanonical values have no side effects"
         assert (try command(mut state, id, 1, .WriteReceipt(move value))) is .Err(.InvalidValue)
     }
     assert std.json.encode(state) == before
+}
+
+test "normal writes preserve the final receipt reserve and replacements reclaim their bytes" {
+    let normal = MAX_RETAINED_BYTES - RECEIPT_RESERVE
+    assert retained_total(0, 0, normal, false)? == normal
+    assert (try retained_total(normal, 0, 1, false)) is .Err(.Limit)
+    assert retained_total(normal, 4, 2, false)? == normal - 2
+    assert retained_total(normal, 0, RECEIPT_RESERVE, true)? == MAX_RETAINED_BYTES
+    assert (try retained_total(MAX_RETAINED_BYTES, 0, 1, true)) is .Err(.Limit)
+    assert (try retained_total(2, 3, 0, false)) is .Err(.Corrupt)
+    assert (try retained_total(1, 0, std.u64.MAX, true)) is .Err(.Limit)
+}
+
+test "an exhausted conditional revision is refused before addition" {
+    let state = State.new()
+    let _ = command(mut state, owner(), 1, .KeepRunValue { key: "cursor", expected: 0, value: integer(1) })?
+    state.records.insert("run/cursor", .Kept(.{ revision: std.u64.MAX, value: integer(1) }))
+    let next = Command.KeepRunValue { key: "cursor", expected: std.u64.MAX, value: integer(2) }
+    assert (try command(mut state, owner(), 2, move next)) is .Err(.Limit)
+    assert state.read(owner(), .RunKept("cursor"))? == .Kept(.Some(.{ revision: std.u64.MAX, value: integer(1) }))
+}
+
+test "typed encoding checks the canonical byte size before allocating the JSON output" {
+    let payload = "12345678"
+    for _ in 0..15 { payload.push(payload.clone()) }
+    assert payload.len() == plasmaflow.codec.MAX_PAYLOAD_BYTES
+    assert (try Value.encode("text/v1", payload)) is .Err(.Limit)
 }

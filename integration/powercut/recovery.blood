@@ -1,0 +1,88 @@
+namespace powercut
+
+/// Count the physical rows as well as reading through the adapter's join. An
+/// orphaned event must not disappear behind a missing head.
+priv fn prefix(rows: Vec<Expected>) -> u64
+    needs { sql.Db, sql.sqlite.Sqlite, plasmaflow.store.Journal, plasmaflow.store.Queue }
+    fails { Failure, sql.Error, plasmaflow.store.Fault } {
+    require(sql.sqlite.Sqlite.pragma_str("integrity_check")? == "ok", "damaged database")?
+    let heads = sql.scalar<u64>("SELECT count(*) FROM pf_runs", [])?
+    let count = sql.scalar<u64>("SELECT count(*) FROM pf_events", [])?
+    let records = plasmaflow.store.Journal.page(RUN, 0)?
+    require(count <= rows.len() && records.len() == count, "extra or orphaned event")?
+    check_due(rows, count)?
+    let head = plasmaflow.store.Journal.head(RUN)?
+    if count == 0 {
+        require(heads == 0 && head == .None, "partial start")?
+        return 0
+    }
+    require(heads == 1 && head == .Some(rows[count - 1].row.committed), "incorrect head")?
+    for index in 0..count {
+        require(records[index] == rows[index].row, "event, deadline or fence mismatch at index $index")?
+    }
+    count
+}
+
+priv fn check_receipts(mut session: plasmaflow.durable.Session, rows: Vec<Expected>, length: u64)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    require(plasmaflow.durable.start(admission())? == .Duplicate(rows[0].row.committed), "start receipt")?
+    for index in 1..length {
+        let .Some(original) = rows[index].request else { fail Failure { rule: "missing scripted mutation" } }
+        let replay = session.apply(original.clone())?
+        let receipt = plasmaflow.durable.Applied.passive(move replay)?
+        require(receipt == .Duplicate(rows[index].row.committed), "lost historical receipt at index $index")?
+        let changed = original.clone()
+        changed.at_ms += 1
+        let conflict = session.apply(move changed)?
+        require(plasmaflow.durable.Applied.passive(move conflict)? == .KeyReuse, "changed request accepted")?
+    }
+}
+
+priv fn refuse_early_wake(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let expected = session.fence()
+    let applied = session.apply(.{ expected, command: 107, at_ms: DUE_MS - 1, event: .Wake }) catch {
+        plasmaflow.durable.Error.Rejected(.NotDue) => return,
+        _ => ?,
+    }
+    let _ = plasmaflow.durable.Applied.passive(move applied)?
+    fail Failure { rule: "restored timer woke too early" }
+}
+
+priv fn check_session(rows: Vec<Expected>, length: u64)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let start = admission()
+    if length == 0 {
+        let absent = try plasmaflow.durable.query(start.handle)
+        require(absent is .Err(.UnknownRun), "missing start recovered as a run")?
+        return
+    }
+    let session = plasmaflow.durable.open(start.handle)?
+    defer session.close()
+    let expected = rows[length - 1].post
+    require(session.start_request() == start && session.query() == expected, "incorrect restored state")?
+    let pending: Option<plasmaflow.activation.Pending> = match expected.status {
+        .Executing => .Some(work(false)),
+        .Cancelling => .Some(work(true)),
+        _ => .None,
+    }
+    require(session.pending() == pending, "wrong operation or cancellation intent")?
+    if expected.status == .Sleeping { refuse_early_wake(mut session)? }
+    check_receipts(mut session, rows, length)?
+    require(session.query() == expected, "refusal or receipt replay advanced state")?
+}
+
+priv fn recover(rows: Vec<Expected>, witness: Witness) -> Recovery
+    needs { sql.Db, sql.sqlite.Sqlite, plasmaflow.store.Journal, plasmaflow.store.Queue, std.sim.Disk }
+    fails { Failure, sql.Error, plasmaflow.store.Fault, plasmaflow.durable.Error, std.sys.IoError } {
+    let length = prefix(rows)?
+    let result = classify(witness, length)
+    require(result != .Invalid, "recovered $length events after ${witness.acknowledged} acknowledgements")?
+    check_session(rows, length)?
+    let resumed = Witness { acknowledged: length }
+    advance(mut resumed, rows)?
+    require(prefix(rows)? == rows.len(), "incomplete recovery")?
+    let final = plasmaflow.durable.query(admission().handle)?
+    require(final == rows[rows.len() - 1].post, "incorrect terminal state")?
+    result
+}

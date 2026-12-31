@@ -1,0 +1,115 @@
+namespace plasmaflow.transport
+
+pub const MAX_INBOX_GRANTS: u64 = 64
+
+/// A route is exact. A missing signal key selects only unkeyed messages.
+@derive(Eq)
+pub enum Route {
+    Signal { channel: str, key: Option<str> },
+    Decide(str),
+    Ask(plasmaflow.inbox.Handle),
+    Answer { handle: plasmaflow.inbox.Handle, question: str },
+    Post(plasmaflow.inbox.Handle),
+    End(plasmaflow.inbox.Handle),
+    Publish(str),
+}
+
+@derive(Eq)
+pub struct InboxGrant {
+    pub target: plasmaflow.api.Handle,
+    pub route: Route,
+}
+
+pub struct InboxAccess {
+    pub actor: str,
+    pub grants: Vec<InboxGrant>,
+}
+
+priv fn valid_target(target: plasmaflow.api.Handle) -> bool {
+    target.run != 0 && target.run <= std.i64.MAX.to_u64() && target.program <= std.i64.MAX.to_u64()
+}
+
+priv fn valid_scope(scope: Scope) -> bool {
+    match scope {
+        .Program(program) => program <= std.i64.MAX.to_u64(),
+        .Run(target) => valid_target(target),
+    }
+}
+
+priv fn authorize_target(role: Role, target: plasmaflow.api.Handle) fails { plasmaflow.api.Error } {
+    let scope = match role {
+        .Reader(scope) | .Client(scope) => scope,
+        .Messenger | .Worker => fail .Denied,
+    }
+    let inside = match scope {
+        .Program(program) => target.program == program,
+        .Run(expected) => target == expected,
+    }
+    if !inside { fail .Denied }
+}
+
+priv fn validate_access(role: Role, access: Option<InboxAccess>) fails { plasmaflow.api.Error } {
+    if role is .Reader(scope) | .Client(scope) {
+        if !valid_scope(scope) { fail .Invalid }
+    }
+    let .Some(policy) = access else {
+        if role == .Messenger { fail .Invalid }
+        return
+    }
+    if role is .Reader(_) | .Worker { fail .Denied }
+    if !plasmaflow.api.valid_pin(policy.actor) || policy.grants.is_empty() { fail .Invalid }
+    if policy.grants.len() > MAX_INBOX_GRANTS { fail .Limit }
+    for i in 0..policy.grants.len() {
+        let grant = policy.grants[i]
+        if !valid_target(grant.target) || !valid_route(grant.route) { fail .Invalid }
+        if role is .Client(_) { authorize_target(role, grant.target)? }
+        for earlier in 0..i {
+            if policy.grants[earlier] == grant { fail .Conflict }
+        }
+    }
+}
+
+priv fn valid_route(route: Route) -> bool {
+    match route {
+        .Signal { channel, key } => plasmaflow.api.valid_pin(channel)
+            && (key.is_none() || (key is .Some(name) && plasmaflow.api.valid_pin(name))),
+        .Decide(name) | .Publish(name) => plasmaflow.api.valid_pin(name),
+        .Ask(handle) | .Post(handle) | .End(handle) => valid_session(handle),
+        .Answer { handle, question } => valid_session(handle) && plasmaflow.api.valid_pin(question),
+    }
+}
+
+priv fn valid_session(handle: plasmaflow.inbox.Handle) -> bool {
+    handle.session != 0 && handle.generation != 0
+}
+
+priv fn authorize_control(grant: Grant, control: plasmaflow.api.Control) fails { plasmaflow.api.Error } {
+    if grant.role is .Client(_) {
+        let expected = control.request.expected
+        authorize_target(grant.role, .{ run: expected.run, program: expected.program })?
+    }
+    match control.request.command {
+        .Signal { .. } | .Cancel | .Pause | .Resume => if !(grant.role is .Client(_)) { fail .Denied },
+        .Inbox(command) => {
+            let .Some(policy) = grant.inbox else { fail .Denied }
+            for permission in policy.grants {
+                if permission.target.matches(control.request.expected)
+                    && allows(permission.route, policy.actor, command) { return }
+            }
+            fail .Denied
+        },
+    }
+}
+
+priv fn allows(route: Route, actor: str, command: plasmaflow.inbox.Command) -> bool {
+    match (route, command) {
+        (.Signal { channel, key }, .Signal(item)) => item.channel == channel && item.key == key,
+        (.Decide(approval), .Decide(vote)) => vote.approval == approval && vote.actor == actor,
+        (.Ask(handle), .Ask(question)) => question.handle == handle,
+        (.Answer { handle, question }, .Answer(reply)) => reply.handle == handle && reply.question == question,
+        (.Post(handle), .Post(message)) => message.handle == handle && message.author == actor,
+        (.End(handle), .End(session)) => session == handle,
+        (.Publish(key), .Publish(item)) => item.key == key,
+        _ => false,
+    }
+}

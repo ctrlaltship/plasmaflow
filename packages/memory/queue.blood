@@ -1,0 +1,63 @@
+namespace plasmaflow.memory
+
+/// Each vector contains only active wake registrations, in dispatch order.
+/// Reads touch at most the requested prefix, independent of history length.
+priv struct Schedule {
+    priv programs: Map<u64, Vec<plasmaflow.store.Due>> = Map.new(),
+}
+
+priv fn eligible(schedule: Schedule, program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due> {
+    let .Some(rows) = schedule.programs.get_view(program) else { return [] }
+    let count: u64 = 0
+    let end = std.num.min(limit.to_u64(), rows.len())
+    while count < end && rows[count].at_ms <= now_ms { count += 1 }
+    rows.slice(0, count)
+}
+
+priv fn position(rows: Vec<plasmaflow.store.Due>, at_ms: u64, run: u64) -> u64 {
+    let low: u64 = 0
+    let high = rows.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        let row = rows[middle]
+        if row.at_ms < at_ms || (row.at_ms == at_ms && row.fence.run < run) {
+            low = middle + 1
+        } else { high = middle }
+    }
+    low
+}
+
+priv fn replace(mut rows: Vec<plasmaflow.store.Due>, prior: Option<u64>,
+    fence: plasmaflow.types.Fence, wake_at: Option<u64>) fails { plasmaflow.store.Fault } {
+    if prior is .Some(at) {
+        let index = position(rows, at, fence.run)
+        if index == rows.len() || rows[index].at_ms != at || rows[index].fence.run != fence.run {
+            fail .InvalidData
+        }
+        if prior == wake_at {
+            rows[index].fence = fence
+            return
+        }
+        let _ = rows.remove(index) catch { _ => fail .InvalidData }
+    }
+    if wake_at is .Some(at) {
+        let index = position(rows, at, fence.run)
+        rows.insert(index, .{ fence, at_ms: at }) catch { _ => fail .InvalidData }
+    }
+}
+
+priv fn reschedule(mut schedule: Schedule, prior: Option<u64>, fence: plasmaflow.types.Fence,
+    wake_at: Option<u64>) fails { plasmaflow.store.Fault } {
+    if fence.run == 0 || (prior == .None && wake_at == .None) { return }
+    let empty = false
+    let found = schedule.programs.modify(fence.program, { mut rows =>
+        replace(mut rows, prior, fence, wake_at)?
+        empty = rows.is_empty()
+    })?
+    if !found {
+        if prior != .None { fail .InvalidData }
+        if wake_at is .Some(at) { schedule.programs.insert(fence.program, [.{ fence, at_ms: at }]) }
+    } else if empty {
+        let _ = schedule.programs.remove(fence.program)
+    }
+}

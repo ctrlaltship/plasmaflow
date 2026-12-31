@@ -1,0 +1,61 @@
+namespace plasmaflow.loopback
+
+@derive(Copy)
+pub struct Endpoint {
+    pub port: u16,
+    pub timeout_ms: u64 = DEFAULT_TIMEOUT_MS,
+    pub versions: plasmaflow.transport.Versions = .{},
+}
+
+pub layer Gateway(endpoint: Endpoint, key: view plasmaflow.transport.Credential): plasmaflow.api.Gateway
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } {
+    fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        let result = exchange(endpoint, key, .Launch, plasmaflow.transport.encode_payload(request)?)?
+        plasmaflow.transport.decode_response<plasmaflow.api.Ack>(result)?
+    }
+
+    fn inspect(handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+        let result = exchange(endpoint, key, .Inspect, plasmaflow.transport.encode_payload(handle)?)?
+        plasmaflow.transport.decode_response<plasmaflow.api.View>(result)?
+    }
+
+    fn send(control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        let result = exchange(endpoint, key, .Send, plasmaflow.transport.encode_payload(control)?)?
+        plasmaflow.transport.decode_response<plasmaflow.api.Ack>(result)?
+    }
+}
+
+pub layer Workers(endpoint: Endpoint, key: view plasmaflow.transport.Credential): plasmaflow.transport.Workers
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != key.identity() { fail .Denied }
+        exchange(endpoint, key, .Worker, payload)?
+    }
+}
+
+priv fn exchange(endpoint: Endpoint, key: plasmaflow.transport.Credential,
+    method: plasmaflow.transport.Method, payload: str) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { plasmaflow.api.Error } {
+    if endpoint.port == 0 { fail .Invalid }
+    if payload.len() > plasmaflow.transport.MAX_PAYLOAD_BYTES { fail .Limit }
+    validate_timeout(endpoint.timeout_ms)?
+    let limit = deadline(endpoint.timeout_ms, .None)
+    let greeting = plasmaflow.transport.greet(key, endpoint.versions, nonce()?)?
+    let timeout = std.sys.poll_timespec(.Some(remaining(limit)?))
+    let peer = std.sys.Net.connect(std.sys.SocketAddr.localhost(endpoint.port), timeout) catch {
+        _ => fail .Unavailable
+    }
+    let stream = socket(move peer)?
+    defer close_socket(move stream)?
+    send(mut stream, greeting.bytes(), limit)?
+    let challenge = receive(mut stream, plasmaflow.transport.CHALLENGE_BYTES, limit)?
+    let pending = plasmaflow.transport.request(greeting, challenge, method, payload)?
+    let reply = transmit(mut stream, pending, limit) catch { _ => fail pending.lost() }
+    pending.complete(reply)?
+}
+
+priv fn transmit(mut stream: Socket, pending: plasmaflow.transport.Pending, limit: Deadline)
+    -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
+    send(mut stream, pending.bytes(), limit)?
+    receive_frame(mut stream, limit)?
+}

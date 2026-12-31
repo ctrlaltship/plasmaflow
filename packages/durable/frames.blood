@@ -13,7 +13,7 @@ pub struct Mutation {
 
 /// Checksums detect accidental corruption. The host still owns database integrity.
 pub fn encode<T: std.Json>(value: T) -> str fails { Error } {
-    if measured_size(value) > plasmaflow.store.MAX_EVENT_BYTES { fail .Limit }
+    if plasmaflow.codec.encoded_size(value) > plasmaflow.store.MAX_EVENT_BYTES { fail .Limit }
     let body = std.json.encode(value)
     let sum = std.hash.crc32c(body)
     let frame = "$FRAME_PREFIX$sum:$body"
@@ -31,15 +31,8 @@ priv fn decode<T: std.Json>(frame: str) -> T fails { Error } {
     plasmaflow.codec.decode<T>(body, plasmaflow.store.MAX_EVENT_BYTES) catch { _ => fail .Corrupt }
 }
 
-priv fn measured_size<T: std.Json>(value: T) -> u64 {
-    let sink: Vec<u8> = []
-    let size: u64 = 0
-    std.Json.to_json(value, mut sink.view_of_mut(), mut size)
-    size
-}
-
 /// Maximum physical length with the longest decimal CRC32C and the frame delimiters.
 pub fn frame_size<T: std.Json>(value: T) -> u64 {
     let checksum_digits: u64 = 10
-    FRAME_PREFIX.len() + checksum_digits + 1 + measured_size(value)
+    FRAME_PREFIX.len() + checksum_digits + 1 + plasmaflow.codec.encoded_size(value)
 }

@@ -1,0 +1,90 @@
+namespace powercut
+
+priv const DATABASE: str = "/workflow.db"
+priv const SYNCHRONOUS_FULL: i64 = 2
+
+priv fn configure() needs { sql.sqlite.Sqlite } fails { Failure, sql.Error } {
+    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    sql.sqlite.Sqlite.pragma_exec("fullfsync = ON")?
+    require_stable()?
+}
+
+priv fn require_stable() needs { sql.sqlite.Sqlite } fails { Failure, sql.Error } {
+    require(sql.sqlite.Sqlite.pragma_i64("fullfsync")? == 1, "stable sync disabled")?
+    require(sql.sqlite.Sqlite.pragma_i64("synchronous")? == SYNCHRONOUS_FULL, "FULL sync disabled")?
+    require(sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal", "WAL unavailable")?
+}
+
+@derive(Copy)
+priv struct Cut {
+    priv edge: u64 = 0,
+    priv before: bool = false,
+    priv seed: u64,
+}
+
+@derive(Copy)
+priv struct CutState { priv edges: u64, priv hit: bool }
+
+priv fn cut_state() -> CutState needs { std.sim.Disk } fails { Failure, std.sys.IoError } {
+    let .Cut { edges, hit } = std.sim.Disk.run(.CutState)? else { fail Failure { rule: "missing cut state" } }
+    .{ edges, hit }
+}
+
+priv fn checkpoint() needs { sql.sqlite.Sqlite, std.sim.Disk } fails { Failure, sql.Error, std.sys.IoError } {
+    let result = sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate) catch {
+        error => if cut_state()?.hit { return } else { fail error },
+    }
+    require(result.busy == 0 && result.log == 0, "incomplete WAL checkpoint")?
+}
+
+@derive(Copy)
+priv struct Trial {
+    priv edges: u64,
+    priv witness: Witness,
+    priv outcome: Recovery,
+}
+
+priv fn interrupt(rows: Vec<Expected>, cut: Cut, mut witness: Witness) -> u64
+    needs { sql.sqlite.Sqlite, plasmaflow.store.Journal, std.sim.Disk }
+    fails { Failure, sql.Error, plasmaflow.durable.Error, std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Cut { at: cut.edge, before: cut.before })?
+    advance(mut witness, rows) catch {
+        plasmaflow.durable.Error.Storage(.AmbiguousCommit) => {
+            require(cut_state()?.hit, "unexpected failed append without a cut")?
+        },
+        _ => ?,
+    }
+    if !cut_state()?.hit { checkpoint()? }
+    let state = cut_state()?
+    require(state.hit == (cut.edge != 0), "armed cut did not fire")?
+    if !state.hit { block_cleanup_writes()? }
+    state.edges
+}
+
+/// Prevent a final checkpoint or sync from concealing lost acknowledgements.
+priv fn block_cleanup_writes() needs { std.sim.Disk } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Cut { at: 1, before: true })?
+}
+
+priv fn reset_disk() needs { std.sim.Disk } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sim.Disk.faults(.{ eio_at: 0, space: 0, ordered_volatile: true, subsector_tear: true })
+}
+
+priv fn trial(rows: Vec<Expected>, cut: Cut) -> Trial
+    needs { std.sys.Random, std.sys.Clock, std.sys.Fs, std.sim.Disk }
+    fails { Failure, std.sys.IoError, sql.Error, plasmaflow.store.Fault, plasmaflow.durable.Error } {
+    reset_disk()?
+    let witness = Witness {}
+    let edges = provide { sql.sqlite.Open(DATABASE, busy_ms: 0), plasmaflow.sql.Journal } {
+        configure()?
+        plasmaflow.sql.initialize()?
+        interrupt(rows, cut, mut witness)?
+    }
+    let _ = std.sim.Disk.run(.CutCrash { seed: cut.seed })?
+    let outcome = provide { sql.sqlite.Open(DATABASE, busy_ms: 0), plasmaflow.sql.Journal } {
+        configure()?
+        recover(rows, witness)?
+    }
+    .{ edges, witness, outcome }
+}

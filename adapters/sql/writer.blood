@@ -1,0 +1,31 @@
+namespace plasmaflow.sql
+
+priv const FULL: i64 = 2
+priv const EXTRA: i64 = 3
+
+/// Inspect the actual writer lease. A poisoned SQLite connection can be
+/// replaced between a host's initial PRAGMAs and its next transaction.
+priv fn ready(tx: sql.Tx) -> bool needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() == .Postgres { return true }
+    if sql.Db.dialect() != .Sqlite { fail .Usage }
+    if tx.scalar<str>(sql"PRAGMA journal_mode")? != "wal" { fail .Transaction }
+    let mode = tx.scalar<i64>(sql"PRAGMA synchronous")?
+    (mode == FULL || mode == EXTRA) && tx.scalar<i64>(sql"PRAGMA fullfsync")? == 1
+}
+
+/// Restore only a weak lease, before the first application statement. The
+/// new transaction rechecks its own writer. Never retry a mutation or a commit.
+@inline
+priv fn durable_write<T>(
+    attempt: || -> Option<T> from { attempt } fails E,
+) -> T needs { sql.Db } fails { sql.Error, E } {
+    let configured = false
+    loop {
+        let result = attempt()?
+        if move result is .Some(value) { break value }
+        if configured { fail .Transaction }
+        let _ = sql.exec("PRAGMA synchronous = FULL", [])?
+        let _ = sql.exec("PRAGMA fullfsync = ON", [])?
+        configured = true
+    }
+}

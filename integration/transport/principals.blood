@@ -1,0 +1,68 @@
+namespace transportcheck
+
+priv const WRITER: u64 = 10
+priv const READER: u64 = 11
+priv const WORKER: u64 = 12
+priv const MESSENGER: u64 = 13
+
+priv fn enroll(mut registry: plasmaflow.transport.Registry, role: plasmaflow.transport.Role, id: u64)
+    -> plasmaflow.transport.Credential needs { std.sys.Random } fails { plasmaflow.api.Error } {
+    let material = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch { _ => fail .Unavailable }
+    let server = plasmaflow.transport.Credential.new(id, material.clone())?
+    let client = plasmaflow.transport.Credential.new(id, move material) catch {
+        error => { server.close(); fail error }
+    }
+    errdefer client.close()
+    let access: Option<plasmaflow.transport.InboxAccess> = if role == .Messenger {
+        .Some(.{ actor: "Ada", grants: [
+            .{ target: target(), route: .Publish("news") },
+            .{ target: target(), route: .Decide("check") },
+            .{ target: target(), route: .Post(.{ session: 1, generation: 1 }) },
+        ] })
+    } else { .None }
+    registry.add(role, move server, move access)?
+    move client
+}
+
+priv layer Probe(stop: view std.tasks.CancelSource): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        if payload == "drain" { stop.cancel() }
+        if payload == "too-large" { return payload_of_size(plasmaflow.transport.MAX_PAYLOAD_BYTES + 1)? }
+        "$worker/$payload"
+    }
+}
+
+priv linear struct Clients {
+    priv writer: plasmaflow.transport.Credential,
+    priv reader: plasmaflow.transport.Credential,
+    priv worker: plasmaflow.transport.Credential,
+    priv messenger: plasmaflow.transport.Credential,
+}
+
+priv fn close_clients(move clients: Clients) {
+    let Clients { writer, reader, worker, messenger } = move clients
+    writer.close()
+    reader.close()
+    worker.close()
+    messenger.close()
+}
+
+priv fn enroll_clients(mut registry: plasmaflow.transport.Registry)
+    -> Clients needs { std.sys.Random } fails { plasmaflow.api.Error } {
+    let writer = enroll(mut registry, .Client(.Run(target())), WRITER)?
+    errdefer writer.close()
+    let reader = enroll(mut registry, .Reader(.Run(target())), READER)?
+    errdefer reader.close()
+    let worker = enroll(mut registry, .Worker, WORKER)?
+    errdefer worker.close()
+    let messenger = enroll(mut registry, .Messenger, MESSENGER)?
+    Clients { writer, reader, worker, messenger }
+}
+
+priv fn handover(keys: std.sync.Channel<Clients>, move clients: Clients) fails { plasmaflow.api.Error } {
+    match keys.try_send(move clients) {
+        .Ok(_) => (),
+        .Err(.Full(item)) | .Err(.Closed(item)) => { close_clients(move item); fail .Unavailable },
+    }
+}

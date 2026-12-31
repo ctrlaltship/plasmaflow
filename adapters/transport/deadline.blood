@@ -1,0 +1,35 @@
+namespace plasmaflow.loopback
+
+pub const DEFAULT_TIMEOUT_MS: u64 = 5000
+pub const MAX_TIMEOUT_MS: u64 = 60000
+priv const NS_PER_MS: u64 = 1000000
+priv const STOP_CHECK_NS: u64 = 20 * NS_PER_MS
+
+/// One monotonic budget covers connect, negotiation and every partial read and
+/// write. A peer cannot extend it by trickling a few bytes before each timeout.
+@derive(Copy)
+priv struct Deadline {
+    priv start: u64,
+    priv budget: u64,
+    priv stop: Option<view std.tasks.CancelSource>,
+}
+
+priv fn validate_timeout(ms: u64) fails { plasmaflow.api.Error } {
+    if ms == 0 || ms > MAX_TIMEOUT_MS { fail .Invalid }
+}
+
+priv fn deadline(ms: u64, stop: Option<view std.tasks.CancelSource>) -> Deadline needs { std.sys.Clock } {
+    Deadline { start: std.sys.Clock.now(), budget: ms * NS_PER_MS, stop }
+}
+
+priv fn remaining(limit: Deadline) -> u64 needs { std.sys.Clock } fails { plasmaflow.api.Error } {
+    if std.tasks.scope_cancelled() { fail .Unavailable }
+    if limit.stop is .Some(stop) && stop.is_cancelled() { fail .Unavailable }
+    time_left(limit, std.sys.Clock.now())?
+}
+
+priv fn time_left(limit: Deadline, now: u64) -> u64 fails { plasmaflow.api.Error } {
+    if now < limit.start || now - limit.start >= limit.budget { fail .Unavailable }
+    let left = limit.budget - (now - limit.start)
+    if limit.stop.is_some() { std.num.min(left, STOP_CHECK_NS) } else { left }
+}

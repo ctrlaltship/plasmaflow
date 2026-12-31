@@ -1,0 +1,16 @@
+Package {
+    name: "plasmaflow.tasks"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.codec" }
+        Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.leases" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.transport" }
+        Dep { name: "plasmaflow.types" }
+    ]
+}

@@ -1,0 +1,63 @@
+namespace powercut
+
+/// The caller observes a serial stream, with at most one unanswered append.
+@derive(Copy, Eq, Hash)
+priv struct Witness {
+    priv acknowledged: u64 = 0,
+    priv in_flight: bool = false,
+}
+
+@derive(Copy, Eq)
+priv enum Recovery { Settled, Absent, Landed, Invalid }
+
+priv fn begin_append(mut witness: Witness) { witness.in_flight = true }
+
+priv fn confirm_append(mut witness: Witness) {
+    witness.acknowledged += 1
+    witness.in_flight = false
+}
+
+priv fn classify(witness: Witness, length: u64) -> Recovery {
+    if length == witness.acknowledged {
+        return if witness.in_flight { .Absent } else { .Settled }
+    }
+    if witness.in_flight && length == witness.acknowledged + 1 { return .Landed }
+    .Invalid
+}
+
+priv fn apply(mut session: plasmaflow.durable.Session, step: Expected)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let .Some(request) = step.request else { fail Failure { rule: "missing scripted mutation" } }
+    let applied = session.apply(request.clone())?
+    let receipt = applied.receipt
+    let permit = plasmaflow.durable.Applied.take(move applied)
+    if move permit is .Some(grant) {
+        let base = grant.base
+        let sent = plasmaflow.activation.Permit.into_request(move grant)
+        let expected = work(false)
+        expected.dispatch = .Some(step.row.committed)
+        require(step.issue && base == step.row.committed && sent == expected, "incorrect permit")?
+    } else {
+        require(!step.issue, "fresh request lost its permit")?
+    }
+    require(receipt == .Fresh(step.row.committed), "incorrect fresh receipt")?
+    require(session.query() == step.post, "incorrect live state")?
+}
+
+priv fn advance(mut witness: Witness, rows: Vec<Expected>)
+    needs { plasmaflow.store.Journal, std.sim.Disk } fails { Failure, plasmaflow.durable.Error, std.sys.IoError } {
+    if witness.acknowledged == 0 {
+        begin_append(mut witness)
+        require(plasmaflow.durable.start(admission())? == .Fresh(rows[0].row.committed), "start")?
+        confirm_append(mut witness)
+        if cut_state()?.hit { return }
+    }
+    let session = plasmaflow.durable.open(admission().handle)?
+    defer session.close()
+    for index in witness.acknowledged..rows.len() {
+        begin_append(mut witness)
+        apply(mut session, rows[index])?
+        confirm_append(mut witness)
+        if cut_state()?.hit { return }
+    }
+}

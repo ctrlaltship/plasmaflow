@@ -1,0 +1,50 @@
+namespace dispatchcheck
+
+pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let permitted = programs(base)
+    provide { Clock(TRANSFER_MS), plasmaflow.dispatch.Registered(permitted), plasmaflow.dispatch.Host } {
+        recover(base) catch {
+            Failure { rule } => fail Failure { rule }, reason => fail Failure { rule: "handover $reason" },
+        }
+    }
+    provide { Clock(WAKE_MS), plasmaflow.dispatch.Registered(permitted), plasmaflow.dispatch.Host } {
+        finish(base) catch {
+            Failure { rule } => fail Failure { rule }, reason => fail Failure { rule: "finish $reason" },
+        }
+    }
+}
+
+priv fn recover(base: u64) needs { plasmaflow.transport.Workers } fails { Failure, plasmaflow.api.Error } {
+    let previous = only(SECOND, base, TRANSFER_MS)?
+    require((try invoke(FIRST, previous, .Lease(.Renew(200)))) is .Err(.Stale), "expired renewal")?
+    let owned = invoke(SECOND, previous, .Lease(.Claim(500)))?
+    let expected = owned.state.view.fence
+    require(expected.epoch == 2 && owned.fresh.is_none(), "takeover repeated dispatch")?
+    let .Some(pending) = owned.state.pending else { fail Failure { rule: "takeover lost request" } }
+    require(pending.dispatch.is_none(), "pending work exposed a grant")?
+    let report = plasmaflow.tasks.Action.Observe { identity: pending.identity, outcome: .Confirmed("true") }
+    require((try invoke(FIRST, previous, report.clone())) is .Err(.Stale), "stale report accepted")?
+    let next = invoke(SECOND, expected, move report)?
+    let completed = next.state.view.fence
+    let stale = plasmaflow.tasks.Method.Page { expected, offset: 0, limit: 1 }
+    require((try plasmaflow.tasks.call(SECOND, move stale)) is .Err(.Stale), "stale history page")?
+    let page = plasmaflow.tasks.Method.Page { expected: completed, offset: 0, limit: 1 }
+    let .Page(history) = plasmaflow.tasks.call(SECOND, move page)? else { fail Failure { rule: "history" } }
+    require(history.entries.len() == 1 && history.entries[0].result == .Value("true"), "recovered result")?
+    let delay = plasmaflow.tasks.Action.Propose(.Request(.{ name: "pause", action: .SleepUntil(WAKE_MS) }))
+    let waiting = invoke(SECOND, completed, move delay)?
+    let released = invoke(SECOND, waiting.state.view.fence, .Lease(.Release))?
+    require(released.state.lease.is_none(), "release retained lease")?
+    require(poll(FIRST, base)?.is_empty(), "sleeping run returned early")?
+    let early = try invoke(FIRST, released.state.view.fence, .Lease(.Claim(500)))
+    require(early is .Err(.Stale), "claim bypassed deadline")?
+}
+
+priv fn finish(base: u64) needs { plasmaflow.transport.Workers } fails { Failure, plasmaflow.api.Error } {
+    let due = only(FIRST, base, WAKE_MS)?
+    let claim = invoke(FIRST, due, .Lease(.Claim(90)))?
+    let woke = invoke(FIRST, claim.state.view.fence, .Wake)?
+    let done = invoke(FIRST, woke.state.view.fence, .Propose(.Return("2")))?
+    require(done.state.view.output == .Some("2") && done.state.lease.is_none(), "lease leaked at finish")?
+    require(poll(SECOND, base)?.is_empty(), "terminal run still queued")?
+}

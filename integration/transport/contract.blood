@@ -1,0 +1,101 @@
+namespace transportcheck
+
+priv fn target() -> plasmaflow.api.Handle { .{ run: 34, program: 2 } }
+
+priv fn contract(endpoint: plasmaflow.loopback.Endpoint, clients: Clients)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure, plasmaflow.api.Error } {
+    preflight(endpoint, clients.writer)?
+    let run = provide { plasmaflow.loopback.Gateway(endpoint, clients.writer) } { launch()? }
+    provide { plasmaflow.loopback.Gateway(endpoint, clients.reader) } {
+        require(plasmaflow.client.inspect(target())? == run, "authorized reader saw a different run")?
+        let write = try plasmaflow.client.send(3, 10, plasmaflow.client.cancel(run.fence))
+        require(write is .Err(.Denied), "reader sent control")?
+    }
+    provide { plasmaflow.loopback.Gateway(endpoint, clients.messenger) } { inbox(run)? }
+    provide { plasmaflow.loopback.Gateway(endpoint, clients.writer) } { close_run()? }
+    provide { plasmaflow.loopback.Gateway(endpoint, clients.worker) } {
+        require((try plasmaflow.client.inspect(target())) is .Err(.Denied), "worker queried client data")?
+    }
+    provide { plasmaflow.loopback.Workers(endpoint, clients.writer) } {
+        let result = try plasmaflow.transport.Workers.dispatch(WRITER, "work")
+        require(result is .Err(.Denied), "client dispatched worker RPC")?
+    }
+    provide { plasmaflow.loopback.Workers(endpoint, clients.worker) } { worker_calls()? }
+}
+
+priv fn launch() -> plasmaflow.api.View needs { plasmaflow.api.Gateway } fails { Failure, plasmaflow.api.Error } {
+    let other = plasmaflow.api.Handle { program: target().program + 1, ..target() }
+    let foreign = plasmaflow.client.start(other, "submit", "v1", 42u64)
+    require((try plasmaflow.client.launch(foreign)) is .Err(.Denied), "ungranted program")?
+    let start = plasmaflow.client.start(target(), "submit", "v1", 42u64)
+    require(plasmaflow.client.launch(start)? == target(), "wrong handle")?
+    let duplicate = plasmaflow.api.Gateway.launch(start)?
+    require(duplicate.duplicate && duplicate.fence.revision == 1, "duplicate start")?
+    start.input = "43"
+    require((try plasmaflow.client.launch(start)) is .Err(.Conflict), "changed start")?
+    let run = plasmaflow.client.inspect(target())?
+    require(run.status == .Ready && run.fence == duplicate.fence, "wrong initial state")?
+    let request = plasmaflow.client.publish(run.fence, .{ id: "notice", key: "news" })
+    require((try plasmaflow.client.send(1, 10, move request)) is .Err(.Denied), "implicit inbox grant")?
+    move run
+}
+
+priv fn inbox(run: plasmaflow.api.View) needs { plasmaflow.api.Gateway } fails { Failure, plasmaflow.api.Error } {
+    let cancel = try plasmaflow.client.send(1, 10, plasmaflow.client.cancel(run.fence))
+    require(cancel is .Err(.Denied), "messenger cancelled a run")?
+    let vote = plasmaflow.client.decide(run.fence, .{
+        id: "vote", approval: "check", actor: "Bo", choice: "yes",
+    }, true)
+    require((try plasmaflow.client.send(1, 10, move vote)) is .Err(.Denied), "forged reviewer")?
+    let post = plasmaflow.client.post(run.fence, .{
+        id: "msg", author: "Bo", handle: .{ session: 1, generation: 1 }, body: "hello",
+    })
+    require((try plasmaflow.client.send(1, 10, move post)) is .Err(.Denied), "forged author")?
+    let other = plasmaflow.client.publish(run.fence, .{ id: "notice", key: "private" })
+    require((try plasmaflow.client.send(1, 10, move other)) is .Err(.Denied), "ungranted publication")?
+    let post_news = plasmaflow.client.publish(run.fence, .{ id: "notice", key: "news" })
+    let applied = plasmaflow.client.send(1, 10, move post_news)?
+    require(!applied.duplicate && applied.fence.revision == 2, "authorized publication")?
+}
+
+priv fn close_run() needs { plasmaflow.api.Gateway, std.sys.Clock } fails { Failure, plasmaflow.api.Error } {
+    let ready = plasmaflow.client.inspect(target())?
+    let pause = plasmaflow.client.pause(ready.fence)
+    let paused = plasmaflow.client.send(4, 10, move pause)?
+    require(plasmaflow.client.inspect(target())?.paused, "pause was not visible")?
+    let resume = plasmaflow.client.resume(paused.fence)
+    let resumed = plasmaflow.client.send(5, 10, move resume)?
+    let run = plasmaflow.client.inspect(target())?
+    require(!run.paused && run.fence == resumed.fence, "resume was not visible")?
+    let cancel = plasmaflow.client.cancel(run.fence)
+    let accepted = plasmaflow.client.send(2, 20, cancel.clone())?
+    std.sys.Clock.sleep(.{ ns: 2000000 })
+    let duplicate = plasmaflow.client.send(2, std.u64.MAX, cancel.clone())?
+    require(!accepted.duplicate && duplicate.duplicate && duplicate.fence == accepted.fence, "duplicate receipt")?
+    let conflict = try plasmaflow.client.send(2, 21, plasmaflow.client.signal(run.fence, "other", true))
+    require(conflict is .Err(.Conflict), "changed command key")?
+    let stale = try plasmaflow.client.send(3, 20, move cancel)
+    require(stale is .Err(.Stale), "stale command")?
+    let closed = plasmaflow.client.inspect(target())?
+    require(closed.status == .Cancelled && closed.fence == accepted.fence, "wrong terminal state")?
+}
+
+priv fn worker_calls() needs { plasmaflow.transport.Workers } fails { Failure, plasmaflow.api.Error } {
+    let wrong = try plasmaflow.transport.Workers.dispatch(WORKER + 1, "work")
+    require(wrong is .Err(.Denied), "wrong worker identity")?
+    let body = payload_of_size(262144)?
+    let reply = plasmaflow.transport.Workers.dispatch(WORKER, body)?
+    require(reply == "$WORKER/$body", "partial worker payload")?
+    let oversized = payload_of_size(plasmaflow.transport.MAX_PAYLOAD_BYTES + 1)?
+    let rejected = try plasmaflow.transport.Workers.dispatch(WORKER, oversized)
+    require(rejected is .Err(.Limit), "oversized worker request")?
+    let large = try plasmaflow.transport.Workers.dispatch(WORKER, "too-large")
+    require(large is .Err(.Limit), "oversized worker result")?
+    let drained = plasmaflow.transport.Workers.dispatch(WORKER, "drain")?
+    require(drained == "$WORKER/drain", "lost reply at shutdown")?
+}
+
+priv fn payload_of_size(size: u64) -> str fails { plasmaflow.api.Error } {
+    let bytes = std.bytes.Bytes.zeroed(size)
+    std.bytes.Bytes.into_str(move bytes) catch { _ => fail .Corrupt }
+}

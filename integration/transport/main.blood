@@ -1,0 +1,52 @@
+namespace transportcheck
+
+priv const INTERRUPTED_RUN: u64 = 81
+priv const SERVER_TIMEOUT_MS: u64 = 1500
+
+@derive(Show)
+priv struct Failure { priv rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+pub fn main() fails { plasmaflow.api.Error, std.sys.IoError, Failure, recovery.Failure } {
+    provide { std.sys.Host, std.tasks.PoolTasks, plasmaflow.memory.Journal } {
+        let registry = plasmaflow.transport.Registry.new()
+        defer registry.close()
+        let keys = std.sync.Channel.new<Clients>(1)
+        defer keys.close_drain({ move clients => close_clients(move clients) })
+        handover(keys, enroll_clients(mut registry)?)?
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        recovery.before_reopen(INTERRUPTED_RUN)?
+        let listener = plasmaflow.loopback.listen(.{ backlog: 2, timeout_ms: SERVER_TIMEOUT_MS })?
+        let port = listener.port()
+        let stats = scope {
+            let client = fork { exercise(port, keys, stop)? }
+            let result = provide { plasmaflow.loopback.Clock, plasmaflow.durable.TimedGateway, Probe(stop) } {
+                try listener.serve(registry, stop)
+            }
+            std.tasks.Task.join(move client)?
+            result?
+        }
+        provide { plasmaflow.loopback.Clock, plasmaflow.durable.TimedGateway } {
+            check_shutdown(registry)?
+        }
+        recovery.after_reopen(INTERRUPTED_RUN)?
+        require(stats.interrupted > 0 && stats.rejected > 0, "missing interrupted or refused peers")?
+        std.sys.Stdio.write_out("Loopback passed · ${stats.replies} authenticated replies\n")?
+    }
+}
+
+priv fn exercise(port: u16, keys: std.sync.Channel<Clients>, stop: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+    defer stop.cancel()
+    let clients = keys.recv() catch { _ => fail Failure { rule: "missing credential handover" } }
+    defer close_clients(move clients)
+    let endpoint = plasmaflow.loopback.Endpoint { port, timeout_ms: 10000, versions: .{ max: 2 } }
+    contract(endpoint, clients) catch {
+        Failure { rule } => fail Failure { rule },
+        error => fail Failure { rule: "unexpected RPC failure $error" },
+    }
+}

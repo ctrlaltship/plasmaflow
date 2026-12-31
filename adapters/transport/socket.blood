@@ -1,0 +1,96 @@
+namespace plasmaflow.loopback
+
+priv const READ_CHUNK_BYTES: u64 = 65536
+
+priv linear struct Socket {
+    priv fd: std.os.Fd,
+    priv poller: std.sys.Poller,
+    priv events: Vec<std.sys.PollEvent> = [],
+    priv interest: std.sys.InterestFlag = .Readable,
+}
+
+priv fn socket(move fd: std.os.Fd) -> Socket
+    needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail .Unavailable }
+    let poller = std.sys.Poll.open() catch { _ => fail .Unavailable }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), .{ raw: 1 }, std.sys.Interest.of(.Readable)) catch {
+        _ => { close_poller(mut poller)?; fail .Unavailable }
+    }
+    Socket { fd, poller }
+}
+
+priv fn close_poller(mut poller: std.sys.Poller) needs { std.sys.Poll } fails { plasmaflow.api.Error } {
+    std.sys.Poll.close(mut poller) catch { _ => fail .Unavailable }
+}
+
+priv fn close_socket(move socket: Socket) needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
+    let Socket { fd, poller, .. } = move socket
+    defer std.sys.Net.close_quiet(move fd)
+    close_poller(mut poller)?
+}
+
+priv fn ready(mut socket: Socket, interest: std.sys.InterestFlag, timeout_ns: u64)
+    -> bool needs { std.sys.Poll } fails { plasmaflow.api.Error } {
+    if socket.interest != interest {
+        std.sys.Poll.modify_fd(mut socket.poller, socket.fd.borrow(), .{ raw: 1 },
+            std.sys.Interest.of(interest)) catch { _ => fail .Unavailable }
+        socket.interest = interest
+    }
+    let count = std.sys.Poll.wait(mut socket.poller, mut socket.events, .Some(timeout_ns)) catch {
+        _ => fail .Unavailable
+    }
+    count > 0
+}
+
+priv fn send(mut socket: Socket, bytes: std.bytes.Bytes, limit: Deadline)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
+    let offset = 0u64
+    while offset < bytes.len() {
+        let timeout = remaining(limit)?
+        let sent = std.sys.Net.send_from(socket.fd, bytes, offset) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                let _ = ready(mut socket, .Writable, timeout)?
+                continue
+            },
+            _ => fail .Unavailable,
+        }
+        if sent == 0 { fail .Unavailable }
+        offset += sent
+    }
+}
+
+priv fn fill(mut socket: Socket, mut bytes: std.bytes.Bytes, size: u64, limit: Deadline)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
+    while bytes.len() < size {
+        let timeout = remaining(limit)?
+        let wanted = std.num.min(size - bytes.len(), READ_CHUNK_BYTES)
+        let received = std.sys.Net.recv_upto(socket.fd, mut bytes, wanted) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                let _ = ready(mut socket, .Readable, timeout)?
+                continue
+            },
+            _ => fail .Unavailable,
+        }
+        if received == 0 { fail .Unavailable }
+    }
+}
+
+priv fn receive(mut socket: Socket, size: u64, limit: Deadline)
+    -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    fill(mut socket, mut bytes, size, limit)?
+    move bytes
+}
+
+priv fn receive_frame(mut socket: Socket, limit: Deadline)
+    -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
+    let bytes = receive(mut socket, plasmaflow.transport.PREFIX_BYTES, limit)?
+    let size = plasmaflow.transport.frame_size(bytes)?
+    fill(mut socket, mut bytes, size, limit)?
+    move bytes
+}
+
+priv fn nonce() -> Vec<u8> needs { std.sys.Random } fails { plasmaflow.api.Error } {
+    std.sys.Random.bytes(plasmaflow.transport.NONCE_BYTES) catch { _ => fail .Unavailable }
+}

@@ -1,0 +1,12 @@
+namespace plasmaflow.loopback
+
+/// UTC time for the server-owned control timestamp. Transport timeouts use
+/// the monotonic clock independently of this wall-clock reading.
+pub layer Clock: plasmaflow.api.Clock needs { std.sys.Clock } {
+    fn now_ms() -> u64 { unix_ms(std.sys.Clock.wall().ns) }
+}
+
+priv fn unix_ms(ns: i64) -> u64 {
+    if ns <= 0 { return 0 }
+    ns.to_u64() / NS_PER_MS
+}

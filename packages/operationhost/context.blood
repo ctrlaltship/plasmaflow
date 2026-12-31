@@ -96,6 +96,7 @@ pub layer Journal(grant: Grant): plasmaflow.operations.ContextPort
         let holder = current(binding, request.identity)?
         let answer = holder.with({ mut session =>
             let now = refresh(mut session, binding)?
+            if session.paused() && !(request.command is .WriteReceipt(_)) { fail .Paused }
             session.operation_write(request.clone(), now, grant.worker) catch { reason => {
                 let error = translate(reason)
                 if error == .UnknownCommit { binding.released.set(.Some(error)) }
@@ -119,6 +120,7 @@ pub layer Journal(grant: Grant): plasmaflow.operations.ContextPort
         let holder = current(binding, identity)?
         holder.with({ mut session =>
             let _ = refresh(mut session, binding)?
+            if session.paused() { fail .Paused }
             session.cancellation(identity) catch { reason => fail translate(reason) }
         })
     }

@@ -1,0 +1,29 @@
+namespace plasmaflow.loopback
+
+test "zero and unbounded backlog and timeout requests never reach the host" {
+    validate_options(.{ backlog: 1, timeout_ms: 1 })?
+    validate_options(.{ backlog: MAX_BACKLOG, timeout_ms: MAX_TIMEOUT_MS })?
+    for backlog in [-1i32, 0, MAX_BACKLOG + 1] {
+        assert (try validate_options(.{ backlog })) is .Err(.Invalid)
+    }
+    for timeout_ms in [0u64, MAX_TIMEOUT_MS + 1, std.u64.MAX] {
+        assert (try validate_options(.{ timeout_ms })) is .Err(.Invalid)
+    }
+}
+
+test "partial I/O spends a single monotonic deadline including the last representable nanosecond" {
+    let edge = std.u64.MAX
+    let limit = Deadline { start: edge - 5, budget: 5, stop: .None }
+    assert (try time_left(limit, edge - 6)) is .Err(.Unavailable)
+    assert time_left(limit, edge - 5)? == 5
+    assert time_left(limit, edge - 1)? == 1
+    assert (try time_left(limit, edge)) is .Err(.Unavailable)
+    assert (try time_left(limit, 0)) is .Err(.Unavailable)
+}
+
+test "the remote clock clamps pre-epoch values and truncates fractional milliseconds" {
+    assert unix_ms(-1) == 0
+    assert unix_ms(999999) == 0
+    assert unix_ms(1000000) == 1
+    assert unix_ms(1730000000123999999) == 1730000000123
+}

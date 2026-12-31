@@ -1,0 +1,68 @@
+namespace plasmaflow.tasks
+
+pub const FORMAT: u32 = 1
+pub const MAX_PAGE: u32 = 64
+
+/// The authenticated channel supplies the worker and the host supplies time.
+@derive(Eq, std.Json)
+pub struct Request {
+    pub version: u32 = FORMAT,
+    pub method: Method,
+}
+
+@derive(Eq, std.Json)
+pub enum Method {
+    Poll { program: u64, limit: u32 },
+    Read(plasmaflow.api.Handle),
+    Page { expected: plasmaflow.types.Fence, offset: u64, limit: u32 },
+    Act { expected: plasmaflow.types.Fence, action: Action },
+}
+
+@derive(Eq, std.Json)
+pub enum Action {
+    Lease(plasmaflow.leases.Action),
+    Propose(plasmaflow.definition.Decision),
+    Wake,
+    Resume(plasmaflow.activation.Identity),
+    Observe { identity: plasmaflow.activation.Identity, outcome: plasmaflow.activation.Outcome },
+}
+
+/// Page offsets address completed workflow entries, independent of host writes.
+@derive(Eq, std.Json)
+pub struct Page {
+    pub fence: plasmaflow.types.Fence,
+    pub offset: u64,
+    pub entries: Vec<plasmaflow.history.Entry>,
+}
+
+@derive(Eq, std.Json)
+pub struct State {
+    pub view: plasmaflow.api.View,
+    pub lease: Option<plasmaflow.leases.Lease>,
+    pub pending: Option<plasmaflow.activation.Pending>,
+    pub deferred: bool,
+    pub now_ms: u64,
+}
+
+/// Only a successful claim or a leased read includes the immutable start.
+/// Only the acknowledgment of a fresh dispatch includes execution authority.
+@derive(Eq, std.Json)
+pub struct Receipt {
+    pub state: State,
+    pub start: Option<plasmaflow.api.Start> = .None,
+    pub fresh: Option<plasmaflow.activation.Pending> = .None,
+}
+
+@derive(Eq, std.Json)
+pub enum Response { Queue(Vec<plasmaflow.store.Due>), Page(Page), Receipt(Receipt) }
+
+/// Never retry an action automatically. A lost response can represent a
+/// committed send. A subsequent read describes only the pending obligation.
+pub fn call(worker: u64, move method: Method) -> Response
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let request = Request { method }
+    let limit = plasmaflow.transport.MAX_PAYLOAD_BYTES
+    if plasmaflow.codec.encoded_size(request) > limit { fail .Limit }
+    let response = plasmaflow.transport.Workers.dispatch(worker, std.json.encode(request))?
+    plasmaflow.codec.decode<Response>(response, limit) catch { _ => fail .UnknownCommit }
+}

@@ -1,0 +1,108 @@
+namespace powercut
+
+priv const RUN: u64 = 79
+priv const PROGRAM: u64 = 208
+priv const START_MS: u64 = 1800000000111
+priv const DUE_MS: u64 = 1800000000411
+
+priv fn admission() -> plasmaflow.api.Start {
+    .{ handle: .{ run: RUN, program: PROGRAM }, workflow: "dispatch", version: "1", input: "41" }
+}
+
+priv fn work(cancelling: bool) -> plasmaflow.activation.Pending {
+    .{
+        identity: .{ run: RUN, step: 0, attempt: 1, execution: 2 },
+        operation: .{ name: "send", input: "41", recovery: .Reconcile },
+        cancelling,
+    }
+}
+
+/// Expected observations are supplied alongside each input, independently of the fold.
+priv struct Transition {
+    priv command: u64,
+    priv event: plasmaflow.engine.Event,
+    priv at: u64 = START_MS,
+    priv epoch: u64,
+    priv phase: plasmaflow.api.Status,
+    priv steps: u64,
+    priv issue: bool = false,
+}
+
+priv fn timeline(cancel: bool) -> Vec<Transition> {
+    let events: Vec<Transition> = [
+        .{
+            command: 83, epoch: 0, phase: .Executing, steps: 0, issue: true,
+            event: .Propose(.Request(.{ name: "notify", action: .Call(work(false).operation) })),
+        },
+        .{ command: 21, event: .Handoff, epoch: 1, phase: .Executing, steps: 0 },
+    ]
+    if cancel {
+        events.push(.{ command: 12, event: .Control(.Cancel), epoch: 1, phase: .Cancelling, steps: 0 })
+    }
+    events.push(.{
+        command: 55, event: .Observe { identity: work(false).identity, outcome: .Confirmed("42") },
+        epoch: 1, phase: if cancel { .Cancelled } else { .Ready }, steps: 1,
+    })
+    if cancel { return move events }
+    events.push(.{
+        command: 19, event: .Propose(.Request(.{ name: "cooldown", action: .Sleep(.Milliseconds(300)) })),
+        epoch: 1, phase: .Sleeping, steps: 1,
+    })
+    events.push(.{ command: 6, event: .Handoff, at: DUE_MS - 1, epoch: 2, phase: .Sleeping, steps: 1 })
+    events.push(.{ command: 98, event: .Wake, at: DUE_MS, epoch: 2, phase: .Ready, steps: 2 })
+    events.push(.{ command: 37, event: .Propose(.Return("42")), at: DUE_MS, epoch: 2, phase: .Complete, steps: 2 })
+    move events
+}
+
+priv struct Expected {
+    priv row: plasmaflow.store.Record,
+    priv post: plasmaflow.api.View,
+    priv request: Option<plasmaflow.durable.Mutation> = .None,
+    priv issue: bool = false,
+}
+
+priv fn frame<T: std.Json>(value: T) -> str {
+    let body = std.json.encode(value)
+    let sum = std.hash.crc32c(body)
+    "pf1:$sum:$body"
+}
+
+priv fn start_row() -> Expected {
+    let prior = plasmaflow.types.Fence { run: RUN, program: PROGRAM }
+    let committed = plasmaflow.types.Fence { revision: 1, ..prior }
+    let event = frame(admission())
+    let bytes = event.len()
+    .{
+        row: .{ prior, committed, command: 0, event, wake_at: .Some(0) },
+        post: .{ fence: committed, status: .Ready, steps: 0, bytes, deadline_ms: .None, output: .None },
+    }
+}
+
+priv fn expected(prior: plasmaflow.api.View, move input: Transition) -> Expected {
+    let request = plasmaflow.durable.Mutation {
+        expected: prior.fence, command: input.command, at_ms: input.at, event: move input.event,
+    }
+    let event = frame(request)
+    let bytes = prior.bytes + event.len()
+    let committed = plasmaflow.types.Fence { revision: prior.fence.revision + 1, epoch: input.epoch, ..prior.fence }
+    let deadline: Option<u64> = if input.phase == .Sleeping { .Some(DUE_MS) } else { .None }
+    let output: Option<str> = if input.phase == .Complete { .Some("42") } else { .None }
+    .{
+        row: .{
+            prior: prior.fence, committed, command: input.command, event,
+            wake_at: if input.phase == .Ready { .Some(0) } else { deadline },
+        },
+        post: .{ fence: committed, status: input.phase, steps: input.steps, bytes, deadline_ms: deadline, output },
+        request: .Some(move request), issue: input.issue,
+    }
+}
+
+priv fn script(cancel: bool) -> Vec<Expected> {
+    let rows: Vec<Expected> = [start_row()]
+    let events = timeline(cancel)
+    for input in move events {
+        let next = expected(rows[rows.len() - 1].post, move input)
+        rows.push(move next)
+    }
+    move rows
+}

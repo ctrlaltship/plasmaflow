@@ -4,10 +4,15 @@ priv fn transfer_key(id: plasmaflow.activation.Identity) -> str { "request/${id.
 
 priv fn receipt_key(id: plasmaflow.activation.Identity) -> str { "receipt/${id.step}" }
 
+/// A confirmed receipt remains conclusive across attempts of the same step.
+pub fn State.has_receipt(state: State, identity: plasmaflow.activation.Identity) -> bool {
+    state.run == .Some(identity.run) && state.records.contains(receipt_key(identity))
+}
+
 priv fn pending_send(state: State, id: plasmaflow.activation.Identity) -> bool {
     let prior = state.records.get_view(transfer_key(id))
     if prior is .Some(.Transfer { sent: .Some(original), .. }) {
-        return id.attempt == original.attempt && !state.records.contains(receipt_key(id))
+        return id.attempt == original.attempt && !state.has_receipt(id)
     }
     false
 }
@@ -27,7 +32,7 @@ priv fn retain(state: State, mut update: Update, move request: RetainedRequest, 
         if !send { return }
         if sent is .Some(previous) && previous.attempt >= update.identity.attempt { fail .AlreadySent }
     }
-    if state.records.contains(receipt_key(update.identity)) { fail .ReceiptConflict }
+    if state.has_receipt(update.identity) { fail .ReceiptConflict }
     let sent: Option<plasmaflow.activation.Identity> = if send { .Some(update.identity) } else { .None }
     stage(state, mut update, move key, .Transfer { request, sent })?
 }

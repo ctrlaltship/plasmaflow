@@ -4,7 +4,7 @@ namespace plasmaflow.operations
 pub enum Error {
     InvalidKey, InvalidValue, InvalidPolicy, InvalidCursor, InvalidResponse,
     SchemaMismatch, RequestConflict, ReceiptConflict, RevisionConflict, PollConflict,
-    Stale, Cancelled, Denied, Deferred, NoWait, NotDue, StaleNews,
+    Stale, Cancelled, Paused, Denied, Deferred, NoWait, NotDue, StaleNews,
     AlreadySent, PendingSend, DeadlineOverflow, Limit, Unavailable, UnknownCommit, Corrupt,
 }
 
@@ -90,6 +90,7 @@ priv fn validate_value(value: Value) fails { Error } {
 
 pub fn Value.encode<T: std.Json>(schema: str, value: T) -> Value fails { Error } {
     validate_key(schema)?
+    if plasmaflow.codec.encoded_size(value) > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .Limit }
     let encoded = Value { schema: schema.clone(), json: std.json.encode(value) }
     validate_value(encoded)?
     move encoded

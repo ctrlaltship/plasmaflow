@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "catalogcheck" }
         Dep { name: "coordinationcheck" }
+        Dep { name: "dispatchcheck" }
         Dep { name: "operationcheck" }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.types" }

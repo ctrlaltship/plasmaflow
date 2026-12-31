@@ -1,0 +1,101 @@
+# Operation context
+
+[Typed API](../packages/operations) · [Journal binding](../packages/operationhost) · [Runnable contract](../integration/operationcheck) · [Recovery protocol](protocol.md#interrupted-operations)
+
+A workflow describes a call. A worker consumes its fresh permit and invokes the registered handler. The handler gets a `plasmaflow.operations.Context` and only the services it declares. The host owns the journal, trusted clock and worker lease.
+
+## Write a handler
+
+This handler records a choice, hands control back while waiting and preserves a typed receipt. Its first invocation returns `.Inconclusive` **after the committed deferral**. The runner sees the wait and stops. A later scheduling decision resumes the same operation, attempt and execution under a new dispatch revision.
+
+```blood
+priv fn reserve(ctx: plasmaflow.operations.Context, due_ms: u64)
+    -> plasmaflow.activation.Outcome
+    needs { plasmaflow.operations.ContextPort } fails { plasmaflow.operations.Error } {
+    ctx.assert_active()?
+    let quantity = ctx.choose("quantity", "quantity/v1", { => 42u64 })?
+    if ctx.read_kept<bool>("started", "started/v1")?.is_none() {
+        let _ = ctx.keep_value("started", "started/v1", true)?
+        let mark = ctx.news("inventory")?
+        let _ = ctx.r#defer(.{ until_ms: .Some(due_ms), news: .Some(move mark) })?
+        return .Inconclusive
+    }
+    ctx.write_receipt("quantity/v1", quantity)?
+    .Confirmed(std.json.encode(quantity))
+}
+```
+
+Propagate every error to the host. A failed operation-context write supplies no provider authority. An inconclusive reply without a registered wait requires reconciliation. Never run the original handler from a recovered pending record.
+
+The [runner contract](../integration/operationcheck/runner.blood) shows a workflow and worker layer using the same API. The [lookup handler](../integration/operationcheck/lookup.blood) exercises kept values, bounded pages, polling and binary retention across an owner restart. Blood uses the escaped spellings `r#defer` and `r#service` for keywords.
+
+## Bind a host
+
+An execution request originates in `Permit.into_request`. Its dispatch fence is absent from `Session.pending()`. The trusted host checks the worker's authenticated ID and constructs the grant in a scope providing `plasmaflow.store.Journal` and `plasmaflow.api.Clock`.
+
+```blood
+let grant = plasmaflow.operationhost.Grant.execution(request, at_ms, worker)?
+provide { plasmaflow.operationhost.Journal(grant) } {
+    let ctx = plasmaflow.operations.Context.new(request.identity)
+    reserve(ctx, due_ms)?
+}
+```
+
+The embedded worker ID defaults to zero. A grant carries the pinned program, run, step, attempt, execution, lease epoch, dispatch revision and time of issue. Opening the binding can raise `plasmaflow.durable.Error`. Every access refreshes the session suffix and checks the clock, worker, lease, epoch, current execution and dispatch revision. A backward clock sample refuses access. A paused run permits receipt storage and blocks new sends. A successful wait registration closes the local binding. A wake with the same execution ID invalidates all older grants. Scope exit closes the owned journal session, including on failure.
+
+For an interrupted operation use `Grant.reconcile(session, identity, at_ms, worker)`. This role can read the original request and write a receipt, including during cancellation. It cannot transmit another request, publish news or resume a waiter. A cancelled operation with a potentially live sender stays unresolved until the host supplies conclusive evidence.
+
+## What is retained
+
+| API | Binding and behavior |
+| --- | --- |
+| `run_id`, `step_id`, `operation_key` | Stable run and step, including on retry. |
+| `identity`, `attempt_id`, `attempt`, `execution_id` | The attempt ID includes the operation key. Execution replacement preserves the step and can preserve the attempt. |
+| `choose` | A lazy candidate and versioned schema. A prior value bypasses the callback. A concurrent winner determines the retained value. Use a side-effect-free candidate. |
+| `keep_value`, `read_kept` | Step-local typed state shared by all attempts. Each accepted update advances its local revision. |
+| `keep_run_value`, `read_run_kept` | Shared run state. Supply expected revision zero to create or the observed revision to update. A stale write returns `.RevisionConflict`. |
+| `retain_request`, `retained_request` | The exact provider and bytes. Repeating the same request succeeds. Changing a byte or provider returns `.RequestConflict`. |
+| `write_receipt`, `read_receipt`, `read_receipt_for` | Immutable evidence under the operation key with the original execution. An equal duplicate preserves the owner and the committed revision. Different evidence returns `.ReceiptConflict`. |
+| `results_page` | Return the zero-based ordinal, scoped address and reply. Omit request inputs. A page contains at most 64 entries and 1 MiB of canonical entry bytes. The cursor carries run, program, lineage, revision and offset. Start a fresh scan after a write. |
+| `cancellation`, `assert_active` | Recheck the live host on every call. Late receipts can still settle cancellation. |
+| `news`, `r#defer` | Register a deadline, a keyed high-water mark or both. News observed after the read makes the waiter immediately eligible. |
+| `poll`, `poll_progress` | The first and last observations, timestamps, deadline, ordinal, interval, policy and news position survive suspension. |
+
+`State.prepare` validates the request against the pending execution without changing the owner. It stages at most one indexed record and one wait. The engine installs that candidate with `State.apply` only after a successful base-fence comparison. Failed, stale or duplicate transactions convey no permission. Replay reconstructs the state from the same requests. Direct JSON snapshots in refinement tests represent trusted in-memory values. Durable recovery validates and folds the journal.
+
+Keys and schema labels are bounded to 512 bytes. A value must be canonical JSON within the [codec bounds](../packages/codec/json.blood). The index allows 16,384 records, up to 64 MiB of retained keys and payloads, and 16,384 independently bounded waits. One record slot and a maximum receipt payload are reserved for the serial owner. A smaller run journal limit takes precedence. The host must also allocate journal space for cancellation and cleanup.
+
+## External capabilities
+
+The [connection API](../packages/operations/services.blood) records the provider, operation, service name, bound value names, request bytes and named uploads in one `.BeginSend` transition. Only an acknowledged fresh commit can issue a linear `Dispatch`. A second send in the same attempt, including under a replacement execution, is refused. An acknowledged receipt also prevents another send. An uncertain commit closes the binding until an owner checks the retained facts. Authority is resolved again immediately before dispatch.
+
+The host supplies a `ServicePort` that maps declared names to live authority and resolves secrets internally. Keep credentials out of request bodies, uploads and receipts. The SDK retains the supplied bytes exactly. The total request body plus uploads is limited to 128 KiB and at most 32 value names and 32 uploads. Host limits may be lower. A service adapter must enforce response limits while reading and fence a process that stalls after its final check.
+
+The [workspace API](../packages/operations/workspace.blood) issues a linear read for a permitted relative path at an exact workspace revision. Empty or traversal components and alternate path separators fail. The adapter owns physical path resolution, symlink containment, immutable snapshot identity and bounded reads. It must protect those constraints through the actual I/O. [Example ports](../integration/operationcheck/capabilities.blood) run without host privileges.
+
+## Retry and polling
+
+`retry_at(now_ms, attempt, limit, backoff)` computes the next absolute deadline after an authorized retry. The first retry uses the initial interval. Growth saturates before multiplication can overflow. Exhaustion returns `.None` and invalid or overflowing deadlines fail. This helper supplies timing only. The engine owns evidence, budget admission and the next attempt.
+
+A poll with `.Unavailable` never establishes absence. An observed `.NotMatched` can expire only at or after the recorded deadline and while its news position is still current. The next interval cannot grow beyond the policy maximum. If the deadline passes without a successful observation, the operation continues to wait. It can remain unresolved indefinitely. A policy change or backward timestamp refuses continuation.
+
+## Check the implementation
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 blood test packages/operations --engine vm --frozen
+BLOOD_NO_VERDICT_CACHE=1 blood test packages/operations --engine native --release --frozen
+blood bench packages/operations --frozen --samples 9 --warmup-ms 70 --min-ms 100
+blood run memorycheck.main --release --frozen
+blood run sqlitecheck.main --release --frozen
+```
+
+The [PostgreSQL check](storage.md#run-the-contracts) uses the same restart contract. The real driver checks are separate from finite proofs.
+
+| Refinement | Exhausted graph | Negative controls |
+| --- | --- | --- |
+| [One operation](../packages/operations/transfer_refinement_tests.blood), one attempt, two distinct requests and two receipts, cancellation, stale identity and restart | 30 states, 270 edges, depth 4 | Reissue a send, accept a conflicting receipt, ignore cancellation |
+| [Two steps](../packages/operations/slot_refinement_tests.blood), one shared key, two revisions, one step-local Boolean choice and restart | 15 states, 105 edges, depth 4 | Overwrite the choice, acknowledge a stale writer |
+| [One wait](../packages/operations/wait_refinement_tests.blood), one relevant news advance, unrelated news, early and due wakes, stale identity, cancellation and restart | 14 states, 52 edges, depth 5 | Forget a prior observation, deliver early, retain a cancelled waiter |
+| [Second poll](../packages/operations/poll_refinement_tests.blood), three observation classes before, at and after one deadline with and without fresh news | 1 state, 18 edges, depth 1 | Expire after an unavailable observation |
+
+Each graph uses `verify.Sut` against production preparation and application and requires both `.Proved` and an exhausted graph. These domains cover finite observations. They leave arbitrary payloads, unbounded histories, authenticated identity, external I/O, storage isolation and provider guarantees as separate obligations.

@@ -1,0 +1,166 @@
+namespace plasmaflow.operations
+
+@derive(Copy, Eq, Hash)
+priv struct SlotView {
+    priv chosen: Option<bool> = .None,
+    priv shared: Option<bool> = .None,
+    priv revision: u64 = 0,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Edit { ChooseTrue, ChooseFalse, CreateTrue, CreateFalse, ReplaceTrue, ReplaceFalse, Reopen }
+
+@derive(Copy, Eq)
+priv enum Response { Choice(bool), Revision(u64), Conflict, Open }
+
+@derive(Copy)
+priv struct Slots {}
+
+priv fn expected_edit(state: SlotView, edit: Edit) -> Response {
+    match edit {
+        .ChooseTrue => .Choice(state.chosen ?? true),
+        .ChooseFalse => .Choice(state.chosen ?? false),
+        .CreateTrue | .CreateFalse => if state.revision == 0 { .Revision(1) } else { .Conflict },
+        .ReplaceTrue | .ReplaceFalse => if state.revision == 1 { .Revision(2) } else { .Conflict },
+        .Reopen => .Open,
+    }
+}
+
+impl verify.Named<Edit> for Slots {
+    fn action_name(_model: Self, edit: Edit) -> str { edit.name().clone() }
+}
+
+impl verify.Model<SlotView, Edit> for Slots {
+    fn init(_model: Self, mut out: Vec<SlotView>) { out.push(SlotView {}) }
+
+    fn actions(_model: Self, _view: SlotView, mut out: Vec<Edit>) {
+        for edit in Edit.values() { out.push(edit) }
+    }
+
+    fn step(_model: Self, state: SlotView, edit: Edit) -> Option<SlotView> {
+        let next = state
+        match expected_edit(state, edit) {
+            .Choice(value) => next.chosen = .Some(value),
+            .Revision(number) => {
+                next.revision = number
+                next.shared = .Some(edit == .CreateTrue || edit == .ReplaceTrue)
+            },
+            _ => (),
+        }
+        .Some(next)
+    }
+
+    fn check(_model: Self, state: SlotView, mut failures: Vec<verify.FailureId>) {
+        if state.revision > 2 || (state.revision == 0) != state.shared.is_none() {
+            failures.push(verify.FailureId.invariant("slots", .Custom("invalid revision")))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum SlotMutation { None, ReplaceChoice, AcknowledgeStale }
+
+priv struct SlotMachine {
+    priv data: State,
+    priv response: Response = .Open,
+    priv mutation: SlotMutation,
+    priv invalid: bool = false,
+}
+
+priv fn second_step() -> plasmaflow.activation.Identity {
+    plasmaflow.activation.Identity { step: 1, execution: 3, ..owner() }
+}
+
+priv fn saved_slot(state: State) -> SlotView fails { Error } {
+    let .Value(choice) = state.read(owner(), .Choice("key"))? else { fail .InvalidResponse }
+    if state.read(second_step(), .Choice("key"))? != .Value(.None) { fail .Corrupt }
+    let .Kept(item) = state.read(second_step(), .RunKept("key"))? else { fail .InvalidResponse }
+    if state.read(owner(), .RunKept("key"))? != .Kept(item.clone()) { fail .Corrupt }
+    let view = SlotView {}
+    if choice is .Some(value) { view.chosen = .Some(value.decode<bool>("flag/v1")?) }
+    if item is .Some(kept) {
+        view.shared = .Some(kept.value.decode<bool>("flag/v1")?)
+        view.revision = kept.revision
+    }
+    view
+}
+
+priv fn edit_slot(mut sut: SlotMachine, edit: Edit) -> Response fails { Error } {
+    if edit == .Reopen {
+        let text = std.json.encode(sut.data)
+        sut.data = std.json.decode<State>(text) catch { _ => fail .Corrupt }
+        return .Open
+    }
+    let chosen = edit == .ChooseTrue || edit == .CreateTrue || edit == .ReplaceTrue
+    let value = Value.encode("flag/v1", chosen)?
+    let identity = if edit == .ReplaceTrue || edit == .CreateFalse { second_step() } else { owner() }
+    let command: Command = match edit {
+        .ChooseTrue | .ChooseFalse => .Choose { key: "key", candidate: move value },
+        .CreateTrue | .CreateFalse => .KeepRunValue { key: "key", expected: 0, value },
+        .ReplaceTrue | .ReplaceFalse => .KeepRunValue { key: "key", expected: 1, value },
+        .Reopen => fail .InvalidValue,
+    }
+    let update = sut.data.prepare(identity, false, 1, .{ identity, command }) catch {
+        Error.RevisionConflict => {
+            if sut.mutation == .AcknowledgeStale { return .Revision(2) }
+            return .Conflict
+        },
+        _ => ?,
+    }
+    let answer = update.answer()
+    sut.data.apply(move update)
+    match answer {
+        .Value(.Some(selected)) => {
+            if sut.mutation == .ReplaceChoice { return .Choice(chosen) }
+            .Choice(selected.decode<bool>("flag/v1")?)
+        },
+        .Revision(revision) => .Revision(revision),
+        _ => fail .InvalidResponse,
+    }
+}
+
+impl verify.Snapshot<str> for SlotMachine {
+    fn save(sut: Self) -> str { std.json.encode(sut.data) }
+    fn restore(mut sut: Self, move saved: str) {
+        let .Ok(data) = try std.json.decode<State>(saved) else { sut.invalid = true; return }
+        sut.data = move data
+        sut.response = .Open
+    }
+}
+
+impl verify.Sut<SlotView, Edit> for SlotMachine {
+    fn reset(mut sut: Self) { sut.data = State.new(); sut.response = .Open; sut.invalid = false }
+    fn apply(mut sut: Self, edit: Edit) fails { verify.Refused } {
+        if sut.invalid { fail verify.Refused {} }
+        let answer = edit_slot(mut sut, edit) catch { _ => fail verify.Refused {} }
+        sut.response = answer
+    }
+    fn observe(sut: Self) -> SlotView {
+        let .Ok(view) = try saved_slot(sut.data) else { return SlotView { revision: std.u64.MAX } }
+        view
+    }
+}
+
+priv fn check_slots(mutation: SlotMutation) -> verify.Proof<Edit> needs { std.test.Asserts } {
+    let spec = verify.spec<Slots, SlotView, Edit>(Slots {})
+    let found = spec.try_explore(.{ name: "shared revisions and local choices" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 15, edges: 105, depth: 4, .. } }
+    let machine = SlotMachine { mutation, data: State.new() }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "durable slots" },
+        { state => state },
+        { state, event, sut => sut.response == expected_edit(state, event) },
+    )
+}
+
+test "two steps with one shared revisioned key preserve the original operation-local choice" {
+    check_slots(.None).assert_proved()
+}
+
+test "overwriting a choice or acknowledging a stale revision violates slot refinement" {
+    for mutation in [SlotMutation.ReplaceChoice, SlotMutation.AcknowledgeStale] {
+        assert check_slots(mutation) is .Violated { .. }
+    }
+}

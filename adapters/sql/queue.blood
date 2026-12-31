@@ -1,0 +1,66 @@
+namespace plasmaflow.sql
+
+priv const DUE_MIGRATION: i64 = 1
+
+/// Install and backfill the projection once, under the schema transaction.
+/// A failed backfill rolls back its marker with the DDL.
+priv fn install_queue(tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS pf_migrations (version BIGINT PRIMARY KEY)")?
+    let claimed = tx.exec(sql"INSERT INTO pf_migrations (version) VALUES ($DUE_MIGRATION)
+        ON CONFLICT (version) DO NOTHING")?
+    if claimed == 0 { return }
+    if claimed != 1 { fail .Transaction }
+    let _ = tx.exec(sql"CREATE TABLE pf_due (
+        run_id BIGINT PRIMARY KEY REFERENCES pf_runs(run_id),
+        program BIGINT NOT NULL,
+        revision BIGINT NOT NULL,
+        epoch BIGINT NOT NULL,
+        wake_at BIGINT NOT NULL
+    )")?
+    let _ = tx.exec(sql"INSERT INTO pf_due (run_id, program, revision, epoch, wake_at)
+        SELECT r.run_id, r.program, r.revision, r.epoch, e.wake_at
+        FROM pf_runs r INNER JOIN pf_events e
+        ON e.run_id = r.run_id AND e.revision = r.revision
+        WHERE r.run_id > 0 AND e.wake_at IS NOT NULL")?
+    let _ = tx.exec(sql"CREATE INDEX pf_due_by_program ON pf_due (program, wake_at, run_id)")?
+}
+
+priv fn schedule(tx: sql.Tx, fence: plasmaflow.types.Fence, wake_at: Option<u64>)
+    needs { sql.Db } fails { sql.Error } {
+    if fence.run == 0 { return }
+    let .Some(at) = wake_at else {
+        let _ = tx.exec(sql"DELETE FROM pf_due WHERE run_id = ${fence.run}")?
+        return
+    }
+    let changed = tx.exec(sql"INSERT INTO pf_due (run_id, program, revision, epoch, wake_at)
+        VALUES (${fence.run}, ${fence.program}, ${fence.revision}, ${fence.epoch}, $at)
+        ON CONFLICT (run_id) DO UPDATE SET
+            program = excluded.program, revision = excluded.revision,
+            epoch = excluded.epoch, wake_at = excluded.wake_at")?
+    if changed != 1 { fail .Transaction }
+}
+
+@derive(Copy, sql.Row)
+priv struct Scheduled {
+    priv run_id: u64,
+    priv program: u64,
+    priv revision: u64,
+    priv epoch: u64,
+    priv wake_at: u64,
+}
+
+priv fn read_due(program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due>
+    needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT run_id, program, revision, epoch, wake_at FROM pf_due
+        WHERE program = $program AND wake_at <= $now_ms AND run_id > 0
+        ORDER BY wake_at, run_id LIMIT $limit".query_as<Scheduled>()?
+    let due: Vec<plasmaflow.store.Due> = Vec.with_capacity(rows.len())
+    for row in rows {
+        if row.revision == 0 || row.epoch > row.revision { fail .Decode }
+        due.push(.{
+            fence: .{ run: row.run_id, program: row.program, revision: row.revision, epoch: row.epoch },
+            at_ms: row.wake_at,
+        })
+    }
+    move due
+}

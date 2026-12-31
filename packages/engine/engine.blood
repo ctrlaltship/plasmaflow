@@ -38,6 +38,7 @@ pub linear struct Run {
     priv dispatch_revision: u64 = 0,
     priv authority: plasmaflow.leases.State,
     priv paused: bool = false,
+    priv distributed: bool = false,
     priv inbox: plasmaflow.inbox.State,
     priv limits: plasmaflow.api.Limits = .{},
 }

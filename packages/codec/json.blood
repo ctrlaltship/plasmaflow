@@ -17,9 +17,15 @@ pub fn decode<T: std.Json>(text: str, limit: u64) -> T fails { Error } {
 }
 
 pub fn validate(text: str) fails { Error } {
+    let _ = document(text)?
+}
+
+/// Return the already validated document to readers that need structural access.
+pub fn document(text: str) -> std.json.Doc fails { Error } {
     let doc = parse(text, MAX_PAYLOAD_BYTES)?
     unique_members(doc.root())?
     if doc.encode() != text { fail .NonCanonical }
+    move doc
 }
 
 priv fn parse(text: str, limit: u64) -> std.json.Doc fails { Error } {
@@ -41,4 +47,11 @@ priv fn unique_members(node: std.json.DocNode) fails { Error } {
         let items = node.elems()
         while items.next(node) is .Some(item) { unique_members(item)? }
     }
+}
+
+pub fn encoded_size<T: std.Json>(value: T) -> u64 {
+    let sink: Vec<u8> = []
+    let size: u64 = 0
+    std.Json.to_json(value, mut sink.view_of_mut(), mut size)
+    size
 }

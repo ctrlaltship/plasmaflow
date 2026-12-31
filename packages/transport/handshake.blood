@@ -1,0 +1,68 @@
+namespace plasmaflow.transport
+
+pub const VERSION: u16 = 1
+pub const NONCE_BYTES: u64 = 32
+pub const GREETING_BYTES: u64 = 8 + 2 + 2 + NONCE_BYTES
+pub const CHALLENGE_BYTES: u64 = 2 + NONCE_BYTES + TAG_BYTES
+priv const CHALLENGE_DOMAIN: str = "plasmaflow/challenge"
+
+@derive(Copy, Eq)
+pub struct Versions {
+    pub min: u16 = VERSION,
+    pub max: u16 = VERSION,
+}
+
+priv fn select(versions: Versions) -> u16 {
+    if versions.min > 0 && versions.min <= VERSION && VERSION <= versions.max { VERSION } else { 0 }
+}
+
+pub struct Greeting {
+    priv key: view Credential,
+    priv versions: Versions,
+    priv bytes: std.bytes.Bytes,
+}
+
+pub fn greet(key: Credential, versions: Versions, nonce: [u8])
+    -> Greeting from { key } fails { plasmaflow.api.Error } {
+    if nonce.len != NONCE_BYTES || versions.min == 0 || versions.min > versions.max { fail .Invalid }
+    let bytes = std.bytes.Bytes.with_capacity(GREETING_BYTES)
+    bytes.push_u64_be(key.identity)
+    bytes.push_u16_be(versions.min)
+    bytes.push_u16_be(versions.max)
+    bytes.push_bytes(nonce)
+    Greeting { key, versions, bytes }
+}
+
+pub fn Greeting.bytes(greeting: Greeting) -> view std.bytes.Bytes { greeting.bytes }
+
+/// Exactly one request may spend a fresh server nonce, including failure paths.
+pub linear struct Challenge {
+    priv grant: view Grant,
+    priv version: u16,
+    priv bytes: std.bytes.Bytes,
+}
+
+pub fn challenge(registry: Registry, greeting: [u8], nonce: [u8])
+    -> Challenge from { registry } fails { plasmaflow.api.Error } {
+    if greeting.len != GREETING_BYTES || nonce.len != NONCE_BYTES { fail .Invalid }
+    let grant = find_grant(registry, std.bytes.load_u64_be(greeting, 0))?
+    let version = select(.{
+        min: std.bytes.load_u16_be(greeting, 8), max: std.bytes.load_u16_be(greeting, 10),
+    })
+    let bytes = std.bytes.Bytes.with_capacity(CHALLENGE_BYTES)
+    bytes.push_u16_be(version)
+    bytes.push_bytes(nonce)
+    append_tag(mut bytes, grant.credential, CHALLENGE_DOMAIN, greeting)
+    Challenge { grant, version, bytes }
+}
+
+pub fn Challenge.bytes(challenge: Challenge) -> view std.bytes.Bytes { challenge.bytes }
+pub fn Challenge.compatible(challenge: Challenge) -> bool { challenge.version != 0 }
+pub fn Challenge.close(move challenge: Challenge) { let Challenge { .. } = move challenge }
+
+priv fn verify_challenge(greeting: Greeting, data: [u8]) fails { plasmaflow.api.Error } {
+    if data.len != CHALLENGE_BYTES { fail .Invalid }
+    authenticate(greeting.key, CHALLENGE_DOMAIN, greeting.bytes, data)?
+    let version = std.bytes.load_u16_be(data, 0)
+    if version == 0 || version != select(greeting.versions) { fail .WrongVersion }
+}

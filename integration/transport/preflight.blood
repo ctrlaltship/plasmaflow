@@ -1,0 +1,21 @@
+namespace transportcheck
+
+priv fn preflight(endpoint: plasmaflow.loopback.Endpoint, writer: plasmaflow.transport.Credential)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure, plasmaflow.api.Error } {
+    // A peer that never sends its greeting must not hold the next caller forever.
+    let silent = std.sys.Net.connect(std.sys.SocketAddr.localhost(endpoint.port),
+        std.sys.poll_timespec(.Some(1000000000))) catch { _ => fail .Unavailable }
+    defer std.sys.Net.close_quiet(move silent)
+    let future = plasmaflow.loopback.Endpoint { versions: .{ min: 2, max: 2 }, ..endpoint }
+    provide { plasmaflow.loopback.Gateway(future, writer) } {
+        let result = try plasmaflow.client.inspect(target())
+        require(result is .Err(.WrongVersion), "incompatible peer negotiated a version")?
+    }
+    let bytes = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch { _ => fail .Unavailable }
+    let wrong = plasmaflow.transport.Credential.new(WRITER, move bytes)?
+    defer wrong.close()
+    provide { plasmaflow.loopback.Gateway(endpoint, wrong) } {
+        let result = try plasmaflow.client.inspect(target())
+        require(result is .Err(.Denied), "wrong secret accepted")?
+    }
+}

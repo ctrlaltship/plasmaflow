@@ -109,8 +109,8 @@ A run's policy can impose tighter bounds. Refusals leave prior evidence intact.
 ## Verification
 
 ```sh
-BLOOD_NO_VERDICT_CACHE=1 blood test packages/inbox packages/sdk packages/client --engine vm --frozen
-BLOOD_NO_VERDICT_CACHE=1 blood test packages/inbox packages/sdk packages/client --engine native --release --frozen
+BLOOD_NO_VERDICT_CACHE=1 blood test packages/inbox packages/sdk packages/client verification/inbox_tests.blood --engine vm --frozen
+BLOOD_NO_VERDICT_CACHE=1 blood test packages/inbox packages/sdk packages/client verification/inbox_tests.blood --engine native --release --frozen
 blood bench packages/inbox --frozen --samples 21 --warmup-ms 100 --min-ms 200
 ```
 
@@ -118,12 +118,17 @@ blood bench packages/inbox --frozen --samples 21 --warmup-ms 100 --min-ms 200
 | --- | ---: | ---: | ---: |
 | [Signal ownership and reconstruction](../packages/inbox/signal_proof_tests.blood) | 30 | 161 | 6 |
 | [Control input partitions](../packages/inbox/control_proof_tests.blood) | 1 | 148 | 1 |
+| [Engine, inbox and typed SDK replay](../verification/inbox_tests.blood) | 180 | 422 | 16 |
 
 The first `verify.Model` tracks one delivery, one bounded wait and a second consumer after expiry. It explores immediate and delayed availability, early and due wakes, duplicates, conflicting reuse, cancellation and reconstruction. The implementation uses `prepare`, `apply` and a serialized restore before each edge. The checker compares the observed state and output with `try_refine_out`. Separate mutants claim an expired or repeated delivery.
 
-The control proof exhausts 96 approval cases, 20 participant cases and 32 news cases. It constructs a real prefix for each input and compares the resulting command or step observation. Three mutants allow an unauthorized vote, accept an old session owner or miss a news wake. Both graphs must be exhausted, both positive refinements must be proved and all five mutants must violate refinement.
+The control proof exhausts 96 approval cases, 20 participant cases and 32 news cases. It constructs a real prefix for each input and compares the resulting command or step observation. Three mutants allow an unauthorized vote, accept an old session owner or miss a news wake.
 
-These finite checks assume serialized commits, trusted clock inputs and authenticated identities. Arbitrary queue widths, scheduler fairness, storage isolation, complete workflow composition and the behavior of participant hosts lie outside the proofs. Additional tests exercise multi-item ordering, corruption, boundary arithmetic and typed replay.
+The engine proof runs an SDK workflow with one absolute timer, an authorized approval, a keyed wait, an unbounded follow-up after timeout and one resumed participant. A signal can cross the timer or the review, arrive on either side of expiry or remain queued until its scheduled wake. The model also covers one worker handoff, cancellation, stale session messages and restart. For each accepted edge the checker rebuilds the typed log with `Run.restore`, compares the full result history and checks the next typed proposal whenever ready. It checks the scheduler wake and rejects creation of an execution permit. Four mutants drop a wake, move a late vote before its deadline, admit an old worker or accept a stale session. Concrete tests also replace an expired lease during a prepared wake and refuse a changed reviewer on replay.
+
+All three graphs must be exhausted, all positive refinements must be proved and each of the nine mutants must violate refinement.
+
+These finite checks assume serialized commits, trusted clock inputs and authenticated identities. Arbitrary queue widths, scheduler fairness, storage isolation, arbitrary workflow composition and the behavior of participant hosts lie outside the proofs. Additional tests exercise multi-item ordering, corruption, boundary arithmetic and typed replay.
 
 ## Release workloads
 

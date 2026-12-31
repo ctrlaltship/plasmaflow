@@ -1,0 +1,86 @@
+namespace dispatchcheck
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv const FIRST: u64 = 20
+priv const SECOND: u64 = 21
+priv const TRANSFER_MS: u64 = 1500
+priv const WAKE_MS: u64 = 3500
+
+priv layer Clock(at: u64): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { at }
+}
+
+priv fn handle(base: u64) -> plasmaflow.api.Handle { .{ run: base, program: base } }
+
+priv fn registration(base: u64, worker: u64) -> plasmaflow.dispatch.Program {
+    .{
+        worker, program: base, workflow: "fulfil", version: "2",
+        operations: [.{ name: "warehouse", recovery: .Reconcile }],
+    }
+}
+
+priv fn programs(base: u64) -> Vec<plasmaflow.dispatch.Program> {
+    [registration(base, FIRST), registration(base, SECOND)]
+}
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn invoke(worker: u64, expected: plasmaflow.types.Fence, move action: plasmaflow.tasks.Action)
+    -> plasmaflow.tasks.Receipt needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let response = plasmaflow.tasks.call(worker, .Act { expected, action })?
+    let .Receipt(receipt) = move response else { fail .Corrupt }
+    move receipt
+}
+
+priv fn poll(worker: u64, program: u64) -> Vec<plasmaflow.store.Due>
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let response = plasmaflow.tasks.call(worker, .Poll { program, limit: 4 })?
+    let .Queue(runs) = move response else { fail .Corrupt }
+    move runs
+}
+
+priv fn only(worker: u64, program: u64, at: u64) -> plasmaflow.types.Fence
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error, Failure } {
+    let due = poll(worker, program)?
+    require(due.len() == 1 && due[0].at_ms == at, "wrong queue or deadline")?
+    due[0].fence
+}
+
+pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let start = plasmaflow.api.Start { handle: handle(base), workflow: "fulfil", version: "2", input: "1" }
+    let result = plasmaflow.durable.start(start) catch { reason => fail Failure { rule: "launch $reason" } }
+    require(result is .Fresh(_), "expected a fresh dispatch run")?
+    let permitted = programs(base)
+    provide { Clock(1000), plasmaflow.dispatch.Registered(permitted), plasmaflow.dispatch.Host } {
+        issue(base) catch { Failure { rule } => fail Failure { rule }, reason => fail Failure { rule: "issue $reason" } }
+    }
+}
+
+priv fn issue(base: u64) needs { plasmaflow.transport.Workers } fails { Failure, plasmaflow.api.Error } {
+    require((try poll(99, base)) is .Err(.Denied), "unauthorized scan")?
+    let fence = only(FIRST, base, 0)?
+    let acquired = invoke(FIRST, fence, .Lease(.Claim(250)))?
+    let owned = acquired.state.view.fence
+    require(acquired.start.is_some() && owned.epoch == 1, "claim did not include a pin")?
+    require((try invoke(SECOND, owned, .Propose(.Complete))) is .Err(.Stale), "second worker wrote")?
+    require((try invoke(FIRST, fence, .Lease(.Claim(250)))) is .Err(.Stale), "stale claim accepted")?
+    require(poll(SECOND, base)?.is_empty(), "claimed run still visible")?
+    let renewed = invoke(FIRST, owned, .Lease(.Renew(500)))?
+    let expected = renewed.state.view.fence
+    let bad = plasmaflow.tasks.Action.Propose(.Request(.{
+        name: "out", action: .Call(.{ name: "unregistered", input: "1", recovery: .Reconcile }),
+    }))
+    require((try invoke(FIRST, expected, move bad)) is .Err(.Denied), "operation outside grant")?
+    let good = plasmaflow.tasks.Action.Propose(.Request(.{
+        name: "out", action: .Call(.{ name: "warehouse", input: "1", recovery: .Reconcile }),
+    }))
+    let sent = invoke(FIRST, expected, move good)?
+    let .Some(work) = sent.fresh else { fail Failure { rule: "missing one-shot grant" } }
+    require(work.dispatch == .Some(sent.state.view.fence), "grant identifies another revision")?
+    let .Some(pending) = sent.state.pending else { fail Failure { rule: "missing pending obligation" } }
+    require(pending.identity == work.identity && pending.dispatch.is_none(), "read could redispatch")?
+}

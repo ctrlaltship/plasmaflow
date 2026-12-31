@@ -1,0 +1,152 @@
+namespace plasmaflow.transport
+
+priv const LAUNCH: u8 = 1
+priv const INSPECT: u8 = 2
+priv const SEND: u8 = 3
+priv const WORKER: u8 = 4
+priv const SUCCESS: u8 = 0
+priv const FAILURE: u8 = 1
+
+@derive(Copy, Eq, Show)
+pub enum Method { Launch, Inspect, Send, Worker }
+
+priv fn opcode(method: Method) -> u8 {
+    match method {
+        .Launch => LAUNCH,
+        .Inspect => INSPECT,
+        .Send => SEND,
+        .Worker => WORKER,
+    }
+}
+
+/// A reply authenticates one specific request. Dropping the connection
+/// consumes this state without granting an outcome or retrying the request.
+pub linear struct Pending {
+    priv key: view Credential,
+    priv method: Method,
+    priv bytes: std.bytes.Bytes,
+}
+
+pub fn request(greeting: Greeting, challenge: [u8], method: Method, payload: str)
+    -> Pending from { greeting } fails { plasmaflow.api.Error } {
+    if payload.len() > MAX_PAYLOAD_BYTES { fail .Limit }
+    verify_challenge(greeting, challenge)?
+    let bytes = frame(greeting.key, REQUEST_DOMAIN, last_tag(challenge), opcode(method), payload)
+    Pending { key: greeting.key, method, bytes }
+}
+
+pub fn Pending.bytes(pending: Pending) -> view std.bytes.Bytes { pending.bytes }
+
+priv fn uncertain(method: Method) -> plasmaflow.api.Error {
+    if method == .Inspect { .Unavailable } else { .UnknownCommit }
+}
+
+pub fn Pending.lost(move pending: Pending) -> plasmaflow.api.Error {
+    let Pending { method, .. } = move pending
+    uncertain(method)
+}
+
+pub fn Pending.complete(move pending: Pending, reply: [u8]) -> str fails { plasmaflow.api.Error } {
+    let Pending { key, method, bytes } = move pending
+    let packet = verify_frame(key, REPLY_DOMAIN, last_tag(bytes), reply) catch { _ => fail uncertain(method) }
+    let payload = std.text.from_utf8_slice(packet.payload) catch { _ => fail .Corrupt }
+    if packet.code == SUCCESS { return move payload }
+    if packet.code != FAILURE { fail .Corrupt }
+    let reason = decode_response<plasmaflow.api.Error>(payload)?
+    fail reason
+}
+
+/// Count the canonical bytes before allocating an encoded application body.
+pub fn encode_payload<T: std.Json>(value: T) -> str fails { plasmaflow.api.Error } {
+    if plasmaflow.codec.encoded_size(value) > MAX_PAYLOAD_BYTES { fail .Limit }
+    std.json.encode(value)
+}
+
+pub fn decode_response<T: std.Json>(payload: str) -> T fails { plasmaflow.api.Error } {
+    plasmaflow.codec.decode<T>(payload, MAX_PAYLOAD_BYTES) catch { _ => fail .Corrupt }
+}
+
+@derive(Eq)
+priv enum Invocation {
+    Launch(plasmaflow.api.Start),
+    Inspect(plasmaflow.api.Handle),
+    Send(plasmaflow.api.Control),
+    Worker { worker: u64, payload: str },
+}
+
+/// Authorization and canonical decoding precede admission. A host may close
+/// this one-shot call at a shutdown boundary before entering any service.
+pub linear struct Authenticated {
+    priv key: view Credential,
+    priv context: [u8],
+    priv invocation: Result<Invocation, plasmaflow.api.Error>,
+}
+
+pub fn Challenge.authenticate(move challenge: Challenge, request: [u8])
+    -> Authenticated fails { plasmaflow.api.Error } {
+    let Challenge { grant, version, bytes } = move challenge
+    if version == 0 { fail .WrongVersion }
+    let packet = verify_frame(grant.credential, REQUEST_DOMAIN, last_tag(bytes), request)?
+    let invocation = try decode_invocation(grant, packet)
+    Authenticated { key: grant.credential, context: last_tag(request), invocation }
+}
+
+pub fn Authenticated.close(move call: Authenticated) { let Authenticated { .. } = move call }
+
+pub fn Authenticated.dispatch(move call: Authenticated) -> std.bytes.Bytes needs { plasmaflow.api.Gateway, Workers } {
+    let Authenticated { key, context, invocation } = move call
+    let response = match invocation {
+        .Ok(action) => invoke(action) catch { reason => return refusal(key, context, reason) },
+        .Err(reason) => return refusal(key, context, reason),
+    }
+    if response.len() > MAX_PAYLOAD_BYTES { return refusal(key, context, .Limit) }
+    frame(key, REPLY_DOMAIN, context, SUCCESS, response)
+}
+
+priv fn refusal(key: Credential, context: [u8], reason: plasmaflow.api.Error) -> std.bytes.Bytes {
+    frame(key, REPLY_DOMAIN, context, FAILURE, std.json.encode(reason))
+}
+
+priv fn permitted(role: Role, code: u8) -> bool {
+    match role {
+        .Reader(_) => code == INSPECT,
+        .Client(_) => code == LAUNCH || code == INSPECT || code == SEND,
+        .Worker => code == WORKER,
+        .Messenger => code == SEND,
+    }
+}
+
+priv fn decode_invocation(grant: Grant, packet: Packet) -> Invocation fails { plasmaflow.api.Error } {
+    if !permitted(grant.role, packet.code) { fail .Denied }
+    let payload = std.text.from_utf8_slice(packet.payload) catch { _ => fail .Invalid }
+    if packet.code == WORKER { return .Worker { worker: grant.credential.identity, payload } }
+    if packet.code == INSPECT {
+        let handle = decode_request<plasmaflow.api.Handle>(payload)?
+        authorize_target(grant.role, handle)?
+        return .Inspect(handle)
+    }
+    if packet.code == LAUNCH {
+        let request = decode_request<plasmaflow.api.Start>(payload)?
+        authorize_target(grant.role, request.handle)?
+        return .Launch(move request)
+    }
+    if packet.code == SEND {
+        let control = decode_request<plasmaflow.api.Control>(payload)?
+        authorize_control(grant, control)?
+        return .Send(move control)
+    }
+    fail .Invalid
+}
+
+priv fn invoke(action: Invocation) -> str needs { plasmaflow.api.Gateway, Workers } fails { plasmaflow.api.Error } {
+    match action {
+        .Launch(start) => encode_payload(plasmaflow.api.Gateway.launch(start)?)?,
+        .Inspect(handle) => encode_payload(plasmaflow.api.Gateway.inspect(handle)?)?,
+        .Send(control) => encode_payload(plasmaflow.api.Gateway.send(control)?)?,
+        .Worker { worker, payload } => Workers.dispatch(worker, payload)?,
+    }
+}
+
+priv fn decode_request<T: std.Json>(payload: str) -> T fails { plasmaflow.api.Error } {
+    plasmaflow.codec.decode<T>(payload, MAX_PAYLOAD_BYTES) catch { _ => fail .Invalid }
+}

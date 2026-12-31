@@ -61,6 +61,12 @@ jobs:
       - name: Check the in-memory journal across owner replacement
         run: blood run memorycheck.main --release --frozen
 
+      - name: Check authenticated loopback calls and bounded shutdown
+        run: blood run transportcheck.main --release --frozen
+
+      - name: Exercise SQLite power loss, queue migration and recovery
+        run: blood run powercut.main --release --frozen
+
       - name: Check SQLite across reopen
         run: blood run sqlitecheck.main --release --frozen
 

@@ -1,0 +1,100 @@
+namespace powercut
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv const DEFAULT_SEEDS: u64 = 16
+priv const USAGE: str = "expected no arguments or FIRST_SEED COUNT with a nonempty u64 range"
+
+@derive(Copy)
+priv struct Seeds {
+    priv first: u64 = 0,
+    priv count: u64 = DEFAULT_SEEDS,
+}
+
+priv fn seeds(args: Vec<str>) -> Seeds fails { Failure } {
+    if args.is_empty() { return Seeds {} }
+    require(args.len() == 2, USAGE)?
+    let first = std.num.parse_u64(args[0]) catch { _ => fail Failure { rule: USAGE } }
+    let count = std.num.parse_u64(args[1]) catch { _ => fail Failure { rule: USAGE } }
+    require(count > 0 && count - 1 <= std.u64.MAX - first, USAGE)?
+    .{ first, count }
+}
+
+priv struct Coverage {
+    priv checks: u64 = 0,
+    priv absent: u64 = 0,
+    priv landed: u64 = 0,
+    priv absent_at: Set<u64> = Set.new(),
+    priv landed_at: Set<u64> = Set.new(),
+}
+
+priv fn Coverage.record(mut coverage: Coverage, result: Trial) fails { Failure } {
+    coverage.checks += 1
+    let index = result.witness.acknowledged
+    match result.outcome {
+        .Absent => { coverage.absent += 1; let _ = coverage.absent_at.insert(index) },
+        .Landed => { coverage.landed += 1; let _ = coverage.landed_at.insert(index) },
+        .Settled => (),
+        .Invalid => fail Failure { rule: "invalid prefix counted" },
+    }
+}
+
+priv fn check(rows: Vec<Expected>, cut: Cut) -> Trial
+    needs { std.sys.Random, std.sys.Clock, std.sys.Fs, std.sim.Disk, std.sys.Stdio }
+    fails { Failure, std.sys.IoError, sql.Error, plasmaflow.store.Fault, plasmaflow.durable.Error } {
+    errdefer std.sys.Stdio.eprintln(
+        "${rows.len()} events, seed ${cut.seed}, edge ${cut.edge}, before=${cut.before}",
+    )
+    trial(rows, cut) catch {
+        Failure { rule } => {
+            std.sys.Stdio.eprintln(rule)
+            fail Failure { rule }
+        },
+        _ => ?,
+    }
+}
+
+priv fn sweep(label: str, rows: Vec<Expected>, range: Seeds)
+    needs { std.sys.Random, std.sys.Clock, std.sys.Fs, std.sim.Disk, std.sys.Stdio }
+    fails { Failure, std.sys.IoError, sql.Error, plasmaflow.store.Fault, plasmaflow.durable.Error } {
+    let coverage = Coverage {}
+    let edges: u64 = 0
+    for offset in 0..range.count {
+        let seed = range.first + offset
+        let baseline = check(rows, .{ seed })?
+        if offset == 0 { edges = baseline.edges }
+        require(edges > 0 && baseline.edges == edges, "nondeterministic baseline")?
+        require(baseline.witness.acknowledged == rows.len(), "unacknowledged baseline")?
+        coverage.record(baseline)?
+        for edge in 1..edges + 1 {
+            for before in [true, false] {
+                coverage.record(check(rows, .{ edge, before, seed })?)?
+            }
+        }
+    }
+    require(coverage.checks == range.count * (2 * edges + 1), "incomplete sweep")?
+    require(coverage.absent_at.len() == rows.len(), "missing interrupted write without a receipt")?
+    require(coverage.landed_at.len() == rows.len(), "missing interrupted write with a receipt")?
+    std.sys.Stdio.write_out(
+        "$label · $edges edges · ${coverage.checks} recoveries · ${coverage.absent} absent · ${coverage.landed} landed\n",
+    )?
+}
+
+pub fn main() fails { Failure, std.sys.IoError, sql.Error, plasmaflow.store.Fault, plasmaflow.durable.Error } {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Fixed, std.sys.Random.Fixed,
+        std.sim.SimDisk, std.sys.SimFs } {
+        let range = seeds(std.os.args())?
+        std.sys.Stdio.write_out("SQLite WAL · FULL · ${range.count} seeds from ${range.first}\n")?
+        adapter_contract()?
+        queue_contract()?
+        check_ordered_control()?
+        std.sys.Stdio.write_out("Writer replacement, byte bounds, queue migration and volatile sync control passed\n")?
+        sweep("complete", script(false), range)?
+        sweep("cancel", script(true), range)?
+    }
+}

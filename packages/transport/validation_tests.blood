@@ -1,0 +1,83 @@
+namespace plasmaflow.transport
+
+priv fn check_key(identity: u64, move key: Vec<u8>) fails { plasmaflow.api.Error } {
+    let candidate = Credential.new(identity, move key)?
+    candidate.close()
+}
+
+test "invalid credentials and attempts to reuse a principal or key do not replace bindings" {
+    let registry = Registry.new()
+    defer registry.close()
+    assert (try check_key(0, Vec.filled<u8>(KEY_BYTES, KEY_A))) is .Err(.Invalid)
+    assert (try check_key(ALICE, Vec.filled<u8>(KEY_BYTES, 0))) is .Err(.Invalid)
+    assert (try check_key(ALICE, [1u8, 2, 3])) is .Err(.Invalid)
+    registry.add(.Client(.Run(handle())), credential(ALICE, KEY_A)?)?
+    assert (try registry.add(.Worker, credential(ALICE, KEY_B)?)) is .Err(.Conflict)
+    assert (try registry.add(.Worker, credential(BOB, KEY_A)?)) is .Err(.Conflict)
+    assert (try find_grant(registry, BOB)) is .Err(.Denied)
+    assert find_grant(registry, ALICE)?.role == .Client(.Run(handle()))
+    registry.add(.Worker, credential(BOB, KEY_B)?)?
+    assert find_grant(registry, BOB)?.role == .Worker
+}
+
+priv fn permission() -> InboxGrant { .{ target: handle(), route: .Decide("review") } }
+
+test "empty, duplicate and incompatible grants cannot authorize a messenger" {
+    let registry = Registry.new()
+    defer registry.close()
+    assert (try registry.add(.Messenger, credential(ALICE, KEY_A)?)) is .Err(.Invalid)
+    let empty = InboxAccess { actor: "Ada", grants: [] }
+    assert (try registry.add(.Messenger, credential(ALICE, KEY_A)?, .Some(move empty))) is .Err(.Invalid)
+    let repeated = InboxAccess { actor: "Ada", grants: [permission(), permission()] }
+    assert (try registry.add(.Client(.Run(handle())), credential(ALICE, KEY_A)?, .Some(move repeated))) is .Err(.Conflict)
+    for role in [Role.Reader(.Run(handle())), .Worker] {
+        let access = InboxAccess { actor: "Ada", grants: [permission()] }
+        assert (try registry.add(role, credential(ALICE, KEY_A)?, .Some(move access))) is .Err(.Denied)
+    }
+    let stale = InboxGrant { target: handle(), route: .End(.{ session: 2, generation: 0 }) }
+    let invalid = InboxAccess { actor: "Ada", grants: [move stale] }
+    assert (try registry.add(.Client(.Run(handle())), credential(ALICE, KEY_A)?, .Some(move invalid))) is .Err(.Invalid)
+    assert (try find_grant(registry, ALICE)) is .Err(.Denied)
+}
+
+test "frame sizes enforce both boundaries before the socket allocates a body" {
+    let prefix = std.bytes.Bytes.new()
+    assert (try frame_size(prefix)) is .Err(.Invalid)
+    prefix.push_u32_be((OVERHEAD - 1).to_u32())
+    assert (try frame_size(prefix)) is .Err(.Invalid)
+    prefix.put_u32_be(0, OVERHEAD.to_u32())
+    assert frame_size(prefix)? == OVERHEAD
+    prefix.put_u32_be(0, MAX_FRAME_BYTES.to_u32())
+    assert frame_size(prefix)? == MAX_FRAME_BYTES
+    prefix.put_u32_be(0, (MAX_FRAME_BYTES + 1).to_u32())
+    assert (try frame_size(prefix)) is .Err(.Limit)
+    prefix.put_u32_be(0, std.u32.MAX)
+    assert (try frame_size(prefix)) is .Err(.Limit)
+}
+
+test "only canonical API documents reach the local gateway and typed client" {
+    let registry = Registry.new()
+    defer registry.close()
+    registry.add(.Reader(.Program(2)), credential(ALICE, KEY_A)?)?
+    let client = credential(ALICE, KEY_A)?
+    defer client.close()
+    let admitted: Option<Invocation> = .None
+    provide { Fixture, Echo } {
+        for body in [
+            r#"{"run":1,"program":1,"extra":2}"#,
+            r#"{"run":1,"program":1,"run":3}"#,
+            r#"{"program":1,"run":1}"#,
+            r#"{"run":1, "program":1}"#,
+            r#"{"run":1,"program":1}[]"#,
+        ] {
+            let result = try roundtrip(mut admitted, registry, client, .Inspect, body, .Normal)
+            assert result is .Err(.Invalid)
+            assert admitted.is_none()
+            assert (try decode_response<plasmaflow.api.Handle>(body)) is .Err(.Corrupt)
+        }
+        let missing = std.json.encode(plasmaflow.api.Handle { run: 0, program: 2 })
+        let result = try roundtrip(mut admitted, registry, client, .Inspect, missing, .Normal)
+        assert result is .Err(.Missing)
+        assert admitted is .Some(.Inspect(_))
+    }
+}
