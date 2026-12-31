@@ -39,6 +39,7 @@ priv struct Coverage {
     priv omitted: u64,
     priv truncated: bool,
     priv paths: Vec<plasmaflow.certify.Trace> = [],
+    priv excluded: Vec<plasmaflow.certify.ExcludedEdge> = [],
 }
 
 @derive(std.Json)
@@ -56,6 +57,7 @@ priv struct Check {
     priv limits: Bounds,
     priv exhausted: bool,
     priv error: Option<plasmaflow.certify.Error>,
+    priv stopped: Option<plasmaflow.certify.SearchPosition>,
     priv evidence: Option<plasmaflow.certify.Evidence>,
     priv properties: Vec<Property>,
     priv coverage: Coverage,
@@ -109,10 +111,11 @@ priv fn properties(findings: Vec<plasmaflow.certify.Finding>) -> Vec<Property> {
 
 /// This limit affects display only. The checker has already searched every
 /// reachable prefix, or returned no evidence and an explicit diagnostic.
-priv fn coverage(paths: Vec<plasmaflow.certify.Trace>, limit: u64) -> Coverage {
+priv fn coverage(paths: Vec<plasmaflow.certify.Trace>, move excluded: Vec<plasmaflow.certify.ExcludedEdge>,
+    limit: u64) -> Coverage {
     let total = paths.len()
     let shown = std.num.min(limit, total)
-    let visible = Coverage { total, shown, omitted: total - shown, truncated: shown < total }
+    let visible = Coverage { total, shown, omitted: total - shown, truncated: shown < total, excluded }
     for i in 0..shown { visible.paths.push(paths[i].clone()) }
     move visible
 }
@@ -134,7 +137,8 @@ priv fn check(source: Source, limit: u64, gate: ProgressGate = .{}) -> Check fai
     Check {
         target: target(source)?, status: outcome(exit), safety: outcome(safety), exit, limits: bounds(source)?, exhausted,
         progress_required: gate.required, progress,
-        error: report.error, evidence: move report.evidence,
-        properties: properties(report.findings), coverage: coverage(report.coverage, limit), counterexample,
+        error: report.error, stopped: report.stopped, evidence: move report.evidence,
+        properties: properties(report.findings), counterexample,
+        coverage: coverage(report.coverage, move report.excluded, limit),
     }
 }

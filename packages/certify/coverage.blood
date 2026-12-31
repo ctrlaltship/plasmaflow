@@ -1,0 +1,76 @@
+namespace plasmaflow.certify
+
+/// Absence from the rendered path list alone never establishes unreachability.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Exclusion { Input, UnreachableStep }
+
+@derive(Eq, Show, std.Json)
+pub struct ExcludedEdge {
+    pub instruction: u64,
+    pub step: str,
+    pub branch: Option<bool>,
+    pub target: u64,
+    pub reason: Exclusion,
+}
+
+priv struct Coverage {
+    priv paths: Vec<Trace> = [],
+    priv excluded: Vec<ExcludedEdge> = [],
+}
+
+priv fn excluded_by(instruction: Instruction, inputs: Vec<Argument>, reachable: bool, branch: Option<bool>)
+    -> Option<Exclusion> fails { Error } {
+    if !reachable { return .Some(.UnreachableStep) }
+    if instruction is .Choose { condition, .. } && branch != .Some(condition.matches(inputs)?) {
+        return .Some(.Input)
+    }
+    .None
+}
+
+/// Cross-check the collected paths against the source, independently of the
+/// worker's edge traversal. A missing reachable outcome invalidates the search.
+priv fn classify(instruction: Instruction, visit: Visit, target: u64, reason: Option<Exclusion>, path: Option<Trace>)
+    -> Option<ExcludedEdge> fails { Error } {
+    let .Some(step) = address(instruction) else { fail .Divergence }
+    if reason is .Some(why) {
+        if path.is_some() { fail .Divergence }
+        return .Some(.{
+            instruction: visit.pc, step: step.to_owned(), branch: visit.branch, target, reason: why,
+        })
+    }
+    let .Some(trace) = path else { fail .Divergence }
+    if trace.steps.is_empty() { fail .Divergence }
+    let last = trace.steps[trace.steps.len() - 1]
+    if last.name != step || last.branch != visit.branch { fail .Divergence }
+    .None
+}
+
+priv fn partition(code: Vec<Instruction>, inputs: Vec<Argument>, evidence: Evidence, move paths: Vec<Option<Trace>>)
+    -> Coverage fails { Error } {
+    if paths.len() != 2 * code.len() { fail .Divergence }
+    let coverage = Coverage {}
+    let skipped: u64 = 0
+    for pc in 0..code.len() {
+        let reachable = skipped == evidence.unreachable.len() || evidence.unreachable[skipped] != pc
+        if !reachable { skipped += 1 }
+        let exits = targets(code[pc])
+        for offset in 0..edge_count(exits) {
+            let branch: Option<bool> = if exits is .Split(_) { .Some(offset == 1) } else { .None }
+            let target = match exits {
+                .Next(next) => next,
+                .Split(arms) => if offset == 1 { arms.yes } else { arms.no },
+                .Terminal => fail .Divergence,
+            }
+            let reason = excluded_by(code[pc], inputs, reachable, branch)?
+            let gap = classify(code[pc], .{ pc, branch }, target, reason, paths[2 * pc + offset])?
+            if move gap is .Some(edge) { coverage.excluded.push(move edge) }
+        }
+    }
+    for path in move paths {
+        if path is .Some(trace) { coverage.paths.push(move trace) }
+    }
+    if skipped != evidence.unreachable.len() || coverage.paths.len() + coverage.excluded.len() != evidence.edges {
+        fail .Divergence
+    }
+    move coverage
+}

@@ -184,7 +184,8 @@ test "checking a resolved author precondition has no heap allocation or buffer c
 }
 
 test "replaying a trace at the correct endpoint cannot hide a different prior fact" {
-    let plan = prepare(merged(), .{}, [], local_limits())?
+    let position = SearchPosition {}
+    let plan = prepare(merged(), .{}, [], local_limits(), mut position)?
     let policy = approval()
     let trace = Trace { steps: [Hop { name: "approval", branch: .Some(true) }] }
     assert replay_plan(plan, trace)? == .Before("ship")
@@ -216,4 +217,38 @@ test "an immediate return has no transitions and replays from an empty recipe" {
     assert summary.prefixes == 1 && summary.edges == 0 && summary.terminals == 1
     assert replay(code, .{}, [], local_limits(), .{})? == .Return(true)
     assert (try check([], .{}, [], local_limits())) is .Err(.InvalidTarget)
+}
+
+test "a selected arm and its missing sibling can lead to the same instruction" {
+    let code: Vec<Instruction> = [
+        .Choose { name: "eligible", condition: .{ input: "active", equals: .Boolean(true) },
+            branch: .{ yes: 1, no: 1 } },
+        .Return(true),
+    ]
+    for answer in [false, true] {
+        let report = inspect(code, review_signature(), review_inputs(answer), local_limits())
+        assert report.proved()
+        assert report.evidence is .Some(proof) && proof.unreachable.is_empty() && proof.edges == 2
+        assert report.coverage.len() == 1 && report.coverage[0].steps[0].branch == .Some(answer)
+        assert report.excluded.len() == 1
+        assert report.excluded[0] == ExcludedEdge {
+            instruction: 0, step: "eligible", branch: .Some(!answer), target: 1, reason: .Input,
+        }
+    }
+}
+
+test "coverage rejects a missing path and an invented visit before exposing diagnostics" {
+    let code = review_code()
+    let inputs = review_inputs(true)
+    let position = SearchPosition {}
+    let analysis = analyze(code, review_signature(), inputs, local_limits(), [], true, mut position)?
+    let removed = analysis.review.paths.clone()
+    removed[1] = .None
+    assert (try partition(code, inputs, analysis.plan.evidence, move removed)) is .Err(.Divergence)
+    let forged = analysis.review.paths.clone()
+    forged[0] = .Some(.{ steps: [.{ name: "enabled", branch: .Some(false) }] })
+    assert (try partition(code, inputs, analysis.plan.evidence, move forged)) is .Err(.Divergence)
+    let relabeled = analysis.review.paths.clone()
+    relabeled[1] = .Some(.{ steps: [.{ name: "enabled", branch: .Some(false) }] })
+    assert (try partition(code, inputs, analysis.plan.evidence, move relabeled)) is .Err(.Divergence)
 }

@@ -109,6 +109,8 @@ test "a negative fixture and explicit replay require room for the final admissio
     let checked = std.json.decode<Check>(diagnostic.body)?
     assert diagnostic.exit == INCONCLUSIVE && !checked.exhausted && checked.error == .Some(.Limit)
     assert checked.evidence.is_none() && checked.counterexample.is_none() && checked.coverage.total == 0
+    assert checked.stopped is .Some(at) && at.phase == .AdmissionPin && at.instruction.is_none()
+        && at.checked_prefixes == evidence.prefixes && at.counted_prefixes == evidence.prefixes
     assert command(["cases", "case", "--expect-violation", "approval-first"], files)?.exit == INCONCLUSIVE
     assert command(["replay", "case", "--trace", "trace"], files)?.exit == INCONCLUSIVE
 }

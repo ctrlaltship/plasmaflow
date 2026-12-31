@@ -77,7 +77,9 @@ test "run limits fail closed without invented coverage or partial successes" {
     let result = check(source, DEFAULT_PATHS)?
     assert result.exit == INCONCLUSIVE && !result.exhausted
     assert result.error == .Some(.Limit) && result.evidence.is_none()
-    assert result.coverage.total == 0 && !result.coverage.truncated
+    assert result.stopped is .Some(at) && at.phase == .Bounds && at.instruction == .Some(1)
+        && at.counted_prefixes == 3 && at.checked_prefixes == 0
+    assert result.coverage.total == 0 && !result.coverage.truncated && result.coverage.excluded.is_empty()
     for property in result.properties {
         assert property.verdict == "inconclusive" && property.checks == 0 && property.reason == .Some(.Limit)
     }
@@ -97,6 +99,11 @@ test "independent outcomes exceeding the prefix cap cannot produce a certificate
     let result = check(source, DEFAULT_PATHS)?
     assert result.error == .Some(.SearchLimit) && result.exit == INCONCLUSIVE && !result.exhausted
     assert result.limits.max_prefixes == plasmaflow.certify.MAX_PREFIXES
+    assert result.stopped is .Some(at) && at.phase == .Bounds && at.instruction == .Some(11)
+        && at.counted_prefixes == 4095 && at.checked_prefixes == 0
+    assert summary(result).contains("Stopped during resource and prefix checks at instruction 11")
+    assert summary(result).contains("Coverage unavailable") && !summary(result).contains("0 of 0")
+    assert result.coverage.excluded.is_empty() && !summary(result).contains("Unreachable edges")
     assert result.properties[0].reason == .Some(.Limit) && result.counterexample.is_none()
 }
 
@@ -113,9 +120,19 @@ test "an input can make a trigger unreachable despite complete search" {
     let source = load(fixture(move workflow), .None)?
     let result = check(source, DEFAULT_PATHS)?
     assert result.exit == INCONCLUSIVE && result.exhausted && result.error.is_none()
+    assert result.stopped.is_none()
     assert result.properties[1].reason == .Some(.Unreachable) && result.properties[1].checks == 0
     assert result.evidence is .Some(proof) && proof.unreachable == [1, 3] && proof.edges == 3
     assert result.coverage.total == 1 && !summary(result).contains(SECRET)
+    let hidden = check(source, 0)?
+    assert hidden.coverage.excluded == result.coverage.excluded && hidden.coverage.excluded.len() == 2
+    let choice = hidden.coverage.excluded[0]
+    let skipped = hidden.coverage.excluded[1]
+    assert choice.step == "gate" && choice.branch == .Some(true) && choice.target == 1 && choice.reason == .Input
+    assert skipped.step == "publish" && skipped.branch.is_none() && skipped.target == 3
+    assert skipped.reason == .UnreachableStep && !std.json.encode(hidden).contains(SECRET)
+    assert summary(hidden).contains("\"gate\"=true -> 1  (excluded by input)")
+    assert summary(hidden).contains("\"publish\" -> 3  (step unreachable)")
 }
 
 test "dead instructions fail publication with a zero-based source position" {

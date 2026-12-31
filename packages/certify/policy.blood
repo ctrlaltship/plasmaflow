@@ -19,7 +19,7 @@ priv fn step_index(code: Vec<Instruction>, name: str) -> u64 fails { Error } {
 }
 
 priv fn branching(instruction: Instruction) -> bool {
-    instruction is .Signal { .. } | .Choose { .. } | .Call { resume: .Boolean(_), .. }
+    targets(instruction) is .Split(_)
 }
 
 priv fn bind_monitor(code: Vec<Instruction>, policy: Invariant) -> Monitor fails { Error } {

@@ -110,7 +110,10 @@ test "the checker detects a corrupted compiler target even with the same graph s
     for instruction in code { rules.push(specification(instruction, .{}, [])?) }
     compiled.nodes[1] = .Return(false)
     let assessment = Review {}
-    assert (try refine(compiled.nodes, rules, compiled.evidence, mut assessment)) is .Err(.Divergence)
+    let position = SearchPosition {}
+    assert (try refine(compiled.nodes, rules, compiled.evidence, mut assessment, mut position)) is .Err(.Divergence)
+    assert position.phase == .Worker && position.instruction == .Some(1)
+    assert position.counted_prefixes == 3 && position.checked_prefixes == 2
 }
 
 test "malformed replies and extra suffixes cannot produce a successful result" {

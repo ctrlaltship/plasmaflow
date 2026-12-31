@@ -54,15 +54,30 @@ priv fn destination(mut reachable: Set<u64>, pc: u64, next: u64, size: u64) fail
     let _ = reachable.insert(next)
 }
 
-priv fn edges(mut reachable: Set<u64>, pc: u64, instruction: Instruction, size: u64) fails { Error } {
+/// Keep both declared arms even when they share the same destination.
+@derive(Copy)
+priv enum Targets { Terminal, Next(u64), Split(Branch) }
+
+priv fn targets(instruction: Instruction) -> Targets {
     match instruction {
-        .Call { resume: .Unit(next), .. } | .Until { next, .. } | .Record { next, .. } =>
-            destination(mut reachable, pc, next, size)?,
-        .Call { resume: .Boolean(branch), .. } | .Choose { branch, .. } | .Signal { branch, .. } => {
+        .Call { resume: .Unit(next), .. } | .Until { next, .. } | .Record { next, .. } => .Next(next),
+        .Call { resume: .Boolean(branch), .. } | .Choose { branch, .. } | .Signal { branch, .. } => .Split(branch),
+        .Return(_) => .Terminal,
+    }
+}
+
+priv fn edge_count(exits: Targets) -> u64 {
+    match exits { .Terminal => 0, .Next(_) => 1, .Split(_) => 2 }
+}
+
+priv fn edges(mut reachable: Set<u64>, pc: u64, instruction: Instruction, size: u64) fails { Error } {
+    match targets(instruction) {
+        .Next(next) => destination(mut reachable, pc, next, size)?,
+        .Split(branch) => {
             destination(mut reachable, pc, branch.yes, size)?
             destination(mut reachable, pc, branch.no, size)?
         },
-        .Return(_) => (),
+        .Terminal => (),
     }
 }
 

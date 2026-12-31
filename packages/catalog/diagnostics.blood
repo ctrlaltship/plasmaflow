@@ -13,9 +13,11 @@ pub fn Registry.inspect(registry: Registry, selector: Selector, submission: Subm
     let schema = signature(release.project, workflow)?
     let report = plasmaflow.certify.inspect(code, schema, values, workflow.limits, workflow.invariants)
     // A counterexample or unreachable trigger also needs a pin that fits.
-    if report.evidence.is_some() {
+    if report.evidence is .Some(proof) {
         let _ = seal(release, workflow, run, .Checked, move values, move selected, report.evidence.clone()) catch {
-            Error.Limit => return plasmaflow.certify.inconclusive(workflow.invariants, .Limit),
+            Error.Limit => return plasmaflow.certify.inconclusive(workflow.invariants, .Limit, .Some(.{
+                phase: .AdmissionPin, counted_prefixes: proof.prefixes, checked_prefixes: proof.prefixes,
+            })),
             error => fail error,
         }
     }

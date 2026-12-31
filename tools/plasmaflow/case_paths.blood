@@ -5,25 +5,13 @@ priv struct Paths {
     priv traces: Vec<plasmaflow.certify.Trace>,
 }
 
-/// A concrete Choose follows one input-dependent outcome. A Boolean reply
-/// contributes two distinct observable edges even when both share a target.
-priv fn outgoing(instruction: plasmaflow.certify.Instruction) -> u64 {
-    match instruction {
-        .Signal { .. } | .Call { resume: .Boolean(_), .. } => 2,
-        .Choose { .. } | .Record { .. } | .Call { resume: .Unit(_), .. } | .Until { .. } => 1,
-        .Return(_) => 0,
-    }
-}
-
-priv fn reachable_edges(source: Source, evidence: plasmaflow.certify.Evidence) -> Edges fails { Fault } {
-    let workflow = selected_workflow(source)?
-    let .Finite(code) = workflow.entry else { fail .Cases(.NoCoverage) }
-    let reachable: u64 = 0
-    for i in 0..code.len() {
-        if !evidence.unreachable.contains(i) { reachable += outgoing(code[i]) }
-    }
-    if reachable == 0 && (code.len() != 1 || !(code[0] is .Return(_))) { fail .Cases(.NoCoverage) }
-    Edges { declared: evidence.edges, reachable }
+/// The checker partitions every declared edge before releasing a report.
+priv fn covered_edges(report: plasmaflow.certify.Report) -> Edges fails { Fault } {
+    let .Some(proof) = report.evidence else { fail .Cases(.NoCoverage) }
+    let reachable = report.coverage.len()
+    if reachable + report.excluded.len() != proof.edges { fail .Cases(.NoCoverage) }
+    if reachable == 0 && (proof.prefixes != 1 || proof.terminals != 1) { fail .Cases(.NoCoverage) }
+    Edges { declared: proof.edges, reachable }
 }
 
 priv fn violation_trace(report: plasmaflow.certify.Report, name: str) -> plasmaflow.certify.Trace fails { Fault } {
@@ -55,11 +43,8 @@ priv fn proved_traces(move report: plasmaflow.certify.Report) -> Vec<plasmaflow.
 /// Generate from full review data, independent of check's display limit.
 priv fn required_paths(source: Source, property: Option<str>) -> Paths fails { Fault } {
     let report = complete_report(source)?
-    let .Some(proof) = report.evidence else { fail .Cases(.NoCoverage) }
-    let edges = reachable_edges(source, proof)?
-    if report.coverage.len() != edges.reachable || edges.reachable > edges.declared {
-        fail .Cases(.NoCoverage)
-    }
+    let edges = covered_edges(report)?
+
     let traces: Vec<plasmaflow.certify.Trace> = if property is .Some(name) {
         [violation_trace(report, name)?]
     } else { proved_traces(move report)? }

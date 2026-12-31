@@ -41,6 +41,7 @@ priv fn replay_plan(plan: Plan, trace: Trace) -> Endpoint fails { Error } {
 /// A failed property can be diagnosed without constructing execution authority.
 pub fn replay(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>,
     limits: plasmaflow.api.Limits, trace: Trace) -> Endpoint fails { Error } {
-    let plan = prepare(code, signature, inputs, limits)?
+    let position = SearchPosition {}
+    let plan = prepare(code, signature, inputs, limits, mut position)?
     replay_plan(plan, trace)?
 }

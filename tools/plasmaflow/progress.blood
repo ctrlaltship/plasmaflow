@@ -35,6 +35,14 @@ priv fn dependency_label(dependency: plasmaflow.certify.Dependency) -> str {
     }
 }
 
+priv fn progress_verdict(verdict: plasmaflow.certify.Verdict) -> str {
+    match verdict {
+        .Proved => "proved",
+        .Violated => "violated",
+        .Inconclusive(_) => "inconclusive",
+    }
+}
+
 priv fn progress_lines(result: Check, mut lines: Vec<str>) {
     let progress = result.progress
     let gate = if result.progress_required { "required" } else { "informational" }
@@ -44,8 +52,8 @@ priv fn progress_lines(result: Check, mut lines: Vec<str>) {
     if progress.assumptions.operation { assumed.push("operation reply") }
     if progress.assumptions.signal { assumed.push("signal delivery") }
     lines.push("  Assumed fair  ${std.text.join(assumed, ", ")}")
-    lines.push("  Every state can finish  ${std.text.show(progress.can_finish_from_every_state)}")
-    lines.push("  Every fair execution finishes  ${std.text.show(progress.every_fair_execution_finishes)}")
+    lines.push("  Every state can finish  ${progress_verdict(progress.can_finish_from_every_state)}")
+    lines.push("  Every fair execution finishes  ${progress_verdict(progress.every_fair_execution_finishes)}")
     if progress.stall is .Some(stall) {
         let waiting = dependency_label(stall.waiting_for)
         lines.push("  Prefix  ${route(stall.prefix)}")

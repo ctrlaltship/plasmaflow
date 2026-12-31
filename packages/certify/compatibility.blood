@@ -60,8 +60,7 @@ priv struct VerifiedRelease {
 
 priv fn verified_release(source: FiniteRelease, inputs: Vec<Argument>)
     -> VerifiedRelease from { source } fails { Error } {
-    let checked = analyze(source.code, source.signature, inputs, source.limits, source.invariants, false)?
-    enforce(checked.review.findings)?
+    let checked = verified(source.code, source.signature, inputs, source.limits, source.invariants)?
     VerifiedRelease {
         plan: move checked.plan, signature: source.signature, attempts: source.limits.attempts,
     }

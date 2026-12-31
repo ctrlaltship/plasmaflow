@@ -26,6 +26,26 @@ priv fn playback_lines(playback: Playback, mut lines: Vec<str>) {
     }
 }
 
+priv fn exclusion_line(edge: plasmaflow.certify.ExcludedEdge) -> str {
+    let choice = if edge.branch is .Some(bit) { "=$bit" } else { "" }
+    let cause = match edge.reason {
+        .Input => "excluded by input",
+        .UnreachableStep => "step unreachable",
+    }
+    "  [${edge.instruction}] ${std.json.encode(edge.step)}$choice -> ${edge.target}  ($cause)"
+}
+
+priv fn phase_label(phase: plasmaflow.certify.SearchPhase) -> str {
+    match phase {
+        .Validation => "validation",
+        .Planning => "plan construction",
+        .Bounds => "resource and prefix checks",
+        .Worker => "worker replay",
+        .Diagnostics => "evidence validation",
+        .AdmissionPin => "admission pin sizing",
+    }
+}
+
 priv fn search_lines(result: Check, mut lines: Vec<str>) {
     let bounds = result.limits
     lines.push("Search bounds  ${bounds.max_prefixes} prefixes, ${bounds.max_instructions} instructions, ${bounds.max_invariants} properties")
@@ -33,6 +53,11 @@ priv fn search_lines(result: Check, mut lines: Vec<str>) {
     if bounds.administrative_bytes is .Some(budget) { lines.push("Reserved for administration  $budget bytes") }
     if result.error is .Some(reason) {
         lines.push("Incomplete search  ${std.text.show(reason)}")
+        if result.stopped is .Some(position) {
+            let at = if position.instruction is .Some(pc) { " at instruction $pc" } else { "" }
+            lines.push("Stopped during ${phase_label(position.phase)}$at")
+            lines.push("Prefixes  ${position.counted_prefixes} counted, ${position.checked_prefixes} checked by the worker")
+        }
         match reason {
             .SearchLimit => lines.push("Reduce the number of independent branch outcomes."),
             .Limit => lines.push("Check run limits, input sizes and the encoded admission size."),
@@ -45,6 +70,10 @@ priv fn search_lines(result: Check, mut lines: Vec<str>) {
         lines.push("Edges covered for this input  ${result.coverage.total} of ${proof.edges}")
         if !proof.unreachable.is_empty() {
             lines.push("Unreachable instruction indices for this input  ${std.json.encode(proof.unreachable)}")
+        }
+        if !result.coverage.excluded.is_empty() {
+            lines.push("Unreachable edges for this input")
+            for edge in result.coverage.excluded { lines.push(exclusion_line(edge)) }
         }
         let high = proof.maximum
         lines.push("Upper bounds  ${high.steps} steps, ${high.signals} signals, ${high.attempts} attempts, ${high.bytes} bytes")
@@ -65,6 +94,10 @@ priv fn summary(result: Check) -> str {
     }
     if result.counterexample is .Some(playback) { playback_lines(playback, mut lines) }
     progress_lines(result, mut lines)
+    if !result.exhausted {
+        lines.push("Coverage unavailable until all checks finish.")
+        return std.text.join(lines, "\n")
+    }
     let visible = result.coverage
     lines.push("Coverage  ${visible.shown} of ${visible.total} edge paths shown, ${visible.omitted} omitted")
     for i in 0..visible.shown { lines.push("  [${i + 1}] ${route(visible.paths[i])}") }

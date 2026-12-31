@@ -10,8 +10,8 @@ priv fn reason(error: Error) -> Reason {
 }
 
 /// A failed search never publishes partial successes or unverified traces.
-pub fn inconclusive(invariants: Vec<Invariant>, error: Error) -> Report {
-    let report = Report { error: .Some(error) }
+pub fn inconclusive(invariants: Vec<Invariant>, error: Error, stopped: Option<SearchPosition> = .None) -> Report {
+    let report = Report { error: .Some(error), stopped }
     if invariants.len() > MAX_INVARIANTS { return move report }
     for invariant in invariants {
         let name = if valid_name(invariant.name) { invariant.name.clone() } else { "" }
@@ -44,23 +44,24 @@ priv fn witnessed(plan: Plan, policy: Invariant, finding: Finding) -> bool {
 /// Order follows the source, with false before true for Boolean branches.
 pub fn inspect(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>,
     limits: plasmaflow.api.Limits, invariants: Vec<Invariant> = []) -> Report {
-    let result = analyze(code, signature, inputs, limits, invariants, true) catch {
-        error => return inconclusive(invariants, error),
+    let position = SearchPosition {}
+    let result = analyze(code, signature, inputs, limits, invariants, true, mut position) catch {
+        error => return inconclusive(invariants, error, .Some(position)),
     }
     for i in 0..invariants.len() {
         if !witnessed(result.plan, invariants[i], result.review.findings[i]) {
-            return inconclusive(invariants, .Divergence)
+            return inconclusive(invariants, .Divergence, .Some(position))
         }
     }
-    let coverage: Vec<Trace> = []
-    for path in move result.review.paths {
-        if path is .Some(trace) { coverage.push(move trace) }
+    let coverage = partition(code, inputs, result.plan.evidence, move result.review.paths) catch {
+        error => return inconclusive(invariants, error, .Some(position)),
     }
     let progress = progress_evidence(result.plan, result.review.waits) catch {
-        error => return inconclusive(invariants, error),
+        error => return inconclusive(invariants, error, .Some(position)),
     }
     Report {
-        evidence: .Some(move result.plan.evidence), findings: move result.review.findings, coverage,
+        evidence: .Some(move result.plan.evidence), findings: move result.review.findings,
+        coverage: move coverage.paths, excluded: move coverage.excluded,
         progress_evidence: .Some(move progress),
     }
 }

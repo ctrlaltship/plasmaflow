@@ -42,12 +42,26 @@ pub struct Finding {
     pub witness: Option<Trace> = .None,
 }
 
+/// Counts are diagnostics for an interrupted check. They convey no verdict for any prefix.
+@derive(Copy, Eq, Show, std.Json)
+pub enum SearchPhase { Validation, Planning, Bounds, Worker, Diagnostics, AdmissionPin }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct SearchPosition {
+    pub phase: SearchPhase = .Validation,
+    pub instruction: Option<u64> = .None,
+    pub counted_prefixes: u64 = 0,
+    pub checked_prefixes: u64 = 0,
+}
+
 @derive(Eq, std.Json)
 pub struct Report {
     pub evidence: Option<Evidence> = .None,
     pub findings: Vec<Finding> = [],
     pub coverage: Vec<Trace> = [],
+    pub excluded: Vec<ExcludedEdge> = [],
     pub error: Option<Error> = .None,
+    pub stopped: Option<SearchPosition> = .None,
     pub progress_evidence: Option<ProgressEvidence> = .None,
 }
 

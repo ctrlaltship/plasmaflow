@@ -1,0 +1,124 @@
+namespace plasmaflow.certify
+
+/// The input bit selects the first edge. The second decision belongs to
+/// the environment. Even when its destinations merge, it has two outcomes.
+@derive(Copy, Eq)
+priv struct Layout {
+    priv input: bool,
+    priv reverse: bool,
+    priv merge_input: bool,
+    priv merge_replies: bool,
+}
+
+@derive(Copy)
+priv struct CoverageModel {}
+
+impl verify.Named<Layout> for CoverageModel {
+    fn action_name(_model: Self, layout: Layout) -> str {
+        "input-${layout.input}-reverse-${layout.reverse}-merge-${layout.merge_input}-shared-${layout.merge_replies}"
+    }
+}
+
+impl verify.Model<bool, Layout> for CoverageModel {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<Layout>) {
+        for input in [false, true] {
+            for reverse in [false, true] {
+                for merge_input in [false, true] {
+                    for merge_replies in [false, true] {
+                        out.push(.{ input, reverse, merge_input, merge_replies })
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _layout: Layout) -> Option<bool> { .Some(state) }
+
+    fn check(_model: Self, _s: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+priv fn routes(layout: Layout) -> Vec<Instruction> {
+    let choice = Branch { yes: 1, no: 3 }
+    if layout.reverse { choice = .{ yes: 3, no: 1 } }
+    if layout.merge_input { choice = .{ yes: 1, no: 1 } }
+    let reject: u64 = if layout.merge_replies { 2 } else { 3 }
+    [
+        .Choose { name: "eligible", condition: .{ input: "flag", equals: .Boolean(true) }, branch: choice },
+        .Signal { name: "approve", channel: "private-channel", branch: .{ yes: 2, no: reject } },
+        .Record { name: "review", value: .Literal(.String("private-payload")), next: 3 },
+        .Return(true),
+    ]
+}
+
+priv fn expected_exclusions(layout: Layout) -> Vec<ExcludedEdge> {
+    let reaches_review = layout.merge_input || layout.input != layout.reverse
+    let blocked: u64 = if layout.merge_input || !reaches_review { 1 } else { 3 }
+    let missing: Vec<ExcludedEdge> = [
+        .{ instruction: 0, step: "eligible", branch: .Some(!layout.input), target: blocked, reason: .Input },
+    ]
+    if !reaches_review {
+        for accepted in [false, true] {
+            let target: u64 = if accepted || layout.merge_replies { 2 } else { 3 }
+            missing.push(.{
+                instruction: 1, step: "approve", branch: .Some(accepted), target, reason: .UnreachableStep,
+            })
+        }
+        missing.push(.{ instruction: 2, step: "review", branch: .None, target: 3, reason: .UnreachableStep })
+    }
+    move missing
+}
+
+@derive(Copy, Eq)
+priv enum CoverageFault { None, MergeByTarget, OmitSkippedStep }
+
+priv struct CoverageSut {
+    priv fault: CoverageFault,
+    priv missing: Vec<ExcludedEdge> = [],
+}
+
+impl verify.Snapshot<Vec<ExcludedEdge>> for CoverageSut {
+    fn save(sut: Self) -> Vec<ExcludedEdge> { sut.missing.clone() }
+    fn restore(mut sut: Self, move saved: Vec<ExcludedEdge>) { sut.missing = move saved }
+}
+
+impl verify.Sut<bool, Layout> for CoverageSut {
+    fn reset(mut sut: Self) { sut.missing = [] }
+    fn observe(_sut: Self) -> bool { false }
+
+    fn apply(mut sut: Self, layout: Layout) fails { verify.Refused } {
+        let schema = Signature { inputs: [.{ name: "flag", kind: .Boolean }] }
+        let inputs: Vec<Argument> = [.{ name: "flag", value: .Boolean(layout.input) }]
+        let report = inspect(routes(layout), schema, inputs, local_limits())
+        if !report.proved() || report.coverage.len() + report.excluded.len() != 5 { fail verify.Refused {} }
+        sut.missing = []
+        for edge in move report.excluded {
+            if sut.fault == .MergeByTarget && layout.merge_input && edge.instruction == 0 { continue }
+            if sut.fault == .OmitSkippedStep && edge.reason == .UnreachableStep { continue }
+            sut.missing.push(move edge)
+        }
+    }
+}
+
+priv fn refine_coverage(fault: CoverageFault) -> verify.Proof<Layout> needs { std.test.Asserts } {
+    let spec = verify.spec<CoverageModel, bool, Layout>(CoverageModel {})
+    let found = spec.try_explore(.{ name: "input-and-reply-coverage" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 16, depth: 1, .. } }
+    let sut = CoverageSut { fault }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "unreachable-edges" },
+        { state => state }, { _state, layout, actual => actual.missing == expected_exclusions(layout) },
+    )
+}
+
+test "all sixteen layouts distinguish input exclusions from unreachable requests" {
+    refine_coverage(.None).assert_proved()
+}
+
+test "merging by target or suppressing an unreachable step violates the coverage partition" {
+    assert refine_coverage(.MergeByTarget) is .Violated { .. }
+    assert refine_coverage(.OmitSkippedStep) is .Violated { .. }
+}
