@@ -6,7 +6,7 @@ A workflow is a Blood function. A **worker** calls it, a **runtime** interprets 
 
 ![An embedded host and a remote service share the same engine, API and worker boundaries. Only workers host application code. Only the engine writes run history.](assets/architecture.svg)
 
-The diagram shows the target deployment. The [example](../examples/onboarding) exercises the in-process path with one run, recorded results and virtual time. The [package map](packages.md) distinguishes executable paths from adapter designs.
+The [onboarding workflow](../examples/onboarding) uses virtual time. The [supervisor example](../examples/supervision) hosts a durable run. The [loopback exercise](../integration/agent) moves decisions and evidence through an authenticated connection. The [package map](packages.md) lists the dependencies and owners behind each path.
 
 ## Two ways to host the same program
 
@@ -16,18 +16,53 @@ The diagram shows the target deployment. The [example](../examples/onboarding) e
 | Engine | One instance in the host | One or more instances behind the server |
 | Runner | Owned by the application | Separately deployed workers with pinned programs |
 | API boundary | Direct calls with owned values | Versioned frames, explicit authentication and bounded requests |
-| Storage | One transactional store owned by the host | Shared transactional store with serializable decisions |
+| Storage | Memory for rehearsal, SQLite or PostgreSQL for process recovery | A shared journal with conditional writes per stream |
 | Shutdown | Stop intake, drain workers, then release the store | Withdraw capacity, finish or relinquish leases, then close listeners and connections |
 
-A single machine can host all roles. The application supplies the store, operation handlers, clock and resource limits at the edge. A hosted worker never receives database access through the SDK. There is no privileged local shortcut for committing a step.
+A single machine can host all roles. The application supplies the store, operation handlers, clock and resource limits. The SDK has no database access. The [authenticated adapter](transport.md) supports loopback TCP. Its [remote worker](agent.md) handles serial operations and waits. The [concurrent executor](executor.md) and [cross-run coordinator](coordination.md) currently run on the embedded path.
 
-## Follow one run
+## Where decisions happen
 
-1. **Admit.** The client submits a workflow selector, input and request ID. The engine resolves a single immutable definition, validates limits and placement, and saves the input and program identity alongside the first wake-up.
-2. **Claim.** An eligible runner polls for work. The scheduler chooses a lease. The engine persists a new epoch before returning a snapshot. The runner must have the exact version on that snapshot.
+Arrows show calls and data flow. The [policy](../tools/boundaries/policy.blood) records the exact compile-time dependency graph.
+
+```mermaid
+flowchart TD
+    Author["Finite declaration"] --> Catalog["Catalog and placement"]
+    Catalog --> Check["Safety and progress checks"]
+    Check --> Worker["Worker"]
+    App["Application client"] --> Gateway["Gateway"]
+    Catalog -->|Pinned start| Gateway
+    Agent["Remote agent"] -->|Authenticated RPC| Transport["Loopback listener"]
+    Transport --> Gateway
+    Transport --> Dispatcher["Lease and task dispatcher"]
+    Agent --> Worker
+    Supervisor["Local supervisor"] --> Runner["Runner"]
+    Executor["Concurrent executor"] --> Runner
+    Runner --> Worker
+    Worker --> SDK["Workflow and SDK"]
+    SDK --> Runtime["Runtime and borrowed history"]
+    Runner --> Bridge["Child and lock coordination"]
+    Gateway --> Durable["Durable session"]
+    Runner --> Durable
+    Dispatcher --> Durable
+    Durable --> Engine["Pure transition rules"]
+    Durable --> Journal["Journal and due queue"]
+    Bridge --> Journal
+    Journal --> Memory["Memory"]
+    Journal --> SQL["SQL adapter"]
+    SQL --> SQLite["SQLite"]
+    SQL --> Postgres["PostgreSQL"]
+```
+
+[Checking a workflow](checks.md) supplies typed histories to the worker with no providers and no journal writes. During execution, a fresh committed permit authorizes a provider call. An [audit checkpoint](audit.md) reconstructs the saved state without issuing a permit.
+
+## Follow one leased run
+
+1. **Admit.** A catalog host resolves a workflow selector, input, limits and placement against one immutable release. The gateway commits a start keyed by the run ID. A general host can supply its own trusted binding.
+2. **Claim.** An eligible worker polls for work and requests a lease. The engine persists a new epoch before returning a snapshot. The worker must have the exact version on that snapshot.
 3. **Replay.** The worker calls the function from the beginning with a fresh SDK context. The runtime consumes matching results and completion ordinals. When it reaches new work, it returns a proposal. A mismatch stops the activation.
 4. **Commit.** The engine checks identity, current revision, lease, cancellation, permissions and budgets. One transaction appends facts, advances the run and stores all resulting wake-ups and receipts. Only a fresh authorization can start an external effect.
-5. **Observe.** The worker reports a result or submits evidence about an interrupted operation. The engine commits the outcome before making it visible to replay. Timers, signals and child completions enter through the same transaction boundary.
+5. **Observe.** The worker reports a result or submits evidence about an interrupted operation. The engine commits the outcome before making it visible to replay. A timer or signal advances the run in a journal transaction. Child completions cross from the coordinator through a recoverable handoff.
 6. **Close.** The engine closes admission of new work, resolves live operations, releases owned resources and publishes the terminal result. A projection can lag without changing execution.
 
 ```mermaid
@@ -82,11 +117,11 @@ An operation declaration builds an inert request. Reading a clock, opening a soc
 
 ### One logical writer
 
-The engine chooses transitions. The store enforces their atomic preconditions. Multiple engine processes can compete when the store provides the required isolation. Writes that span runs, queues or locks share a transaction or an explicitly proved delivery protocol. A cache, notification queue or observability exporter can always be rebuilt.
+The engine chooses transitions. The store enforces their atomic preconditions. Multiple engine processes can compete when the store provides the required isolation. An append commits one stream and its queue update. A parent, a child and the coordinator have separate streams. [Recorded intents](coordination.md#worker-replacement-and-restart) let a replacement finish a handoff interrupted between commits. A cache, notification queue or observability exporter can always be rebuilt.
 
 ### One core, separate adapters
 
-A local call and a decoded remote request enter the same API. The wire package owns framing. The server owns listener lifecycle, admission at the transport boundary and backpressure. Application-specific systems attach through operations, triggers and projection consumers. The engine has no dependency on a particular user interface or provider.
+Local and remote control calls enter the same gateway. The transport owns authenticated framing. The loopback adapter owns listener lifetime, deadlines and backpressure. The smaller `wire` and `server` packages handle a control envelope for an already authorized run. Application-specific systems attach through operations, triggers and projection consumers. The engine has no dependency on a particular user interface or provider.
 
 ### Verification follows the boundary
 

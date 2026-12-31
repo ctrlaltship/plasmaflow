@@ -10,6 +10,7 @@ The first target is a durable executor that can stop after **any** committed tra
 - The engine recovers [operations](operations.md), [signals and approvals](inbox.md), [parallel claims](parallel.md) and [child runs and locks](coordination.md) through the same [journal](storage.md). The [reopen contracts](../integration/profiles) run on memory, SQLite and PostgreSQL.
 - The [finite profile](admission.md) checks normalized inputs and typed decisions. Its [author tools](checks.md) can explain a failed property and replay the path with the worker.
 - The [local supervisor](supervision.md) selects due work, expires leases, resumes child and lock intents and can drive both checked and callback workflows. A [typed operation failure](operations.md#failure-handling) can be propagated, handled or retried with recorded backoff.
+- The [concurrent executor](executor.md) runs bounded native callbacks. Operators can [resolve an interrupted effect](resolution.md) or [retry an eligible failed step](lineage.md) under separate authority.
 - [Scenarios and extension ports](authoring.md) support rehearsal and injected services. [Read-only audit checkpoints](audit.md) verify a frozen journal and subsequent suffixes.
 - [Remote agents](agent.md) can claim serial work, renew leases and reconcile pending operations over the [authenticated transport](transport.md).
 - [Protocol models](proofs/index.md), [package checks](packages.md#enforcement), [power-loss simulation](powercut.md) and [performance measurements](performance.md) cover distinct parts of the implementation.
@@ -30,15 +31,17 @@ The first target is a durable executor that can stop after **any** committed tra
 
 **Can this workflow ship before approval?** The [author checks](checks.md) answer questions like this for one finite release, submission and set of limits. The [verification ledger](proofs/index.md#workflow-verification-for-authors) records the evidence and the remaining scope for each guarantee.
 
-| Deliverable | Acceptance criteria |
-| :--- | :--- |
-| Named safety rules | Declare that `ship` requires an earlier positive `approval`. Evaluate the rule immediately before dispatch on every reachable prefix, including paths that merge. Report the result of each rule separately. |
-| Coverage and diagnostics | Identify unreachable steps, branches and rule triggers. Show which edges the search visited and where it stopped. A rule whose trigger never fires must be flagged explicitly. |
-| Counterexamples | Return a shortest violating trace with stable tie breaking. Show step names and branch outcomes without inputs, secrets or provider payloads. |
-| Replay and regression tests | Run the trace through the pinned SDK worker without issuing external operations. Detect changed code or invalid replies. Save representative paths as repeatable tests, including the failing example. |
-| Search limits | Report the declared domain, explored counts, limits and whether exploration finished. A truncated display must preserve the verdict. An unfinished search must return an explicit inconclusive result. |
-| Release comparison | [Compare two checked releases](compatibility.md) on the same submission. Exhaust the paired decisions or return a shortest difference. A proof applies only to unchanged finite histories. Any migration requires separate authorization. |
-| Progress | Report whether each reachable state has a path to completion. Track eventual completion of **every fair execution** separately, naming required worker, timer and external delivery assumptions. Show a stalled state or repeating cycle when the stronger check fails. |
+| Deliverable | Acceptance criteria | Current evidence |
+| :--- | :--- | :--- |
+| Named safety rules | Declare that `ship` requires an earlier positive `approval`. Evaluate the rule immediately before dispatch on every reachable prefix, including paths that merge. Report the result of each rule separately. | [Individual findings](checks.md#declare-a-check) and [approval example](../examples/checks/review.json) |
+| Coverage and diagnostics | Identify unreachable steps, branches and rule triggers. Show which edges the search visited and where it stopped. A rule whose trigger never fires must be flagged explicitly. | [Branch coverage](checks.md#read-the-result) and [unreached trigger](../examples/checks/unreached.json) |
+| Counterexamples | Return a shortest violating trace with stable tie breaking. Show step names and branch outcomes without inputs, secrets or provider payloads. | [Rejected review](../examples/checks/broken.json) with a one-step witness |
+| Replay and regression tests | Run the trace through the pinned SDK worker without issuing external operations. Detect changed code or invalid replies. Save representative paths as repeatable tests, including the failing example. | [Worker replay](checks.md#replay-a-witness) and [saved cases](../tools/plasmaflow/cases_tests.blood) |
+| Search limits | Report the declared domain, explored counts, limits and whether exploration finished. A truncated display must preserve the verdict. An unfinished search must return an explicit inconclusive result. | [Resource checks](../packages/catalog/invariant_tests.blood) and [output limits](../tools/plasmaflow/report_tests.blood) |
+| Release comparison | [Compare two checked releases](compatibility.md) on the same submission. Exhaust the paired decisions or return a shortest difference. A proof applies only to unchanged finite histories. Any migration requires separate authorization. | [Equivalent layout](../examples/checks/review-reordered.json) and [changed operation](../examples/checks/review-updated-operation.json) |
+| Progress | Report whether each reachable state has a path to completion. Track eventual completion of **every fair execution** separately, naming required worker, timer and external delivery assumptions. Show a stalled state or repeating cycle when the stronger check fails. | [Two separate verdicts](checks.md#check-progress-independently) and [fairness checks](../packages/certify/progress_tests.blood) |
+
+**Scope.** The checks run in [CI](../.github/workflows/ci.yml) for forward-only finite programs and concrete submissions. Loops in arbitrary Blood callbacks, provider obligations and execution under faults remain separate work. The CLI can make progress a release requirement with `--require-progress`. The catalog enforces safety at checked admission.
 
 **Release gate.** Exercise a valid workflow, a bypass around approval, an unreachable trigger and an exhausted search budget. Include a workflow that can finish but can also wait forever. Run these cases in CI and refuse checked admission when required evidence is missing, violated or inconclusive. Keep arbitrary callbacks outside the finite claim.
 

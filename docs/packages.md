@@ -1,66 +1,136 @@
 # Package boundaries
 
-The SDK is named `plasmaflow`. The other library packages use the prefix `plasmaflow.`. Package names below link directly to each manifest. The tables list **direct** dependencies. The compiler resolves transitive dependencies.
+Use [`plasmaflow`](../packages/sdk) in a workflow and [`plasmaflow.client`](../packages/client) in a caller. The application chooses how to host workers, providers and storage. The SDK and client have no database dependency.
 
-[Architecture](architecture.md) · [Policy](../tools/boundaries/policy.blood) · [Enforcement](#enforcement)
+[Architecture](architecture.md) · [SDK](sdk.md) · [Dependency policy](../tools/boundaries/policy.blood) · [Enforcement](#enforcement)
 
-## Application and worker
+## Choose a host
+
+| Goal | Start with | Example |
+| :--- | :--- | :--- |
+| Test a decision against scripted results | [Rehearsal and scenarios](authoring.md) | [Onboarding](../examples/onboarding) |
+| Check a rule or compare finite releases | [Author checks](checks.md) | [Review before publication](../examples/checks) |
+| Keep work moving across restarts | [Supervisor](supervision.md) and a [journal](storage.md) | [Reminder](../examples/supervision) |
+| Overlap operation callbacks within a run | [Concurrent executor](executor.md) | [Bounded worker pool](../integration/executor) |
+| Host a worker separately from the service | [Agent](agent.md), [authenticated transport](transport.md) and dispatcher | [Loopback host](../integration/agent) |
+| Inspect a retained history without execution authority | [Read-only audit](audit.md) | [Checkpoint and suffix](../integration/audit) |
+
+The tables link to the manifests. Library names omit the `plasmaflow.` prefix except for the SDK and the SQL adapter. The dependency columns show ordinary direct dependencies. The [policy](../tools/boundaries/policy.blood) also lists test edges and capability grants.
+
+The SQL adapter depends on the first-party `sql` package. Only a host that opens a database selects `sql.sqlite` or `sql.pg`. The client and the remote agent do not need a database connection. The loopback adapter takes socket, clock and randomness services from the host.
+
+## Authoring and replay
 
 | Package | Owns | Direct dependencies |
 | :--- | :--- | :--- |
-| [`plasmaflow`](../packages/sdk/package.blood) | Typed operation declarations, result codecs and the workflow context | definition, runtime |
-| [`client`](../packages/client/package.blood) | Constructing control requests | api, types |
-| [`api`](../packages/api/package.blood) | Public control messages and status | types |
-| [`activation`](../packages/activation/package.blood) | Worker snapshot, proposal, linear permit and observation | definition, history, types |
-| [`runtime`](../packages/runtime/package.blood) | Cursor over one borrowed history, first undecided step, replay refusal | definition, history |
-| [`worker`](../packages/worker/package.blood) | Calling a workflow and consuming a fresh execution permission | activation, plasmaflow, runtime |
+| [`plasmaflow`](../packages/sdk/package.blood) | Typed requests, scoped workflow context and decoding of recorded replies | api, codec, definition, inbox, interrun, parallel, reports, runtime |
+| [`definition`](../packages/definition/package.blood) | Named actions, recovery policies, failure identities, replies and decisions | codec, inbox, reports |
+| [`history`](../packages/history/package.blood) | Ordered replay entries, active prefixes, failure evidence and projection | codec, definition, reports |
+| [`runtime`](../packages/runtime/package.blood) | A borrowed replay cursor that refuses divergent or unread history | definition, history |
+| [`activation`](../packages/activation/package.blood) | A worker snapshot, proposal, linear execution permit and observation | definition, types, history |
+| [`worker`](../packages/worker/package.blood) | Activating code against a snapshot, dispatching a fresh permit and reconciling uncertainty | plasmaflow, activation, runtime |
+| [`reports`](../packages/reports/package.blood) | Scoped report revisions, explanations and immutable artifact references | None |
+| [`extensions`](../packages/extensions/package.blood) | Host interfaces for participants, workspaces, jobs and work items | reports |
+| [`testing`](../packages/testing/package.blood) | Virtual time and a bounded local rehearsal | plasmaflow, activation, api, local, engine |
+| [`scenarios`](../packages/scenarios/package.blood) | Scripted outcomes, replay and comparison of observed decisions | plasmaflow, activation, api, codec, definition, durable, engine, history, inbox, interrun, parallel, reports, worker |
 
-The SDK uses the pure replay library. The client can be used without the SDK, worker, engine, journal or SQL. A runner owns worker lifetimes and operation services at the application boundary. It is a deployment role, so there is no second execution implementation in a runner package.
-
-## Decision and persistence
+## Control and admission
 
 | Package | Owns | Direct dependencies |
 | :--- | :--- | :--- |
-| [`codec`](../packages/codec/package.blood) | Bounded JSON documents, exact typed encodings and duplicate key checks | None |
-| [`types`](../packages/types/package.blood) | Run, program, revision and lease identity | None |
-| [`definition`](../packages/definition/package.blood) | Step identity, delay units, policy, replies and decisions | None |
-| [`history`](../packages/history/package.blood) | Append-only result prefix and borrowed entries | definition |
-| [`effects`](../packages/effects/package.blood) | Resolution from evidence, cancellation intent and retry eligibility | None |
+| [`types`](../packages/types/package.blood) | Run identity and the program, epoch and revision fence | None |
+| [`api`](../packages/api/package.blood) | Start, inspection and control messages, limits, clock and gateway interfaces | definition, inbox, types |
+| [`client`](../packages/client/package.blood) | Launch, lookup and creation of commands bound to an expected revision | api, inbox, types |
+| [`certify`](../packages/certify/package.blood) | Reachable worker decisions, finite resource bounds, safety rules, progress and witnesses | plasmaflow, api, definition, durable, engine, history, store, worker |
+| [`catalog`](../packages/catalog/package.blood) | Immutable releases, input normalization, checked admission and pin reconstruction | plasmaflow, activation, api, certify, codec, durable, runner, store, triggers, worker |
+| [`placement`](../packages/placement/package.blood) | Live worker authorization for the selected release and its requirements | activation, api, catalog, definition, dispatch, runner |
+| [`triggers`](../packages/triggers/package.blood) | Event and schedule evaluation, input mapping and overlap decisions | api, codec |
+
+## Engine and recovery
+
+| Package | Owns | Direct dependencies |
+| :--- | :--- | :--- |
+| [`codec`](../packages/codec/package.blood) | Strict bounded JSON, exact typed encodings and duplicate key checks | None |
+| [`effects`](../packages/effects/package.blood) | Classifying operation evidence under retry and cancellation policy | None |
 | [`scheduler`](../packages/scheduler/package.blood) | Deadline arithmetic and due checks | None |
-| [`store`](../packages/store/package.blood) | Conditional write, commit outcomes and counter overflow | types |
-| [`engine`](../packages/engine/package.blood) | Run lifecycle and validation of proposed transitions | activation, api, definition, effects, history, scheduler, store, types |
-| [`durable`](../packages/durable/package.blood) | Versioned frames, admission, conditional journal writes and checked state reconstruction | activation, api, codec, definition, engine, store, types |
-| [`memory`](../packages/memory/package.blood) | Atomic in-process implementation of the journal port | store, types |
-| [`plasmaflow.sql`](../adapters/sql/package.blood) | Transactional event journal and immutable receipts | store, types, first-party `sql` |
+| [`leases`](../packages/leases/package.blood) | Worker claim, renewal, expiry and release | None |
+| [`inbox`](../packages/inbox/package.blood) | Signals, approvals, participant sessions, messages and news | codec |
+| [`operations`](../packages/operations/package.blood) | Execution-local state, decisions, receipts, retained requests, polls and waits | activation, codec, definition, history, scheduler, types |
+| [`parallel`](../packages/parallel/package.blood) | Task handles, reservations, races, bounded starts, ordered joins and cancellation | codec, definition |
+| [`interrun`](../packages/interrun/package.blood) | Typed lock, subject and child requests and replies | api |
+| [`engine`](../packages/engine/package.blood) | Prepare one legal transition, then install the committed state | activation, api, codec, definition, effects, history, inbox, interrun, leases, operations, parallel, scheduler, store, types |
+| [`store`](../packages/store/package.blood) | Conditional journal, receipt and ordered due-queue contracts | types |
+| [`durable`](../packages/durable/package.blood) | Canonical event frames, session lifetime, recovery, deduplication and commit outcomes | activation, api, codec, definition, engine, history, inbox, leases, operations, parallel, store, types |
+| [`memory`](../packages/memory/package.blood) | Atomic process-local journal and queue | store, types |
+| [`plasmaflow.sql`](../adapters/sql/package.blood) | Transactional journal, paged reads, immutable receipts and due index | store, types, external `sql` |
+| [`audit`](../packages/audit/package.blood) | Pinned read-only checkpoints, suffix verification and lineage-aware inspection | api, codec, definition, durable, history, reports, store, types |
 
-The engine and SQL adapter both consume the store contract. The SQL implementation does not need workflow types. Only a host that opens an actual database selects `sql.sqlite` or `sql.pg`.
-
-## Hosting
+## Embedded hosts
 
 | Package | Owns | Direct dependencies |
 | :--- | :--- | :--- |
-| [`local`](../packages/local/package.blood) | One in-process activation, dispatch and response loop | activation, engine, plasmaflow, worker |
-| [`wire`](../packages/wire/package.blood) | Versioned control envelopes and byte limit | api |
-| [`server`](../packages/server/package.blood) | Control ingress, distinct frame and engine errors | api, engine, wire |
-| [`testing`](../packages/testing/package.blood) | Repeatable rehearsals, activation budget and virtual time | activation, api, engine, local, plasmaflow |
+| [`local`](../packages/local/package.blood) | One in-process activation and its immediate operation responses | plasmaflow, activation, engine, worker |
+| [`coordination`](../packages/coordination/package.blood) | Coordinator stream, FIFO locks, child ownership, subjects and launch intents | api, codec, durable, store, triggers, types |
+| [`bridge`](../packages/bridge/package.blood) | Idempotent handoff between a run and the coordinator stream | codec, coordination, interrun, store, types |
+| [`operationhost`](../packages/operationhost/package.blood) | Binding operation context access to the authorized durable execution | activation, api, durable, operations, store |
+| [`runner`](../packages/runner/package.blood) | Bounded durable activations, dispatch, recovery, coordination and claim reporting | plasmaflow, activation, api, bridge, codec, coordination, durable, engine, operations, parallel, store, worker |
+| [`executor`](../packages/executor/package.blood) | Scoped native tasks with one journal writer and bounded callback concurrency | plasmaflow, activation, api, coordination, durable, runner, store, worker |
+| [`supervisor`](../packages/supervisor/package.blood) | Fair selection of due work, expired locks and outstanding coordinator intents | plasmaflow, api, catalog, codec, coordination, durable, placement, runner, store, worker |
+| [`resolution`](../packages/resolution/package.blood) | Authenticated resolution of an uncertain send using external evidence | activation, api, durable, engine, store, types |
+| [`lineage`](../packages/lineage/package.blood) | An independently authorized retry of a causally failed operation | api, durable, engine, store |
 
-The hosting packages currently have no ambient host permissions. A future listener, real clock or supervisor will receive capabilities at a separate executable boundary. A worker does not need a connection string.
+## Service hosts
 
-## Verification, benchmarks and fixtures
-
-| Member | Job | Authority |
+| Package | Owns | Direct dependencies |
 | :--- | :--- | :--- |
-| [`plasmaflow.proofs`](../verification/package.blood) | Models and implementation checks using the first-party `verify` test dependency | None |
+| [`wire`](../packages/wire/package.blood) | Bounded versioned control envelope for a selected in-process run | api |
+| [`server`](../packages/server/package.blood) | Decode a control envelope for an already authorized engine instance | api, engine, wire |
+| [`transport`](../packages/transport/package.blood) | Authenticated client and worker calls over finite byte streams | api, codec, inbox |
+| [`loopback`](../adapters/transport/package.blood) | Listener lifetime, socket deadlines, request admission and shutdown on loopback TCP | api, transport |
+| [`tasks`](../packages/tasks/package.blood) | Worker protocol, execution references, pages and lease requests | activation, api, codec, definition, history, leases, store, transport, types |
+| [`dispatch`](../packages/dispatch/package.blood) | Authorize worker messages, check operation policies and commit against the journal | activation, api, codec, definition, durable, engine, history, operations, store, tasks, transport, types |
+| [`agent`](../packages/agent/package.blood) | Lease, replay, submit decisions, execute fresh operations and reconcile after a lost reply | plasmaflow, activation, api, codec, definition, history, leases, store, tasks, transport, types, worker |
+
+## Tools, checks and examples
+
+The linked manifests separate build and test dependencies. Only the executable host grants ambient capabilities to its layers. The shared recovery contracts run on a journal supplied by their caller.
+
+| Package | Purpose | Direct capabilities |
+| :--- | :--- | :--- |
+| [`plasmaflow.cli`](../tools/plasmaflow/package.blood) | Check author properties, replay traces, compare releases and export regression cases | Env, Fs, Stdio |
+| [`onboarding`](../examples/onboarding/package.blood) | Rehearse the onboarding workflow | Stdio |
+| [`supervisiondemo`](../examples/supervision/package.blood) | Drive a durable callback through an absolute deadline | Stdio |
+| [`plasmaflow.proofs`](../verification/package.blood) | Protocol models and implementation refinements | None |
 | [`suites`](../tests/package.blood) | Cross-package lifecycle and protocol tests | None |
-| [`performance`](../benchmarks/package.blood) | Native decision and replay workloads | None |
-| [`onboarding`](../examples/onboarding/package.blood) | Runnable SDK example | Standard I/O |
-| [`boundaries`](../tools/boundaries/package.blood) | Inspect resolved manifests and compiler edges | Filesystem, processes and standard I/O |
-| [`measure`](../tools/measure/package.blood) | Time checks, proof runs and full tests with cached verdicts disabled | Environment, processes and standard I/O |
-| [`recovery`](../integration/recovery/package.blood) | Workflow ownership replacement contract on a supplied journal | None |
-| [`memorycheck`](../integration/memory/package.blood) | Run the recovery contract against memory | None |
-| [`conformance`](../integration/conformance/package.blood) | Common contract and benchmark operating on a provided `sql.Db` | Clock, as required by `sql` |
-| [`sqlitecheck`](../integration/sqlite/package.blood) | Own and reopen a temporary SQLite file | Clock, environment, filesystem, randomness and standard I/O |
-| [`pgcheck`](../integration/postgres/package.blood) | Own and reopen a PostgreSQL connection pool for the test database | Same as SQLite, plus network |
+| [`performance`](../benchmarks/package.blood) | Decision, allocation and replay workloads | None |
+| [`boundaries`](../tools/boundaries/package.blood) | Compare package manifests and compiler edges with the reviewed policy | Process, Fs, Stdio |
+| [`measure`](../tools/measure/package.blood) | Time checks, proofs and tests with cached verdicts disabled | Env, Process, Stdio |
+| [`profiles`](../integration/profiles/package.blood) | Run the shared behavior suite with disjoint journal namespaces | None |
+| [`recovery`](../integration/recovery/package.blood) | Replace an owner during a call, timer and signal | None |
+| [`catalogcheck`](../integration/catalog/package.blood) | Restore admission pins and enforce hosted grants | None |
+| [`operationcheck`](../integration/operationcheck/package.blood) | Resume durable operations, receipts and deferrals | None |
+| [`settlementcheck`](../integration/settlement/package.blood) | Distinguish typed failure, exhaustion, backoff and cancellation | None |
+| [`resolutioncheck`](../integration/resolution/package.blood) | Require exact evidence and preserve a sibling’s deferred wake | None |
+| [`lineagecheck`](../integration/lineage/package.blood) | Reopen an eligible failure and retain its earlier results | None |
+| [`fanoutcheck`](../integration/fanout/package.blood) | Race, join and reconcile independent claims | None |
+| [`coordinationcheck`](../integration/coordination/package.blood) | Recover coordinator state, leases, capacity and delivery intents | None |
+| [`relationscheck`](../integration/relations/package.blood) | Recover real child runs and lock obligations across journals | None |
+| [`supervisioncheck`](../integration/supervision/package.blood) | Schedule checked and callback workflows across restarts | None |
+| [`dispatchcheck`](../integration/dispatch/package.blood) | Reject stale, incompatible or unauthorized worker commands | None |
+| [`auditcheck`](../integration/audit/package.blood) | Recover checkpoints and isolate report ownership across retries | None |
+| [`memorycheck`](../integration/memory/package.blood) | Reopen the shared suite against the in-memory journal | Stdio |
+| [`conformance`](../integration/conformance/package.blood) | Common SQL contract and acknowledged-write benchmark | Clock |
+| [`crash`](../integration/crash/package.blood) | Interrupt a process at write and provider boundaries | Clock, Env, Process, Stdio |
+| [`sqlitecheck`](../integration/sqlite/package.blood) | Reopen a temporary SQLite file and run the interruption matrix | Process, Clock, Fs, Random, Stdio, Env |
+| [`pgcheck`](../integration/postgres/package.blood) | Reconnect PostgreSQL pools and run the interruption matrix | Process, Clock, Fs, Random, Stdio, Net, Env |
+| [`powercut`](../integration/powercut/package.blood) | Simulate persistent writes, interrupted transactions and queue migration | Clock, Env, Fs, Random, Stdio |
+| [`contention`](../integration/contention/package.blood) | Compete across writer processes and page the resulting queue | Clock, Env, Fs, Net, Process, Random, Stdio |
+| [`historybench`](../integration/historybench/package.blood) | Measure replay, storage growth, reopen and indexed scans | Clock, Env, Fs, Net, Random, Stdio |
+| [`relationsproof`](../integration/relationsproof/package.blood) | Check child ownership against a live memory journal | None |
+| [`executorcheck`](../integration/executor/package.blood) | Exercise concurrent native callbacks, cancellation and ownership changes | Scheduler |
+| [`transportcheck`](../integration/transport/package.blood) | Exercise loopback authentication, framing, deadlines and shutdown | Clock, Net, Random, Scheduler, Stdio |
+| [`agentcheck`](../integration/agent/package.blood) | Recover remote calls and retry wakes over authenticated connections | Clock, Net, Random, Scheduler, Stdio |
+| [`dispatchcachecheck`](../integration/dispatchcache/package.blood) | Check output equality and measure cached and cold dispatch | Clock, Stdio |
 
 ## Enforcement
 

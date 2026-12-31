@@ -61,7 +61,7 @@ The PostgreSQL run used a disposable local database. SQLite used a temporary fil
 BLOOD_JOBS=3 BLOOD_NO_VERDICT_CACHE=1 blood run measure.main --frozen
 ```
 
-The [measurement program](../tools/measure/main.blood) warms each command once, then records five successful executions. Elapsed time includes process startup and all child processes. Build artifacts can be reused. Test verdict caching is disabled, so each test actually runs. The proof-only suite contains 28 checks. The full suite includes those checks and runs 49 tests in total.
+The [measurement program](../tools/measure/main.blood) warms each command once, then records five successful executions. Elapsed time includes process startup and all child processes. Build artifacts can be reused. Test verdict caching is disabled, so each test actually runs. The table is a historical baseline for the 49-test workspace, including 28 checks in the proof package. The workspace has since grown. Use the command above to measure the current checkout. The [CI matrix](../.github/workflows/ci.yml) reports the actual test count and slowest tests on each engine.
 
 | Workload | Median (ms) | Range (ms) |
 | :--- | ---: | ---: |
@@ -73,6 +73,14 @@ The [measurement program](../tools/measure/main.blood) warms each command once, 
 | VM tests | 8952 | 7589–9945 |
 | Native tests | 1018 | 718–1255 |
 | Release tests | 1044 | 912–1525 |
+
+## Workloads across packages
+
+```sh
+blood bench benchmarks packages integration/transport --frozen --samples 9 --warmup-ms 100 --min-ms 100
+```
+
+This command runs the decision workloads and the benchmarks defined alongside their owners. [Admission](admission.md), [release comparison](compatibility.md), [inbox](inbox.md), [operations](operations.md), [parallel claims](parallel.md), [coordination](coordination.md), [projections](authoring.md), [audit](audit.md) and [transport](transport.md) document their fixtures. Check the return values and allocation budgets before drawing conclusions from timing.
 
 ## Reviewing a performance change
 

@@ -46,15 +46,36 @@ Package {
 
 Use `plasmaflow.operation` for a typed result and `plasmaflow.command` for a successful response with no value. Wrap provider access in a separate handler. The [SDK guide](sdk.md) explains the contract for deterministic code and interrupted operations.
 
-## What runs today
+## Check a rule before starting a run
 
-| Path | Scope |
+An editor wants to publish a draft only after approval. Try two finite declarations for that rule.
+
+```sh
+blood run plasmaflow.cli.main --frozen -- check examples/checks/review.json
+blood run plasmaflow.cli.main --frozen -- replay examples/checks/broken.json --property approval-first
+```
+
+The first command checks all four reachable prefixes for this submission. The second reproduces the shortest violation in the broken definition. The review returned `false` and the worker still requested publication. Replay stops at the request without calling the publisher.
+
+The [author checks](checks.md) can also save regression cases, [compare releases](compatibility.md) and test progress under explicit delivery assumptions. The checker accepts a finite declaration. An arbitrary Blood callback such as `onboard` stays in the general profile.
+
+## Run a durable host
+
+```sh
+blood run supervisiondemo.main --frozen
+blood run memorycheck.main --release --frozen
+```
+
+The [reminder example](../examples/supervision) submits a workflow, parks it until a deadline and resumes it under the [local supervisor](supervision.md). The second command exercises journal recovery across owner changes. A memory journal lives only as long as its host process. Choose [SQLite or PostgreSQL](storage.md#run-the-contracts) for recovery after a process restart.
+
+| Goal | Guide |
 | :--- | :--- |
-| Local execution | Serial steps, typed JSON results, waits for registered signals, absolute timers, replay checks, cancellation and scoped operation recovery |
-| Storage | SQLite and PostgreSQL use the same event journal and receipt rules. Both have live [contract checks](storage.md#run-the-contracts). |
-| Remote control | Bounded control frames for cancellation and signals, dispatched in-process |
-| Formal checks | [Protocol models and implementation refinements](proofs/index.md), with explicit limits |
-
-The executable example keeps the run in memory. Remote worker transport, concurrent workflow primitives and admission proofs are [delivery milestones](roadmap.md). The [recovery test](../integration/recovery) resumes a workflow through a pending operation, a timer and a signal on both databases. Use the current code for development and evaluation.
+| Wait for a person or a message | [Approvals, participants, deadlines and keyed signals](inbox.md) |
+| Handle a failed or uncertain provider call | [Operations](operations.md), [operator evidence](resolution.md) and [manual retries](lineage.md) |
+| Run independent work at the same time | [Starts, races and joins](parallel.md) and the [native executor](executor.md) |
+| Start a child or protect a shared resource | [Coordination](coordination.md) |
+| Move a serial worker to another process on the same host | [Agent](agent.md) and [loopback transport](transport.md) |
+| Inspect a retained journal | [Read-only audit](audit.md) |
+| Review what is covered by proofs | [Verification ledger](proofs/index.md) and [remaining work](roadmap.md) |
 
 [Architecture](architecture.md) · [Run all checks](testing.md) · [Performance](performance.md) · [MIT license](../LICENSE)

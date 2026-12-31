@@ -48,12 +48,20 @@ A handler can be a database read, a provider request or an in-memory stand-in. T
 | `ctx.sleep_until` | Wait for a Unix timestamp in milliseconds. An instant at or before the engine clock completes in the current scheduling decision. |
 | `ctx.now` | Observe the engine clock once at this position and reuse the saved timestamp during replay. |
 | `ctx.record` | Save a typed JSON value. A changed value at that position refuses replay. |
-| `ctx.signal<T>` | Register a named channel and decode a delivered JSON value. This profile accepts delivery while waiting. |
+| `ctx.signal<T>`, `ctx.wait_signal<T>` | Wait for a typed value. Use the [inbox](inbox.md) for early delivery, keys and timeouts. |
+| `ctx.approval`, `ctx.participant`, `ctx.resume_participant` | Request a decision or establish a session with a versioned participant handle. |
+| `ctx.asks`, `ctx.answer`, `ctx.messages`, `ctx.post`, `ctx.end_participant` | Read or answer questions, exchange ordered messages and close a session. |
+| `ctx.news_position`, `ctx.wait_news` | Observe a monotone position and wait for an advance without losing an intervening publication. |
+| `ctx.start`, `ctx.stop`, `ctx.join`, `ctx.race`, `ctx.each` | [Manage independent calls](parallel.md) and their outcomes. Use the [native executor](executor.md) to overlap callbacks. |
+| `ctx.lock`, `ctx.acquire`, `ctx.renew_lock`, `ctx.write_locked`, `ctx.release` | Use a [coordinator](coordination.md) to protect a shared resource. |
+| `ctx.start_child`, `ctx.join_child`, `ctx.cancel_child`, `ctx.latest` | Launch and follow child runs or resolve the latest run for a subject. |
+| `ctx.scope`, `ctx.scope_id`, `ctx.stage`, `ctx.recorded_steps`, `ctx.recorded_bytes` | Scope step identities and read the counters for the replayed prefix. |
+| `ctx.explain`, `ctx.report`, `ctx.report_scope`, `ctx.artifact` | Record [explanations, reports and artifact references](authoring.md) for later inspection. |
 | `plasmaflow.client.signal` and `cancel` | Build commands bound to an expected run, program, lease epoch and revision. |
 | `plasmaflow.local.tick` | Drive one activation and its immediate operation responses. |
 | `plasmaflow.testing.rehearse` | Advance a virtual clock across deadlines and report steps, progress and elapsed time. Stop on unresolved work or activation budget. |
 
-A non-repeatable write requires evidence that distinguishes a completed operation from a definitively absent one. [Read the recovery rules](protocol.md#interrupted-operations) before introducing an external handler. In the first local profile both recovery policies use the stricter evidence rule when a reply is inconclusive.
+A non-repeatable write requires evidence that distinguishes a completed operation from a definitively absent one. [Read the recovery rules](protocol.md#interrupted-operations) before introducing an external handler. Both recovery policies park an inconclusive operation pending evidence. See [operation contexts](operations.md), [operator resolution](resolution.md) and [manual retry eligibility](lineage.md).
 
 ## Absolute deadlines
 
@@ -71,7 +79,7 @@ Engine clock arguments, stored wake times, rehearsal `start_ms` and `elapsed_ms`
 
 ## Complete SDK contract
 
-The rest of this page specifies the target interface. Names express behavior in Blood vocabulary. [Implementation milestones](roadmap.md) separate the executable subset above from the remaining work.
+The following tables specify the behavior required of each profile and its host. The [catalog](admission.md) supports general workflows and a smaller [checked language](checks.md). A [local supervisor](supervision.md) can host both. [Remote workers](agent.md) use the serial profile. Operation and extension services depend on the capabilities the host supplies. The [roadmap](roadmap.md) and [verification ledger](proofs/index.md) track outstanding requirements.
 
 ### Definitions and admission
 
@@ -100,8 +108,8 @@ A workflow can use loops, typed values, ordinary branches and dynamically chosen
 | `participant` | Declare an automated or human participant with a profile. Support fresh sessions and explicit resume by durable handle. |
 | `asks`, `answer`, `messages` | Observe pending questions and ordered messages. Answer once, reporting delivered, already answered or ended. |
 | `approval` | Persist an authorized decision, choices, expected output schema, detail, evidence and linked report. Handle timeout, cancellation and repeated delivery. |
-| `signal` | Wait by channel and optional key, with a durable deadline and early-delivery mailbox. Distinguish timeout from an empty payload. |
-| `sleep` | Wait until an absolute deadline without holding a worker slot. Reuse the deadline across retries and replacement. |
+| `signal`, `wait_signal` | Wait by channel and optional key, with a durable deadline and early-delivery mailbox. Distinguish timeout from an empty payload. |
+| `sleep`, `sleep_until` | Wait until an absolute deadline without holding a worker slot. Reuse the deadline across retries and replacement. |
 | `lock` | Acquire FIFO ownership in a run or shared namespace. Release on unwind, revocation or cancellation. Revalidate the lease on protected writes. |
 | `record` | Record a deterministic JSON value at an address. Compare canonical values on replay. A mismatch refuses execution. |
 | `now` | Return the recorded logical time for this occurrence. A fresh clock read requires a recorded decision. |
@@ -159,4 +167,4 @@ A scenario selects stand-ins by operation, address, item key and occurrence. It 
 
 Use one immutable policy per admitted run. It bounds steps, retained bytes, nesting, item count, fan-out width, attempts, child depth and count, signal retention, and repeated interruption. Check counts and byte arithmetic before allocation. Reserve cleanup capacity independently of the work budget. Waiting for people cannot consume execution attempts or count as repeated interruption.
 
-The current [rehearsal](../packages/testing/testing.blood) bounds activations and the [serial operation owner](../packages/engine/operations.blood) bounds attempts. Those two limits have different units. Remaining limits are admission requirements in the [delivery plan](roadmap.md).
+The [start policy](../packages/api/runs.blood) pins step, byte, attempt, nesting, item, parallelism and signal limits. The [coordinator](coordination.md) owns child limits. The [runner](../packages/runner) and [rehearsal](../packages/testing) bound activations separately. A [manual retry](lineage.md) requires its own opt-in budget on an independent embedded run. Read the [checked admission limits](admission.md) before choosing a profile.

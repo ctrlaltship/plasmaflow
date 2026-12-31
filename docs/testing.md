@@ -10,6 +10,8 @@ blood check --frozen
 blood lint --frozen
 blood run boundaries.main --frozen
 blood run onboarding.main --frozen
+blood run supervisiondemo.main --frozen
+blood run plasmaflow.cli.main --frozen -- check examples/checks/review.json
 ```
 
 The dependency check runs the same `blood` executable found on `PATH`. It rejects unlisted packages, unexpected edges, missing edges, cycles and additional ambient capability grants. See the [policy and limits](packages.md#enforcement).
@@ -40,20 +42,40 @@ blood test verification --engine vm --frozen
 blood test verification --engine native --release --frozen
 ```
 
+## Workflow verification and native hosts
+
+```sh
+blood test packages/certify packages/catalog tools/plasmaflow --engine vm --frozen
+blood run plasmaflow.cli.main --frozen -- replay examples/checks/broken.json --property approval-first
+blood run plasmaflow.cli.main --frozen -- compare examples/checks/review.json examples/checks/review-reordered.json
+blood run relationsproof.main --release --frozen
+blood run executorcheck.main --release --frozen
+blood run transportcheck.main --release --frozen
+blood run agentcheck.main --release --frozen
+blood run dispatchcachecheck.main --release --frozen
+```
+
+The [author checks](checks.md) run offline. The replay example reproduces a violation without calling a provider. The [comparison](compatibility.md) checks two versions on a single submission. CI also checks the failure, inconclusive and invalid exit codes, exports fixtures and replays them.
+
+The [child proof](../integration/relationsproof) uses a native memory journal. The [executor exercise](executor.md) verifies overlapping callbacks, admission, cancellation and ownership changes with real tasks. The [transport](transport.md) and [agent](agent.md) exercises bind loopback sockets. The [cache contract](dispatch-cache.md) compares the replies of both host implementations before measuring their cost.
+
 ## Live databases
 
 ```sh
 blood run memorycheck.main --release --frozen
+blood run powercut.main --release --frozen
 blood run sqlitecheck.main --release --frozen
+blood run contention.main --release --frozen
 blood run pgcheck.main --release --frozen
+blood run contention.main --release --frozen -- postgres
 ```
 
-The PostgreSQL command requires `PLASMAFLOW_TEST_POSTGRES` pointing to a dedicated local test database. [Create a disposable instance](storage.md#run-the-contracts). Both executables close and reopen their connections, run the common contract and then measure acknowledged writes. These are explicit integration programs. Unit and proof tests require no running database.
+The PostgreSQL commands require `PLASMAFLOW_TEST_POSTGRES` pointing to a dedicated local test database. [Create a disposable instance](storage.md#run-the-contracts). Both SQL drivers close and reopen their connections, run the [shared contracts](../integration/profiles) and measure acknowledged writes. The [process interruption suite](../integration/crash) exercises 17 cuts per backend. [Contention](../integration/contention) uses competing processes. [Power-loss simulation](powercut.md) covers a separate SQLite failure model. Unit and proof tests require no running database.
 
 ## Performance
 
 ```sh
-blood bench benchmarks --frozen --samples 21 --warmup-ms 100 --min-ms 200
+blood bench benchmarks packages integration/transport --frozen --samples 21 --warmup-ms 100 --min-ms 200
 BLOOD_NO_VERDICT_CACHE=1 blood run measure.main --frozen
 ```
 
