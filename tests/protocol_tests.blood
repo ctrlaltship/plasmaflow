@@ -79,10 +79,10 @@ test "cancelling an unresolved call waits for evidence and retains a late receip
     run.control(plasmaflow.client.cancel(actual))?
     assert run.status() == .Cancelling
     let closing = run.fence()
-    assert no_permit(run.observe(.{ base: closing, outcome: .Inconclusive })?)
+    assert no_permit(run.observe(.{ base: closing, outcome: .Inconclusive }, 0)?)
     assert run.status() == .Cancelling
     let latest = run.fence()
-    assert no_permit(run.observe(.{ base: latest, outcome: .Confirmed("null") })?)
+    assert no_permit(run.observe(.{ base: latest, outcome: .Confirmed("null") }, 0)?)
     assert run.status() == .Cancelled
     assert run.completed_steps() == 1
     assert (try run.snapshot()) is .Err(.WrongState)

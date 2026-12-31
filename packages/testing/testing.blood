@@ -33,10 +33,9 @@ pub fn rehearse(
         if activations == options.activation_limit { fail .ActivationLimit }
         plasmaflow.local.tick(mut run, now, workflow, invoke) catch { reason => fail .Engine(reason) }
         activations += 1
-        if run.deadline() is .Some(deadline) {
-            now = deadline
-            let expected = run.fence()
-            run.wake(expected, now) catch { reason => fail .Engine(reason) }
+        while run.deadline() is .Some(deadline) {
+            now = std.num.max(now, deadline)
+            plasmaflow.local.wake(mut run, now, invoke) catch { reason => fail .Engine(reason) }
         }
     }
     Summary { status: run.status(), steps: run.completed_steps(), activations, elapsed_ms: now - options.start_ms }

@@ -130,16 +130,24 @@ pub fn Run.submit(mut run: Run, move proposal: plasmaflow.activation.Proposal, n
     publish(mut run, move update)?
 }
 
-pub fn Run.observe(mut run: Run, move report: plasmaflow.activation.Observation)
+pub fn Run.observe(mut run: Run, move report: plasmaflow.activation.Observation, now: u64)
     -> Option<plasmaflow.activation.Permit> fails { Error } {
     let identity = identity_for(run)?
-    let update = run.prepare(report.base, 0, .Observe { identity, outcome: move report.outcome })?
+    let update = run.prepare(report.base, now, .Observe { identity, outcome: move report.outcome })?
     publish(mut run, move update)?
 }
 
+/// Use this passive form for timers. A wake that grants work must have an owner.
 pub fn Run.wake(mut run: Run, expected: plasmaflow.types.Fence, now: u64) fails { Error } {
     let update = run.prepare(expected, now, .Wake)?
+    if update.change.dispatch { fail .WrongState }
     install(mut run, move update)?
+}
+
+pub fn Run.wake_and_claim(mut run: Run, expected: plasmaflow.types.Fence, now: u64)
+    -> Option<plasmaflow.activation.Permit> fails { Error } {
+    let update = run.prepare(expected, now, .Wake)?
+    publish(mut run, move update)?
 }
 
 pub fn Run.control(mut run: Run, move request: plasmaflow.api.Request) fails { Error } {

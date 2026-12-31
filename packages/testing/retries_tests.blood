@@ -1,0 +1,56 @@
+namespace plasmaflow.testing
+
+priv const START_MS: u64 = 1800000000123
+priv const BACKOFF_MS: u64 = 25
+
+priv fn delayed(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    ctx.sleep("prepare", .Milliseconds(12))?
+    let call = plasmaflow.command("upload", .Reconcile, 4u64)
+    ctx.step("upload", move call, .Some(.{ attempts: 2, initial_ms: BACKOFF_MS }))?
+    ctx.sleep("verify", .Milliseconds(7))?
+}
+
+test "the retry clock begins at the observation and the new permit is delivered once" {
+    let sent: u64 = 0
+    let result = rehearse(
+        .{ start_ms: START_MS },
+        { mut ctx => try delayed(mut ctx) },
+        { _name, _input =>
+            sent += 1
+            if sent == 1 { .FencedAbsent } else { .Confirmed("null") }
+        },
+    )?
+    assert sent == 2 && result.status == .Complete
+    assert result.elapsed_ms == 12 + BACKOFF_MS + 7
+    assert result.activations == 4 && result.steps == 3
+}
+
+test "exhausting a delayed retry ends rehearsal without a third provider request" {
+    let sent: u64 = 0
+    let result = rehearse(
+        .{ start_ms: START_MS },
+        { mut ctx => try delayed(mut ctx) },
+        { _name, _input =>
+            sent += 1
+            .Failed(.{ disposition: .Retryable, reason: "service unavailable" })
+        },
+    )?
+    assert result.status == .Failed && result.elapsed_ms == 12 + BACKOFF_MS
+    assert sent == 2 && result.steps == 2
+}
+
+test "a passive wake cannot discard a fresh retry permit" {
+    let run = plasmaflow.engine.Run.new(1, 1)
+    defer run.close()
+    let issued: u64 = 0
+    plasmaflow.local.tick(mut run, START_MS, { mut ctx =>
+        let call = plasmaflow.command("upload", .Reconcile, true)
+        try ctx.step("upload", move call, .Some(.{ attempts: 2, initial_ms: BACKOFF_MS }))
+    }, { _name, _input => issued += 1; .FencedAbsent })?
+    let expected = run.fence()
+    let due = START_MS + BACKOFF_MS
+    assert (try run.wake(expected, due)) is .Err(.WrongState)
+    assert run.fence() == expected && run.deadline() == .Some(due)
+    plasmaflow.local.wake(mut run, due, { _name, _input => issued += 1; .Confirmed("null") })?
+    assert issued == 2 && run.status() == .Ready
+}

@@ -9,8 +9,21 @@ pub fn tick(
 ) fails { plasmaflow.engine.Error } {
     let proposal = plasmaflow.worker.activate(run.snapshot()?, workflow)
     let next = run.submit(move proposal, now)?
+    deliver(mut run, now, move next, invoke)?
+}
+
+/// Timer wakes have no work. A retry wake consumes its fresh grant immediately.
+pub fn wake(mut run: plasmaflow.engine.Run, now: u64,
+    invoke: (str, str) -> plasmaflow.activation.Outcome) fails { plasmaflow.engine.Error } {
+    let expected = run.fence()
+    let next = run.wake_and_claim(expected, now)?
+    deliver(mut run, now, move next, invoke)?
+}
+
+priv fn deliver(mut run: plasmaflow.engine.Run, now: u64, move next: Option<plasmaflow.activation.Permit>,
+    invoke: (str, str) -> plasmaflow.activation.Outcome) fails { plasmaflow.engine.Error } {
     while move next is .Some(permit) {
         let report = plasmaflow.worker.execute(move permit, invoke)
-        next = run.observe(move report)?
+        next = run.observe(move report, now)?
     }
 }
