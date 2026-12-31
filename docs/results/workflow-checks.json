@@ -1,0 +1,499 @@
+{
+  "format": 1,
+  "compiler": "Blood 0.0.28",
+  "host": "Apple M4 Pro, macOS arm64",
+  "mode": "release",
+  "timing": "Raw shared-host batch times are observations only. Divide each batch by its iteration count to get nanoseconds per invocation.",
+  "allocation": "Heap bytes count cumulative allocation per invocation. They do not measure peak live memory.",
+  "sources": {
+    "cloned_histories": {
+      "base": "979fa4f0c5faf14a3e60da231e349ebc09fb627f",
+      "workload": "The six matching checker workloads include the large prefix fixture added in 5d15de7."
+    },
+    "reused_history": {
+      "base": "5d15de7f8556450e43ed4c483b82a1fe2022d2b1"
+    },
+    "reused_history_and_worker": {
+      "base": "a59bfbcc29e74e7ec7c3ef54d47e30eb4b53ca12"
+    },
+    "prepare_per_trace": {
+      "base": "ae8ccf4d0673efbdb8621c00ed1179d427f32c36",
+      "workload": "The 64-case deadline workload calls the individual replay API for each coverage path."
+    },
+    "prepared_batch": {
+      "base": "a59bfbcc29e74e7ec7c3ef54d47e30eb4b53ca12"
+    },
+    "cli": {
+      "base": "a59bfbcc29e74e7ec7c3ef54d47e30eb4b53ca12",
+      "workload": "The declaration workload runs in the CLI package and calls its private declaration reader."
+    },
+    "library": {
+      "base": "f4b08826742edd2effef06ebb24af4450003a8f4",
+      "workload": "The same workload calls Declaration.from_json in the catalog."
+    }
+  },
+  "checks": [
+    {
+      "workload": "bench_check_160_preconditions",
+      "results": {
+        "cloned_histories": {
+          "benchmark": "plasmaflow.certify.bench_check_160_preconditions",
+          "iterations_per_sample": 512,
+          "batch_ns": [
+            209788167,
+            81152541,
+            16196583,
+            62968750,
+            15497708,
+            15498333,
+            175055292,
+            16964083,
+            16935292
+          ],
+          "heap_allocations_per_iteration": 540.0,
+          "heap_bytes_per_iteration": 214992.0,
+          "buffer_copies_per_iteration": 90.0,
+          "checksum": 96
+        },
+        "reused_history": {
+          "benchmark": "plasmaflow.certify.bench_check_160_preconditions",
+          "iterations_per_sample": 512,
+          "batch_ns": [
+            14084750,
+            23987959,
+            23367833,
+            14043125,
+            14451417,
+            32688916,
+            13701459,
+            13692708,
+            13674208
+          ],
+          "heap_allocations_per_iteration": 348.0,
+          "heap_bytes_per_iteration": 54312.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 96
+        },
+        "reused_history_and_worker": {
+          "benchmark": "plasmaflow.certify.bench_check_160_preconditions",
+          "iterations_per_sample": 512,
+          "batch_ns": [
+            15224583,
+            13138292,
+            13432209,
+            13204250,
+            12560625,
+            13260625,
+            14453625,
+            12719125,
+            12756667
+          ],
+          "heap_allocations_per_iteration": 38.0,
+          "heap_bytes_per_iteration": 11656.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 96
+        }
+      }
+    },
+    {
+      "workload": "bench_check_4095_prefixes",
+      "results": {
+        "cloned_histories": {
+          "benchmark": "plasmaflow.certify.bench_check_4095_prefixes",
+          "iterations_per_sample": 4,
+          "batch_ns": [
+            17674334,
+            34491042,
+            11834250,
+            11832500,
+            11851500,
+            11857542,
+            134869125,
+            90552166,
+            12171459
+          ],
+          "heap_allocations_per_iteration": 25963.0,
+          "heap_bytes_per_iteration": 13938096.0,
+          "buffer_copies_per_iteration": 4092.0,
+          "checksum": 12285
+        },
+        "reused_history": {
+          "benchmark": "plasmaflow.certify.bench_check_4095_prefixes",
+          "iterations_per_sample": 4,
+          "batch_ns": [
+            10173458,
+            10954958,
+            9909625,
+            9910667,
+            9915791,
+            10513834,
+            11561667,
+            10160833,
+            10131250
+          ],
+          "heap_allocations_per_iteration": 20503.0,
+          "heap_bytes_per_iteration": 2834784.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 12285
+        },
+        "reused_history_and_worker": {
+          "benchmark": "plasmaflow.certify.bench_check_4095_prefixes",
+          "iterations_per_sample": 8,
+          "batch_ns": [
+            19445708,
+            18887875,
+            19712958,
+            18564291,
+            18867500,
+            18772666,
+            18490875,
+            19036541,
+            18934833
+          ],
+          "heap_allocations_per_iteration": 33.0,
+          "heap_bytes_per_iteration": 18112.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 12285
+        }
+      }
+    },
+    {
+      "workload": "bench_check_63_prefixes",
+      "results": {
+        "cloned_histories": {
+          "benchmark": "plasmaflow.certify.bench_check_63_prefixes",
+          "iterations_per_sample": 512,
+          "batch_ns": [
+            198460083,
+            38217125,
+            15754625,
+            15714375,
+            353611625,
+            14615333,
+            86281083,
+            15490250,
+            69777208
+          ],
+          "heap_allocations_per_iteration": 452.0,
+          "heap_bytes_per_iteration": 205560.0,
+          "buffer_copies_per_iteration": 60.0,
+          "checksum": 189
+        },
+        "reused_history": {
+          "benchmark": "plasmaflow.certify.bench_check_63_prefixes",
+          "iterations_per_sample": 512,
+          "batch_ns": [
+            21315166,
+            14114083,
+            20042584,
+            13535125,
+            14852417,
+            16545167,
+            16086584,
+            75195500,
+            15773250
+          ],
+          "heap_allocations_per_iteration": 337.0,
+          "heap_bytes_per_iteration": 52264.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 189
+        },
+        "reused_history_and_worker": {
+          "benchmark": "plasmaflow.certify.bench_check_63_prefixes",
+          "iterations_per_sample": 512,
+          "batch_ns": [
+            11560833,
+            11999834,
+            11919333,
+            11524833,
+            12058542,
+            14706916,
+            12516166,
+            14854834,
+            13843791
+          ],
+          "heap_allocations_per_iteration": 27.0,
+          "heap_bytes_per_iteration": 9608.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 189
+        }
+      }
+    },
+    {
+      "workload": "bench_compatibility_63_prefixes",
+      "results": {
+        "cloned_histories": {
+          "benchmark": "plasmaflow.certify.bench_compatibility_63_prefixes",
+          "iterations_per_sample": 256,
+          "batch_ns": [
+            15684708,
+            319348792,
+            44641958,
+            131250791,
+            54175875,
+            15504125,
+            15493208,
+            108365917,
+            158150917
+          ],
+          "heap_allocations_per_iteration": 911.0,
+          "heap_bytes_per_iteration": 413488.0,
+          "buffer_copies_per_iteration": 120.0,
+          "checksum": 21
+        },
+        "reused_history": {
+          "benchmark": "plasmaflow.certify.bench_compatibility_63_prefixes",
+          "iterations_per_sample": 256,
+          "batch_ns": [
+            14261708,
+            16550041,
+            13614917,
+            16259334,
+            17977959,
+            14611750,
+            15020917,
+            15406291,
+            14282292
+          ],
+          "heap_allocations_per_iteration": 681.0,
+          "heap_bytes_per_iteration": 106896.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 21
+        },
+        "reused_history_and_worker": {
+          "benchmark": "plasmaflow.certify.bench_compatibility_63_prefixes",
+          "iterations_per_sample": 256,
+          "batch_ns": [
+            11965792,
+            11879792,
+            11725125,
+            12046375,
+            12943292,
+            12301209,
+            12694125,
+            12389583,
+            12112917
+          ],
+          "heap_allocations_per_iteration": 61.0,
+          "heap_bytes_per_iteration": 21584.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 21
+        }
+      }
+    },
+    {
+      "workload": "bench_compatibility_witness",
+      "results": {
+        "cloned_histories": {
+          "benchmark": "plasmaflow.certify.bench_compatibility_witness",
+          "iterations_per_sample": 256,
+          "batch_ns": [
+            133286042,
+            24410750,
+            127931708,
+            16668250,
+            16675042,
+            57348375,
+            17063417,
+            146434000,
+            147692292
+          ],
+          "heap_allocations_per_iteration": 983.0,
+          "heap_bytes_per_iteration": 431936.0,
+          "buffer_copies_per_iteration": 120.0,
+          "checksum": 15
+        },
+        "reused_history": {
+          "benchmark": "plasmaflow.certify.bench_compatibility_witness",
+          "iterations_per_sample": 256,
+          "batch_ns": [
+            14533333,
+            15587917,
+            16343375,
+            16583208,
+            17390833,
+            15964709,
+            15816292,
+            15051042,
+            18848125
+          ],
+          "heap_allocations_per_iteration": 751.0,
+          "heap_bytes_per_iteration": 120208.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 15
+        },
+        "reused_history_and_worker": {
+          "benchmark": "plasmaflow.certify.bench_compatibility_witness",
+          "iterations_per_sample": 256,
+          "batch_ns": [
+            12942416,
+            12967667,
+            12943083,
+            12805500,
+            12999125,
+            12955417,
+            12841834,
+            12942542,
+            12795583
+          ],
+          "heap_allocations_per_iteration": 81.0,
+          "heap_bytes_per_iteration": 28016.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 15
+        }
+      }
+    },
+    {
+      "workload": "bench_diagnose_author_violation",
+      "results": {
+        "cloned_histories": {
+          "benchmark": "plasmaflow.certify.bench_diagnose_author_violation",
+          "iterations_per_sample": 256,
+          "batch_ns": [
+            66685292,
+            9014541,
+            57014542,
+            76842958,
+            25790333,
+            48864458,
+            8743083,
+            8927042,
+            9282917
+          ],
+          "heap_allocations_per_iteration": 597.0,
+          "heap_bytes_per_iteration": 226750.0,
+          "buffer_copies_per_iteration": 90.0,
+          "checksum": 45
+        },
+        "reused_history": {
+          "benchmark": "plasmaflow.certify.bench_diagnose_author_violation",
+          "iterations_per_sample": 512,
+          "batch_ns": [
+            18799833,
+            16814500,
+            15667375,
+            16391167,
+            16212292,
+            19204417,
+            16503417,
+            16717208,
+            15610333
+          ],
+          "heap_allocations_per_iteration": 404.0,
+          "heap_bytes_per_iteration": 63502.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 45
+        },
+        "reused_history_and_worker": {
+          "benchmark": "plasmaflow.certify.bench_diagnose_author_violation",
+          "iterations_per_sample": 512,
+          "batch_ns": [
+            12602208,
+            12723750,
+            12687500,
+            12517167,
+            12585833,
+            12529250,
+            12576042,
+            12605833,
+            12628333
+          ],
+          "heap_allocations_per_iteration": 69.0,
+          "heap_bytes_per_iteration": 17406.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 45
+        }
+      }
+    },
+    {
+      "workload": "bench_replay_64_cases",
+      "results": {
+        "prepare_per_trace": {
+          "benchmark": "plasmaflow.certify.bench_replay_64_cases",
+          "iterations_per_sample": 8,
+          "batch_ns": [
+            54161416,
+            85864334,
+            89986000,
+            88700333,
+            92573333,
+            82429958,
+            85666750,
+            135721750,
+            129918250
+          ],
+          "heap_allocations_per_iteration": 7325.0,
+          "heap_bytes_per_iteration": 5903385.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 6240
+        },
+        "prepared_batch": {
+          "benchmark": "plasmaflow.certify.bench_replay_64_cases",
+          "iterations_per_sample": 8,
+          "batch_ns": [
+            13801041,
+            14244000,
+            19408458,
+            15492666,
+            18273500,
+            21713333,
+            15770667,
+            14698875,
+            25891292
+          ],
+          "heap_allocations_per_iteration": 217.0,
+          "heap_bytes_per_iteration": 222281.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 6240
+        }
+      }
+    },
+    {
+      "workload": "bench_read_declaration",
+      "results": {
+        "cli": {
+          "benchmark": "plasmaflow.cli.bench_read_declaration",
+          "iterations_per_sample": 1024,
+          "batch_ns": [
+            21149000,
+            60689042,
+            63883416,
+            20920584,
+            75182292,
+            54972792,
+            65930416,
+            40830917,
+            73725208,
+            61252584,
+            22185250
+          ],
+          "heap_allocations_per_iteration": 336.0,
+          "heap_bytes_per_iteration": 60060.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 51
+        },
+        "library": {
+          "benchmark": "plasmaflow.catalog.bench_read_declaration",
+          "iterations_per_sample": 1024,
+          "batch_ns": [
+            90698875,
+            13569291,
+            193305292,
+            13699625,
+            65454875,
+            97888375,
+            14625709,
+            126200125,
+            95065959,
+            13930500,
+            61101208
+          ],
+          "heap_allocations_per_iteration": 56.0,
+          "heap_bytes_per_iteration": 22972.0,
+          "buffer_copies_per_iteration": 0.0,
+          "checksum": 51
+        }
+      }
+    }
+  ]
+}

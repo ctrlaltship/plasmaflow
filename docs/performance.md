@@ -59,9 +59,10 @@ The PostgreSQL run used a disposable local database. SQLite used a temporary fil
 
 ```sh
 blood bench packages/certify --frozen --samples 9 --warmup-ms 100 --min-ms 100 --json
+blood bench packages/catalog -k read_declaration --frozen --warmup-ms 120 --min-ms 150 --samples 11 --json
 ```
 
-The [checker workloads](../packages/certify/bench.blood) visit the same continuation with distinct Boolean reply histories. Five requests produce 63 prefixes. Eleven produce 4,095, just below the limit of 4,096. A [comparison](../packages/certify/compatibility_bench.blood) checks both releases before matching decisions. The following measurements count cumulative heap bytes and buffer copies per invocation. Peak live memory is a different quantity.
+The [checker workloads](../packages/certify/bench.blood) visit the same continuation with distinct Boolean reply histories. Five requests produce 63 prefixes. Eleven produce 4,095, just below the limit of 4,096. A [comparison](../packages/certify/compatibility_bench.blood) checks both releases before matching decisions. The following measurements count cumulative heap bytes and buffer copies per invocation. Peak live memory is a different quantity. The [raw batch results](results/workflow-checks.json) include source revisions, iteration counts, timings, allocations and checksums for eight workloads. Divide each batch duration by its iteration count to compare time per invocation.
 
 | Workload | Cloned histories (B) | Reusable path (B) | Reusable path and worker (B) | Buffer copies before → after |
 | :--- | ---: | ---: | ---: | ---: |
@@ -76,7 +77,7 @@ The [traversal](../packages/certify/traversal.blood) keeps one synthetic history
 
 The [worker](../packages/worker/activator.blood) reuses the storage for empty occurrence counters while building a fresh replay cursor for each activation. The largest workload went from 25,963 heap allocations to 33. A [regression test](../packages/worker/activator_tests.blood) checks a prepared activation with 1,000 occurrences of one timer name. It permits no heap allocations and no buffer copies within the loop. The VM counts one copy when clearing the map at the end of the activation. All six output checksums matched across implementations. Shared-host timing varied too much to attribute a latency change to this optimization.
 
-The [declaration benchmark](../packages/catalog/bench.blood) reads a formatted document containing one workflow, an operation and a numeric argument. The earlier CLI reader used 336 allocations and 60,060 bytes. The [shared reader](checks.md#load-a-declaration-from-blood) used 56 allocations and 22,972 bytes on the same release build and fixture. Both returned the same checksum. Parsing excludes file access, release publication and admission. The [small record budget](../packages/codec/source_tests.blood) checks that duplicate detection on prepared records of up to four fields needs no heap allocation. Larger records use a set.
+The [declaration benchmark](../packages/catalog/bench.blood) reads a formatted document containing one workflow, an operation and a numeric argument. The earlier CLI reader used 336 allocations and 60,060 bytes. The [shared reader](checks.md#load-a-declaration-from-blood) used 56 allocations and 22,972 bytes with the same compiler, build mode and fixture. Both returned the same checksum. Parsing excludes file access, release publication and admission. The [small record budget](../packages/codec/source_tests.blood) checks that duplicate detection on prepared records of up to four fields needs no heap allocation. Larger records use a set.
 
 The [64-case replay workload](../packages/certify/replay_bench.blood) performs the initial check and replays every edge of a chain of deadlines. It validates 2,080 trace steps and 64 endpoints. Preparing a fresh plan for each trace used 7,325 allocations and 5,903,385 bytes. [Reusing the inspection](checks.md#reuse-a-check-from-blood) and clearing the scratch history between cases used 217 allocations and 222,281 bytes. Both implementations returned the same checksum. This workload excludes CLI parsing, file access and fixture serialization.
 
