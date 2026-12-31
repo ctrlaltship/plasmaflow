@@ -1,0 +1,50 @@
+namespace plasmaflow.durable
+
+priv fn defer_call(mut session: Session) -> plasmaflow.activation.Identity fails { Error } {
+    let step = plasmaflow.definition.Step {
+        name: "check", action: .Call(.{ name: "status", input: "1", recovery: .Repeatable }),
+    }
+    restore(mut session, entry(session.fence(), 1, .Propose(.Request(move step)), .None)?)?
+    let .Some(work) = session.pending() else { fail .Corrupt }
+    let identity = work.identity
+    let wait = plasmaflow.operations.Deferral {
+        until_ms: .Some(800), news: .Some(.{ key: "inventory", position: 0 }),
+    }
+    let event = plasmaflow.engine.Event.Operation(.{ identity, command: .Defer(move wait) })
+    restore(mut session, entry(session.fence(), 10, move event, .Some(800))?)?
+    identity
+}
+
+test "persisted deferrals preserve execution identity and resist stale replies" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let identity = defer_call(mut session)?
+    assert session.deadline() == .Some(800)
+    let fence = session.fence()
+    let late = entry(fence, 11, .Observe { identity, outcome: .Confirmed("1") }, .Some(0))?
+    assert (try restore(mut session, late)) is .Err(.Operation(.Deferred))
+    let resume = plasmaflow.engine.Event.Operation(.{ identity, command: .Resume })
+    let early = entry(fence, 799, resume.clone(), .None)?
+    assert (try restore(mut session, early)) is .Err(.Operation(.NotDue))
+    assert session.fence() == fence
+    let news = plasmaflow.engine.Event.Operation(.{ identity, command: .Publish(.{ key: "inventory", position: 1 }) })
+    restore(mut session, entry(fence, 200, move news, .Some(0))?)?
+    assert session.deadline() == .Some(0)
+    restore(mut session, entry(session.fence(), 200, move resume, .None)?)?
+    assert session.deferral().is_none()
+    assert !session.cancellation(identity)?
+    restore(mut session, entry(session.fence(), 210, .Observe { identity, outcome: .Confirmed("2") }, .Some(0))?)?
+    assert session.status() == .Ready
+    assert (try session.cancellation(identity)) is .Err(.Operation(.Stale))
+}
+
+test "cancelling a deferred execution removes the wake without another attempt" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let identity = defer_call(mut session)?
+    restore(mut session, entry(session.fence(), 7, .Control(.Cancel), .None)?)?
+    assert session.status() == .Cancelled
+    assert session.deadline().is_none() && session.pending().is_none()
+    let resume = entry(session.fence(), 900, .Operation(.{ identity, command: .Resume }), .None)?
+    assert (try restore(mut session, resume)) is .Err(.Operation(.Stale))
+}

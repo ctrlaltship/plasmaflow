@@ -1,0 +1,103 @@
+namespace plasmaflow.operations
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Error {
+    InvalidKey, InvalidValue, InvalidPolicy, InvalidCursor, InvalidResponse,
+    SchemaMismatch, RequestConflict, ReceiptConflict, RevisionConflict, PollConflict,
+    Stale, Cancelled, Denied, Deferred, NoWait, NotDue, StaleNews,
+    AlreadySent, PendingSend, DeadlineOverflow, Limit, Unavailable, UnknownCommit, Corrupt,
+}
+
+/// A named, versioned schema and its exact JSON representation.
+@derive(Eq, std.Json)
+pub struct Value {
+    pub schema: str,
+    pub json: str,
+}
+
+@derive(Eq, std.Json)
+pub struct Kept {
+    pub revision: u64,
+    pub value: Value,
+}
+
+/// The provider must interpret the payload under the stable run and step key.
+@derive(Eq, std.Json)
+pub struct RetainedRequest {
+    pub provider: str,
+    pub body: Vec<u8>,
+    pub route: Option<Route> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Request {
+    pub identity: plasmaflow.activation.Identity,
+    pub command: Command,
+}
+
+@derive(Eq, std.Json)
+pub enum Command {
+    Choose { key: str, candidate: Value },
+    KeepValue { key: str, value: Value },
+    KeepRunValue { key: str, expected: u64, value: Value },
+    RetainRequest(RetainedRequest),
+    BeginSend(RetainedRequest),
+    WriteReceipt(Value),
+    Defer(Deferral),
+    Publish(News),
+    Poll(Sample),
+    Resume,
+}
+
+@derive(Eq, std.Json)
+pub enum Query {
+    Choice(str),
+    Kept(str),
+    RunKept(str),
+    RetainedRequest,
+    Receipt,
+    ReceiptFor(plasmaflow.activation.Identity),
+    News(str),
+    Poll(str),
+}
+
+@derive(Eq, std.Json)
+pub enum Answer {
+    Accepted,
+    Value(Option<Value>),
+    Kept(Option<Kept>),
+    Retained(Option<RetainedRequest>),
+    Revision(u64),
+    Position(u64),
+    Poll(Option<Poll>),
+    Deferred(Wait),
+    Resumed,
+}
+
+pub const MAX_KEY_BYTES: u64 = 512
+
+priv fn validate_key(key: str) fails { Error } {
+    if key.len() > MAX_KEY_BYTES || key.trim().is_empty() || key.contains("\0") { fail .InvalidKey }
+}
+
+priv fn validate_value(value: Value) fails { Error } {
+    validate_key(value.schema)?
+    plasmaflow.codec.validate(value.json) catch {
+        plasmaflow.codec.Error.TooLarge => fail .Limit,
+        _ => fail .InvalidValue,
+    }
+}
+
+pub fn Value.encode<T: std.Json>(schema: str, value: T) -> Value fails { Error } {
+    validate_key(schema)?
+    let encoded = Value { schema: schema.clone(), json: std.json.encode(value) }
+    validate_value(encoded)?
+    move encoded
+}
+
+pub fn Value.decode<T: std.Json>(value: Value, schema: str) -> T fails { Error } {
+    if value.schema != schema { fail .SchemaMismatch }
+    plasmaflow.codec.decode<T>(value.json, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
+        _ => fail .InvalidValue,
+    }
+}

@@ -9,6 +9,7 @@ Package {
         Dep { name: "plasmaflow.codec" }
         Dep { name: "plasmaflow.durable" }
         Dep { name: "plasmaflow.engine" }
+        Dep { name: "plasmaflow.operations" }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.worker" }
     ]

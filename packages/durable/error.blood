@@ -4,6 +4,7 @@ namespace plasmaflow.durable
 pub enum Error {
     Storage(plasmaflow.store.Fault),
     Rejected(plasmaflow.engine.Error),
+    Operation(plasmaflow.operations.Error),
     UnknownRun,
     WrongProgram,
     InvalidStart,

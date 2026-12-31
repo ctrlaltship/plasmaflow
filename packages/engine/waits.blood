@@ -43,6 +43,7 @@ priv fn park(move step: plasmaflow.definition.Step, now: u64, timer: plasmaflow.
 }
 
 pub fn Run.deadline(run: Run) -> Option<u64> {
+    if run.deferral() is .Some(wait) { return wait.wake_at() }
     if run.phase is .Sleeping { timer, .. } { return .Some(timer.due_at()) }
     .None
 }
@@ -71,6 +72,7 @@ priv fn cancel(run: Run) -> Change fails { Error } {
     match run.phase {
         .Calling { step, identity, cancelling } => {
             if cancelling { fail .WrongState }
+            if run.deferral().is_some() { return Change { phase: .Cancelled } }
             Change { phase: .Calling { step: step.clone(), identity, cancelling: true } }
         },
         .Ready | .Sleeping { .. } | .Waiting(_) => Change { phase: .Cancelled },

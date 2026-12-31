@@ -1,0 +1,145 @@
+namespace plasmaflow.operations
+
+priv fn owner() -> plasmaflow.activation.Identity {
+    plasmaflow.activation.Identity { run: 7, step: 0, attempt: 1, execution: 2 }
+}
+
+priv fn command(mut state: State, identity: plasmaflow.activation.Identity, at_ms: u64,
+    move action: Command) -> Answer fails { Error } {
+    let request = Request { identity, command: move action }
+    let encoded = std.json.encode(request)
+    let replayed = plasmaflow.codec.decode<Request>(encoded, encoded.len()) catch { _ => fail .Corrupt }
+    if replayed != request { fail .Corrupt }
+    let update = state.prepare(identity, false, at_ms, move replayed)?
+    let answer = update.answer()
+    state.apply(move update)
+    move answer
+}
+
+priv fn integer(number: u64) -> Value { Value { schema: "number/v1", json: "$number" } }
+
+test "prepare isolates uncommitted values and refuses stale owners or cancellation" {
+    let state = State.new()
+    let identity = owner()
+    let request = Request { identity, command: .KeepValue { key: "attempt", value: integer(2) } }
+    let before = std.json.encode(state)
+    let update = state.prepare(identity, false, 1, request.clone())?
+    assert update.answer() == .Revision(1)
+    assert std.json.encode(state) == before
+    for other in [
+        plasmaflow.activation.Identity { run: 9, ..identity },
+        plasmaflow.activation.Identity { step: 1, ..identity },
+        plasmaflow.activation.Identity { attempt: 2, ..identity },
+        plasmaflow.activation.Identity { execution: 3, ..identity },
+    ] {
+        assert (try state.prepare(other, false, 1, request.clone())) is .Err(.Stale)
+    }
+    assert (try state.prepare(identity, true, 1, move request)) is .Err(.Cancelled)
+    assert std.json.encode(state) == before
+    state.apply(move update)
+    assert state.read(identity, .Kept("attempt"))? == .Kept(.Some(.{ revision: 1, value: integer(2) }))
+    let outsider = plasmaflow.activation.Identity { run: 8, ..identity }
+    assert (try state.read(outsider, .Kept("attempt"))) is .Err(.Stale)
+    assert (try command(mut state, outsider, 2, .WriteReceipt(integer(1)))) is .Err(.Stale)
+}
+
+test "choices and typed kept values survive retry with independent scoped keys" {
+    let state = State.new()
+    let first = owner()
+    let retry = plasmaflow.activation.Identity { attempt: 2, execution: 8, ..first }
+    let other = plasmaflow.activation.Identity { step: 1, execution: 9, ..first }
+    let chosen = command(mut state, first, 0, .Choose { key: "a/b", candidate: integer(25) })?
+    assert chosen == .Value(.Some(integer(25)))
+    assert command(mut state, retry, 1, .Choose { key: "a/b", candidate: integer(70) })? == chosen
+    assert command(mut state, first, 2, .KeepValue { key: "a/b", value: integer(1) })? == .Revision(1)
+    assert command(mut state, retry, 3, .KeepValue { key: "a/b", value: integer(2) })? == .Revision(2)
+    assert state.read(retry, .Choice("a/b"))? == chosen
+    assert state.read(other, .Kept("a/b"))? == .Kept(.None)
+    assert state.read(other, .Choice("a/b"))? == .Value(.None)
+    assert state.read(retry, .Kept("a/b"))? == .Kept(.Some(.{ revision: 2, value: integer(2) }))
+    let wrong = Value { schema: "number/v2", json: "1" }
+    assert (try command(mut state, retry, 4, .KeepValue { key: "a/b", value: wrong.clone() })) is .Err(.SchemaMismatch)
+    assert (try command(mut state, retry, 4, .Choose { key: "a/b", candidate: move wrong })) is .Err(.SchemaMismatch)
+    assert (try integer(1).decode<u64>("number/v2")) is .Err(.SchemaMismatch)
+    assert (try integer(1).decode<bool>("number/v1")) is .Err(.InvalidValue)
+}
+
+test "shared values use conditional revisions and stale writers preserve the committed bytes" {
+    let state = State.new()
+    let writer = owner()
+    let reader = plasmaflow.activation.Identity { step: 2, execution: 6, ..writer }
+    let first = Command.KeepRunValue { key: "cursor", expected: 0, value: integer(7) }
+    assert command(mut state, writer, 0, first.clone())? == .Revision(1)
+    let bytes = state.retained_bytes()
+    let before = std.json.encode(state)
+    assert (try command(mut state, reader, 0, move first)) is .Err(.RevisionConflict)
+    assert std.json.encode(state) == before
+    let second = Command.KeepRunValue { key: "cursor", expected: 1, value: integer(123) }
+    assert command(mut state, reader, 1, move second)? == .Revision(2)
+    assert state.retained_bytes() == bytes + 2
+    let recovered = std.json.decode<State>(std.json.encode(state))?
+    assert recovered.read(writer, .RunKept("cursor"))? == .Kept(.Some(.{ revision: 2, value: integer(123) }))
+}
+
+priv fn original() -> RetainedRequest {
+    RetainedRequest { provider: "ledger/v1", body: [0, 255, 7] }
+}
+
+test "retention compares exact bytes and provider before admitting a single transmission per attempt" {
+    let state = State.new()
+    let id = owner()
+    assert command(mut state, id, 0, .RetainRequest(original()))? == .Accepted
+    let before = std.json.encode(state)
+    assert command(mut state, id, 0, .RetainRequest(original()))? == .Accepted
+    assert std.json.encode(state) == before
+    let retry = plasmaflow.activation.Identity { attempt: 2, execution: 3, ..id }
+    for wrong in [
+        RetainedRequest { provider: "ledger/v2", ..original() },
+        RetainedRequest { body: [0, 255, 6], ..original() },
+    ] {
+        assert (try command(mut state, retry, 2, .BeginSend(wrong.clone()))) is .Err(.RequestConflict)
+        assert std.json.encode(state) == before
+    }
+    assert command(mut state, id, 1, .BeginSend(original()))? == .Accepted
+    let replacement = plasmaflow.activation.Identity { execution: 5, ..id }
+    assert (try command(mut state, replacement, 2, .BeginSend(original()))) is .Err(.AlreadySent)
+    assert (try command(mut state, id, 2, .Defer(.{ until_ms: .Some(5) }))) is .Err(.PendingSend)
+    assert command(mut state, retry, 3, .BeginSend(original()))? == .Accepted
+    assert state.read(retry, .RetainedRequest)? == .Retained(.Some(original()))
+}
+
+test "confirmed receipts retain the original execution through cancellation and block conflicting evidence" {
+    let state = State.new()
+    let identity = owner()
+    let _ = command(mut state, identity, 0, .BeginSend(original()))?
+    let receipt = Request { identity, command: .WriteReceipt(integer(42)) }
+    let update = state.prepare(identity, true, 5, move receipt)?
+    state.apply(move update)
+    let later = plasmaflow.activation.Identity { attempt: 2, execution: 7, ..identity }
+    let before = std.json.encode(state)
+    assert command(mut state, later, 6, .WriteReceipt(integer(42)))? == .Accepted
+    assert (try command(mut state, later, 6, .WriteReceipt(integer(43)))) is .Err(.ReceiptConflict)
+    assert (try command(mut state, later, 6, .BeginSend(original()))) is .Err(.ReceiptConflict)
+    assert std.json.encode(state) == before
+    assert state.read(later, .Receipt)? == .Value(.Some(integer(42)))
+    assert state.read(later, .ReceiptFor(identity))? == .Value(.Some(integer(42)))
+    assert state.read(later, .ReceiptFor(later))? == .Value(.None)
+    let other = plasmaflow.activation.Identity { step: 1, ..identity }
+    assert (try state.read(other, .ReceiptFor(identity))) is .Err(.Denied)
+}
+
+test "invalid keys, overlong bytes and noncanonical values have no side effects" {
+    let state = State.new()
+    let id = owner()
+    let too_large = RetainedRequest { provider: "x", body: Vec.filled(MAX_REQUEST_BYTES + 1, 0u8) }
+    let before = std.json.encode(state)
+    assert (try state.prepare(id, false, 0, .{ identity: id, command: .RetainRequest(move too_large) })) is .Err(.Limit)
+    for key in ["", " ", "x\0y"] {
+        assert (try command(mut state, id, 1, .KeepValue { key: key.clone(), value: integer(1) })) is .Err(.InvalidKey)
+    }
+    for json in ["", " 1", r#"{"x":1,"x":2}"#] {
+        let value = Value { schema: "test/v1", json: json.clone() }
+        assert (try command(mut state, id, 1, .WriteReceipt(move value))) is .Err(.InvalidValue)
+    }
+    assert std.json.encode(state) == before
+}

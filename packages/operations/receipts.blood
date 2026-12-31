@@ -1,0 +1,55 @@
+namespace plasmaflow.operations
+
+priv fn transfer_key(id: plasmaflow.activation.Identity) -> str { "request/${id.step}" }
+
+priv fn receipt_key(id: plasmaflow.activation.Identity) -> str { "receipt/${id.step}" }
+
+priv fn pending_send(state: State, id: plasmaflow.activation.Identity) -> bool {
+    let prior = state.records.get_view(transfer_key(id))
+    if prior is .Some(.Transfer { sent: .Some(original), .. }) {
+        return id.attempt == original.attempt && !state.records.contains(receipt_key(id))
+    }
+    false
+}
+
+priv fn read_retained(state: State, id: plasmaflow.activation.Identity) -> Answer fails { Error } {
+    let .Some(record) = state.records.get_view(transfer_key(id)) else { return .Retained(.None) }
+    let .Transfer { request, .. } = record else { fail .Corrupt }
+    .Retained(.Some(request.clone()))
+}
+
+priv fn retain(state: State, mut update: Update, move request: RetainedRequest, send: bool) fails { Error } {
+    validate_request(request)?
+    let key = transfer_key(update.identity)
+    if state.records.get_view(key) is .Some(prior) {
+        let .Transfer { request: saved, sent } = prior else { fail .Corrupt }
+        if saved != request { fail .RequestConflict }
+        if !send { return }
+        if sent is .Some(previous) && previous.attempt >= update.identity.attempt { fail .AlreadySent }
+    }
+    if state.records.contains(receipt_key(update.identity)) { fail .ReceiptConflict }
+    let sent: Option<plasmaflow.activation.Identity> = if send { .Some(update.identity) } else { .None }
+    stage(state, mut update, move key, .Transfer { request, sent })?
+}
+
+priv fn read_receipt(state: State, id: plasmaflow.activation.Identity,
+    original: Option<plasmaflow.activation.Identity>) -> Answer fails { Error } {
+    if original is .Some(owner) && (owner.run != id.run || owner.step != id.step) { fail .Denied }
+    let .Some(record) = state.records.get_view(receipt_key(id)) else { return .Value(.None) }
+    let .Receipt { identity, evidence } = record else { fail .Corrupt }
+    if original.is_some() && original != .Some(identity) { return .Value(.None) }
+    .Value(.Some(evidence.clone()))
+}
+
+/// The first receipt keeps its original execution, including on equal retries.
+priv fn write_receipt(state: State, mut update: Update, move evidence: Value) fails { Error } {
+    validate_value(evidence)?
+    let identity = update.identity
+    let key = receipt_key(identity)
+    if state.records.get_view(key) is .Some(prior) {
+        let .Receipt { evidence: saved, .. } = prior else { fail .Corrupt }
+        if evidence != saved { fail .ReceiptConflict }
+        return
+    }
+    stage(state, mut update, move key, .Receipt { identity, evidence })?
+}

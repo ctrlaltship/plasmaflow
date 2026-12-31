@@ -11,12 +11,26 @@ pub fn open(handle: plasmaflow.api.Handle) -> Session needs { plasmaflow.store.J
     let session = restore_start(handle, admission)?
     errdefer session.close()
     fold(mut session, first, 1, head.revision)?
+    read_through(mut session, head)?
+    move session
+}
+
+/// Incorporate host-side context writes without rereading the existing history.
+pub fn Session.refresh(mut session: Session) needs { plasmaflow.store.Journal } fails { Error } {
+    let base = session.fence()
+    let current = plasmaflow.store.Journal.head(base.run) catch { reason => fail .Storage(reason) }
+    let .Some(head) = current else { fail .UnknownRun }
+    if !session.request.handle.matches(head) || head.revision < base.revision { fail .Corrupt }
+    read_through(mut session, head)?
+}
+
+priv fn read_through(mut session: Session, head: plasmaflow.types.Fence)
+    needs { plasmaflow.store.Journal } fails { Error } {
     while session.fence().revision < head.revision {
-        let suffix = page(handle.run, session.fence().revision)?
+        let suffix = page(head.run, session.fence().revision)?
         fold(mut session, suffix, 0, head.revision)?
     }
     if session.fence() != head { fail .Corrupt }
-    move session
 }
 
 priv fn page(id: u64, after: u64) -> Vec<plasmaflow.store.Record>

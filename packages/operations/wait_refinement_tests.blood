@@ -1,0 +1,189 @@
+namespace plasmaflow.operations
+
+@derive(Copy, Eq, Hash)
+priv enum WaitPhase { Running, Sampling, Parked, Eligible, Continued, Cancelled, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct WaitView {
+    priv phase: WaitPhase = .Running,
+    priv announced: bool = false,
+    priv observed: bool = false,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Interleaving { Read, Register, Publish, Unrelated, Early, Due, Cancel, Reopen, Stale }
+
+@derive(Copy)
+priv struct WaitContract {}
+
+impl verify.Named<Interleaving> for WaitContract {
+    fn action_name(_model: Self, event: Interleaving) -> str { event.name().clone() }
+}
+
+impl verify.Model<WaitView, Interleaving> for WaitContract {
+    fn init(_model: Self, mut out: Vec<WaitView>) { out.push(WaitView {}) }
+
+    fn actions(_model: Self, state: WaitView, mut out: Vec<Interleaving>) {
+        out.push(.Reopen)
+        match state.phase {
+            .Running => out.push(.Read),
+            .Sampling => out.push(.Register),
+            .Parked | .Eligible => {
+                out.push(.Early)
+                out.push(.Due)
+                out.push(.Stale)
+            },
+            _ => return,
+        }
+        out.push(.Publish)
+        out.push(.Unrelated)
+        out.push(.Cancel)
+    }
+
+    fn step(_model: Self, state: WaitView, event: Interleaving) -> Option<WaitView> {
+        let next = state
+        match event {
+            .Read => { next.phase = .Sampling; next.observed = state.announced },
+            .Register => next.phase = if state.announced == state.observed { .Parked } else { .Eligible },
+            .Publish => {
+                next.announced = true
+                if state.phase == .Parked && !state.observed { next.phase = .Eligible }
+            },
+            .Due => next.phase = .Continued,
+            .Early => if state.phase == .Eligible { next.phase = .Continued },
+            .Cancel => next.phase = .Cancelled,
+            _ => (),
+        }
+        .Some(next)
+    }
+
+    fn check(_model: Self, current: WaitView, mut broken: Vec<verify.FailureId>) {
+        if current.phase == .Invalid || (current.observed && !current.announced)
+            || (current.phase == .Parked && current.observed != current.announced)
+            || (current.phase == .Eligible && current.observed == current.announced) {
+            broken.push(verify.FailureId.invariant("news", .Custom("missed or premature wake")))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Mutation { None, ForgetObservation, EarlyTimer, OmitCleanup }
+
+@derive(Eq)
+priv struct WaitSnapshot {
+    priv encoded: str,
+    priv observation: Option<u64> = .None,
+    priv continued: bool = false,
+    priv cancelled: bool = false,
+}
+
+priv fn initial_wait() -> WaitSnapshot { WaitSnapshot { encoded: std.json.encode(State.new()) } }
+
+priv struct WaitMachine {
+    priv snapshot: WaitSnapshot,
+    priv mutation: Mutation,
+    priv resumed: bool = false,
+}
+
+impl verify.Snapshot<WaitSnapshot> for WaitMachine {
+    fn save(sut: Self) -> WaitSnapshot { sut.snapshot.clone() }
+    fn restore(mut sut: Self, move saved: WaitSnapshot) { sut.snapshot = move saved; sut.resumed = false }
+}
+
+priv fn wait_phase(saved: WaitSnapshot, state: State) -> WaitPhase {
+    if state.waiting(owner()) is .Some(wait) {
+        if saved.cancelled || saved.continued { return .Invalid }
+        return match wait.wake_at() { .Some(0) => .Eligible, .Some(10) => .Parked, _ => .Invalid }
+    }
+    if saved.cancelled { return .Cancelled }
+    if saved.continued { return .Continued }
+    if saved.observation.is_some() { .Sampling } else { .Running }
+}
+
+priv fn stage_wait(state: State, saved: WaitSnapshot, event: Interleaving, mutation: Mutation)
+    -> Update fails { Error } {
+    let identity = owner()
+    let target: plasmaflow.activation.Identity = if event == .Stale {
+        .{ execution: 3, ..identity }
+    } else { identity }
+    let at = if event == .Due || event == .Stale || mutation == .EarlyTimer { 10u64 } else { 9u64 }
+    let action: Command = match event {
+        .Publish => .Publish(news(1)),
+        .Unrelated => .Publish(.{ key: "another", position: 1 }),
+        .Register => {
+            let .Some(seen) = saved.observation else { fail .InvalidValue }
+            let mark = if mutation == .ForgetObservation { state.position("catalog")? } else { seen }
+            .Defer(.{ until_ms: .Some(10), news: .Some(news(mark)) })
+        },
+        .Early | .Due | .Stale => .Resume,
+        _ => fail .InvalidValue,
+    }
+    state.prepare(identity, false, at, .{ identity: target, command: move action })?
+}
+
+impl verify.Sut<WaitView, Interleaving> for WaitMachine {
+    fn reset(mut sut: Self) { sut.snapshot = initial_wait(); sut.resumed = false }
+
+    fn apply(mut sut: Self, event: Interleaving) fails { verify.Refused } {
+        sut.resumed = false
+        let state = std.json.decode<State>(sut.snapshot.encoded) catch { _ => fail verify.Refused {} }
+        match event {
+            .Read => {
+                let mark = state.position("catalog") catch { _ => fail verify.Refused {} }
+                sut.snapshot.observation = .Some(mark)
+            },
+            .Cancel => {
+                sut.snapshot.cancelled = true
+                if sut.mutation != .OmitCleanup { state.clear_wait(owner()) }
+            },
+            .Reopen => (),
+            _ => {
+                let update = stage_wait(state, sut.snapshot, event, sut.mutation) catch { reason => {
+                    if reason == .NotDue && event == .Early { return }
+                    if reason == .Stale && event == .Stale { return }
+                    fail verify.Refused {}
+                } }
+                sut.resumed = update.resumes()
+                sut.snapshot.continued = sut.resumed
+                state.apply(move update)
+            },
+        }
+        sut.snapshot.encoded = std.json.encode(state)
+    }
+
+    fn observe(sut: Self) -> WaitView {
+        let invalid = WaitView { phase: .Invalid }
+        let .Ok(state) = try std.json.decode<State>(sut.snapshot.encoded) else { return invalid }
+        let .Ok(announced) = try state.position("catalog") else { return invalid }
+        WaitView {
+            phase: wait_phase(sut.snapshot, state), announced: announced == 1,
+            observed: sut.snapshot.observation == .Some(1),
+        }
+    }
+}
+
+priv fn check_news(mutation: Mutation) -> verify.Proof<Interleaving> needs { std.test.Asserts } {
+    let spec = verify.spec<WaitContract, WaitView, Interleaving>(WaitContract {})
+    let found = spec.try_explore(.{ name: "operation news and deferral" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 14, edges: 52, depth: 5, .. } }
+    let machine = WaitMachine { mutation, snapshot: initial_wait() }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "operation journal fold" },
+        { state => state },
+        { state, event, sut =>
+            sut.resumed == (event == .Due || (event == .Early && state.phase == .Eligible))
+        },
+    )
+}
+
+test "all news and cancellation orderings refine operation wait registration and resumption" {
+    check_news(.None).assert_proved()
+}
+
+test "lost news, early resume and cancelled reservations each violate wait refinement" {
+    for mutation in [Mutation.ForgetObservation, Mutation.EarlyTimer, Mutation.OmitCleanup] {
+        assert check_news(mutation) is .Violated { .. }
+    }
+}

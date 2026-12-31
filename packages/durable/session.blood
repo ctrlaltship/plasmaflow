@@ -13,6 +13,7 @@ pub fn Session.close(move session: Session) {
 }
 
 pub fn Session.fence(session: Session) -> plasmaflow.types.Fence { session.run.fence() }
+pub fn Session.lineage(session: Session) -> u64 { session.fence().run }
 pub fn Session.start_request(session: Session) -> view plasmaflow.api.Start { session.request }
 pub fn Session.status(session: Session) -> plasmaflow.api.Status { session.run.status() }
 pub fn Session.deadline(session: Session) -> Option<u64> { session.run.deadline() }

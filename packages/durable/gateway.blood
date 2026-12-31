@@ -60,6 +60,10 @@ pub fn public_error(error: Error) -> plasmaflow.api.Error {
         .Storage(.AmbiguousCommit) => .UnknownCommit,
         .Storage(.OutOfRange) | .Limit | .Rejected(.StepLimit) => .Limit,
         .Rejected(.Conflict(_)) | .Rejected(.WrongExecution) => .Stale,
-        .Rejected(_) | .InvalidStart | .InvalidPayload | .InvalidKey => .Invalid,
+        .Operation(.Stale) => .Stale,
+        .Operation(.Limit) => .Limit,
+        .Operation(.Denied) => .Denied,
+        .Operation(.Corrupt) => .Corrupt,
+        .Operation(_) | .Rejected(_) | .InvalidStart | .InvalidPayload | .InvalidKey => .Invalid,
     }
 }

@@ -1,0 +1,33 @@
+namespace plasmaflow.engine
+
+pub fn Run.deferral(run: Run) -> Option<plasmaflow.operations.Wait> {
+    let .Calling { identity, .. } = run.phase else { return .None }
+    run.operations.waiting(identity)
+}
+
+pub fn Run.cancellation(run: Run, identity: plasmaflow.activation.Identity) -> bool fails { plasmaflow.operations.Error } {
+    let .Calling { identity: active, cancelling, .. } = run.phase else { fail .Stale }
+    if active != identity { fail .Stale }
+    cancelling
+}
+
+pub fn Run.operation_read(run: Run, identity: plasmaflow.activation.Identity, query: plasmaflow.operations.Query)
+    -> plasmaflow.operations.Answer fails { plasmaflow.operations.Error } {
+    let _ = run.cancellation(identity)?
+    run.operations.read(identity, query)?
+}
+
+pub fn Update.operation_answer(update: Update) -> Option<plasmaflow.operations.Answer> {
+    if update.change.operation is .Some(prepared) { return .Some(prepared.answer()) }
+    .None
+}
+
+priv fn operation_change(run: Run, at: u64, move request: plasmaflow.operations.Request)
+    -> Change fails { Error } {
+    let .Calling { identity, cancelling, .. } = run.phase else { fail .Operation(.Stale) }
+    let prepared = run.operations.prepare(identity, cancelling, at, move request) catch {
+        reason => fail .Operation(reason),
+    }
+    let dispatch = prepared.resumes()
+    Change { phase: run.phase.clone(), dispatch, operation: .Some(move prepared) }
+}

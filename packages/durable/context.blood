@@ -1,0 +1,31 @@
+namespace plasmaflow.durable
+
+pub fn Session.deferral(session: Session) -> Option<plasmaflow.operations.Wait> { session.run.deferral() }
+
+pub fn Session.cancellation(session: Session, identity: plasmaflow.activation.Identity) -> bool fails { Error } {
+    session.run.cancellation(identity) catch { reason => fail .Operation(reason) }
+}
+
+pub fn Session.operation_read(session: Session, identity: plasmaflow.activation.Identity,
+    query: plasmaflow.operations.Query) -> plasmaflow.operations.Answer fails { Error } {
+    session.run.operation_read(identity, query) catch { reason => fail .Operation(reason) }
+}
+
+pub fn Session.results_page(session: Session, identity: plasmaflow.activation.Identity,
+    cursor: Option<plasmaflow.operations.Cursor>, size: u32) -> plasmaflow.operations.Page fails { Error } {
+    let _ = session.cancellation(identity)?
+    plasmaflow.operations.results_page(session.run.history(), session.fence(), session.lineage(), cursor, size) catch {
+        reason => fail .Operation(reason),
+    }
+}
+
+/// A host may persist operation state. Only the scheduler can resume an execution.
+pub fn Session.operation_write(mut session: Session, move request: plasmaflow.operations.Request, at_ms: u64)
+    -> plasmaflow.operations.Answer needs { plasmaflow.store.Journal } fails { Error } {
+    if request.command is .Resume { fail .Operation(.Denied) }
+    let result = session.advance(at_ms, .Operation(move request))?
+    let answer = result.answer.clone()
+    let _ = Applied.passive(move result)?
+    let .Some(value) = move answer else { fail .Corrupt }
+    move value
+}

@@ -1,0 +1,91 @@
+namespace plasmaflow.operations
+
+@derive(Copy)
+pub struct Revisioned<T> {
+    pub revision: u64,
+    pub value: T,
+}
+
+priv fn read_value<T: std.Json>(ctx: Context, move query: Query, schema: str) -> Option<T>
+    needs { ContextPort } fails { Error } {
+    validate_key(schema)?
+    let .Value(result) = ContextPort.read(ctx.owner, query)? else { fail .InvalidResponse }
+    let .Some(value) = result else { return .None }
+    .Some(value.decode<T>(schema)?)
+}
+
+/// A restart reuses the saved value without running the candidate callback.
+pub fn Context.choose<T: std.Json>(ctx: Context, key: str, schema: str, candidate: () -> T) -> T
+    needs { ContextPort } fails { Error } {
+    validate_key(key)?
+    ctx.assert_active()?
+    if read_value<T>(ctx, .Choice(key.clone()), schema)? is .Some(saved) { return move saved }
+    let proposed = Value.encode(schema, candidate())?
+    let result = commit(ctx, .Choose { key: key.clone(), candidate: move proposed })?
+    let .Value(.Some(value)) = result else { fail .InvalidResponse }
+    value.decode<T>(schema)?
+}
+
+priv fn read_versioned<T: std.Json>(ctx: Context, move query: Query, schema: str) -> Option<Revisioned<T>>
+    needs { ContextPort } fails { Error } {
+    validate_key(schema)?
+    let .Kept(result) = ContextPort.read(ctx.owner, query)? else { fail .InvalidResponse }
+    let .Some(item) = result else { return .None }
+    .Some(Revisioned { revision: item.revision, value: item.value.decode<T>(schema)? })
+}
+
+pub fn Context.read_kept<T: std.Json>(ctx: Context, key: str, schema: str) -> Option<T>
+    needs { ContextPort } fails { Error } {
+    validate_key(key)?
+    let .Some(saved) = read_versioned<T>(ctx, .Kept(key.clone()), schema)? else { return .None }
+    .Some(move saved.value)
+}
+
+pub fn Context.read_run_kept<T: std.Json>(ctx: Context, key: str, schema: str) -> Option<Revisioned<T>>
+    needs { ContextPort } fails { Error } {
+    validate_key(key)?
+    read_versioned<T>(ctx, .RunKept(key.clone()), schema)?
+}
+
+priv fn revision(ctx: Context, move command: Command) -> u64 needs { ContextPort } fails { Error } {
+    let .Revision(current) = commit(ctx, move command)? else { fail .InvalidResponse }
+    current
+}
+
+pub fn Context.keep_value<T: std.Json>(ctx: Context, key: str, schema: str, value: T) -> u64
+    needs { ContextPort } fails { Error } {
+    validate_key(key)?
+    revision(ctx, .KeepValue { key: key.clone(), value: Value.encode(schema, value)? })?
+}
+
+pub fn Context.keep_run_value<T: std.Json>(ctx: Context, key: str, expected: u64, schema: str, value: T)
+    -> u64 needs { ContextPort } fails { Error } {
+    validate_key(key)?
+    revision(ctx, .KeepRunValue { key: key.clone(), expected, value: Value.encode(schema, value)? })?
+}
+
+pub fn Context.retain_request(ctx: Context, provider: str, body: [u8]) needs { ContextPort } fails { Error } {
+    validate_key(provider)?
+    if body.len() > MAX_REQUEST_BYTES { fail .Limit }
+    acknowledge(ctx, .RetainRequest(.{ provider: provider.clone(), body: body.to_vec() }))?
+}
+
+pub fn Context.retained_request(ctx: Context) -> Option<RetainedRequest> needs { ContextPort } fails { Error } {
+    let .Retained(request) = ContextPort.read(ctx.owner, .RetainedRequest)? else { fail .InvalidResponse }
+    move request
+}
+
+pub fn Context.read_receipt<T: std.Json>(ctx: Context, schema: str) -> Option<T>
+    needs { ContextPort } fails { Error } {
+    read_value<T>(ctx, .Receipt, schema)?
+}
+
+pub fn Context.read_receipt_for<T: std.Json>(ctx: Context, original: plasmaflow.activation.Identity, schema: str)
+    -> Option<T> needs { ContextPort } fails { Error } {
+    read_value<T>(ctx, .ReceiptFor(original), schema)?
+}
+
+pub fn Context.write_receipt<T: std.Json>(ctx: Context, schema: str, evidence: T)
+    needs { ContextPort } fails { Error } {
+    acknowledge(ctx, .WriteReceipt(Value.encode(schema, evidence)?))?
+}

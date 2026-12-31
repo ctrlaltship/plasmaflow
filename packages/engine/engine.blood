@@ -11,6 +11,7 @@ pub enum Error {
     InvalidCommit,
     WrongExecution,
     StepLimit,
+    Operation(plasmaflow.operations.Error),
 }
 
 @derive(Eq, std.Json)
@@ -30,11 +31,12 @@ pub linear struct Run {
     priv fence: plasmaflow.types.Fence,
     priv history: plasmaflow.history.History,
     priv phase: Phase = .Ready,
+    priv operations: plasmaflow.operations.State,
     priv limits: plasmaflow.api.Limits = .{},
 }
 
 pub fn Run.new(id: u64, program: u64) -> Run {
-    Run { fence: .{ run: id, program }, history: plasmaflow.history.History.new() }
+    new_run(.{ run: id, program }, .{})
 }
 
 /// Release the in-memory owner. This does not cancel a run or perform external work.
@@ -84,7 +86,14 @@ pub fn Run.pending(run: Run) -> Option<plasmaflow.activation.Pending> {
 
 /// A durable owner has already recorded the immutable start at revision one.
 pub fn Run.admitted(id: u64, program: u64, limits: plasmaflow.api.Limits) -> Run {
-    Run { limits, fence: .{ run: id, program, revision: 1 }, history: plasmaflow.history.History.new() }
+    new_run(.{ run: id, program, revision: 1 }, limits)
+}
+
+priv fn new_run(fence: plasmaflow.types.Fence, limits: plasmaflow.api.Limits) -> Run {
+    Run {
+        fence, limits, history: plasmaflow.history.History.new(),
+        operations: plasmaflow.operations.State.new(),
+    }
 }
 
 pub fn Run.submit(mut run: Run, move proposal: plasmaflow.activation.Proposal, now: u64)

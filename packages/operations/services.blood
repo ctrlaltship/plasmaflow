@@ -1,0 +1,143 @@
+namespace plasmaflow.operations
+
+pub const MAX_BINDINGS: u64 = 32
+
+@derive(Eq, std.Json)
+pub struct Upload {
+    pub name: str,
+    pub bytes: Vec<u8>,
+}
+
+/// Named values refer to host-held secrets. Their contents never enter the log.
+@derive(Eq, std.Json)
+pub struct Route {
+    pub service_name: str,
+    pub action: str,
+    pub values: Vec<str> = [],
+    pub uploads: Vec<Upload> = [],
+}
+
+pub struct ServiceRequest {
+    pub action: str,
+    pub body: Vec<u8> = [],
+    pub values: Vec<str> = [],
+    pub uploads: Vec<Upload> = [],
+}
+
+/// The host resolves these names under the admitted operation and live identity.
+pub struct ServiceGrant {
+    pub provider: str,
+    pub actions: Vec<str>,
+    pub values: Vec<str> = [],
+    pub uploads: Vec<str> = [],
+    pub max_bytes: u64 = MAX_REQUEST_BYTES,
+}
+
+/// Only a successful BeginSend commit can create this process-local capability.
+pub linear struct Dispatch {
+    priv owner: plasmaflow.activation.Identity,
+    priv request: RetainedRequest,
+}
+
+pub struct Transmission {
+    pub identity: plasmaflow.activation.Identity,
+    pub request: RetainedRequest,
+}
+
+pub fn Dispatch.consume(move dispatch: Dispatch) -> Transmission {
+    let Dispatch { owner, request } = move dispatch
+    Transmission { identity: owner, request }
+}
+
+pub service ServicePort {
+    fn resolve(identity: plasmaflow.activation.Identity, name: str) -> ServiceGrant fails { Error }
+    fn send(move dispatch: Dispatch) -> Vec<u8> fails { Error }
+}
+
+pub struct Connection {
+    priv ctx: Context,
+    priv name: str,
+    priv provider: str,
+}
+
+pub fn Context.r#service(ctx: Context, name: str) -> Connection needs { ContextPort, ServicePort } fails { Error } {
+    validate_key(name)?
+    ctx.assert_active()?
+    let grant = ServicePort.resolve(ctx.owner, name)?
+    validate_key(grant.provider)?
+    Connection { ctx, name: name.clone(), provider: move grant.provider }
+}
+
+pub fn Connection.provider_id(connection: Connection) -> view str { connection.provider }
+
+priv fn validate_route(route: Route, body_bytes: u64) fails { Error } {
+    validate_key(route.service_name)?
+    validate_key(route.action)?
+    if route.values.len() > MAX_BINDINGS || route.uploads.len() > MAX_BINDINGS { fail .Limit }
+    let names: Set<str> = Set.new()
+    for name in route.values {
+        validate_key(name)?
+        if !names.insert(name.clone()) { fail .InvalidKey }
+    }
+    names.clear()
+    let bytes = body_bytes
+    for upload in route.uploads {
+        validate_key(upload.name)?
+        if !names.insert(upload.name.clone()) { fail .InvalidKey }
+        if upload.bytes.len() > MAX_REQUEST_BYTES - bytes { fail .Limit }
+        bytes += upload.bytes.len()
+    }
+}
+
+priv fn validate_request(request: RetainedRequest) fails { Error } {
+    validate_key(request.provider)?
+    if request.body.len() > MAX_REQUEST_BYTES { fail .Limit }
+    if request.route is .Some(route) { validate_route(route, request.body.len())? }
+}
+
+priv fn retained_size(request: RetainedRequest) -> u64 {
+    let size = request.provider.len() + request.body.len()
+    if request.route is .Some(route) {
+        size += route.service_name.len() + route.action.len()
+        for name in route.values { size += name.len() }
+        for upload in route.uploads { size += upload.name.len() + upload.bytes.len() }
+    }
+    size
+}
+
+priv fn authorize(connection: Connection, request: RetainedRequest) needs { ContextPort, ServicePort } fails { Error } {
+    connection.ctx.assert_active()?
+    let grant = ServicePort.resolve(connection.ctx.owner, connection.name)?
+    if grant.provider != request.provider { fail .Denied }
+    let .Some(route) = request.route else { fail .InvalidValue }
+    if !grant.actions.contains(route.action) { fail .Denied }
+    for value in route.values {
+        if !grant.values.contains(value) { fail .Denied }
+    }
+    let bytes = request.body.len()
+    for upload in route.uploads {
+        if !grant.uploads.contains(upload.name) { fail .Denied }
+        bytes += upload.bytes.len()
+    }
+    if bytes > grant.max_bytes { fail .Limit }
+}
+
+/// Resolve live authority on each side of the write. A denial after commit
+/// leaves the request pending for evidence and cannot issue another dispatch.
+pub fn Connection.request(connection: Connection, move request: ServiceRequest) -> Vec<u8>
+    needs { ContextPort, ServicePort } fails { Error } {
+    let route = Route {
+        service_name: connection.name.clone(), action: move request.action,
+        values: move request.values, uploads: move request.uploads,
+    }
+    let retained = RetainedRequest {
+        provider: connection.provider.clone(), body: move request.body, route: .Some(move route),
+    }
+    validate_request(retained)?
+    authorize(connection, retained)?
+    acknowledge(connection.ctx, .BeginSend(retained.clone()))?
+    authorize(connection, retained)?
+    let response = ServicePort.send(Dispatch { owner: connection.ctx.owner, request: move retained })?
+    if response.len() > MAX_REQUEST_BYTES { fail .Limit }
+    move response
+}

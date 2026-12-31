@@ -2,6 +2,7 @@ namespace plasmaflow.durable
 
 pub linear struct Applied {
     pub receipt: plasmaflow.store.Commit,
+    pub answer: Option<plasmaflow.operations.Answer> = .None,
     pub permit: Option<plasmaflow.activation.Permit>,
 }
 
@@ -29,7 +30,10 @@ priv fn prepare(session: Session, move request: Mutation, size: u64) -> plasmafl
     let limits = session.request.limits
     if session.bytes > limits.bytes || size > limits.bytes - session.bytes { fail .Limit }
     validate_event(request.event)?
-    session.run.prepare(request.expected, request.at_ms, move request.event) catch { reason => fail .Rejected(reason) }
+    session.run.prepare(request.expected, request.at_ms, move request.event) catch {
+        plasmaflow.engine.Error.Operation(reason) => fail .Operation(reason),
+        reason => fail .Rejected(reason),
+    }
 }
 
 pub fn Session.apply(mut session: Session, move request: Mutation) -> Applied
@@ -48,9 +52,10 @@ pub fn Session.apply(mut session: Session, move request: Mutation) -> Applied
     }
     let receipt = write(change, false)?
     if !(receipt is .Fresh(_)) { return Applied { receipt, permit: .None } }
+    let answer = update.operation_answer()
     let permit = session.run.accept(move update, receipt) catch { _ => fail .Corrupt }
     session.bytes += size
-    Applied { receipt, permit }
+    Applied { receipt, permit, answer }
 }
 
 pub fn Applied.take(move answer: Applied) -> Option<plasmaflow.activation.Permit> {
@@ -60,10 +65,26 @@ pub fn Applied.take(move answer: Applied) -> Option<plasmaflow.activation.Permit
 
 /// For control calls which must never create a new send.
 pub fn Applied.passive(move answer: Applied) -> plasmaflow.store.Commit fails { Error } {
-    let Applied { receipt, permit } = move answer
+    let Applied { receipt, permit, .. } = move answer
     if move permit is .Some(work) {
         let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
         fail .UnexpectedPermit
     }
     receipt
+}
+
+/// Scheduler commands have a unique key at each revision. A stale sender must
+/// reload the committed prefix, even when its proposed bytes were identical.
+pub fn Session.advance(mut session: Session, at_ms: u64, move event: plasmaflow.engine.Event)
+    -> Applied needs { plasmaflow.store.Journal } fails { Error } {
+    let expected = session.fence()
+    if expected.revision >= plasmaflow.api.RUNNER_KEY_BASE { fail .Limit }
+    let applied = session.apply(.{
+        expected, command: plasmaflow.api.RUNNER_KEY_BASE + expected.revision, at_ms, event,
+    })?
+    if !(applied.receipt is .Fresh(_)) {
+        let _ = Applied.passive(move applied)?
+        fail .Rejected(.WrongExecution)
+    }
+    move applied
 }

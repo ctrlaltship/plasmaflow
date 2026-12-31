@@ -6,6 +6,7 @@ pub enum Event {
     Propose(plasmaflow.definition.Decision),
     Observe { identity: plasmaflow.activation.Identity, outcome: plasmaflow.activation.Outcome },
     Control(plasmaflow.api.Command),
+    Operation(plasmaflow.operations.Request),
     Wake,
     Handoff,
 }
@@ -14,6 +15,7 @@ priv struct Change {
     priv phase: Phase,
     priv append: Option<plasmaflow.history.Entry> = .None,
     priv dispatch: bool = false,
+    priv operation: Option<plasmaflow.operations.Update> = .None,
 }
 
 /// A candidate owns the change only. It never clones the history or borrows the run.
@@ -21,6 +23,7 @@ pub struct Update {
     priv base: plasmaflow.types.Fence,
     priv target: plasmaflow.types.Fence,
     priv change: Change,
+    priv wake: Option<u64>,
 }
 
 priv fn record(move step: plasmaflow.definition.Step, move result: plasmaflow.definition.Reply,
@@ -31,10 +34,22 @@ priv fn record(move step: plasmaflow.definition.Step, move result: plasmaflow.de
 pub fn Update.target(update: Update) -> plasmaflow.types.Fence { update.target }
 
 pub fn Update.wake_at(update: Update) -> Option<u64> {
-    wake_time(update.change.phase)
+    update.wake
 }
 
-pub fn Run.wake_at(run: Run) -> Option<u64> { wake_time(run.phase) }
+pub fn Run.wake_at(run: Run) -> Option<u64> {
+    if run.deferral() is .Some(wait) { return wait.wake_at() }
+    wake_time(run.phase)
+}
+
+priv fn next_wake(run: Run, change: Change) -> Option<u64> {
+    if change.operation is .Some(update) {
+        if update.waiting() is .Some(wait) { return wait.wake_at() }
+    } else if change.phase is .Calling { .. } && !change.dispatch {
+        if run.deferral() is .Some(wait) { return wait.wake_at() }
+    }
+    wake_time(change.phase)
+}
 
 priv fn wake_time(phase: Phase) -> Option<u64> {
     match phase {
@@ -51,6 +66,7 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
         .Propose(decision) => propose(run, target, at, move decision)?,
         .Observe { identity, outcome } => observe(run, target, identity, move outcome)?,
         .Control(command) => control(run, move command)?,
+        .Operation(request) => operation_change(run, at, move request)?,
         .Wake => wake(run, at)?,
         .Handoff => {
             match run.phase {
@@ -62,7 +78,8 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
             Change { phase: run.phase.clone() }
         },
     }
-    Update { base, target, change }
+    let wake = next_wake(run, change)
+    Update { base, target, change, wake }
 }
 
 priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision: plasmaflow.definition.Decision)
@@ -78,7 +95,11 @@ priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision
 
 priv fn install(mut run: Run, move update: Update) fails { Error } {
     if run.fence != update.base { fail .InvalidCommit }
-    let Change { phase, append, .. } = move update.change
+    let Change { phase, append, operation, .. } = move update.change
+    if move operation is .Some(prepared) { run.operations.apply(move prepared) }
+    if phase is .Cancelled && run.phase is .Calling { identity, .. } {
+        run.operations.clear_wait(identity)
+    }
     if move append is .Some(entry) { run.history.append(move entry) }
     run.fence = update.target
     run.phase = move phase

@@ -57,6 +57,18 @@ priv fn policy() -> Vec<Rule> {
             deps: ["plasmaflow.api", "plasmaflow.types"],
         },
         .{
+            name: "plasmaflow.operations",
+            path: "packages/operations",
+            deps: [
+                "plasmaflow.activation",
+                "plasmaflow.codec",
+                "plasmaflow.history",
+                "plasmaflow.scheduler",
+                "plasmaflow.types",
+            ],
+            test_deps: ["verify"],
+        },
+        .{
             name: "plasmaflow.engine",
             path: "packages/engine",
             deps: [
@@ -65,6 +77,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.definition",
                 "plasmaflow.effects",
                 "plasmaflow.history",
+                "plasmaflow.operations",
                 "plasmaflow.scheduler",
                 "plasmaflow.store",
                 "plasmaflow.types",
@@ -79,6 +92,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.codec",
                 "plasmaflow.definition",
                 "plasmaflow.engine",
+                "plasmaflow.operations",
                 "plasmaflow.store",
                 "plasmaflow.types",
             ],
@@ -98,6 +112,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.codec",
                 "plasmaflow.durable",
                 "plasmaflow.engine",
+                "plasmaflow.operations",
                 "plasmaflow.store",
                 "plasmaflow.worker",
             ],

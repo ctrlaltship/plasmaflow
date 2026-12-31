@@ -1,0 +1,98 @@
+namespace plasmaflow.operations
+
+@derive(Copy, Eq, std.Json)
+pub enum Observation { Matched, NotMatched, Unavailable }
+
+@derive(Copy, Eq, std.Json)
+pub enum PollStatus { Waiting, Matched, Expired }
+
+@derive(Copy, Eq, std.Json)
+pub struct PollPolicy {
+    pub timeout_ms: u64,
+    pub backoff: Backoff = .{},
+}
+
+@derive(Eq, std.Json)
+pub struct Sample {
+    pub key: str,
+    pub policy: PollPolicy,
+    pub observation: Observation,
+    pub news: Option<News> = .None,
+}
+
+/// Lasting progress survives both a timer wake and a replacement execution.
+@derive(Eq, std.Json)
+pub struct Poll {
+    pub policy: PollPolicy,
+    pub first_at_ms: u64,
+    pub first: Observation,
+    pub deadline_ms: u64,
+    pub last_at_ms: u64,
+    pub last: Observation,
+    pub ordinal: u32,
+    pub interval_ms: u64,
+    pub news: Option<News>,
+    pub status: PollStatus,
+}
+
+priv fn consistent(previous: Poll, sample: Sample, now_ms: u64) -> bool {
+    if previous.status != .Waiting || previous.policy != sample.policy || previous.last_at_ms > now_ms {
+        return false
+    }
+    match (previous.news, sample.news) {
+        (.Some(before), .Some(after)) => before.key == after.key && before.position <= after.position,
+        (.None, .None) => true,
+        _ => false,
+    }
+}
+
+priv fn next_poll(previous: Option<view Poll>, sample: Sample, now_ms: u64) -> Poll fails { Error } {
+    let ordinal: u32 = 1
+    let first_at_ms = now_ms
+    let first = sample.observation
+    if previous is .Some(saved) {
+        if !consistent(saved, sample, now_ms) { fail .PollConflict }
+        if saved.ordinal == std.u32.MAX { fail .Limit }
+        first_at_ms = saved.first_at_ms
+        first = saved.first
+        ordinal = saved.ordinal + 1
+    }
+    Poll {
+        policy: sample.policy, first_at_ms, first, ordinal,
+        deadline_ms: deadline(first_at_ms, sample.policy.timeout_ms)?,
+        last_at_ms: now_ms, last: sample.observation,
+        interval_ms: sample.policy.backoff.delay(ordinal)?,
+        news: sample.news.clone(), status: .Waiting,
+    }
+}
+
+/// A failed observation after the deadline keeps polling at the capped interval.
+priv fn poll_status(poll: Poll, advanced: bool) -> PollStatus {
+    match poll.last {
+        .Matched => .Matched,
+        .NotMatched if !advanced && poll.last_at_ms >= poll.deadline_ms => .Expired,
+        _ => .Waiting,
+    }
+}
+
+priv fn poll_wait(poll: Poll, advanced: bool) -> Wait fails { Error } {
+    let now = poll.last_at_ms
+    let due = if advanced {
+        now
+    } else if now < poll.deadline_ms {
+        now + std.num.min(poll.interval_ms, poll.deadline_ms - now)
+    } else {
+        deadline(now, poll.interval_ms)?
+    }
+    Wait { until_ms: .Some(due), news: poll.news.clone(), triggered: advanced }
+}
+
+priv fn observe(state: State, mut update: Update, sample: Sample, now_ms: u64) fails { Error } {
+    let key = poll_key(update.identity, sample.key)?
+    let progress = next_poll(saved_poll(state, key)?, sample, now_ms)?
+    let advanced = if sample.news is .Some(mark) { changed(state, mark)? } else { false }
+    progress.status = poll_status(progress, advanced)
+    if progress.status == .Waiting { update.wait = .Some(poll_wait(progress, advanced)?) }
+    update.answer = .Poll(.Some(progress.clone()))
+    stage(state, mut update, move key, .Poll(move progress))?
+}

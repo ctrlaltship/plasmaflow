@@ -1,0 +1,54 @@
+namespace plasmaflow.operations
+
+/// Paths are literal, relative to one immutable workspace revision.
+pub struct WorkspaceGrant {
+    pub revision: str,
+    pub paths: Vec<str>,
+    pub max_bytes: u64 = MAX_REQUEST_BYTES,
+}
+
+pub struct FileTarget {
+    pub identity: plasmaflow.activation.Identity,
+    pub workspace: str,
+    pub revision: str,
+    pub path: str,
+    pub max_bytes: u64,
+}
+
+pub linear struct FileRead { priv target: FileTarget }
+
+pub fn FileRead.consume(move access: FileRead) -> FileTarget {
+    let FileRead { target } = move access
+    move target
+}
+
+pub service WorkspacePort {
+    fn resolve(identity: plasmaflow.activation.Identity, workspace: str) -> WorkspaceGrant fails { Error }
+    fn read(move access: FileRead) -> Vec<u8> fails { Error }
+}
+
+priv fn validate_path(path: str) fails { Error } {
+    validate_key(path)?
+    if path.contains("\\") || path.contains(":") { fail .Denied }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part.trim() != part { fail .Denied }
+    }
+}
+
+pub fn Context.read_workspace_file(ctx: Context, workspace: str, revision: str, path: str) -> Vec<u8>
+    needs { ContextPort, WorkspacePort } fails { Error } {
+    validate_key(workspace)?
+    validate_key(revision)?
+    validate_path(path)?
+    ctx.assert_active()?
+    let grant = WorkspacePort.resolve(ctx.owner, workspace)?
+    if revision != grant.revision || !grant.paths.contains(path) { fail .Denied }
+    let max_bytes = std.num.min(grant.max_bytes, MAX_REQUEST_BYTES)
+    let target = FileTarget {
+        identity: ctx.owner, workspace: workspace.clone(), revision: revision.clone(), path: path.clone(), max_bytes,
+    }
+    ctx.assert_active()?
+    let bytes = WorkspacePort.read(FileRead { target })?
+    if bytes.len() > max_bytes { fail .Limit }
+    move bytes
+}

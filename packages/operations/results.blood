@@ -1,0 +1,40 @@
+namespace plasmaflow.operations
+
+pub const MAX_PAGE_SIZE: u32 = 64
+
+@derive(Copy, Eq, std.Json)
+pub struct Cursor {
+    pub run: u64,
+    pub program: u64,
+    pub lineage: u64,
+    pub revision: u64,
+    pub offset: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct Page {
+    pub entries: Vec<plasmaflow.history.Entry> = [],
+    pub next: Option<Cursor> = .None,
+}
+
+/// An epoch handoff cannot splice different revisions into the same scan.
+pub fn results_page(history: plasmaflow.history.History, fence: plasmaflow.types.Fence, lineage: u64,
+    cursor: Option<Cursor>, size: u32) -> Page fails { Error } {
+    if size == 0 || size > MAX_PAGE_SIZE { fail .Limit }
+    let offset = if cursor is .Some(previous) { previous.offset } else { 0u64 }
+    let bound = Cursor {
+        run: fence.run, program: fence.program, lineage, revision: fence.revision, offset,
+    }
+    if cursor.is_some() && (cursor != .Some(bound) || offset == 0 || offset >= history.len()) {
+        fail .InvalidCursor
+    }
+    let count = std.num.min(size.to_u64(), history.len() - offset)
+    let end = offset + count
+    let page = Page { entries: Vec.with_capacity(count) }
+    for index in offset..end {
+        let .Some(entry) = history.at(index) else { fail .Corrupt }
+        page.entries.push(entry.to_owned())
+    }
+    if end < history.len() { page.next = .Some(.{ offset: end, ..bound }) }
+    move page
+}

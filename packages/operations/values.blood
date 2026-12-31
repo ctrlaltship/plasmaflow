@@ -1,0 +1,91 @@
+namespace plasmaflow.operations
+
+priv fn choice_key(id: plasmaflow.activation.Identity, key: str) -> str fails { Error } {
+    validate_key(key)?
+    "choice/${id.step}/$key"
+}
+
+priv fn kept_key(id: plasmaflow.activation.Identity, key: str, shared: bool) -> str fails { Error } {
+    validate_key(key)?
+    if shared { "run/$key" } else { "kept/${id.step}/$key" }
+}
+
+priv fn poll_key(id: plasmaflow.activation.Identity, key: str) -> str fails { Error } {
+    validate_key(key)?
+    "poll/${id.step}/$key"
+}
+
+priv fn news_key(key: str) -> str { "news/$key" }
+
+pub fn State.position(state: State, key: str) -> u64 fails { Error } {
+    validate_key(key)?
+    let .Some(record) = state.records.get_view(news_key(key)) else { return 0 }
+    let .Position(value) = record else { fail .Corrupt }
+    value
+}
+
+priv fn saved_poll(state: State, key: str) -> Option<view Poll> from { state } fails { Error } {
+    let .Some(record) = state.records.get_view(key) else { return .None }
+    let .Poll(value) = record else { fail .Corrupt }
+    .Some(value)
+}
+
+priv fn saved_value(state: State, key: str) -> Option<view Kept> from { state } fails { Error } {
+    let .Some(record) = state.records.get_view(key) else { return .None }
+    let .Kept(item) = record else { fail .Corrupt }
+    .Some(item)
+}
+
+priv fn read_kept(state: State, key: str) -> Answer fails { Error } {
+    let .Some(item) = saved_value(state, key)? else { return .Kept(.None) }
+    .Kept(.Some(item.to_owned()))
+}
+
+priv fn read_choice(state: State, key: str) -> Answer fails { Error } {
+    let .Some(item) = saved_value(state, key)? else { return .Value(.None) }
+    .Value(.Some(item.value.clone()))
+}
+
+priv fn read_poll(state: State, key: str) -> Answer fails { Error } {
+    let .Some(item) = saved_poll(state, key)? else { return .Poll(.None) }
+    .Poll(.Some(item.to_owned()))
+}
+
+pub fn State.read(state: State, identity: plasmaflow.activation.Identity, query: Query) -> Answer fails { Error } {
+    check_scope(state, identity)?
+    match query {
+        .Choice(key) => read_choice(state, choice_key(identity, key)?)?,
+        .Kept(key) => read_kept(state, kept_key(identity, key, false)?)?,
+        .RunKept(key) => read_kept(state, kept_key(identity, key, true)?)?,
+        .RetainedRequest => read_retained(state, identity)?,
+        .Receipt => read_receipt(state, identity, .None)?,
+        .ReceiptFor(original) => read_receipt(state, identity, .Some(original))?,
+        .News(key) => .Position(state.position(key)?),
+        .Poll(key) => read_poll(state, poll_key(identity, key)?)?,
+    }
+}
+
+priv fn choose(state: State, mut update: Update, name: str, move candidate: Value) fails { Error } {
+    validate_value(candidate)?
+    let key = choice_key(update.identity, name)?
+    if saved_value(state, key)? is .Some(saved) {
+        if saved.value.schema != candidate.schema { fail .SchemaMismatch }
+        update.answer = .Value(.Some(saved.value.clone()))
+        return
+    }
+    update.answer = .Value(.Some(candidate.clone()))
+    stage(state, mut update, move key, .Kept(.{ revision: 1, value: move candidate }))?
+}
+
+priv fn keep(state: State, mut update: Update, name: str, expected: Option<u64>, move value: Value) fails { Error } {
+    validate_value(value)?
+    let key = kept_key(update.identity, name, expected.is_some())?
+    let prior = saved_value(state, key)?
+    let current = if prior is .Some(item) { item.revision } else { 0u64 }
+    if expected is .Some(version) && version != current { fail .RevisionConflict }
+    if prior is .Some(item) && value.schema != item.value.schema { fail .SchemaMismatch }
+    if current == std.u64.MAX { fail .Limit }
+    let revision = current + 1
+    update.answer = .Revision(revision)
+    stage(state, mut update, move key, .Kept(.{ revision, value }))?
+}

@@ -1,0 +1,95 @@
+namespace plasmaflow.operations
+
+/// A host binds this service to one execution and lease. A write returns only
+/// after a fresh commit. A duplicate or ambiguous commit cannot authorize I/O.
+pub service ContextPort {
+    fn read(identity: plasmaflow.activation.Identity, query: Query) -> Answer fails { Error }
+    fn commit(request: Request) -> Answer fails { Error }
+    fn results_page(identity: plasmaflow.activation.Identity, cursor: Option<Cursor>, size: u32)
+        -> Page fails { Error }
+    fn cancellation(identity: plasmaflow.activation.Identity) -> bool fails { Error }
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct OperationKey {
+    pub run: u64,
+    pub step: u64,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct AttemptId {
+    pub key: OperationKey,
+    pub number: u32,
+}
+
+@derive(Copy)
+pub struct Context { priv owner: plasmaflow.activation.Identity }
+
+pub fn Context.new(identity: plasmaflow.activation.Identity) -> Context { Context { owner: identity } }
+
+pub fn Context.identity(ctx: Context) -> plasmaflow.activation.Identity { ctx.owner }
+
+pub fn Context.run_id(ctx: Context) -> u64 { ctx.owner.run }
+
+pub fn Context.step_id(ctx: Context) -> u64 { ctx.owner.step }
+
+pub fn Context.operation_key(ctx: Context) -> OperationKey {
+    OperationKey { run: ctx.owner.run, step: ctx.owner.step }
+}
+
+pub fn Context.execution_id(ctx: Context) -> u64 { ctx.owner.execution }
+
+pub fn Context.attempt(ctx: Context) -> u32 { ctx.owner.attempt }
+
+pub fn Context.attempt_id(ctx: Context) -> AttemptId {
+    AttemptId { key: ctx.operation_key(), number: ctx.attempt() }
+}
+
+pub fn Context.cancellation(ctx: Context) -> bool needs { ContextPort } fails { Error } {
+    ContextPort.cancellation(ctx.owner)?
+}
+
+pub fn Context.assert_active(ctx: Context) needs { ContextPort } fails { Error } {
+    if ctx.cancellation()? { fail .Cancelled }
+}
+
+priv fn commit(ctx: Context, move command: Command) -> Answer needs { ContextPort } fails { Error } {
+    ContextPort.commit(.{ identity: ctx.owner, command })?
+}
+
+priv fn acknowledge(ctx: Context, move command: Command) needs { ContextPort } fails { Error } {
+    if !(commit(ctx, move command)? is .Accepted) { fail .InvalidResponse }
+}
+
+pub fn Context.results_page(ctx: Context, cursor: Option<Cursor>, size: u32) -> Page
+    needs { ContextPort } fails { Error } {
+    if size == 0 || size > MAX_PAGE_SIZE { fail .Limit }
+    ctx.assert_active()?
+    let page = ContextPort.results_page(ctx.owner, cursor, size)?
+    if page.entries.len() > size.to_u64() { fail .InvalidResponse }
+    if page.next is .Some(next) && (next.run != ctx.owner.run || page.entries.is_empty()) { fail .InvalidResponse }
+    move page
+}
+
+pub fn Context.news(ctx: Context, key: str) -> News needs { ContextPort } fails { Error } {
+    validate_key(key)?
+    let .Position(position) = ContextPort.read(ctx.owner, .News(key.clone()))? else { fail .InvalidResponse }
+    News { key: key.clone(), position }
+}
+
+/// Surrender this execution's slot. The next operation call requires a wake.
+pub fn Context.r#defer(ctx: Context, move request: Deferral) -> Wait needs { ContextPort } fails { Error } {
+    let .Deferred(wait) = commit(ctx, .Defer(move request))? else { fail .InvalidResponse }
+    move wait
+}
+
+pub fn Context.poll(ctx: Context, move sample: Sample) -> Poll needs { ContextPort } fails { Error } {
+    let .Poll(.Some(progress)) = commit(ctx, .Poll(move sample))? else { fail .InvalidResponse }
+    move progress
+}
+
+pub fn Context.poll_progress(ctx: Context, key: str) -> Option<Poll> needs { ContextPort } fails { Error } {
+    validate_key(key)?
+    let .Poll(saved) = ContextPort.read(ctx.owner, .Poll(key.clone()))? else { fail .InvalidResponse }
+    move saved
+}

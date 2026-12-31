@@ -1,0 +1,35 @@
+namespace plasmaflow.operations
+
+/// Ordinals are one based. Growth saturates before multiplication can overflow.
+@derive(Copy, Eq, std.Json)
+pub struct Backoff {
+    pub initial_ms: u64 = 1000,
+    pub maximum_ms: u64 = 60000,
+    pub multiplier: u32 = 2,
+}
+
+pub fn Backoff.delay(policy: Backoff, ordinal: u32) -> u64 fails { Error } {
+    if ordinal == 0 || policy.initial_ms == 0 || policy.maximum_ms < policy.initial_ms
+        || policy.multiplier == 0 { fail .InvalidPolicy }
+    if policy.multiplier == 1 { return policy.initial_ms }
+    let factor = policy.multiplier.to_u64()
+    let last_safe = policy.maximum_ms / factor
+    let delay = policy.initial_ms
+    for _ in 1..ordinal {
+        if delay > last_safe { return policy.maximum_ms }
+        delay *= factor
+    }
+    delay
+}
+
+priv fn deadline(now_ms: u64, delay_ms: u64) -> u64 fails { Error } {
+    let timer = plasmaflow.scheduler.Timer.after(now_ms, delay_ms) catch { _ => fail .DeadlineOverflow }
+    timer.due_at()
+}
+
+/// The caller must establish retry authority before scheduling another attempt.
+pub fn retry_at(now_ms: u64, attempt: u32, limit: u32, policy: Backoff) -> Option<u64> fails { Error } {
+    if limit == 0 || attempt == 0 || attempt > limit { fail .InvalidPolicy }
+    if attempt == limit { return .None }
+    .Some(deadline(now_ms, policy.delay(attempt)?)?)
+}

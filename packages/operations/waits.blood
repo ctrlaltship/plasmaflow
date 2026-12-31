@@ -1,0 +1,63 @@
+namespace plasmaflow.operations
+
+@derive(Eq, std.Json)
+pub struct News {
+    pub key: str,
+    pub position: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct Deferral {
+    pub until_ms: Option<u64> = .None,
+    pub news: Option<News> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Wait {
+    pub until_ms: Option<u64>,
+    pub news: Option<News>,
+    priv triggered: bool,
+}
+
+pub fn Wait.wake_at(wait: Wait) -> Option<u64> {
+    if wait.triggered { .Some(0) } else { wait.until_ms }
+}
+
+pub fn Wait.ready(wait: Wait, now_ms: u64) -> bool {
+    let .Some(due) = wait.wake_at() else { return false }
+    plasmaflow.scheduler.Timer.at(due).ready(now_ms)
+}
+
+priv fn changed(state: State, observed: News) -> bool fails { Error } {
+    let current = state.position(observed.key)?
+    if observed.position > current { fail .StaleNews }
+    current != observed.position
+}
+
+/// Recheck at preparation against the same state and fence as the waiter write.
+priv fn register_wait(state: State, move request: Deferral) -> Wait fails { Error } {
+    if request.until_ms.is_none() && request.news.is_none() { fail .InvalidPolicy }
+    let triggered = if request.news is .Some(observed) { changed(state, observed)? } else { false }
+    Wait { until_ms: request.until_ms, news: move request.news, triggered }
+}
+
+priv fn publish(state: State, mut update: Update, move news: News) fails { Error } {
+    let current = state.position(news.key)?
+    if news.position < current { fail .StaleNews }
+    if news.position > current {
+        stage(state, mut update, news_key(news.key), .Position(news.position))?
+    }
+    if update.wait is .Some(wait) {
+        if wait.news is .Some(observed) && observed.key == news.key && observed.position < news.position {
+            update.wait = .Some(Wait { triggered: true, ..wait.clone() })
+        }
+    }
+    update.answer = .Position(news.position)
+}
+
+priv fn resume(mut update: Update, now_ms: u64) fails { Error } {
+    let .Some(wait) = update.wait else { fail .NoWait }
+    if !wait.ready(now_ms) { fail .NotDue }
+    update.wait = .None
+    update.answer = .Resumed
+}

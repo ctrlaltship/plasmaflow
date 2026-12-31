@@ -1,0 +1,126 @@
+namespace plasmaflow.operations
+
+test "retry scheduling bounds the attempt, saturates before overflow and refuses wrapped deadlines" {
+    let policy = Backoff { initial_ms: 10, maximum_ms: 25 }
+    assert retry_at(100, 1, 4, policy)? == .Some(110)
+    assert retry_at(100, 2, 4, policy)? == .Some(120)
+    assert retry_at(100, 3, 4, policy)? == .Some(125)
+    assert retry_at(100, 4, 4, policy)? == .None
+    assert (try retry_at(1, 0, 4, policy)) is .Err(.InvalidPolicy)
+    assert (try retry_at(1, 5, 4, policy)) is .Err(.InvalidPolicy)
+    assert (try retry_at(std.u64.MAX, 1, 4, policy)) is .Err(.DeadlineOverflow)
+    let extreme = Backoff { initial_ms: 1, maximum_ms: std.u64.MAX, multiplier: std.u32.MAX }
+    assert extreme.delay(std.u32.MAX)? == std.u64.MAX
+    assert Backoff { multiplier: 1 }.delay(std.u32.MAX)? == 1000
+    for invalid in [Backoff { initial_ms: 0 }, Backoff { maximum_ms: 1 }, Backoff { multiplier: 0 }] {
+        assert (try invalid.delay(1)) is .Err(.InvalidPolicy)
+    }
+}
+
+priv fn news(position: u64) -> News { News { key: "catalog", position } }
+
+priv fn due(state: State) -> Option<u64> fails { Error } {
+    let .Some(wait) = state.waiting(owner()) else { fail .NoWait }
+    wait.wake_at()
+}
+
+test "registration and publication recheck news in both orders with no duplicate resume" {
+    let id = owner()
+    for before in [false, true] {
+        let state = State.new()
+        let publication = Command.Publish(news(5))
+        if before { let _ = command(mut state, id, 1, publication.clone())? }
+        let parked = Command.Defer(.{ news: .Some(news(0)), until_ms: .Some(50) })
+        assert command(mut state, id, 2, move parked)? is .Deferred(_)
+        if !before {
+            assert due(state)? == .Some(50)
+            assert (try command(mut state, id, 3, .Resume)) is .Err(.NotDue)
+            let _ = command(mut state, id, 3, .Publish(.{ key: "elsewhere", position: 99 }))?
+            assert due(state)? == .Some(50)
+            let _ = command(mut state, id, 4, move publication)?
+        }
+        assert due(state)? == .Some(0)
+        assert (try command(mut state, id, 5, .BeginSend(original()))) is .Err(.Deferred)
+        assert (try command(mut state, id, 5, .Publish(news(4)))) is .Err(.StaleNews)
+        assert state.position("catalog")? == 5
+        let restored = std.json.decode<State>(std.json.encode(state))?
+        assert due(restored)? == .Some(0)
+        assert command(mut restored, id, 6, .Resume)? == .Resumed
+        assert (try command(mut restored, id, 6, .Resume)) is .Err(.NoWait)
+        assert restored.waiting(id).is_none()
+    }
+}
+
+test "news-only and timer-only waits reject invalid registration and release on cancellation" {
+    let state = State.new()
+    let identity = owner()
+    assert (try command(mut state, identity, 0, .Defer(.{}))) is .Err(.InvalidPolicy)
+    assert (try command(mut state, identity, 0, .Defer(.{ news: .Some(news(9)) }))) is .Err(.StaleNews)
+    let _ = command(mut state, identity, 0, .Defer(.{ news: .Some(news(0)) }))?
+    assert due(state)? == .None
+    assert (try command(mut state, identity, std.u64.MAX, .Resume)) is .Err(.NotDue)
+    state.clear_wait(identity)
+    state.clear_wait(identity)
+    assert state.waiting(identity).is_none()
+    let _ = command(mut state, identity, 0, .Defer(.{ until_ms: .Some(9) }))?
+    let prior = std.json.encode(state)
+    assert (try state.prepare(identity, true, 9, .{ identity, command: .Resume })) is .Err(.Cancelled)
+    assert (try command(mut state, identity, 8, .Resume)) is .Err(.NotDue)
+    assert std.json.encode(state) == prior
+    assert command(mut state, identity, 9, .Resume)? == .Resumed
+}
+
+priv fn sample(observation: Observation) -> Sample {
+    Sample {
+        key: "available", observation, news: .Some(news(0)),
+        policy: .{ timeout_ms: 25, backoff: .{ initial_ms: 10, maximum_ms: 20 } },
+    }
+}
+
+priv fn poll_once(mut state: State, at: u64, observation: Observation) -> Poll fails { Error } {
+    let result = command(mut state, owner(), at, .Poll(sample(observation)))?
+    let .Poll(.Some(progress)) = move result else { fail .InvalidResponse }
+    move progress
+}
+
+test "a failed observation at the deadline cannot establish a negative result" {
+    let id = owner()
+    let state = State.new()
+    let first = poll_once(mut state, 10, .NotMatched)?
+    assert first.first_at_ms == 10 && first.first == .NotMatched && first.ordinal == 1
+    assert first.deadline_ms == 35 && due(state)? == .Some(20)
+    let _ = command(mut state, id, 20, .Resume)?
+    let second = poll_once(mut state, 20, .Unavailable)?
+    assert second.ordinal == 2 && second.interval_ms == 20
+    assert due(state)? == .Some(35)
+    let recovered = std.json.decode<State>(std.json.encode(state))?
+    let _ = command(mut recovered, id, 35, .Resume)?
+    let failed = poll_once(mut recovered, 35, .Unavailable)?
+    assert failed.status == .Waiting && failed.first_at_ms == 10 && failed.deadline_ms == 35
+    assert failed.last_at_ms == 35 && failed.ordinal == 3 && due(recovered)? == .Some(55)
+    let _ = command(mut recovered, id, 55, .Resume)?
+    let final = poll_once(mut recovered, 55, .NotMatched)?
+    assert final.status == .Expired && final.last == .NotMatched && final.ordinal == 4
+    assert recovered.waiting(id).is_none()
+    assert (try poll_once(mut recovered, 56, .Matched)) is .Err(.PollConflict)
+}
+
+test "poll policy and high-water mark are pinned, and news prevents a stale timeout" {
+    let state = State.new()
+    let id = owner()
+    let _ = poll_once(mut state, 10, .NotMatched)?
+    let _ = command(mut state, id, 20, .Resume)?
+    let changed = Sample { policy: .{ timeout_ms: 20 }, ..sample(.Matched) }
+    assert (try command(mut state, id, 20, .Poll(move changed))) is .Err(.PollConflict)
+    assert (try poll_once(mut state, 9, .Matched)) is .Err(.PollConflict)
+    let _ = command(mut state, id, 35, .Publish(news(1)))?
+    let stale = poll_once(mut state, 35, .NotMatched)?
+    assert stale.status == .Waiting && due(state)? == .Some(0)
+    let _ = command(mut state, id, 36, .Resume)?
+    let fresh = Sample { news: .Some(news(1)), ..sample(.Matched) }
+    let final = command(mut state, id, 36, .Poll(move fresh))?
+    let .Poll(.Some(progress)) = final else { assert false; return }
+    assert progress.status == .Matched && progress.news == .Some(news(1))
+    assert state.read(id, .Poll("available"))? == final
+    assert state.waiting(id).is_none()
+}

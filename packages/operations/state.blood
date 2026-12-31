@@ -1,0 +1,143 @@
+namespace plasmaflow.operations
+
+pub const MAX_ENTRIES: u64 = 16384
+pub const MAX_RETAINED_BYTES: u64 = 67108864
+pub const MAX_REQUEST_BYTES: u64 = 131072
+
+@derive(std.Json)
+priv enum Stored {
+    Kept(Kept),
+    Receipt { identity: plasmaflow.activation.Identity, evidence: Value },
+    Transfer { request: RetainedRequest, sent: Option<plasmaflow.activation.Identity> },
+    Position(u64),
+    Poll(Poll),
+}
+
+/// One state per run. Keys distinguish shared, step and execution scopes.
+@derive(std.Json)
+pub struct State {
+    priv run: Option<u64> = .None,
+    priv records: Map<str, Stored>,
+    priv waits: Map<str, Wait>,
+    priv bytes: u64 = 0,
+}
+
+pub fn State.new() -> State { State { records: Map.new(), waits: Map.new() } }
+
+pub fn State.retained_bytes(state: State) -> u64 { state.bytes }
+
+priv struct Write {
+    priv key: str,
+    priv record: Stored,
+    priv bytes: u64,
+}
+
+/// A candidate contains at most one record and the current execution's wait.
+pub struct Update {
+    priv identity: plasmaflow.activation.Identity,
+    priv write: Option<Write> = .None,
+    priv wait: Option<Wait> = .None,
+    priv answer: Answer = .Accepted,
+}
+
+pub fn Update.answer(update: Update) -> Answer { update.answer.clone() }
+
+pub fn Update.waiting(update: Update) -> Option<Wait> { update.wait.clone() }
+
+pub fn Update.resumes(update: Update) -> bool { update.answer is .Resumed }
+
+priv fn wait_key(id: plasmaflow.activation.Identity) -> str {
+    "${id.step}/${id.attempt}/${id.execution}"
+}
+
+pub fn State.waiting(state: State, identity: plasmaflow.activation.Identity) -> Option<Wait> {
+    if state.waits.is_empty() || state.run != .Some(identity.run) { return .None }
+    let .Some(wait) = state.waits.lookup(wait_key(identity)) else { return .None }
+    if wait.news is .Some(observed) {
+        if state.records.get_view(news_key(observed.key)) is .Some(.Position(position)) {
+            wait.triggered = position > observed.position
+        }
+    }
+    .Some(move wait)
+}
+
+pub fn State.clear_wait(mut state: State, identity: plasmaflow.activation.Identity) {
+    if state.run == .Some(identity.run) && !state.waits.is_empty() {
+        let _ = state.waits.remove(wait_key(identity))
+    }
+}
+
+/// Account payload and schema bytes separately from bounded keys and fixed fields.
+priv fn payload_bytes(record: Stored) -> u64 {
+    match record {
+        .Kept(item) => item.value.schema.len() + item.value.json.len(),
+        .Receipt { evidence, .. } => evidence.schema.len() + evidence.json.len(),
+        .Transfer { request, .. } => retained_size(request),
+        .Position(_) => 0,
+        .Poll(poll) => if poll.news is .Some(news) { news.key.len() } else { 0 },
+    }
+}
+
+priv fn stage(state: State, mut update: Update, move key: str, move record: Stored) fails { Error } {
+    let old = state.records.get_view(key)
+    let replaced = if old is .Some(prior) { payload_bytes(prior) + key.len() } else { 0u64 }
+    if old.is_none() && state.records.len() >= MAX_ENTRIES { fail .Limit }
+    if replaced > state.bytes || state.bytes > MAX_RETAINED_BYTES { fail .Corrupt }
+    let used = state.bytes - replaced
+    let size = payload_bytes(record) + key.len()
+    if size > MAX_RETAINED_BYTES - used { fail .Limit }
+    update.write = .Some(Write { key, record, bytes: used + size })
+}
+
+priv fn check_scope(state: State, identity: plasmaflow.activation.Identity) fails { Error } {
+    if state.run is .Some(run) && identity.run != run { fail .Stale }
+    if identity.attempt == 0 || identity.execution == 0 { fail .Stale }
+}
+
+pub fn State.prepare(state: State, identity: plasmaflow.activation.Identity, cancelling: bool,
+    at_ms: u64, move request: Request) -> Update fails { Error } {
+    check_scope(state, identity)?
+    if identity != request.identity { fail .Stale }
+    if cancelling && !(request.command is .WriteReceipt(_)) { fail .Cancelled }
+    let update = Update { identity, wait: state.waiting(identity) }
+    if update.wait.is_some() && !(request.command is .Publish(_) | .Resume) { fail .Deferred }
+    if request.command is .Defer(_) | .Poll(_) {
+        if state.waits.len() >= MAX_ENTRIES { fail .Limit }
+        if pending_send(state, identity) { fail .PendingSend }
+    }
+    prepare_command(state, mut update, at_ms, move request.command)?
+    move update
+}
+
+priv fn prepare_command(state: State, mut update: Update, at_ms: u64, move command: Command) fails { Error } {
+    match move command {
+        .Choose { key, candidate } => choose(state, mut update, key, move candidate)?,
+        .KeepValue { key, value } => keep(state, mut update, key, .None, move value)?,
+        .KeepRunValue { key, expected, value } => keep(state, mut update, key, .Some(expected), move value)?,
+        .RetainRequest(request) => retain(state, mut update, move request, false)?,
+        .BeginSend(request) => retain(state, mut update, move request, true)?,
+        .WriteReceipt(evidence) => write_receipt(state, mut update, move evidence)?,
+        .Publish(news) => publish(state, mut update, move news)?,
+        .Poll(sample) => observe(state, mut update, sample, at_ms)?,
+        .Resume => resume(mut update, at_ms)?,
+        .Defer(request) => {
+            let wait = register_wait(state, move request)?
+            update.answer = .Deferred(wait.clone())
+            update.wait = .Some(move wait)
+        },
+    }
+}
+
+/// The owner installs only the exact candidate whose base fence committed.
+pub fn State.apply(mut state: State, move update: Update) {
+    state.run = .Some(update.identity.run)
+    if move update.write is .Some(write) {
+        state.records.insert(move write.key, move write.record)
+        state.bytes = write.bytes
+    }
+    if move update.wait is .Some(wait) {
+        state.waits.insert(wait_key(update.identity), move wait)
+    } else {
+        state.clear_wait(update.identity)
+    }
+}

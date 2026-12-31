@@ -1,0 +1,23 @@
+namespace plasmaflow.operations
+
+test "recorded result pages are bounded and tied to the exact run, program, lineage and revision" {
+    let history = plasmaflow.history.History.new()
+    let base = plasmaflow.types.Fence { run: 7, program: 2, epoch: 1, revision: 5 }
+    assert results_page(history, base, 1, .None, 4)?.entries.is_empty()
+    for index in 0..5 {
+        history.append(.{ step: .{ name: "stamp-$index", action: .Now }, result: .Value("$index") })
+    }
+    let first = results_page(history, base, 1, .None, 3)?
+    assert first.entries.len() == 3 && first.entries[2].result == .Value("2")
+    let last = results_page(history, base, 1, first.next, 3)?
+    assert last.entries.len() == 2 && last.entries[0].result == .Value("3") && last.next.is_none()
+    let .Some(token) = first.next else { assert false; return }
+    for bad in [
+        Cursor { program: 3, ..token }, Cursor { run: 8, ..token }, Cursor { revision: 4, ..token },
+        Cursor { lineage: 2, ..token }, Cursor { offset: 0, ..token }, Cursor { offset: std.u64.MAX, ..token },
+    ] {
+        assert (try results_page(history, base, 1, .Some(bad), 2)) is .Err(.InvalidCursor)
+    }
+    assert (try results_page(history, base, 1, .None, 0)) is .Err(.Limit)
+    assert (try results_page(history, base, 1, .None, MAX_PAGE_SIZE + 1)) is .Err(.Limit)
+}
