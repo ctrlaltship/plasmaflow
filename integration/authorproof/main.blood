@@ -1,0 +1,53 @@
+namespace authorproof
+
+/// 138 connected layouts, 27 choices of branch behavior per layout and
+/// 54 properties per inspection. An incomplete graph cannot pass.
+priv const PROGRAMS: u64 = 138 * 27
+priv const PROPERTIES: u64 = 54
+
+@derive(Eq, Show)
+pub enum Failure { IncompleteDomain, Refinement(str), Undecided, MissedFault(str) }
+
+priv fn agrees(workflow: Workflow, rules: Vec<Property>, result: Observation) -> bool {
+    let tree = unfold(workflow)
+    counts_agree(tree, result.inspection.report())
+        && findings_agree(tree, rules, result.inspection)
+        && coverage_agrees(tree, workflow, result.inspection)
+        && progress_agrees(tree, workflow, result)
+}
+
+priv fn check_proof(fault: Fault, proof: verify.Proof<Workflow>) fails { Failure } {
+    if fault != .None {
+        let control = verify.breaks(fault.name(), proof, kind: .Some(.ConformOutput))
+        if !(control is .Caught { .. }) { fail .MissedFault(fault.name().clone()) }
+        return
+    }
+    if proof is .Violated { detail, .. } { fail .Refinement(detail.clone()) }
+    let .Proved { stats: .Graph { states: 1, edges, .. } } = proof else { fail .Undecided }
+    if edges != PROGRAMS { fail .IncompleteDomain }
+}
+
+priv fn verify_domain() -> u64 fails { Failure } {
+    let model = verify.spec<Domain, bool, Workflow>(Domain {})
+    let found = model.try_explore(.{ name: "connected Boolean workflows" })
+    let rules = properties()
+    if !found.space.is_exhausted() || rules.len() != PROPERTIES { fail .IncompleteDomain }
+    let .Proved { stats: .Graph { states: 1, edges, depth: 1, .. } } = found.verdict else {
+        fail .IncompleteDomain
+    }
+    if edges != PROGRAMS { fail .IncompleteDomain }
+    for fault in Fault.values() {
+        let checker = Checker { fault, policies: declarations(rules, fault) }
+        let proof = model.try_refine_out(
+            found.space, mut checker, .{ name: "author diagnostics and worker replay" },
+            { state => state },
+            { _state, workflow, sut => sut.last is .Some(result) && agrees(workflow, rules, result) },
+        )
+        check_proof(fault, proof)?
+    }
+    edges * rules.len()
+}
+
+pub fn main() fails { Failure } {
+    let _ = verify_domain()?
+}

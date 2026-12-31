@@ -1,0 +1,29 @@
+namespace authorproof
+
+/// The first route reaches s2 through a refusal at s1. The second gets there
+/// in one hop. Both violate a requirement for positive approval at s1.
+priv fn diamond() -> Workflow {
+    .{
+        routes: [.{ no: 1, yes: 2 }, .{ no: 2, yes: 3 }, .{ no: 3, yes: 4 }],
+        choices: [.Signal, .No, .Signal],
+    }
+}
+
+test "a shorter route wins even when a longer violation is visited first" {
+    let rules: Vec<Property> = [.{ at: 2, prior: 1, branch: .Some(true), require: true }]
+    let result = inspect(diamond(), declarations(rules, .None), .None)
+    assert agrees(diamond(), rules, result)
+    let finding = result.inspection.report().findings[0]
+    assert finding.checks == 2 && finding.verdict == .Violated
+    assert finding.witness == .Some(.{ steps: [.{ name: "s0", branch: .Some(true) }] })
+}
+
+test "the independent search detects erased branches, changed input behavior and unjustified progress" {
+    let rules = properties()
+    assert rules.len() == PROPERTIES
+    let workflow = diamond()
+    for fault in Fault.values() {
+        let result = inspect(workflow, declarations(rules, fault), fault)
+        assert agrees(workflow, rules, result) == (fault == .None)
+    }
+}

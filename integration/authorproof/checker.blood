@@ -1,0 +1,60 @@
+namespace authorproof
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Fault { None, IgnoreBranch, ChangeInputToSignal, AssumeDelivery }
+
+priv fn instructions(workflow: Workflow, fault: Fault) -> Vec<plasmaflow.certify.Instruction> {
+    let code = Vec.with_capacity<plasmaflow.certify.Instruction>(NODE_COUNT)
+    for pc in 0..BRANCHES {
+        let route = workflow.routes[pc]
+        let branch = plasmaflow.certify.Branch { no: route.no, yes: route.yes }
+        let choice = workflow.choices[pc]
+        let name = "s$pc"
+        if choice == .Signal || fault == .ChangeInputToSignal {
+            code.push(.Signal { name, channel: "gate$pc", branch })
+        } else {
+            let condition = plasmaflow.certify.Condition { input: "flag", equals: .Boolean(choice == .Yes) }
+            code.push(.Choose { name, condition, branch })
+        }
+    }
+    code.push(.Return(false))
+    code.push(.Return(true))
+    move code
+}
+
+priv struct Observation {
+    priv inspection: plasmaflow.certify.Inspection,
+    priv progress: plasmaflow.certify.Progress,
+}
+
+priv fn inspect(workflow: Workflow, policies: Vec<plasmaflow.certify.Invariant>, fault: Fault) -> Observation {
+    let inspection = plasmaflow.certify.inspect_with_replay(
+        instructions(workflow, fault),
+        .{ inputs: [.{ name: "flag", kind: .Boolean }] },
+        [.{ name: "flag", value: .Boolean(true) }],
+        .{ administrative_bytes: .Some(0) }, policies,
+    )
+    let progress = inspection.report().progress()
+    if fault == .AssumeDelivery { progress.every_fair_execution_finishes = progress.can_finish_from_every_state }
+    Observation { inspection, progress }
+}
+
+priv struct Checker {
+    priv policies: Vec<plasmaflow.certify.Invariant>,
+    priv fault: Fault,
+    priv last: Option<Observation> = .None,
+}
+
+impl verify.Snapshot<bool> for Checker {
+    fn save(_checker: Self) -> bool { false }
+    fn restore(mut checker: Self, move _saved: bool) { checker.last = .None }
+}
+
+impl verify.Sut<bool, Workflow> for Checker {
+    fn reset(mut checker: Self) { checker.last = .None }
+    fn observe(_checker: Self) -> bool { false }
+
+    fn apply(mut checker: Self, workflow: Workflow) fails { verify.Refused } {
+        checker.last = .Some(inspect(workflow, checker.policies, checker.fault))
+    }
+}

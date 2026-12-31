@@ -1,0 +1,74 @@
+namespace authorproof
+
+/// Forward jumps make a fixed array sufficient for an entire history. A missing
+/// answer distinguishes a skipped site from a site that answered false.
+@derive(Copy)
+priv struct Prefix {
+    priv pc: u64 = 0,
+    priv answers: [Option<bool>; 3] = [.None, .None, .None],
+}
+
+priv struct Tree {
+    priv paths: Vec<Prefix> = [],
+    priv reached: [bool; 5] = [false; 5],
+    priv terminals: u64 = 0,
+}
+
+priv fn successor(path: Prefix, route: Route, answer: bool) -> Prefix {
+    let next = path
+    next.answers[path.pc] = .Some(answer)
+    next.pc = if answer { route.yes } else { route.no }
+    next
+}
+
+/// Breadth-first order with false first makes the first match shortest.
+/// Keep every prefix, including paths that merge at a common destination.
+priv fn unfold(workflow: Workflow) -> Tree {
+    let tree = Tree { paths: [Prefix {}] }
+    let head: u64 = 0
+    while head < tree.paths.len() {
+        let path = tree.paths[head]
+        head += 1
+        let pc = path.pc
+        tree.reached[pc] = true
+        if pc >= BRANCHES {
+            tree.terminals += 1
+            continue
+        }
+        let choice = workflow.choices[pc]
+        let route = workflow.routes[pc]
+        if choice != .Yes { tree.paths.push(successor(path, route, false)) }
+        if choice != .No { tree.paths.push(successor(path, route, true)) }
+    }
+    move tree
+}
+
+priv fn trace(path: Prefix) -> plasmaflow.certify.Trace {
+    let result = plasmaflow.certify.Trace {}
+    for pc in 0..BRANCHES {
+        let branch = path.answers[pc]
+        if branch.is_some() { result.steps.push(.{ name: "s$pc", branch }) }
+    }
+    move result
+}
+
+priv fn endpoint(pc: u64) -> plasmaflow.certify.Endpoint {
+    if pc >= BRANCHES { return .Return(pc == ACCEPT) }
+    .Before("s$pc")
+}
+
+priv fn first_edge(tree: Tree, pc: u64, answer: bool) -> Option<Prefix> {
+    for path in tree.paths {
+        if path.answers[pc] == .Some(answer) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn first_wait(tree: Tree, workflow: Workflow) -> Option<plasmaflow.certify.Stall> {
+    for path in tree.paths {
+        if path.pc < BRANCHES && workflow.choices[path.pc] == .Signal {
+            return .Some(.{ prefix: trace(path), endpoint: endpoint(path.pc), waiting_for: .Signal })
+        }
+    }
+    .None
+}

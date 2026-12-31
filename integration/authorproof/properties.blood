@@ -1,0 +1,37 @@
+namespace authorproof
+
+/// A trigger, an earlier fact and its polarity. The model refers to static
+/// sites by index, independently of the checker's name resolution.
+@derive(Copy, Eq)
+priv struct Property {
+    priv at: u64,
+    priv prior: u64,
+    priv branch: Option<bool>,
+    priv require: bool,
+}
+
+priv fn properties() -> Vec<Property> {
+    let rules: Vec<Property> = []
+    let branches: [Option<bool>; 3] = [.None, .Some(false), .Some(true)]
+    for at in [1u64, 2u64, ACCEPT] {
+        for prior in 0..BRANCHES {
+            for branch in branches {
+                for require in [true, false] { rules.push(.{ at, prior, branch, require }) }
+            }
+        }
+    }
+    move rules
+}
+
+priv fn declarations(rules: Vec<Property>, fault: Fault) -> Vec<plasmaflow.certify.Invariant> {
+    let out = Vec.with_capacity<plasmaflow.certify.Invariant>(rules.len())
+    for spec in rules {
+        let fact = plasmaflow.certify.Fact { step: "s${spec.prior}", branch: spec.branch }
+        if fault == .IgnoreBranch { fact.branch = .None }
+        let when: plasmaflow.certify.Trigger = if spec.at == ACCEPT { .Success } else { .Before("s${spec.at}") }
+        let rule: plasmaflow.certify.Rule = if spec.require { .Require(move fact) } else { .Forbid(move fact) }
+        let index = out.len()
+        out.push(.{ name: "rule-$index", when, rule })
+    }
+    move out
+}

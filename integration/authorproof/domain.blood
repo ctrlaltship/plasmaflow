@@ -1,0 +1,84 @@
+namespace authorproof
+
+/// Three branch sites followed by a negative and a positive return.
+/// A site either reads a bit or follows the fixed result of an input test.
+priv const BRANCHES: u64 = 3
+priv const REJECT: u64 = BRANCHES
+priv const ACCEPT: u64 = REJECT + 1
+priv const NODE_COUNT: u64 = ACCEPT + 1
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Choice { Signal, No, Yes }
+
+@derive(Copy, Eq)
+priv struct Route { priv no: u64, priv yes: u64 }
+
+@derive(Copy, Eq)
+priv struct Workflow {
+    priv routes: [Route; 3],
+    priv choices: [Choice; 3],
+}
+
+priv fn routes_after(pc: u64) -> Vec<Route> {
+    let routes: Vec<Route> = []
+    let first = pc + 1
+    for no in first..NODE_COUNT {
+        for yes in first..NODE_COUNT { routes.push(.{ no, yes }) }
+    }
+    move routes
+}
+
+/// In a forward graph, every non-root node must have an incoming edge.
+/// Input selection can still make a statically connected site unreachable.
+priv fn connected(routes: [Route; 3]) -> bool {
+    let reached = [true, false, false, false, false]
+    for route in routes {
+        reached[route.no] = true
+        reached[route.yes] = true
+    }
+    for present in reached { if !present { return false } }
+    true
+}
+
+priv fn assignments(routes: [Route; 3], mut out: Vec<Workflow>) {
+    for a in Choice.values() {
+        for b in Choice.values() {
+            for c in Choice.values() { out.push(.{ routes, choices: [a, b, c] }) }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Domain {}
+
+impl verify.Named<Workflow> for Domain {
+    fn action_name(_model: Self, workflow: Workflow) -> str {
+        let name = "route"
+        for pc in 0..BRANCHES {
+            let route = workflow.routes[pc]
+            name.push("-${workflow.choices[pc].name()}-${route.no}-${route.yes}")
+        }
+        move name
+    }
+}
+
+/// Inspections are independent. An action fixes both graph and input behavior.
+impl verify.Model<bool, Workflow> for Domain {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _state: bool, mut out: Vec<Workflow>) {
+        let second = routes_after(1)
+        let third = routes_after(2)
+        for a in routes_after(0) {
+            for b in second {
+                for c in third {
+                    let routes = [a, b, c]
+                    if connected(routes) { assignments(routes, mut out) }
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _workflow: Workflow) -> Option<bool> { .Some(state) }
+    fn check(_model: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}

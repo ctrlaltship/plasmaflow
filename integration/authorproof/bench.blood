@@ -1,0 +1,12 @@
+namespace authorproof
+
+/// Each iteration builds a fresh graph, checks the findings, replays the
+/// witnesses and coverage, and requires all negative controls to fail.
+pub fn bench_author_verification(mut b: std.perf.Bencher) -> u64 {
+    let count: u64 = 0
+    while b.step() {
+        let .Ok(findings) = try verify_domain() else { assert false; return 0 }
+        count = count.wrapping_add(findings.black_box())
+    }
+    count
+}

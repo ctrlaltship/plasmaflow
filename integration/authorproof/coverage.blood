@@ -1,0 +1,52 @@
+namespace authorproof
+
+priv fn counts_agree(tree: Tree, report: plasmaflow.certify.Report) -> bool {
+    let .Some(evidence) = report.evidence else { return false }
+    if report.error.is_some() || report.stopped.is_some() { return false }
+    let missing: Vec<u64> = []
+    for pc in 0..NODE_COUNT { if !tree.reached[pc] { missing.push(pc) } }
+    evidence.unreachable == missing && evidence.edges == 2 * BRANCHES
+        && evidence.prefixes == tree.paths.len() && evidence.terminals == tree.terminals
+        && evidence.transitions + 1 == tree.paths.len()
+}
+
+priv fn coverage_agrees(tree: Tree, workflow: Workflow, inspection: plasmaflow.certify.Inspection) -> bool {
+    let report = inspection.report()
+    let gaps: Vec<plasmaflow.certify.ExcludedEdge> = []
+    let endpoints: Vec<plasmaflow.certify.Endpoint> = []
+    for pc in 0..BRANCHES {
+        let route = workflow.routes[pc]
+        for answer in [false, true] {
+            let target = if answer { route.yes } else { route.no }
+            if first_edge(tree, pc, answer) is .Some(path) {
+                let .Some(found) = report.coverage.get_view(endpoints.len()) else { return false }
+                if found != trace(path) { return false }
+                endpoints.push(endpoint(target))
+            } else {
+                let reason: plasmaflow.certify.Exclusion = if tree.reached[pc] { .Input } else { .UnreachableStep }
+                gaps.push(.{ instruction: pc, step: "s$pc", branch: .Some(answer), target, reason })
+            }
+        }
+    }
+    report.excluded == gaps && (try inspection.replay_all(report.coverage)) == .Ok(endpoints)
+}
+
+priv fn progress_agrees(tree: Tree, workflow: Workflow, observation: Observation) -> bool {
+    let wait = first_wait(tree, workflow)
+    let required: Vec<plasmaflow.certify.Dependency> = [.Worker]
+    if wait is .Some(stall) {
+        required.push(.Signal)
+        let .Ok(actual) = try observation.inspection.replay(stall.prefix) else { return false }
+        if actual != stall.endpoint { return false }
+    }
+    let expected = plasmaflow.certify.Progress {
+        assumptions: .{}, required, can_finish_from_every_state: .Proved,
+        every_fair_execution_finishes: if wait.is_some() { .Violated } else { .Proved },
+        stall: wait,
+    }
+    if observation.progress != expected { return false }
+    expected.assumptions.signal = true
+    expected.every_fair_execution_finishes = .Proved
+    expected.stall = .None
+    observation.inspection.report().progress(.{ signal: true }) == expected
+}

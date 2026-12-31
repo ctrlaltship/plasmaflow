@@ -1,0 +1,39 @@
+namespace authorproof
+
+priv fn expected_finding(tree: Tree, property: Property, index: u64) -> plasmaflow.certify.Finding {
+    let count: u64 = 0
+    let first: Option<Prefix> = .None
+    for path in tree.paths {
+        if path.pc != property.at { continue }
+        count += 1
+        let actual = path.answers[property.prior]
+        let present = actual.is_some() && (property.branch.is_none() || property.branch == actual)
+        if present != property.require && first.is_none() { first = .Some(path) }
+    }
+    let name = "rule-$index"
+    if first is .Some(path) {
+        return .{ name, checks: count, verdict: .Violated, witness: .Some(trace(path)) }
+    }
+    if count == 0 { return .{ name, verdict: .Inconclusive(.Unreachable) } }
+    .{ name, checks: count, verdict: .Proved }
+}
+
+priv fn findings_agree(tree: Tree, rules: Vec<Property>, inspection: plasmaflow.certify.Inspection) -> bool {
+    let report = inspection.report()
+    let .Some(evidence) = report.evidence else { return false }
+    if report.findings.len() != rules.len() { return false }
+    let confirmed: u64 = 0
+    for index in 0..rules.len() {
+        let expected = expected_finding(tree, rules[index], index)
+        let actual = report.findings[index]
+        if actual != expected { return false }
+        if actual.witness is .Some(witness) {
+            if (try inspection.replay(witness)) != .Ok(endpoint(rules[index].at)) { return false }
+        }
+        if expected.verdict != .Proved { continue }
+        let .Some(entry) = evidence.confirmations.get_view(confirmed) else { return false }
+        if entry.name != expected.name || entry.checks != expected.checks { return false }
+        confirmed += 1
+    }
+    confirmed == evidence.confirmations.len() && report.proved() == (confirmed == rules.len())
+}

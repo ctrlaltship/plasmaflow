@@ -575,6 +575,11 @@ priv fn policy() -> Vec<Rule> {
             ],
         },
         .{
+            name: "authorproof",
+            path: "integration/authorproof",
+            deps: ["plasmaflow.certify", "verify"],
+        },
+        .{
             name: "relationsproof",
             path: "integration/relationsproof",
             deps: [
