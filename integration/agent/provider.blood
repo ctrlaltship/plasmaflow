@@ -1,0 +1,44 @@
+namespace agentcheck
+
+@derive(Copy, Eq)
+priv struct Counts {
+    priv sends: u64 = 0,
+    priv lookups: u64 = 0,
+}
+
+priv layer Provider(counts: view std.sync.Mutex<Counts>): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        counts.with({ mut value => { value.sends += 1 } })
+        if request.dispatch.is_none() || request.operation.name != "twice" || request.operation.input != "21" {
+            return .Confirmed("0")
+        }
+        if request.identity.run == HANDOFF && request.identity.attempt == 1 { return .Confirmed("42") }
+        if request.identity.run == UNCERTAIN && request.identity.attempt == 2 { return .Inconclusive }
+        .Confirmed("0")
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        counts.with({ mut value => { value.lookups += 1 } })
+        if request.dispatch.is_some() || request.identity.run != UNCERTAIN { return .Inconclusive }
+        if request.identity.attempt == 1 { return .FencedAbsent }
+        .Confirmed("42")
+    }
+}
+
+/// Discard an authenticated success between the loopback adapter and SDK.
+priv layer LoseReply(endpoint: plasmaflow.loopback.Endpoint, key: view plasmaflow.transport.Credential):
+    plasmaflow.transport.Workers needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let _ = provide { plasmaflow.loopback.Workers(endpoint, key) } {
+            plasmaflow.transport.Workers.dispatch(worker, payload)?
+        }
+        fail .UnknownCommit
+    }
+}
+
+priv fn calculate(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let result: u64 = ctx.step("scale", plasmaflow.operation<u64, u64>("twice", .Reconcile, input))?
+    let _ = ctx.record("amount", result)?
+    let _ = ctx.record("approved", true)?
+    result
+}

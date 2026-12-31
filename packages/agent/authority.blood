@@ -1,0 +1,66 @@
+namespace plasmaflow.agent
+
+/// The response must grant precisely the operation authorized by this RPC.
+/// A restored pending value alone never authorizes any provider invocation.
+priv enum Expected {
+    None,
+    Lease(plasmaflow.leases.Action),
+    First(plasmaflow.definition.Operation),
+    Retry,
+    Wake,
+    Resume,
+}
+
+priv fn expectation(action: plasmaflow.tasks.Action) -> Expected {
+    match action {
+        .Propose(.Request(step)) => {
+            if step.action is .Call(operation) { return .First(operation.clone()) }
+            .None
+        },
+        .Observe { outcome: .FencedAbsent, .. } => .Retry,
+        .Wake => .Wake,
+        .Resume(_) => .Resume,
+        .Lease(change) => .Lease(change),
+        _ => .None,
+    }
+}
+
+priv fn permits(expected: Expected, previous: plasmaflow.tasks.State,
+    target: plasmaflow.types.Fence, work: plasmaflow.activation.Pending) -> bool {
+    if work.dispatch != .Some(target) || work.cancelling || previous.view.paused { return false }
+    let identity = work.identity
+    if identity.run != target.run || identity.step != previous.view.steps { return false }
+    let new_execution = identity.execution == target.revision
+    match expected {
+        .First(operation) => previous.view.status == .Ready && new_execution
+            && identity.attempt == 1 && operation == work.operation,
+        .Retry => {
+            let .Some(prior) = previous.pending else { return false }
+            previous.view.status == .Executing && !previous.deferred && new_execution
+                && identity.attempt > 1 && identity.attempt - 1 == prior.identity.attempt
+                && prior.operation == work.operation
+        },
+        .Wake => previous.view.status == .Sleeping && new_execution && identity.attempt > 1,
+        .Resume => {
+            let .Some(prior) = previous.pending else { return false }
+            previous.deferred && identity == prior.identity && work.operation == prior.operation
+        },
+        .Lease(_) | .None => false,
+    }
+}
+
+priv fn validate_dispatch(expected: Expected, previous: plasmaflow.tasks.State, receipt: plasmaflow.tasks.Receipt)
+    fails { plasmaflow.api.Error } {
+    let .Some(work) = receipt.fresh else { return }
+    let current = receipt.state
+    let .Some(pending) = current.pending else { fail .Corrupt }
+    if current.view.status != .Executing || current.view.paused || current.deferred
+        || work.identity != pending.identity || work.operation != pending.operation
+        || !permits(expected, previous, current.view.fence, work) { fail .Corrupt }
+}
+
+priv fn authorize(move fresh: Option<plasmaflow.activation.Pending>, target: plasmaflow.types.Fence)
+    -> Option<plasmaflow.activation.Permit> {
+    let .Some(work) = move fresh else { return .None }
+    .Some(plasmaflow.activation.Permit.issue(target, work.identity, move work.operation))
+}

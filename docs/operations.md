@@ -41,7 +41,7 @@ provide { plasmaflow.operationhost.Journal(grant) } {
 }
 ```
 
-The embedded worker ID defaults to zero. A grant carries the pinned program, run, step, attempt, execution, lease epoch, dispatch revision and time of issue. Opening the binding can raise `plasmaflow.durable.Error`. Every access refreshes the session suffix and checks the clock, worker, lease, epoch, current execution and dispatch revision. A backward clock sample refuses access. A paused run permits receipt storage and blocks new sends. A successful wait registration closes the local binding. A wake with the same execution ID invalidates all older grants. Scope exit closes the owned journal session, including on failure.
+Keep the journal and authority bindings in trusted host code. The host must authenticate the worker and prevent an untrusted callback from supplying its own authority or service implementation. The embedded worker ID defaults to zero. A grant carries the pinned program, run, step, attempt, execution, lease epoch, dispatch revision and time of issue. Opening the binding can raise `plasmaflow.durable.Error`. Every access refreshes the session suffix and checks the clock, worker, lease, epoch, current execution and dispatch revision. A backward clock sample refuses access. A paused run permits receipt storage and blocks new sends. A successful wait registration closes the local binding. A wake with the same execution ID invalidates all older grants. Scope exit closes the owned journal session, including on failure.
 
 For an interrupted operation use `Grant.reconcile(session, identity, at_ms, worker)`. This role can read the original request and write a receipt, including during cancellation. It cannot transmit another request, publish news or resume a waiter. A cancelled operation with a potentially live sender stays unresolved until the host supplies conclusive evidence.
 
@@ -84,7 +84,7 @@ A poll with `.Unavailable` never establishes absence. An observed `.NotMatched` 
 ```sh
 BLOOD_NO_VERDICT_CACHE=1 blood test packages/operations --engine vm --frozen
 BLOOD_NO_VERDICT_CACHE=1 blood test packages/operations --engine native --release --frozen
-blood bench packages/operations --frozen --samples 9 --warmup-ms 70 --min-ms 100
+blood bench packages/operations --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
 blood run memorycheck.main --release --frozen
 blood run sqlitecheck.main --release --frozen
 ```
@@ -99,3 +99,15 @@ The [PostgreSQL check](storage.md#run-the-contracts) uses the same restart contr
 | [Second poll](../packages/operations/poll_refinement_tests.blood), three observation classes before, at and after one deadline with and without fresh news | 1 state, 18 edges, depth 1 | Expire after an unavailable observation |
 
 Each graph uses `verify.Sut` against production preparation and application and requires both `.Proved` and an exhausted graph. These domains cover finite observations. They leave arbitrary payloads, unbounded histories, authenticated identity, external I/O, storage isolation and provider guarantees as separate obligations.
+
+## Operation workloads
+
+Two optimized 21-sample runs on a shared Apple M4 Pro with Blood 0.0.28 measured entire [in-memory workloads](../packages/operations/benchmarks.blood). The first used the command above without JSON output. The second captured timing and allocation statistics. The spread between runs reflects a busy host. These batch timings exclude journal I/O, network calls and service latency.
+
+| Workload | First median / p95 (ns) | Second median / p95 (ns) |
+| --- | ---: | ---: |
+| Register and resume one timed wait | 1,572.30 / 4,338.40 | 266.40 / 1,277.79 |
+| Read one short typed value among 4,096 indexed entries | 66.33 / 932.90 | 67.78 / 121.70 |
+| Plan 32 retries including the last exhausted attempt | 48.49 / 438.80 | 39.40 / 79.88 |
+
+The JSON run recorded zero heap allocations and zero buffer copies per iteration for all three workloads. The [allocation tests](../packages/operations/benchmarks_tests.blood) enforce these budgets on short values, a warmed wait table and the retry schedule. Larger values and fresh tables can allocate.

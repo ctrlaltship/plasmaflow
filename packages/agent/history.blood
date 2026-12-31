@@ -1,0 +1,43 @@
+namespace plasmaflow.agent
+
+/// The lease's exact successors preserve the immutable prefix. Fetch only
+/// the missing entries, even if a page is shorter than its requested limit.
+priv fn load_history(mut session: Session)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    let count = session.state.view.steps
+    if count > session.config.history_steps { fail .Limit }
+    if count < session.history.len() { fail .Corrupt }
+    while session.history.len() < count {
+        check_running()?
+        live(mut session)?
+        let remaining = count - session.history.len()
+        let limit = std.num.min(session.config.page_size.to_u64(), remaining).to_u32()
+        session.usable = false
+        let expected = session.state.view.fence
+        let offset = session.history.len()
+        let reply = plasmaflow.tasks.call(session.config.worker, .Page { expected, offset, limit })?
+        let .Page(page) = move reply else { fail .Corrupt }
+        if page.fence != expected { fail .Stale }
+        if page.offset != offset || page.entries.is_empty() || page.entries.len() > limit.to_u64() { fail .Corrupt }
+        append_entries(mut session, move page.entries)?
+        session.usable = true
+    }
+    check_running()?
+    live(mut session)?
+}
+
+priv fn append_entries(mut session: Session, move entries: Vec<plasmaflow.history.Entry>)
+    fails { plasmaflow.api.Error } {
+    for entry in move entries {
+        if !entry.step.valid() || entry.step.depth > session.start.limits.nesting { fail .Corrupt }
+        let timer = entry.step.action is .Sleep(_) | .SleepUntil(_)
+        if timer != (entry.result is .Elapsed) { fail .Corrupt }
+        // Aggregate replies can contain multiple individually bounded payloads.
+        let aggregate = entry.step.action is .Inbox(_)
+        if !aggregate && entry.result is .Value(value) {
+            plasmaflow.codec.validate(value) catch { _ => fail .Corrupt }
+        }
+        session.history.append(move entry)
+        if session.history.bytes_through(session.history.len()) > session.config.history_bytes { fail .Limit }
+    }
+}

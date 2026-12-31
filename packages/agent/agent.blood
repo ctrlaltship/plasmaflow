@@ -1,0 +1,71 @@
+namespace plasmaflow.agent
+
+/// Worker-owned limits independently bound each reconstructed activation.
+pub struct Config {
+    pub worker: u64,
+    pub program: u64,
+    pub workflow: str,
+    pub version: str,
+    pub page_size: u32 = plasmaflow.tasks.MAX_PAGE,
+    pub history_steps: u64 = 100000,
+    pub history_bytes: u64 = 67108864,
+}
+
+pub service Halt { fn requested() -> bool }
+
+pub layer Running: Halt { fn requested() -> bool { false } }
+
+pub layer Watch(stop: view std.tasks.CancelSource): Halt {
+    fn requested() -> bool { stop.is_cancelled() || std.tasks.scope_cancelled() }
+}
+
+priv fn validate_config(config: Config) fails { plasmaflow.api.Error } {
+    if config.worker == plasmaflow.leases.LOCAL || config.worker > std.i64.MAX.to_u64()
+        || config.program > std.i64.MAX.to_u64() || !plasmaflow.api.valid_pin(config.workflow)
+        || !plasmaflow.api.valid_pin(config.version) { fail .Invalid }
+    if config.page_size == 0 || config.page_size > plasmaflow.tasks.MAX_PAGE
+        || config.history_steps == 0 || config.history_bytes == 0 { fail .Limit }
+}
+
+priv fn validate_ttl(ttl_ms: u64) fails { plasmaflow.api.Error } {
+    if ttl_ms == 0 || ttl_ms > plasmaflow.leases.MAX_TTL_MS { fail .Invalid }
+}
+
+priv fn check_running() needs { Halt } fails { plasmaflow.api.Error } {
+    if Halt.requested() { fail .Unavailable }
+}
+
+/// One bounded observation. A candidate carries no lease or execution right.
+pub fn poll(config: Config, limit: u32) -> Vec<plasmaflow.store.Due>
+    needs { plasmaflow.transport.Workers, Halt } fails { plasmaflow.api.Error } {
+    validate_config(config)?
+    if limit == 0 || limit > plasmaflow.store.MAX_DUE { fail .Limit }
+    check_running()?
+    let response = plasmaflow.tasks.call(config.worker, .Poll { program: config.program, limit })?
+    let .Queue(rows) = move response else { fail .Corrupt }
+    validate_queue(rows, config.program, limit)?
+    check_running()?
+    move rows
+}
+
+priv fn validate_queue(rows: Vec<plasmaflow.store.Due>, program: u64, limit: u32)
+    fails { plasmaflow.api.Error } {
+    if rows.len() > limit.to_u64() { fail .Limit }
+    let seen: Set<u64> = Set.new()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if !valid_candidate(row, program) || !seen.insert(row.fence.run) { fail .Corrupt }
+        if i > 0 {
+            let prior = rows[i - 1]
+            if prior.at_ms > row.at_ms || (prior.at_ms == row.at_ms && prior.fence.run >= row.fence.run) {
+                fail .Corrupt
+            }
+        }
+    }
+}
+
+priv fn valid_candidate(row: plasmaflow.store.Due, program: u64) -> bool {
+    let max = std.i64.MAX.to_u64()
+    row.fence.program == program && row.fence.run != 0 && row.fence.run <= max
+        && row.fence.revision != 0 && row.fence.revision < max && row.fence.epoch < max && row.at_ms <= max
+}

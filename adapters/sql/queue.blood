@@ -11,7 +11,7 @@ priv fn install_queue(tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
     if claimed == 0 { return }
     if claimed != 1 { fail .Transaction }
     let _ = tx.exec(sql"CREATE TABLE pf_due (
-        run_id BIGINT PRIMARY KEY REFERENCES pf_runs(run_id),
+        run_id BIGINT PRIMARY KEY REFERENCES pf_runs(run_id) CHECK (run_id > 0),
         program BIGINT NOT NULL,
         revision BIGINT NOT NULL,
         epoch BIGINT NOT NULL,
@@ -51,12 +51,14 @@ priv struct Scheduled {
 
 priv fn read_due(program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due>
     needs { sql.Db } fails { sql.Error } {
+    // The writer and backfill exclude run zero. A residual run_id predicate after
+    // the deadline range would prevent SQLite from stopping at the indexed LIMIT.
     let rows = sql"SELECT run_id, program, revision, epoch, wake_at FROM pf_due
-        WHERE program = $program AND wake_at <= $now_ms AND run_id > 0
+        WHERE program = $program AND wake_at <= $now_ms
         ORDER BY wake_at, run_id LIMIT $limit".query_as<Scheduled>()?
     let due: Vec<plasmaflow.store.Due> = Vec.with_capacity(rows.len())
     for row in rows {
-        if row.revision == 0 || row.epoch > row.revision { fail .Decode }
+        if row.run_id == 0 || row.revision == 0 || row.epoch > row.revision { fail .Decode }
         due.push(.{
             fence: .{ run: row.run_id, program: row.program, revision: row.revision, epoch: row.epoch },
             at_ms: row.wake_at,

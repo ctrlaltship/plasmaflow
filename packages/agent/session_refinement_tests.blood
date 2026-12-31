@@ -1,0 +1,149 @@
+namespace plasmaflow.agent
+
+priv const EXTENDED: u64 = 300
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Event { Initial, BeforeExpiry, Expiry, ExtendedExpiry, Stop, LostRenewal, ChangedOwner, Renew }
+
+@derive(Copy, Eq, std.Hash)
+priv struct LeaseModel {
+    priv active: bool = true,
+    priv extended: bool = false,
+    priv time: u64 = 100,
+}
+
+priv fn instant(event: Event) -> u64 {
+    match event {
+        .BeforeExpiry => EXPIRES - 1,
+        .Expiry => EXPIRES,
+        .ExtendedExpiry => EXTENDED,
+        _ => 100,
+    }
+}
+
+priv fn refusal(state: LeaseModel, event: Event) -> Option<plasmaflow.api.Error> {
+    if event == .Stop { return .Some(.Unavailable) }
+    let deadline = if state.extended { EXTENDED } else { EXPIRES }
+    if !state.active || instant(event) >= deadline || event == .ChangedOwner { return .Some(.Stale) }
+    if event == .LostRenewal { return .Some(.UnknownCommit) }
+    if event == .Renew && state.extended { return .Some(.Invalid) }
+    .None
+}
+
+@derive(Copy)
+priv struct Lifetime {}
+
+impl verify.Model<LeaseModel, Event> for Lifetime {
+    fn init(_spec: Self, mut out: Vec<LeaseModel>) { out.push(.{}) }
+
+    fn actions(_spec: Self, _prior: LeaseModel, mut out: Vec<Event>) {
+        for event in Event.values() { out.push(event) }
+    }
+
+    fn step(_spec: Self, prior: LeaseModel, event: Event) -> Option<LeaseModel> {
+        if event == .Stop || !prior.active { return .Some(prior) }
+        let accepted = refusal(prior, event).is_none()
+        .Some(.{
+            active: accepted,
+            extended: prior.extended || (event == .Renew && accepted),
+            time: std.num.max(prior.time, instant(event)),
+        })
+    }
+
+    fn check(_spec: Self, _state: LeaseModel, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Event> for Lifetime {
+    fn action_name(_spec: Self, event: Event) -> str { "$event" }
+}
+
+priv fn leased(extended: bool) -> plasmaflow.tasks.State {
+    let state = ready()
+    if extended {
+        state.view.fence.revision += 1
+        state.lease = .Some(.{ worker: WORKER, expires_ms: EXTENDED })
+    }
+    move state
+}
+
+priv layer SessionServer(extended: bool, event: Event): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let rpc = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        let receipt: plasmaflow.tasks.Receipt = match rpc.method {
+            .Read(handle) => {
+                if handle != target() { fail .Invalid }
+                let state = leased(extended)
+                if event == .ChangedOwner { state.view.fence.epoch += 1 }
+                restored(move state)
+            },
+            .Act { expected, action: .Lease(.Renew(_)) } => {
+                if expected != leased(extended).view.fence { fail .Stale }
+                if event == .LostRenewal { fail .UnknownCommit }
+                if extended { fail .Invalid }
+                .{ state: leased(true) }
+            },
+            _ => fail .Invalid,
+        }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(move receipt))
+    }
+}
+
+@derive(Copy)
+priv struct LeaseClient {
+    priv live: LeaseModel = .{},
+    priv error: Option<plasmaflow.api.Error> = .None,
+    priv reuse_uncertain: bool,
+}
+
+impl verify.Snapshot<LeaseModel> for LeaseClient {
+    fn save(sut: Self) -> LeaseModel { sut.live }
+    fn restore(mut sut: Self, move saved: LeaseModel) { sut.live = saved; sut.error = .None }
+}
+
+impl verify.Sut<LeaseModel, Event> for LeaseClient {
+    fn reset(mut sut: Self) { sut.live = .{}; sut.error = .None }
+    fn observe(sut: Self) -> LeaseModel { sut.live }
+
+    fn apply(mut sut: Self, event: Event) fails { verify.Refused } {
+        let session = provide { At(100) } { owner(leased(sut.live.extended)) catch { _ => fail verify.Refused {} } }
+        defer session.close()
+        session.high_water_ms = sut.live.time
+        session.usable = sut.live.active
+        let result = provide { Running, At(instant(event)), SessionServer(sut.live.extended, event) } {
+            match event {
+                .Stop => provide { Stopped } { try confirm(mut session) },
+                .Renew | .LostRenewal => try session.renew(200),
+                _ => try confirm(mut session),
+            }
+        }
+        sut.error = if result is .Err(reason) { .Some(reason) } else { .None }
+        if sut.reuse_uncertain && result is .Err(.UnknownCommit) { session.usable = true }
+        let .Some(lease) = session.state.lease else { fail verify.Refused {} }
+        sut.live = .{
+            active: session.usable, extended: lease.expires_ms == EXTENDED, time: session.high_water_ms,
+        }
+    }
+}
+
+priv fn prove_lifetime(reuse_uncertain: bool) -> verify.Proof<Event> needs { std.test.Asserts } {
+    let spec = verify.spec<Lifetime, LeaseModel, Event>(Lifetime {})
+    let found = spec.try_explore(.{ name: "leased session lifecycle" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 13, edges: 104, .. } }
+    let client = LeaseClient { reuse_uncertain }
+    spec.try_refine_out(
+        found.space, mut client, .{ name: "session ownership" },
+        { state => state },
+        { prior, event, sut => sut.error == refusal(prior, event) },
+    )
+}
+
+test "all reachable lease states preserve expiry and one-way invalidation" {
+    prove_lifetime(false).assert_proved()
+}
+
+test "reusing a session after a lost renewal violates the lifetime model" {
+    assert prove_lifetime(true) is .Violated { .. }
+}

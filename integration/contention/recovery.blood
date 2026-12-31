@@ -1,0 +1,63 @@
+namespace contention
+
+priv fn setup(base: u64) needs { sql.Db, plasmaflow.store.Journal }
+    fails { Failure, sql.Error, plasmaflow.durable.Error } {
+    plasmaflow.sql.initialize()?
+    let receipt = plasmaflow.durable.start(admission(base, base))?
+    require(receipt == .Fresh(before(base, 0)), "contest run ID already occupied")?
+}
+
+priv fn check_record(base: u64, index: u64, row: plasmaflow.store.Record, winners: Vec<u64>)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let target = before(base, index)
+    require(row.committed == target && row.wake_at == wake_at(index), "invalid projection at index $index")?
+    if index == 0 {
+        require(row.command == 0 && row.prior.revision == 0, "missing admission")?
+        return
+    }
+    let round = index - 1
+    let won = request(base, round, winners[round])
+    require(row.prior == won.expected && row.command == won.command, "wrong command at index $index")?
+    let replay = plasmaflow.durable.resolve(won)?
+    require(replay == .Some(.Duplicate(target)), "wrong bytes or receipt at index $index")?
+    if !shared_key(round) {
+        for slot in 0..WRITERS {
+            if slot == winners[round] { continue }
+            let lost = plasmaflow.durable.resolve(request(base, round, slot))?
+            require(lost is .None, "losing command recorded at index $index")?
+        }
+    }
+}
+
+priv fn check_log(base: u64, winners: Vec<u64>)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error, plasmaflow.store.Fault } {
+    let cursor: u64 = 0
+    loop {
+        let page = plasmaflow.store.Journal.page(base, cursor)?
+        if page.is_empty() { break }
+        for row in page {
+            require(cursor <= ROUNDS, "unexpected trailing record")?
+            check_record(base, cursor, row, winners)?
+            cursor += 1
+        }
+    }
+    require(cursor == ROUNDS + 1, "truncated journal")?
+}
+
+/// Reopen through a fresh connection after every contestant has exited.
+priv fn verify(base: u64, winners: Vec<u64>) needs { plasmaflow.store.Journal, plasmaflow.store.Queue }
+    fails { Failure, plasmaflow.durable.Error, plasmaflow.store.Fault } {
+    let original = admission(base, base)
+    let session = plasmaflow.durable.open(handle(base))?
+    defer session.close()
+    require(session.start_request() == original && session.fence() == before(base, ROUNDS), "wrong recovered run")?
+    require(session.query().steps == AUTHORIZE / 2 && session.deadline() is .None, "wrong recovered timer state")?
+    require(session.status() == .Executing && session.pending() == .Some(pending(base)), "wrong recovered operation")?
+    require(plasmaflow.store.Queue.due(base, END_MS, 2)?.is_empty(), "execution left on queue")?
+    let repeated = plasmaflow.durable.start(original)?
+    require(repeated == .Duplicate(before(base, 0)), "admission receipt lost")?
+    check_log(base, winners)?
+    let repeated_call = session.apply(request(base, AUTHORIZE, winners[AUTHORIZE]))?
+    let receipt = plasmaflow.durable.Applied.passive(move repeated_call)?
+    require(receipt == .Duplicate(before(base, ROUNDS)), "authorization replay changed state")?
+}

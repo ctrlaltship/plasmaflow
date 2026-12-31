@@ -62,13 +62,17 @@ jobs:
         run: blood run memorycheck.main --release --frozen
 
       - name: Check authenticated loopback calls and bounded shutdown
-        run: blood run transportcheck.main --release --frozen
+        run: |
+          blood run transportcheck.main --release --frozen
+          blood run agentcheck.main --release --frozen
 
       - name: Exercise SQLite power loss, queue migration and recovery
         run: blood run powercut.main --release --frozen
 
       - name: Check SQLite across reopen
-        run: blood run sqlitecheck.main --release --frozen
+        run: |
+          blood run sqlitecheck.main --release --frozen
+          blood run contention.main --release --frozen
 
       - name: Check PostgreSQL across reconnect
         run: |
@@ -80,6 +84,7 @@ jobs:
           port="$(docker port "$database" 5432/tcp | cut -d: -f2)"
           export PLASMAFLOW_TEST_POSTGRES="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres?sslmode=disable"
           blood run pgcheck.main --release --frozen
+          blood run contention.main --release --frozen -- postgres
 
       - name: Exercise release benchmarks
         run: blood bench benchmarks --frozen --samples 9 --warmup-ms 100 --min-ms 100

@@ -1,0 +1,90 @@
+namespace contention
+
+priv const BATCH: u32 = 64
+priv const BACKLOG: u64 = 1024
+priv const SCANS: u64 = 256
+
+priv fn validate_base(base: u64) fails { Failure } {
+    require(base > 0 && base <= std.i64.MAX.to_u64() - BACKLOG, "invalid test run range")?
+}
+
+priv fn queued(base: u64, offset: u64) -> plasmaflow.types.Fence {
+    .{ run: base + offset + 1, program: base, revision: 1 }
+}
+
+priv fn fill(base: u64, from: u64, until: u64)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    for index in from..until {
+        let expected = queued(base, index)
+        let receipt = plasmaflow.durable.start(admission(base, expected.run))?
+        require(receipt == .Fresh(expected), "backlog run already occupied")?
+    }
+}
+
+priv fn check_batch(rows: Vec<plasmaflow.store.Due>, base: u64, offset: u64) fails { Failure } {
+    require(rows.len() == BATCH.to_u64(), "incomplete backlog scan")?
+    for index in 0..rows.len() {
+        let item = rows[index]
+        require(item.at_ms == 0 && item.fence == queued(base, offset + index), "invalid backlog order")?
+    }
+}
+
+priv fn measure_scan(base: u64, size: u64) -> str needs { plasmaflow.store.Queue }
+    fails { Failure, plasmaflow.store.Fault } {
+    let durations: Vec<u64> = []
+    let total: u64 = 0
+    for index in 0..(WARMUP + SCANS) {
+        let start = std.perf.now_ns()
+        let rows = plasmaflow.store.Queue.due(base, 0, BATCH)?
+        let duration = std.perf.now_ns() - start
+        check_batch(rows, base, 0)?
+        if index >= WARMUP {
+            durations.push(duration)
+            total += duration
+        }
+    }
+    let stats = distribution("scan", move durations)?
+    let pages = rate(SCANS, total)?
+    let rows = rate(SCANS * BATCH.to_u64(), total)?
+    "backlog=$size batch=$BATCH $stats batches_per_s=$pages rows_per_s=$rows"
+}
+
+priv fn complete(fence: plasmaflow.types.Fence)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(.{ run: fence.run, program: fence.program })?
+    defer session.close()
+    let applied = session.apply(.{ expected: fence, command: 1, at_ms: END_MS, event: .Propose(.Complete) })?
+    let receipt = plasmaflow.durable.Applied.passive(move applied)?
+    let target = plasmaflow.types.Fence { revision: 2, ..fence }
+    require(receipt == .Fresh(target) && session.status() == .Complete, "missed backlog completion")?
+}
+
+priv fn drain(base: u64) needs { plasmaflow.store.Queue, plasmaflow.store.Journal }
+    fails { Failure, plasmaflow.store.Fault, plasmaflow.durable.Error } {
+    let count: u64 = 0
+    while count < BACKLOG {
+        let page = plasmaflow.store.Queue.due(base, 0, BATCH)?
+        check_batch(page, base, count)?
+        for item in page { complete(item.fence)? }
+        count += page.len()
+    }
+    require(plasmaflow.store.Queue.due(base, END_MS, BATCH)?.is_empty(), "completed runs still visible")?
+}
+
+priv fn backlog(base: u64) -> str needs { plasmaflow.store.Queue, plasmaflow.store.Journal }
+    fails { Failure, plasmaflow.store.Fault, plasmaflow.durable.Error } {
+    let first = std.perf.now_ns()
+    fill(base, 0, BATCH.to_u64())?
+    let elapsed = std.perf.now_ns() - first
+    let small = measure_scan(base, BATCH.to_u64())?
+    let more = std.perf.now_ns()
+    fill(base, BATCH.to_u64(), BACKLOG)?
+    let setup_ns = elapsed + (std.perf.now_ns() - more)
+    let large = measure_scan(base, BACKLOG)?
+    let start = std.perf.now_ns()
+    drain(base)?
+    let drain_ns = std.perf.now_ns() - start
+    let admitted = rate(BACKLOG, setup_ns)?
+    let finished = rate(BACKLOG, drain_ns)?
+    "$small\n$large\nruns=$BACKLOG admissions_per_s=$admitted completions_per_s=$finished drain_ns=$drain_ns"
+}

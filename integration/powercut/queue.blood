@@ -73,6 +73,10 @@ priv fn queue_contract()
     provide { sql.sqlite.Open(DATABASE, busy_ms: 0), plasmaflow.sql.Journal } {
         plasmaflow.sql.initialize()?
         let current = populate()?
+        // The zero sentinel exists in pf_runs. Only the queue check can reject it.
+        let zero = try sql"INSERT INTO pf_due (run_id, program, revision, epoch, wake_at)
+            VALUES (0, $PROGRAM, 1, 0, 0)".exec()
+        require(zero is .Err(.Constraint), "run zero admitted to queue")?
         check_arguments()?
         expect_order()?
         // The missing projection must abort the event and head changes too.

@@ -1,7 +1,7 @@
 namespace plasmaflow.operations
 
-/// A host binds this service to one execution and lease. A write returns only
-/// after a fresh commit. A duplicate or ambiguous commit cannot authorize I/O.
+/// A host binds this service to one execution and lease. An equal receipt
+/// needs no write. Only a fresh BeginSend commit can authorize provider I/O.
 pub service ContextPort {
     fn read(identity: plasmaflow.activation.Identity, query: Query) -> Answer fails { Error }
     fn commit(request: Request) -> Answer fails { Error }

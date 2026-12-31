@@ -1,0 +1,37 @@
+namespace plasmaflow.agent
+
+priv fn terminal(status: plasmaflow.api.Status) -> bool {
+    status is .Complete | .Cancelled | .Failed
+}
+
+priv fn validate_owner(state: plasmaflow.tasks.State, worker: u64, at_ms: u64) fails { plasmaflow.api.Error } {
+    let .Some(lease) = state.lease else { fail .Stale }
+    if lease.worker != worker || lease.expires_ms <= at_ms { fail .Stale }
+    if lease.expires_ms > std.i64.MAX.to_u64() { fail .Corrupt }
+}
+
+priv fn validate_state(state: plasmaflow.tasks.State, limits: plasmaflow.api.Limits)
+    fails { plasmaflow.api.Error } {
+    let status = state.view.status
+    let fence = state.view.fence
+    let max = std.i64.MAX.to_u64()
+    if fence.revision == 0 || fence.revision > max || fence.epoch == 0 || fence.epoch > max
+        || state.now_ms > max || state.view.steps > limits.steps || state.view.steps >= fence.revision
+        || state.view.bytes > limits.bytes {
+        fail .Corrupt
+    }
+    if terminal(status) && state.lease.is_some() { fail .Corrupt }
+    if (status == .Complete) != state.view.output.is_some() { fail .Corrupt }
+    if state.view.output is .Some(value) { plasmaflow.codec.validate(value) catch { _ => fail .Corrupt } }
+    if status == .Executing && state.pending.is_none() { fail .Corrupt }
+    if state.pending.is_some() && !(status is .Executing | .Cancelling) { fail .Corrupt }
+    if state.deferred && status != .Executing { fail .Corrupt }
+    if state.pending is .Some(work) {
+        let id = work.identity
+        if id.run != fence.run || id.step != state.view.steps || id.attempt == 0 || id.attempt > limits.attempts
+            || id.execution == 0 || id.execution > fence.revision || work.dispatch.is_some()
+            || work.cancelling != (status == .Cancelling) { fail .Corrupt }
+        if !plasmaflow.api.valid_pin(work.operation.name) { fail .Corrupt }
+        plasmaflow.codec.validate(work.operation.input) catch { _ => fail .Corrupt }
+    }
+}

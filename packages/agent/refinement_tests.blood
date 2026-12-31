@@ -1,0 +1,69 @@
+namespace plasmaflow.agent
+
+@derive(Copy)
+priv struct Contract {}
+
+impl verify.Model<bool, Case> for Contract {
+    fn init(_spec: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_spec: Self, _state: bool, mut out: Vec<Case>) {
+        for intent in Intent.values() {
+            for fault in Fault.values() { out.push(.{ intent, fault }) }
+        }
+    }
+
+    fn step(_spec: Self, state: bool, _item: Case) -> Option<bool> { .Some(state) }
+
+    fn check(_spec: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Case> for Contract {
+    fn action_name(_spec: Self, item: Case) -> str { "${item.intent} ${item.fault}" }
+}
+
+priv fn should_execute(item: Case) -> bool {
+    item.fault == .Clean && (item.intent is .First | .Absent | .Resume | .Wake)
+}
+
+@derive(Copy)
+priv struct Worker {
+    priv restore_grant: bool,
+    priv executed: bool = false,
+}
+
+impl verify.Sut<bool, Case> for Worker {
+    fn reset(mut sut: Self) { sut.executed = false }
+    fn apply(mut sut: Self, item: Case) fails { verify.Refused } {
+        let delivered = item
+        if sut.restore_grant && delivered.fault == .NoGrant { delivered.fault = .Clean }
+        sut.executed = (try execute_once(delivered)) is .Ok(true)
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for Worker {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _snap: bool) { sut.executed = false }
+}
+
+priv fn prove(restore_grant: bool) -> verify.Proof<Case> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, bool, Case>(Contract {})
+    let found = spec.try_explore(.{ name: "worker execution rights" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 112, depth: 1, .. } }
+    let worker = Worker { restore_grant }
+    spec.try_refine_out(
+        found.space, mut worker, .{ name: "remote worker" },
+        { state => state },
+        { _prior, item, sut => sut.executed == should_execute(item) },
+    )
+}
+
+test "only current fresh commitments authorize provider execution" {
+    prove(false).assert_proved()
+}
+
+test "restoring lost authority from pending state violates the worker contract" {
+    assert prove(true) is .Violated { .. }
+}

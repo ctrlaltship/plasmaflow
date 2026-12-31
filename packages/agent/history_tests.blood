@@ -1,0 +1,79 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq)
+priv enum PageCase { Short, Empty, Long, WrongOffset, WrongFence, InvalidEntry }
+
+priv fn recorded(index: u64) -> plasmaflow.history.Entry {
+    .{ step: .{ name: "row-$index", action: .Record("$index") }, result: .Value("null") }
+}
+
+priv fn reply(expected: plasmaflow.types.Fence, offset: u64, limit: u32, kind: PageCase)
+    -> plasmaflow.tasks.Page fails { plasmaflow.api.Error } {
+    if expected != fence() || offset > 2 || limit.to_u64() != std.num.min(2u64, 3 - offset) { fail .Invalid }
+    let page = plasmaflow.tasks.Page { fence: expected, offset, entries: [recorded(offset)] }
+    match kind {
+        .Short => (),
+        .Empty => { page.entries = [] },
+        .Long => { page.entries.push(recorded(1)); page.entries.push(recorded(2)) },
+        .WrongOffset => { page.offset += 1 },
+        .WrongFence => { page.fence.revision += 1 },
+        .InvalidEntry => { page.entries[0].result = .Elapsed },
+    }
+    move page
+}
+
+priv layer Pages(kind: PageCase): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let .Page { expected, offset, limit } = request.method else { fail .Invalid }
+        std.json.encode(plasmaflow.tasks.Response.Page(reply(expected, offset, limit, kind)?))
+    }
+}
+
+priv fn history_session() -> Session needs { plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    let state = ready()
+    state.view.steps = 3
+    owner(move state)?
+}
+
+test "short pages complete the exact prefix once and reuse the immutable cache" {
+    provide { Running, At(100), Pages(.Short) } {
+        let session = history_session()?
+        defer session.close()
+        load_history(mut session)?
+        assert session.history.len() == 3
+        for index in 0u64..3u64 {
+            let item = session.history.at(index)
+            assert item is .Some(entry) && entry == recorded(index)
+        }
+        provide { Lost } { load_history(mut session)? }
+    }
+}
+
+test "a wrong fence, wrong offset, oversized page or nonprogressing page invalidates the session" {
+    provide { Running, At(100) } {
+        for kind in [PageCase.WrongFence, .WrongOffset, .Empty, .Long, .InvalidEntry] {
+            provide { Pages(kind) } {
+                let session = history_session()?
+                defer session.close()
+                let result = try load_history(mut session)
+                if kind == .WrongFence { assert result is .Err(.Stale) }
+                else { assert result is .Err(.Corrupt) }
+                assert (try session.renew(200)) is .Err(.Stale)
+            }
+        }
+    }
+}
+
+test "worker limits bound the number and canonical size of replayed entries" {
+    provide { Running, At(100), Pages(.Short) } {
+        let session = history_session()?
+        defer session.close()
+        session.config.history_steps = 2
+        provide { Lost } { assert (try load_history(mut session)) is .Err(.Limit) }
+        session.config.history_steps = 3
+        session.config.history_bytes = plasmaflow.codec.encoded_size(recorded(0))
+        assert (try load_history(mut session)) is .Err(.Limit)
+    }
+}

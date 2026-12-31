@@ -1,0 +1,138 @@
+namespace plasmaflow.agent
+
+priv fn accept(move receipt: plasmaflow.tasks.Receipt) needs { plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    let session = open(binding(), target(), move receipt)?
+    session.close()
+}
+
+test "read requires the pinned start, current owner and a live lease without authority" {
+    provide { At(100) } {
+        accept(restored(ready()))?
+        let wrong = ready()
+        wrong.lease = .Some(.{ worker: WORKER + 1, expires_ms: EXPIRES })
+        assert (try accept(restored(move wrong))) is .Err(.Stale)
+        let expired = ready()
+        expired.now_ms = EXPIRES
+        assert (try accept(restored(move expired))) is .Err(.Stale)
+        let stale = request()
+        stale.version = "v2"
+        assert (try accept(.{ state: ready(), start: .Some(move stale) })) is .Err(.WrongVersion)
+        let forged = restored(pending())
+        forged.fresh = .Some(work())
+        assert (try accept(move forged)) is .Err(.Corrupt)
+        let recovered = pending()
+        let permit = work()
+        permit.dispatch = .Some(fence())
+        recovered.pending = .Some(move permit)
+        assert (try accept(restored(move recovered))) is .Err(.Corrupt)
+        assert (try accept(.{ state: ready() })) is .Err(.Corrupt)
+    }
+}
+
+test "expiry is exclusive and local rollback cannot revive the session" {
+    provide { Running, Lost, Unknown, At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        provide { At(EXPIRES) } { assert (try slice(mut session, 1)) is .Err(.Stale) }
+        assert (try session.renew(10)) is .Err(.Stale)
+    }
+}
+
+test "an uncertain mutation cannot be retried on the old lease" {
+    provide { Running, Lost, Unknown, At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        assert (try slice(mut session, 1)) is .Err(.UnknownCommit)
+        assert (try slice(mut session, 1)) is .Err(.Stale)
+        assert (try session.renew(200)) is .Err(.Stale)
+    }
+}
+
+test "halt, pause, future timers and zero budget do not start an RPC" {
+    provide { Running, Lost, Unknown, At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        assert slice(mut session, 0)? == Progress { reason: .Yielded, activations: 0, dispatches: 0 }
+        provide { Stopped } {
+            assert (try poll(binding(), 1)) is .Err(.Unavailable)
+            assert slice(mut session, 1)?.reason == .Halted
+            assert (try session.renew(1000)) is .Err(.Unavailable)
+        }
+        let paused = ready()
+        paused.view.paused = true
+        let halted = owner(move paused)?
+        defer halted.close()
+        assert slice(mut halted, 1)?.reason == .Blocked
+        let wait = ready()
+        wait.view.status = .Sleeping
+        wait.view.deadline_ms = .Some(101)
+        let sleeping = owner(move wait)?
+        defer sleeping.close()
+        assert slice(mut sleeping, 1)?.reason == .Blocked
+        provide { At(101) } { assert (try slice(mut sleeping, 1)) is .Err(.UnknownCommit) }
+    }
+}
+
+test "revalidation rejects a concurrent lease change before a provider lookup" {
+    provide { Running, Answer(.Changed), Unknown, At(100) } {
+        let session = owner(pending())?
+        defer session.close()
+        assert (try reconcile(mut session, 1)) is .Err(.Stale)
+        assert (try slice(mut session, 1)) is .Err(.Stale)
+    }
+}
+
+test "pending work survives uncertainty without acquiring execution authority" {
+    provide { Running, Answer(.Pending), Unknown, At(100) } {
+        let session = read(binding(), target())?
+        defer session.close()
+        assert slice(mut session, 1)?.reason == .NeedsEvidence
+        assert reconcile(mut session, 1)? == 0
+        assert session.state() == pending()
+    }
+}
+
+test "invalid queue bounds, ordering and duplicates are refused" {
+    let first = plasmaflow.store.Due { fence: fence(), at_ms: 90 }
+    let next = first
+    next.fence.run += 1
+    let repeated = first
+    repeated.at_ms += 1
+    provide { Running, Answer(.Queue) } {
+        assert poll(binding(), 2)? == [first, next]
+        assert (try poll(binding(), 1)) is .Err(.Limit)
+        assert (try poll(binding(), 0)) is .Err(.Limit)
+        assert (try poll(binding(), plasmaflow.store.MAX_DUE + 1)) is .Err(.Limit)
+        assert (try validate_queue([next, first], binding().program, 2)) is .Err(.Corrupt)
+        assert (try validate_queue([first, repeated], binding().program, 2)) is .Err(.Corrupt)
+        assert (try validate_queue([first], binding().program + 1, 2)) is .Err(.Corrupt)
+    }
+}
+
+priv layer Absent: plasmaflow.worker.Operations {
+    fn execute(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .FencedAbsent }
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .FencedAbsent }
+}
+
+test "a full provider budget never consumes the next attempt without sending it" {
+    let item = Case { intent: .First, fault: .Clean }
+    provide { Delivery(item), Absent, Running, At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        let permit = advance(mut session, action(.First))?
+        assert dispatch(mut session, move permit, 1)? == 1
+        assert session.state().pending is .Some(work) && work.identity.attempt == 1
+        assert slice(mut session, 1)?.reason == .NeedsEvidence
+    }
+}
+
+test "host-side cancellation without a serial obligation waits without a lookup" {
+    provide { Running, Lost, Unknown, At(100) } {
+        let state = ready()
+        state.view.status = .Cancelling
+        let session = owner(move state)?
+        defer session.close()
+        assert slice(mut session, 2)?.reason == .Blocked
+        assert (try reconcile(mut session, 2)) is .Err(.Invalid)
+    }
+}

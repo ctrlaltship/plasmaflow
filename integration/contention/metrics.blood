@@ -1,0 +1,106 @@
+namespace contention
+
+priv struct Measurements {
+    priv attempts: Vec<u64> = [],
+    priv commits: Vec<u64> = [],
+    priv duplicates: Vec<u64> = [],
+    priv stale: Vec<u64> = [],
+    priv first_scan: Vec<u64> = [],
+    priv visibility: Vec<u64> = [],
+    priv scans: u64 = 0,
+    priv overlap: u64 = 0,
+}
+
+priv struct Election {
+    priv winners: Vec<u64>,
+    priv metrics: str,
+}
+
+priv fn rate(count: u64, elapsed_ns: u64) -> u64 fails { Failure } {
+    require(elapsed_ns > 0, "missing elapsed time")?
+    count * NS_PER_SECOND / elapsed_ns
+}
+
+/// Nearest rank over every measured observation, including the slowest tail.
+priv fn distribution(name: str, move values: Vec<u64>) -> str fails { Failure } {
+    let count = values.len()
+    require(count > 0, "no samples for $name")?
+    values.sort()
+    let p50 = values[(count * 50 - 1) / 100]
+    let p95 = values[(count * 95 - 1) / 100]
+    let p99 = values[(count * 99 - 1) / 100]
+    let worst = values[count - 1]
+    "$name samples=$count p50_ns=$p50 p95_ns=$p95 p99_ns=$p99 max_ns=$worst"
+}
+
+priv fn writer(mut data: Measurements, sample: Sample) fails { Failure } {
+    let ns = sample.elapsed_ns
+    data.attempts.push(ns)
+    match sample.outcome {
+        .Fresh => data.commits.push(ns),
+        .Duplicate => data.duplicates.push(ns),
+        .Stale => data.stale.push(ns),
+        .Visible => fail Failure { rule: "observer reported as writer" },
+    }
+}
+
+priv fn election(mut data: Measurements, reports: Vec<Report>, round: u64) -> u64 fails { Failure } {
+    let timed = round >= WARMUP && round < AUTHORIZE
+    let winner = PARTICIPANTS
+    let last_start: u64 = 0
+    let first_finish = std.u64.MAX
+    let loser = if shared_key(round) { Outcome.Duplicate } else { Outcome.Stale }
+    for report in reports {
+        let sample = report.samples[round]
+        let sent = round == AUTHORIZE && sample.outcome == .Fresh
+        require(sample.permit == sent, "incorrect send count in round $round")?
+        if report.slot == OBSERVER {
+            require(sample.outcome == .Visible && sample.observations > 0, "missing observer in round $round")?
+            if timed {
+                data.first_scan.push(sample.elapsed_ns)
+                data.visibility.push(sample.visible_ns)
+                data.scans += sample.observations
+            }
+            continue
+        }
+        if sample.outcome == .Fresh {
+            require(winner == PARTICIPANTS, "more than one winner in round $round")?
+            winner = report.slot
+        } else {
+            require(sample.outcome == loser, "wrong losing outcome in round $round")?
+        }
+        if timed {
+            writer(mut data, sample)?
+            let finish = sample.started_ns + sample.elapsed_ns
+            if finish < first_finish { first_finish = finish }
+            if sample.started_ns > last_start { last_start = sample.started_ns }
+        }
+    }
+    require(winner < WRITERS, "no winner in round $round")?
+    if timed && last_start < first_finish { data.overlap += 1 }
+    winner
+}
+
+priv fn summarize(move data: Measurements, elapsed_ns: u64) -> str fails { Failure } {
+    let concurrent = data.overlap
+    require(concurrent > 0, "no measured overlap between all writer processes")?
+    let reads = data.scans
+    let cps = rate(data.commits.len(), elapsed_ns)?
+    let aps = rate(data.attempts.len(), elapsed_ns)?
+    let summary = "writers=$WRITERS rounds=$SAMPLES simultaneous=$concurrent scans=$reads wall_ns=$elapsed_ns"
+    let attempts = distribution("apply", move data.attempts)?
+    let commits = distribution("fresh", move data.commits)?
+    let duplicates = distribution("duplicate", move data.duplicates)?
+    let stale = distribution("stale", move data.stale)?
+    let scan = distribution("first_scan", move data.first_scan)?
+    let visible = distribution("visibility", move data.visibility)?
+    "$summary commits_per_s=$cps attempts_per_s=$aps\n$attempts\n$commits\n$duplicates\n$stale\n$scan\n$visible"
+}
+
+priv fn analyze(race: Race) -> Election fails { Failure } {
+    let data = Measurements {}
+    let winners: Vec<u64> = []
+    for round in 0..ROUNDS { winners.push(election(mut data, race.reports, round)?) }
+    let metrics = summarize(move data, race.elapsed_ns)?
+    .{ winners, metrics }
+}

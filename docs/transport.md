@@ -1,14 +1,14 @@
 # Authenticated loopback transport
 
-[Protocol](protocol.md) · [SDK](sdk.md) · [Live contract](../integration/transport)
+[Protocol](protocol.md) · [SDK](sdk.md) · [Remote worker](agent.md) · [Live contract](../integration/transport)
 
 The [transport package](../packages/transport) implements one authenticated RPC over a pair of finite byte streams. The [loopback adapter](../adapters/transport) owns real TCP sockets. A remote control call enters the same `plasmaflow.api.Gateway` service as a local call. A worker enters `plasmaflow.transport.Workers.dispatch` with an authenticated numeric identity and an opaque UTF-8 payload.
 
 ## Run the checks
 
 ```sh
-blood test packages/transport --engine vm --frozen
-blood test packages/transport --engine native --release --frozen
+blood test packages/transport adapters/transport --engine vm --frozen
+blood test packages/transport adapters/transport --engine native --release --frozen
 blood run transportcheck.main --release --frozen
 blood bench integration/transport --frozen --samples 21 --warmup-ms 100 --min-ms 200
 ```

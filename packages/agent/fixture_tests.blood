@@ -1,0 +1,88 @@
+namespace plasmaflow.agent
+
+priv const WORKER: u64 = 13
+priv const EXPIRES: u64 = 200
+
+priv fn target() -> plasmaflow.api.Handle { .{ run: 6, program: 8 } }
+
+priv fn binding() -> Config {
+    .{ worker: WORKER, program: target().program, workflow: "scale", version: "v1", page_size: 2 }
+}
+
+priv fn request() -> plasmaflow.api.Start {
+    .{ handle: target(), workflow: "scale", version: "v1", input: "21" }
+}
+
+priv fn fence() -> plasmaflow.types.Fence {
+    .{ run: target().run, program: target().program, revision: 6, epoch: 1 }
+}
+
+priv fn ready() -> plasmaflow.tasks.State {
+    .{
+        view: .{ fence: fence(), status: .Ready, steps: 0, bytes: 42, deadline_ms: .None, output: .None },
+        pending: .None, deferred: false, lease: .Some(.{ worker: WORKER, expires_ms: EXPIRES }), now_ms: 100,
+    }
+}
+
+priv fn work() -> plasmaflow.activation.Pending {
+    .{
+        identity: .{ run: target().run, step: 0, attempt: 1, execution: fence().revision },
+        operation: .{ name: "twice", input: "21", recovery: .Reconcile }, cancelling: false,
+    }
+}
+
+priv fn pending() -> plasmaflow.tasks.State {
+    let state = ready()
+    state.view.status = .Executing
+    state.pending = .Some(work())
+    move state
+}
+
+priv fn restored(move state: plasmaflow.tasks.State) -> plasmaflow.tasks.Receipt {
+    .{ state, start: .Some(request()) }
+}
+
+priv fn owner(move state: plasmaflow.tasks.State) -> Session needs { plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    open(binding(), target(), restored(move state))?
+}
+
+priv layer At(now: u64): plasmaflow.api.Clock { fn now_ms() -> u64 { now } }
+
+priv layer Stopped: Halt { fn requested() -> bool { true } }
+
+@derive(Copy, Eq)
+priv enum Reply { Changed, Pending, Queue }
+
+priv layer Answer(kind: Reply): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER || payload.is_empty() { fail .Invalid }
+        let response: plasmaflow.tasks.Response = if kind == .Queue {
+            let first = plasmaflow.store.Due { fence: fence(), at_ms: 90 }
+            let next = first
+            next.fence.run += 1
+            .Queue([first, next])
+        } else {
+            let state = pending()
+            if kind == .Changed { state.view.fence.epoch += 1 }
+            .Receipt(restored(move state))
+        }
+        std.json.encode(response)
+    }
+}
+
+priv layer Lost: plasmaflow.transport.Workers {
+    fn dispatch(_worker: u64, _payload: str) -> str fails { plasmaflow.api.Error } { fail .UnknownCommit }
+}
+
+priv layer Unknown: plasmaflow.worker.Operations {
+    fn execute(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Confirmed("0") }
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+}
+
+priv fn slice(mut session: Session, budget: u64) -> Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, Halt }
+    fails { plasmaflow.api.Error } {
+    drive<u64, u64>(mut session, budget, { mut ctx, input =>
+        try ctx.step("scale", plasmaflow.operation<u64, u64>("twice", .Reconcile, input))
+    })?
+}

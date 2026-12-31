@@ -1,0 +1,84 @@
+namespace contention
+
+priv const WRITERS: u64 = 4
+priv const OBSERVER: u64 = WRITERS
+priv const PARTICIPANTS: u64 = WRITERS + 1
+priv const WARMUP: u64 = 16
+priv const SAMPLES: u64 = 128
+priv const AUTHORIZE: u64 = WARMUP + SAMPLES
+priv const ROUNDS: u64 = AUTHORIZE + 1
+priv const START_MS: u64 = 1800000000000
+priv const END_MS: u64 = START_MS + AUTHORIZE
+priv const NS_PER_SECOND: u64 = 1000000000
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle(base: u64) -> plasmaflow.api.Handle { .{ run: base, program: base } }
+
+priv fn admission(base: u64, run: u64) -> plasmaflow.api.Start {
+    .{ handle: .{ run, program: base }, workflow: "contest", version: "1", input: "41" }
+}
+
+priv fn before(base: u64, round: u64) -> plasmaflow.types.Fence {
+    .{ run: base, program: base, revision: round + 1 }
+}
+
+priv fn wake_at(round: u64) -> Option<u64> {
+    if round == ROUNDS { return .None }
+    if round % 2 == 0 { return .Some(0) }
+    .Some(START_MS + round)
+}
+
+/// Alternate pairs of timer and wake transitions under shared and distinct keys.
+priv fn shared_key(round: u64) -> bool { (round / 2) % 2 == 0 }
+
+priv fn request(base: u64, round: u64, slot: u64) -> plasmaflow.durable.Mutation {
+    let command = 1 + round * WRITERS + if shared_key(round) { 0u64 } else { slot }
+    let at_ms = START_MS + round
+    let change = plasmaflow.durable.Mutation { expected: before(base, round), at_ms, command, event: .Wake }
+    if round == AUTHORIZE {
+        change.event = .Propose(.Request(.{
+            name: "publish", action: .Call(.{ name: "emit", input: "41", recovery: .Reconcile }),
+        }))
+    } else if round % 2 == 0 {
+        change.event = .Propose(.Request(.{ name: "wait", action: .SleepUntil(at_ms + 1) }))
+    }
+    move change
+}
+
+priv fn pending(base: u64) -> plasmaflow.activation.Pending {
+    .{
+        operation: .{ name: "emit", input: "41", recovery: .Reconcile },
+        identity: .{ run: base, step: AUTHORIZE / 2, attempt: 1, execution: ROUNDS + 1 },
+        cancelling: false,
+    }
+}
+
+priv fn matches(rows: Vec<plasmaflow.store.Due>, base: u64, round: u64) -> bool {
+    let .Some(at) = wake_at(round) else { return rows.is_empty() }
+    rows.len() == 1 && rows[0].at_ms == at && rows[0].fence == before(base, round)
+}
+
+@derive(Copy, Eq, std.Json)
+priv enum Outcome { Fresh, Duplicate, Stale, Visible }
+
+@derive(Copy, std.Json)
+priv struct Sample {
+    priv outcome: Outcome,
+    priv started_ns: u64,
+    priv elapsed_ns: u64,
+    priv observations: u64 = 0,
+    priv visible_ns: u64 = 0,
+    priv permit: bool = false,
+}
+
+@derive(std.Json)
+priv struct Report {
+    priv slot: u64,
+    priv samples: Vec<Sample> = [],
+}

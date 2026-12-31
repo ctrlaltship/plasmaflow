@@ -1,0 +1,100 @@
+namespace contention
+
+priv const CHILD: str = "--plasmaflow-contender"
+priv const ROUND_NS: u64 = 20 * NS_PER_SECOND
+priv const CONTEST_NS: u64 = 180 * NS_PER_SECOND
+
+@derive(std.Json)
+priv enum Backend { SQLite(str), Postgres }
+
+@derive(std.Json)
+priv struct Job {
+    priv backend: Backend,
+    priv base: u64,
+    priv slot: u64,
+}
+
+priv struct Race {
+    priv reports: Vec<Report> = [],
+    priv elapsed_ns: u64,
+}
+
+priv fn spawn(job: Job) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut command, CHILD)
+    std.sys.arg(mut command, std.json.encode(job))
+    command.timeout_ns = CONTEST_NS
+    std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+}
+
+priv fn reap(move children: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    for child in move children { std.sys.IoChild.abort(move child) }
+}
+
+priv fn gather(mut children: Vec<std.sys.IoChild>, round: u64) fails { Failure } {
+    for slot in 0..PARTICIPANTS {
+        let marker = std.bytes.Bytes.new()
+        let count = std.sys.IoChild.read_stdout_within(mut children[slot], mut marker, ROUND_NS) catch {
+            _ => fail Failure { rule: "participant $slot stopped responding before round $round" },
+        }
+        if count == 1 && marker.view_of() == b"R" { continue }
+        let response = std.text.from_utf8_lossy(marker.view_of())
+        if response.starts_with("E") {
+            let rule = response[1..response.len()]
+            fail Failure { rule: "participant $slot before round $round ($rule)" }
+        }
+        fail Failure { rule: "participant $slot failed before round $round" }
+    }
+}
+
+/// Rotate the first process released to avoid favoring one writer.
+priv fn release(mut children: Vec<std.sys.IoChild>, round: u64) fails { Failure } {
+    for offset in 0..PARTICIPANTS {
+        let slot = (offset + round) % PARTICIPANTS
+        std.sys.IoChild.write_all(mut children[slot], b"G") catch {
+            _ => fail Failure { rule: "participant $slot disconnected in round $round" },
+        }
+    }
+}
+
+priv fn compete_all(mut children: Vec<std.sys.IoChild>) -> u64 fails { Failure } {
+    gather(mut children, 0)?
+    let started: u64 = 0
+    let elapsed: u64 = 0
+    for round in 0..ROUNDS {
+        if round == WARMUP { started = std.perf.now_ns() }
+        release(mut children, round)?
+        gather(mut children, round + 1)?
+        if round + 1 == AUTHORIZE { elapsed = std.perf.now_ns() - started }
+    }
+    release(mut children, ROUNDS)?
+    elapsed
+}
+
+priv fn finish(move child: std.sys.IoChild, slot: u64) -> Report needs { std.sys.Process } fails { Failure } {
+    let out = std.sys.IoChild.close(move child) catch { _ => fail Failure { rule: "could not reap participant $slot" } }
+    require(!out.timed_out && out.status == .Code { code: 0 }, "participant $slot failed to exit cleanly")?
+    let report = std.json.decode<Report>(out.stdout) catch {
+        _ => fail Failure { rule: "participant $slot sent invalid results" },
+    }
+    require(report.slot == slot && report.samples.len() == ROUNDS, "incomplete results for participant $slot")?
+    move report
+}
+
+priv fn contest(backend: Backend, base: u64) -> Race needs { std.sys.Process } fails { Failure } {
+    let children: Vec<std.sys.IoChild> = []
+    defer reap(move children)
+    for slot in 0..PARTICIPANTS {
+        let child = spawn(.{ backend: backend.clone(), base, slot }) catch {
+            _ => fail Failure { rule: "could not start participant $slot" },
+        }
+        children.push(move child)
+    }
+    let elapsed_ns = compete_all(mut children)?
+    let result = Race { elapsed_ns }
+    while !children.is_empty() {
+        let child = children.pop() catch { _ => fail Failure { rule: "missing participant" } }
+        result.reports.push(finish(move child, children.len())?)
+    }
+    move result
+}

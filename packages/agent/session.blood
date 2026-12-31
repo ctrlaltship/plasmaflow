@@ -1,0 +1,81 @@
+namespace plasmaflow.agent
+
+/// A session is usable only after its last RPC and state validation both
+/// succeeded. An interrupted mutation requires a new leased read.
+pub linear struct Session {
+    priv config: Config,
+    priv start: plasmaflow.api.Start,
+    priv state: plasmaflow.tasks.State,
+    priv history: plasmaflow.history.History,
+    priv high_water_ms: u64,
+    priv usable: bool = true,
+}
+
+pub fn Session.state(session: Session) -> view plasmaflow.tasks.State { session.state }
+
+/// Discard volatile data without issuing an RPC. An unreleased lease expires.
+pub fn Session.close(move session: Session) { let Session { .. } = move session }
+
+pub fn claim(config: Config, due: plasmaflow.store.Due, ttl_ms: u64) -> Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    validate_config(config)?
+    validate_ttl(ttl_ms)?
+    if !valid_candidate(due, config.program) { fail .Invalid }
+    check_running()?
+    let method = plasmaflow.tasks.Method.Act { expected: due.fence, action: .Lease(.Claim(ttl_ms)) }
+    let receipt = fetch(config.worker, move method)?
+    let target = successor(due.fence, true)?
+    if receipt.state.view.fence != target { fail .Stale }
+    open(config, .{ run: target.run, program: target.program }, move receipt)?
+}
+
+/// Recover only a durable obligation. A read carrying send authority is corrupt.
+pub fn read(config: Config, handle: plasmaflow.api.Handle) -> Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    validate_config(config)?
+    if handle.program != config.program { fail .WrongVersion }
+    if handle.run == 0 || handle.run > std.i64.MAX.to_u64() { fail .Invalid }
+    check_running()?
+    let receipt = fetch(config.worker, .Read(handle))?
+    open(config, handle, move receipt)?
+}
+
+priv fn fetch(worker: u64, move method: plasmaflow.tasks.Method) -> plasmaflow.tasks.Receipt
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let response = plasmaflow.tasks.call(worker, move method)?
+    let .Receipt(receipt) = move response else { fail .Corrupt }
+    move receipt
+}
+
+priv fn open(config: Config, handle: plasmaflow.api.Handle, move receipt: plasmaflow.tasks.Receipt)
+    -> Session needs { plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    if receipt.fresh.is_some() || !handle.matches(receipt.state.view.fence) { fail .Corrupt }
+    let .Some(start) = move receipt.start else { fail .Corrupt }
+    if !start.valid() || start.handle != handle { fail .Corrupt }
+    if start.workflow != config.workflow || start.version != config.version { fail .WrongVersion }
+    plasmaflow.codec.validate(start.input) catch { _ => fail .Corrupt }
+    validate_state(receipt.state, start.limits)?
+    let now = std.num.max(plasmaflow.api.Clock.now_ms(), receipt.state.now_ms)
+    validate_owner(receipt.state, config.worker, now)?
+    Session {
+        config: config.clone(), start, state: move receipt.state,
+        history: plasmaflow.history.History.new(), high_water_ms: now,
+    }
+}
+
+priv fn live(mut session: Session) needs { plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    if !session.usable { fail .Stale }
+    session.high_water_ms = std.num.max(session.high_water_ms, plasmaflow.api.Clock.now_ms())
+    validate_owner(session.state, session.config.worker, session.high_water_ms) catch {
+        error => { session.usable = false; fail error }
+    }
+}
+
+priv fn successor(base: plasmaflow.types.Fence, transfer: bool)
+    -> plasmaflow.types.Fence fails { plasmaflow.api.Error } {
+    let max = std.i64.MAX.to_u64()
+    if base.revision >= max || (transfer && base.epoch >= max) { fail .Limit }
+    let target = plasmaflow.types.Fence { revision: base.revision + 1, ..base }
+    if transfer { target.epoch += 1 }
+    target
+}

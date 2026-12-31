@@ -32,6 +32,8 @@ A release run of the default campaign on Blood 0.0.28 exercised 3,808 recoveries
 | Complete | 68 | 2,192 | 912 | 336 | 944 |
 | Cancel | 50 | 1,616 | 816 | 210 | 590 |
 
+A wider release run covered every seed from 0 through 79 and the largest unsigned 64-bit seed. Across 19,278 distinct recoveries, 8,748 had no unanswered append. The unanswered append was absent in 2,821 recoveries and present in 7,709.
+
 ## Recovery obligations
 
 A [caller witness](../integration/powercut/writes.blood) records acknowledgements outside the disk. If the caller saw four successful appends and began a fifth, the database must contain exactly four or five events. Without the fifth request, exactly four events are required. A failed checkpoint cannot erase any acknowledged event.
@@ -40,7 +42,7 @@ The [recovery checks](../integration/powercut/recovery.blood) inspect SQLite int
 
 Before resumption, the [queue check](../integration/powercut/queue.blood) compares the indexed registration with the expected current fence and wake time. A timer must stay out of due results one millisecond before its deadline. A terminal run or a run awaiting operation evidence must have no due registration.
 
-Each saved command must return its original receipt without authorizing another send. Changing a command timestamp under the same key must be refused. A sleeping run must reject an early wake. Only the missing suffix is then executed, and the final rows and recovered view must match uninterrupted execution. The campaign fails unless both possible outcomes of an interrupted append were observed at every revision in each history.
+The fresh request must carry its committed fence in the dispatch field. A recovered pending operation must have no dispatch fence. Each saved command must return its original receipt without authorizing another send. Changing a command timestamp under the same key must be refused. A sleeping run must reject an early wake. Only the missing suffix is then executed, and the final rows and recovered view must match uninterrupted execution. The campaign fails unless both possible outcomes of an interrupted append were observed at every revision in each history.
 
 ## Fault controls
 

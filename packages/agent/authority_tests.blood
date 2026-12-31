@@ -1,0 +1,108 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Intent { First, Absent, Resume, Wake, Renew, Record, Confirmed }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Fault {
+    Clean, Lost, NoGrant, WrongEpoch, WrongTarget, WrongExecution, WrongStep, WrongAttempt,
+    ChangedInput, RestoredAuthority, Cancelled, Paused, Deferred, Peer, Expired, ChangedRead,
+}
+
+@derive(Copy, Eq)
+priv struct Case { priv intent: Intent, priv fault: Fault }
+
+priv fn prior(intent: Intent) -> plasmaflow.tasks.State {
+    match intent {
+        .Absent | .Confirmed => pending(),
+        .Wake => {
+            let state = ready()
+            state.view.status = .Sleeping
+            state.view.deadline_ms = .Some(70)
+            move state
+        },
+        .Resume => {
+            let state = pending()
+            state.deferred = true
+            state.view.deadline_ms = .Some(70)
+            move state
+        },
+        _ => ready(),
+    }
+}
+
+priv fn action(intent: Intent) -> plasmaflow.tasks.Action {
+    let identity = work().identity
+    match intent {
+        .First => .Propose(.Request(.{ name: "scale", action: .Call(work().operation.clone()) })),
+        .Absent => .Observe { identity, outcome: .FencedAbsent },
+        .Resume => .Resume(identity),
+        .Wake => .Wake,
+        .Renew => .Lease(.Renew(200)),
+        .Record => .Propose(.Request(.{ name: "record", action: .Record("1") })),
+        .Confirmed => .Observe { identity, outcome: .Confirmed("42") },
+    }
+}
+
+priv fn candidate(item: Case) -> plasmaflow.tasks.Receipt {
+    let state = pending()
+    state.view.fence.revision += 1
+    let grant = work()
+    if item.intent != .Resume { grant.identity.execution = state.view.fence.revision }
+    if item.intent is .Absent | .Wake { grant.identity.attempt = 2 }
+    if item.fault == .WrongStep { grant.identity.step += 1; state.view.steps += 1 }
+    if item.fault == .WrongExecution { grant.identity.execution -= 1 }
+    if item.fault == .WrongAttempt { grant.identity.attempt = 3 - grant.identity.attempt }
+    state.pending = .Some(grant.clone())
+    grant.dispatch = .Some(state.view.fence)
+    match item.fault {
+        .WrongEpoch => { state.view.fence.epoch += 1 },
+        .WrongTarget => { grant.dispatch = .Some(fence()) },
+        .ChangedInput => { grant.operation.input = "22" },
+        .RestoredAuthority => { state.pending = .Some(grant.clone()) },
+        .Cancelled => { grant.cancelling = true },
+        .Paused => { state.view.paused = true },
+        .Deferred => { state.deferred = true },
+        .Peer => { state.lease = .Some(.{ worker: WORKER + 1, expires_ms: EXPIRES }) },
+        .Expired => { state.now_ms = EXPIRES },
+        _ => (),
+    }
+    let fresh: Option<plasmaflow.activation.Pending> = if item.fault == .NoGrant { .None } else { .Some(move grant) }
+    plasmaflow.tasks.Receipt { state, fresh }
+}
+
+priv layer Delivery(item: Case): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let receipt = candidate(item)
+        match call.method {
+            .Act { expected, action: submitted } => {
+                if submitted != action(item.intent) || expected != fence() { fail .Invalid }
+                if item.fault == .Lost { fail .UnknownCommit }
+            },
+            .Read(handle) => {
+                if handle != target() { fail .Invalid }
+                receipt.fresh = .None
+                receipt.start = .Some(request())
+                if item.fault == .ChangedRead { receipt.state.view.fence.revision += 1 }
+            },
+            _ => fail .Invalid,
+        }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(move receipt))
+    }
+}
+
+priv layer ObserveOnly: plasmaflow.worker.Operations {
+    fn execute(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+}
+
+priv fn execute_once(item: Case) -> bool fails { plasmaflow.api.Error } {
+    provide { Delivery(item), ObserveOnly, Running, At(100) } {
+        let session = owner(prior(item.intent))?
+        defer session.close()
+        let permit = advance(mut session, action(item.intent))?
+        dispatch(mut session, move permit, 1)? == 1
+    }
+}

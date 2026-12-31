@@ -1,0 +1,80 @@
+namespace agentcheck
+
+priv fn scenarios(endpoint: plasmaflow.loopback.Endpoint, key: plasmaflow.transport.Credential)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, plasmaflow.transport.Workers,
+        plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let wrong = plasmaflow.agent.Config { program: PROGRAM + 1, ..config() }
+    require((try plasmaflow.agent.poll(wrong, 1)) is .Err(.Denied), "unregistered program")?
+    let forged = plasmaflow.agent.Config { worker: WORKER + 1, ..config() }
+    require((try plasmaflow.agent.poll(forged, 1)) is .Err(.Denied), "forged worker")?
+    handoff()?
+    lose_reply(endpoint, key)?
+    recover()?
+    require(plasmaflow.agent.poll(config(), 1)?.is_empty(), "terminal run remained scheduled")?
+}
+
+priv fn acquire(run: u64) -> plasmaflow.agent.Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt }
+    fails { Failure, plasmaflow.api.Error } {
+    let due = plasmaflow.agent.poll(config(), 1)?
+    require(due.len() == 1 && due[0].fence.run == run, "wrong queue candidate")?
+    plasmaflow.agent.claim(config(), due[0], TTL_MS)?
+}
+
+priv fn drive(mut session: plasmaflow.agent.Session, budget: u64) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<u64, u64>(mut session, budget, { mut ctx, input => try calculate(mut ctx, input) })?
+}
+
+priv fn handoff()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let first = acquire(HANDOFF)?
+    let epoch = first.state().view.fence.epoch
+    prepare_release(mut first) catch { error => { first.close(); fail error } }
+    first.release()?
+    let next = acquire(HANDOFF)?
+    defer next.close()
+    require(next.state().view.fence.epoch == epoch + 2, "worker epoch did not advance")?
+    let progress = drive(mut next, 1)?
+    require(progress.reason == .Terminal && progress.dispatches == 0, "history was not replayed")?
+    require(next.state().lease.is_none(), "retained a terminal lease")?
+}
+
+priv fn prepare_release(mut session: plasmaflow.agent.Session)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let stale = plasmaflow.agent.read(config(), handle(HANDOFF))?
+    session.renew(TTL_MS * 2) catch { error => { stale.close(); fail error } }
+    require((try stale.release()) is .Err(.Stale), "release from stale session")?
+    let progress = drive(mut session, 3)?
+    require(progress.reason == .Yielded && progress.dispatches == 1, "wrong activation budget")?
+    require(session.state().view.steps == 3, "missing history entries")?
+}
+
+priv fn lose_reply(endpoint: plasmaflow.loopback.Endpoint, key: plasmaflow.transport.Credential)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, plasmaflow.transport.Workers,
+        plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let session = acquire(UNCERTAIN)?
+    defer session.close()
+    let lost = provide { LoseReply(endpoint, key) } { try drive(mut session, 1) }
+    require(lost is .Err(.UnknownCommit), "lost commit was misclassified")?
+    require((try drive(mut session, 1)) is .Err(.Stale), "retried an uncertain action")?
+}
+
+priv fn recover()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let session = plasmaflow.agent.read(config(), handle(UNCERTAIN))?
+    defer session.close()
+    let blocked = drive(mut session, 1)?
+    require(blocked.reason == .NeedsEvidence && blocked.dispatches == 0, "read replayed a dispatch")?
+    require(plasmaflow.agent.reconcile(mut session, 1)? == 1, "fenced retry was lost")?
+    let result = drive(mut session, 1)?
+    require(result.reason == .NeedsEvidence && result.dispatches == 0, "execution was repeated")?
+    require(plasmaflow.agent.reconcile(mut session, 1)? == 0, "receipt triggered another send")?
+    require(drive(mut session, 3)?.reason == .Terminal, "recovered run did not finish")?
+}

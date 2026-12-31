@@ -1,0 +1,60 @@
+namespace contention
+
+priv fn synthetic(winner: u64) -> Race {
+    let race = Race { elapsed_ns: NS_PER_SECOND }
+    for slot in 0..PARTICIPANTS {
+        let report = Report { slot }
+        for round in 0..ROUNDS {
+            let outcome = if slot == OBSERVER { Outcome.Visible }
+                else if slot == winner { Outcome.Fresh }
+                else if shared_key(round) { Outcome.Duplicate }
+                else { Outcome.Stale }
+            report.samples.push(.{
+                outcome, started_ns: round * 1000 + slot, elapsed_ns: 10,
+                observations: if slot == OBSERVER { 1 } else { 0 },
+                visible_ns: if slot == OBSERVER { 10 } else { 0 },
+                permit: slot == winner && round == AUTHORIZE,
+            })
+        }
+        race.reports.push(move report)
+    }
+    move race
+}
+
+test "all four winner identities survive wire encoding and retain exactly one authorization" {
+    for slot in 0..WRITERS {
+        let race = synthetic(slot)
+        let result = analyze(race)?
+        assert result.winners.len() == ROUNDS
+        for winner in result.winners { assert winner == slot }
+        let report = std.json.decode<Report>(std.json.encode(race.reports[slot]))?
+        assert report.slot == slot && report.samples[AUTHORIZE].permit
+    }
+}
+
+test "missing and extra fresh commits, stale receipts and extra grants fail closed" {
+    let race = synthetic(0)
+    race.reports[0].samples[0].outcome = .Duplicate
+    assert (try analyze(race)) is .Err(_)
+    race.reports[0].samples[0].outcome = .Fresh
+    race.reports[1].samples[0].outcome = .Fresh
+    assert (try analyze(race)) is .Err(_)
+    race.reports[1].samples[0].outcome = .Stale
+    assert (try analyze(race)) is .Err(_)
+    race.reports[1].samples[0].outcome = .Duplicate
+    race.reports[1].samples[AUTHORIZE].permit = true
+    assert (try analyze(race)) is .Err(_)
+    race.reports[1].samples[AUTHORIZE].permit = false
+    race.reports[OBSERVER].samples[0].observations = 0
+    assert (try analyze(race)) is .Err(_)
+}
+
+test "the benchmark rejects a fully serialized competition and validates timing arithmetic" {
+    let race = synthetic(0)
+    for round in WARMUP..AUTHORIZE { race.reports[1].samples[round].started_ns += 100 }
+    assert (try analyze(race)) is .Err(_)
+    assert (try rate(1, 0)) is .Err(_)
+    assert rate(50, NS_PER_SECOND / 4)? == 200
+    assert (try distribution("empty", [])) is .Err(_)
+    assert distribution("scan", [4, 1, 3, 2])? == "scan samples=4 p50_ns=2 p95_ns=4 p99_ns=4 max_ns=4"
+}

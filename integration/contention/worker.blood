@@ -1,0 +1,83 @@
+namespace contention
+
+priv const WAIT_NS: u64 = 15 * NS_PER_SECOND
+priv const POLL_INTERVAL_MS: i64 = 1
+
+/// The parent sends a single byte only after every process reports ready.
+/// EOF cancels a child whose parent exited before releasing the round.
+priv fn barrier() needs { std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    std.sys.Stdio.write_out_no_sigpipe("R")?
+    let input = std.bytes.Bytes.new()
+    let count = std.sys.Stdio.read_in_max(mut input, 1)?
+    require(count == 1 && input.view_of() == b"G", "parent cancelled the round")?
+}
+
+priv fn classify(receipt: plasmaflow.store.Commit, base: u64, round: u64) -> Outcome fails { Failure } {
+    let target = before(base, round + 1)
+    if receipt == .Fresh(target) { return .Fresh }
+    if shared_key(round) && receipt == .Duplicate(target) { return .Duplicate }
+    if !shared_key(round) && receipt == .Refused(.StaleRevision) { return .Stale }
+    fail Failure { rule: "unexpected receipt in round $round" }
+}
+
+priv fn compete(base: u64, slot: u64, round: u64) -> Sample
+    needs { plasmaflow.store.Journal, std.sys.Stdio } fails { Failure, plasmaflow.durable.Error, std.sys.IoError } {
+    let session = plasmaflow.durable.open(handle(base))?
+    defer session.close()
+    let input = request(base, round, slot)
+    require(session.fence() == input.expected, "worker prepared the wrong revision")?
+    barrier()?
+    let started_ns = std.perf.now_ns()
+    let applied = session.apply(move input)?
+    let elapsed_ns = std.perf.now_ns() - started_ns
+    let receipt = applied.receipt
+    let permit = plasmaflow.durable.Applied.take(move applied)
+    let granted = false
+    if move permit is .Some(work) {
+        let issued = work.base
+        let sent = plasmaflow.activation.Permit.into_request(move work)
+        let expected = pending(base)
+        expected.dispatch = .Some(before(base, round + 1))
+        require(issued == before(base, round + 1) && sent == expected, "incorrect execution right")?
+        granted = true
+    }
+    let outcome = classify(receipt, base, round)?
+    require(granted == (outcome == .Fresh && round == AUTHORIZE), "lost or extra send right")?
+    let visible = if outcome == .Fresh { round + 1 } else { round }
+    require(session.fence() == before(base, visible), "losing writer advanced")?
+    .{ outcome, started_ns, elapsed_ns, permit: granted }
+}
+
+priv fn observe(base: u64, round: u64) -> Sample
+    needs { plasmaflow.store.Queue, std.sys.Stdio, std.sys.Clock }
+    fails { Failure, plasmaflow.store.Fault, std.sys.IoError } {
+    require(matches(plasmaflow.store.Queue.due(base, END_MS, 2)?, base, round), "incorrect preflight scan")?
+    barrier()?
+    let sample = Sample { outcome: .Visible, started_ns: std.perf.now_ns(), elapsed_ns: 0 }
+    loop {
+        let rows = plasmaflow.store.Queue.due(base, END_MS, 2)?
+        let elapsed = std.perf.now_ns() - sample.started_ns
+        if sample.observations == 0 { sample.elapsed_ns = elapsed }
+        sample.observations += 1
+        if matches(rows, base, round + 1) {
+            sample.visible_ns = elapsed
+            return sample
+        }
+        require(matches(rows, base, round), "torn queue projection")?
+        require(elapsed < WAIT_NS, "committed fence never became visible")?
+        std.sys.Clock.sleep(std.time.millis(POLL_INTERVAL_MS))
+    }
+}
+
+priv fn participate(base: u64, slot: u64) -> str
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, std.sys.Clock, std.sys.Stdio }
+    fails { Failure, plasmaflow.durable.Error, plasmaflow.store.Fault, std.sys.IoError } {
+    let report = Report { slot }
+    for round in 0..ROUNDS {
+        let sample = if slot == OBSERVER { observe(base, round)? } else { compete(base, slot, round)? }
+        report.samples.push(sample)
+    }
+    // Keep the final JSON separate from the last readiness byte.
+    barrier()?
+    std.json.encode(report)
+}

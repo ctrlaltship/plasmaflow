@@ -10,3 +10,16 @@ test "operation benchmarks verify the stored slot, waiter release and allocation
     assert state.waiting(benchmark_id(15)).is_none()
     assert all_retries()? == 223330
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn measured_slots(mut state: State) -> bool fails { Error } {
+    let total: u64 = 0
+    for step in 0..16 { total += read_amount(state, step)? }
+    total == 22 && wait_cycle(mut state, 15)?
+}
+
+test "reading indexed short values and reusing a timed waiter allocate nothing after setup" {
+    let state = populated(16)?
+    assert wait_cycle(mut state, 15)?
+    assert measured_slots(mut state)?
+}
