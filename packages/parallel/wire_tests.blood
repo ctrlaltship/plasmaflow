@@ -1,0 +1,35 @@
+namespace plasmaflow.parallel
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn oversized_list(text: str, limits: Limits) -> bool {
+    (try decode_instruction(text, limits)) is .Err(.ItemLimit)
+}
+
+test "all instruction vectors refuse one excess item before allocating a typed vector" {
+    let calls: Vec<Instruction> = [
+        .Join([1, 2]),
+        .Each { width: 1, items: sample_items(2) },
+        .Race([.{ key: "first", target: .Wait(1) }, .{ key: "second", target: .Wait(2) }]),
+    ]
+    for call in calls {
+        let wire = std.json.encode(call)
+        assert oversized_list(wire, .{ items: 1 })
+        assert decode_instruction(wire, .{ items: 2 })? == call
+    }
+}
+
+test "typed instructions reject malformed, oversized, noncanonical and invalid-width frames" {
+    let wide = Instruction.Each { width: 3, items: [] }
+    assert (try decode_instruction(std.json.encode(wide), .{ width: 2 })) is .Err(.InvalidWidth)
+    let empty = Instruction.Each { width: 1, items: [] }
+    assert decode_instruction(std.json.encode(empty), .{ items: 0 })? == empty
+    let read = Instruction.Start(read_operation(1))
+    let body = std.json.encode(read)
+    assert decode_instruction(body, .{ items: 0 })? == read
+    assert (try decode_instruction(" $body", .{})) is .Err(.InvalidPayload)
+    assert (try decode_instruction("{", .{})) is .Err(.InvalidPayload)
+    assert (try decode_instruction(r#"{"Join":{"0":[1,]}}"#, .{})) is .Err(.InvalidPayload)
+    let huge = ""
+    for _ in 0..(MAX_INSTRUCTION_BYTES / 8 + 1) { huge.push("12345678") }
+    assert (try decode_instruction(huge, .{})) is .Err(.InvalidPayload)
+}

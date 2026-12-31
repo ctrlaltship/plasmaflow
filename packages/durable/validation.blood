@@ -11,7 +11,9 @@ priv fn payload(value: str) fails { Error } {
     plasmaflow.codec.validate(value) catch { _ => fail .InvalidPayload }
 }
 
-priv fn validate_event(event: plasmaflow.engine.Event) fails { Error } {
+/// Scripted and durable hosts enforce the same wire and profile restrictions.
+pub fn validate_event(profile: plasmaflow.api.Profile, event: plasmaflow.engine.Event) fails { Error } {
+    if profile == .Finite { finite_event(event)? }
     match event {
         .Propose(.Request(step)) => validate_step(step)?,
         .Propose(.Return(value)) => payload(value)?,
@@ -31,7 +33,7 @@ priv fn validate_step(step: plasmaflow.definition.Step) fails { Error } {
             if !plasmaflow.api.valid_pin(operation.name) { fail .InvalidPayload }
             payload(operation.input)?
         },
-        .Record(value) => payload(value)?,
+        .Record(value) | .Parallel(value) | .Coordinate(value) => payload(value)?,
         .Signal(channel) => if !plasmaflow.api.valid_pin(channel) { fail .InvalidPayload },
         _ => (),
     }
@@ -47,7 +49,7 @@ priv fn finite_event(event: plasmaflow.engine.Event) fails { Error } {
         .Observe { outcome: .Confirmed(value), .. } => {
             if value != "true" && value != "false" && value != "null" { fail .InvalidPayload }
         },
-        .Control(.Inbox(_)) => fail .InvalidPayload,
+        .Control(.Inbox(_)) | .Parallel(_) | .Coordinated(_) | .Closed => fail .InvalidPayload,
         .Propose(.Request(step)) => match step.action {
             .Call(_) | .Signal(_) | .Record(_) | .SleepUntil(_) => (),
             _ => fail .InvalidPayload,

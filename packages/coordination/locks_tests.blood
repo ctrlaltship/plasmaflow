@@ -93,3 +93,26 @@ test "bounded pool preserves FIFO when a waiter withdraws and capacity is pinned
     for token in tokens { assert session.position(token).is_none() }
     assert session.deadline().is_none()
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn granted_count(locks: Locks, tokens: Vec<Token>, at_ms: u64) -> u64 {
+    let count: u64 = 0
+    for candidate in tokens {
+        if can_write(locks, candidate, at_ms) { count += 1 }
+    }
+    count
+}
+
+test "checking held, queued, forged and expired tickets allocates nothing" {
+    let locks = empty_locks()
+    let tokens: Vec<Token> = []
+    for id in 1..97 {
+        let request = claim(id)
+        request.capacity = 4
+        acquire(mut locks, request, id)
+        tokens.push(.{ owner: request.owner, ticket: id })
+        tokens.push(.{ owner: owner(id + 1), ticket: id })
+    }
+    assert granted_count(locks, tokens, 99) == 4
+    assert granted_count(locks, tokens, 100) == 0
+}

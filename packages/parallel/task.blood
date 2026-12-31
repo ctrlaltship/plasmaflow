@@ -1,0 +1,99 @@
+namespace plasmaflow.parallel
+
+/// A pending task describes an obligation. It is never a retransmission right.
+@derive(Eq)
+pub struct Task {
+    pub id: u64,
+    pub name: str,
+    pub operation: plasmaflow.definition.Operation,
+    pub stopping: bool = false,
+    pub uncertain: bool = false,
+    priv batch: Option<u64>,
+    priv admitted: bool = false,
+    priv result: Option<Completion> = .None,
+}
+
+priv fn append_task(mut board: Board, id: u64, move name: str,
+    move operation: plasmaflow.definition.Operation, batch: Option<u64>) -> u64 {
+    let index = board.tasks.len()
+    board.addresses.insert(id, .Task(index))
+    board.tasks.push(Task { id, name, operation, batch })
+    index
+}
+
+priv fn admit(mut board: Board, index: u64, mut change: Change) {
+    board.tasks[index].admitted = true
+    board.live.insert(board.tasks[index].id, index)
+    change.started.push(board.tasks[index].id)
+}
+
+priv fn started_index(board: Board, id: u64) -> u64 fails { Error } {
+    let .Some(.Task(index)) = board.addresses.lookup(id) else { fail .UnknownTask }
+    if !board.tasks[index].admitted { fail .NotStarted }
+    index
+}
+
+pub fn Board.pending(board: Board, id: u64) -> Option<view Task> {
+    let .Ok(index) = try started_index(board, id) else { return .None }
+    let task = board.tasks[index]
+    if task.result.is_some() { return .None }
+    .Some(board.tasks[index])
+}
+
+/// Recovery can enumerate in deterministic admission order, including unresolved sends.
+pub fn Board.outstanding(board: Board) -> Vec<u64> {
+    let ids = Vec.with_capacity<u64>(board.live.len())
+    board.live.for_each({ id, _index => ids.push(id) })
+    move ids
+}
+
+priv fn request_stop(mut task: Task, mut change: Change) {
+    if !task.admitted || task.stopping || task.result.is_some() { return }
+    task.stopping = true
+    change.stopping.push(task.id)
+}
+
+priv fn check_finish(board: Board, id: u64, outcome: Outcome) fails { Error } {
+    let index = started_index(board, id)?
+    let task = board.tasks[index]
+    if task.result is .Some(previous) {
+        if previous.outcome != outcome { fail .OutcomeConflict }
+        return
+    }
+    if outcome is .Stopped(_) && !task.stopping { fail .MissingStop }
+    check_outcome(board, outcome)?
+}
+
+priv fn finish(mut board: Board, index: u64, move outcome: Outcome, mut change: Change) {
+    if board.tasks[index].result.is_some() { return }
+    let failed = !(outcome is .Value(_))
+    board.ordinal += 1
+    let _ = board.live.remove(board.tasks[index].id)
+    board.tasks[index].result = .Some(Completion { ordinal: board.ordinal, outcome })
+    if board.tasks[index].batch is .Some(batch) {
+        let id = board.tasks[index].id
+        retire_item(mut board, batch, id, failed, mut change)
+    }
+}
+
+/// Settling is non-consuming. Failed and stopped tasks retain their partial replies.
+pub fn Board.settle(board: Board, id: u64) -> Option<view Completion> fails { Error } {
+    let index = started_index(board, id)?
+    task_result(board.tasks[index])
+}
+
+priv fn task_result(task: Task) -> Option<view Completion> {
+    if task.result is .Some(result) { return .Some(result) }
+    .None
+}
+
+/// No prefix is exposed until every task has settled. Validate even after a pending ID.
+pub fn Board.join(board: Board, ids: [u64]) -> Option<Vec<view Completion>> from { board } fails { Error } {
+    if ids.len() > board.limits.items { fail .ItemLimit }
+    let results = Vec.with_capacity<view Completion>(ids.len())
+    for id in ids {
+        if board.settle(id)? is .Some(result) { results.push(result) }
+    }
+    if results.len() == ids.len() { return .Some(move results) }
+    .None
+}

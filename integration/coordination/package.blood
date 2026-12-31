@@ -4,9 +4,12 @@ Package {
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.bridge" }
         Dep { name: "plasmaflow.coordination" }
         Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.interrun" }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.triggers" }
+        Dep { name: "plasmaflow.types" }
     ]
 }

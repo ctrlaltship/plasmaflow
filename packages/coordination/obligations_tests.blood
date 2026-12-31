@@ -1,0 +1,53 @@
+namespace plasmaflow.coordination
+
+priv fn invoke(mut session: Session, actor: Owner, step: u64, move action: Action) fails { Error } {
+    observed(mut session, .Invoke(.{ owner: actor, step, action }))?
+}
+
+test "terminal admission seals a parent until every attached child reports" {
+    let parent = owner(1)
+    let session = empty()
+    invoke(mut session, parent, 0, .Spawn(child_of(1, 2, .Owned)))?
+    assert session.start_request(owner(2).handle) == .Some(start(2))
+    observed(mut session, .Close { owner: parent, reason: .Complete })?
+    assert session.state(parent.handle) is .Some(state) && state.sealed && state.owned == 1
+    assert !session.drained(parent.handle)
+    assert (try invoke(mut session, parent, 1, .Spawn(child_of(1, 3, .Owned)))) is .Err(.Closed)
+    launch_child(mut session, 2)?
+    assert session.start_request(owner(2).handle).is_none()
+    observed(mut session, .Observed(outcome(2, .Complete)))?
+    assert session.drained(parent.handle)
+}
+
+test "a transfer during a yielded critical section gates both epochs until definitive cleanup" {
+    let parent = owner(1)
+    let session = empty()
+    invoke(mut session, parent, 1, .Acquire(claim(1)))?
+    let token = Token { owner: parent, ticket: session.revision() }
+    check_reservations(session, parent, 1)?
+    observed(mut session, .Close { owner: parent, reason: .Revoke })?
+    assert (try check_owner(session, parent)) is .Err(.WrongOwner)
+    let successor = Owner { epoch: 1, ..parent }
+    check_owner(session, successor)?
+    assert (try check_reservations(session, successor, 1)) is .Err(.WrongOwner)
+    assert (try invoke(mut session, successor, 2, .Write { token, value: "7" })) is .Err(.WrongOwner)
+    observed(mut session, .Close { owner: successor, reason: .Cancel })?
+    assert session.drained(parent.handle)
+    assert session.pool(parent, .Shared, "printer") == .Some(.{ capacity: 1, held: 0, waiting: 0 })
+}
+
+test "a workflow call cannot cancel an unrelated child or use another run's token" {
+    let parent = owner(1)
+    let other = owner(3)
+    let session = empty()
+    invoke(mut session, parent, 0, .Spawn(child_of(1, 2, .Owned)))?
+    assert (try invoke(mut session, other, 0, .Cancel(owner(2).handle))) is .Err(.WrongOwner)
+    invoke(mut session, parent, 1, .Acquire(claim(1)))?
+    let ticket = Token { owner: parent, ticket: session.revision() }
+    assert (try invoke(mut session, other, 1, .Release(ticket))) is .Err(.WrongOwner)
+    assert session.position(ticket) == .Some(.Held)
+    invoke(mut session, parent, 2, .Release(ticket))?
+    invoke(mut session, parent, 3, .Cancel(owner(2).handle))?
+    assert session.outcome(owner(2).handle) == .Some(.Withdrawn)
+    assert session.drained(parent.handle)
+}

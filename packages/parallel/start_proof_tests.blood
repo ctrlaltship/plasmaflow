@@ -1,0 +1,134 @@
+namespace plasmaflow.parallel
+
+@derive(Copy, Eq, Hash)
+priv enum Activity { Missing, Running, Stopping, Done, Failed, Stopped, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct Ownership {
+    priv activity: Activity = .Missing,
+    priv uncertain: bool = false,
+    priv cancelled: bool = false,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Work { Issue, Lost, MarkUncertain, Stop, Cancel, Success, Failure, Stopped }
+
+@derive(Copy)
+priv struct StartProtocol {}
+
+priv fn settle_as(before: Ownership, ended: Activity) -> Option<Ownership> {
+    if before.activity == ended { return .Some(before) }
+    if before.activity != .Stopping && (before.activity != .Running || ended == .Stopped) { return .None }
+    .Some(Ownership { activity: ended, cancelled: before.cancelled })
+}
+
+priv fn work_step(s: Ownership, input: Work) -> Option<Ownership> {
+    let next = s
+    match input {
+        .Issue | .Lost => {
+            if s.cancelled || s.activity != .Missing { return .None }
+            next.activity = .Running
+        },
+        .MarkUncertain => {
+            if s.activity != .Running && s.activity != .Stopping { return .None }
+            next.uncertain = true
+        },
+        .Stop | .Cancel => {
+            if input == .Cancel { next.cancelled = true }
+            else if s.activity == .Missing { return .None }
+            if s.activity == .Running { next.activity = .Stopping }
+        },
+        .Success => return settle_as(s, .Done),
+        .Failure => return settle_as(s, .Failed),
+        .Stopped => return settle_as(s, .Stopped),
+    }
+    .Some(next)
+}
+
+impl verify.Named<Work> for StartProtocol {
+    fn action_name(_m: Self, input: Work) -> str { input.name().clone() }
+}
+
+impl verify.Model<Ownership, Work> for StartProtocol {
+    fn init(_m: Self, mut out: Vec<Ownership>) { out.push(Ownership {}) }
+
+    fn actions(_m: Self, s: Ownership, mut out: Vec<Work>) {
+        for input in Work.values() {
+            if work_step(s, input).is_some() { out.push(input) }
+        }
+    }
+
+    fn step(_m: Self, s: Ownership, input: Work) -> Option<Ownership> { work_step(s, input) }
+
+    fn check(_m: Self, s: Ownership, mut broken: Vec<verify.FailureId>) {
+        if s.cancelled && s.activity == .Running {
+            broken.push(verify.FailureId.invariant("start", .Custom("running-after-cancel")))
+        }
+        if s.uncertain && s.activity != .Running && s.activity != .Stopping {
+            broken.push(verify.FailureId.invariant("start", .Custom("unresolved-terminal")))
+        }
+    }
+}
+
+priv fn inspect_activity(board: Board) -> Activity {
+    if board.pending(1) is .Some(task) {
+        if board.drained() || board.active() != 1 || board.completed() != 0 { return .Invalid }
+        return if task.stopping { .Stopping } else { .Running }
+    }
+    if !board.drained() { return .Invalid }
+    if board.reserved() == 0 { return .Missing }
+    let .Ok(.Some(result)) = try board.settle(1) else { return .Invalid }
+    if result.ordinal != 1 || board.completed() != 1 { return .Invalid }
+    match result.outcome {
+        .Value(value) if value == "1" => .Done,
+        .Failed { reason, partial } if reason == "refused" && partial == .Some("1") => .Failed,
+        .Stopped(body) if body == .Some("99") => .Stopped,
+        _ => .Invalid,
+    }
+}
+
+impl Scenario<Ownership, Work> for StartProtocol {
+    fn input(_m: Self, action: Work) -> Event {
+        match action {
+            .Issue | .Lost => start(1),
+            .MarkUncertain => .Uncertain(1),
+            .Stop => .Stop(1),
+            .Cancel => .Cancel,
+            .Success => finish_read(1),
+            .Failure => failure(1),
+            .Stopped => .Finish { id: 1, outcome: .Stopped(.Some("99")) },
+        }
+    }
+
+    fn lost(_m: Self, action: Work) -> bool { action == .Lost }
+
+    fn inspect(_m: Self, board: Board) -> Ownership {
+        let uncertain = if board.pending(1) is .Some(task) { task.uncertain } else { false }
+        Ownership { activity: inspect_activity(board), uncertain, cancelled: board.cancelled() }
+    }
+
+    fn permits(_m: Self, before: Ownership, action: Work, change: Change) -> bool {
+        let expected = Change {}
+        if action == .Issue { expected.started.push(1) }
+        if before.activity == .Running && (action == .Stop || action == .Cancel) {
+            expected.stopping.push(1)
+        }
+        change == expected
+    }
+}
+
+priv fn prove_start(fault: Fault) -> verify.Proof<Work> needs { std.test.Asserts } {
+    prove_board<Ownership, Work, StartProtocol>(StartProtocol {}, "start", .{ states: 14, edges: 56, depth: 4 }, fault, { s => s })
+}
+
+test "all start, acknowledgment, stop, cancellation and evidence edges refine ownership" {
+    prove_start(.None).assert_proved()
+}
+
+test "dispatch after acknowledgment loss violates output refinement" {
+    verify.breaks("reissue", prove_start(.Reissue), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "dropping an uncertain send at cancellation violates ownership refinement" {
+    verify.breaks("abandon", prove_start(.Abandon), kind: .Some(.ConformDrift)).assert_caught()
+}

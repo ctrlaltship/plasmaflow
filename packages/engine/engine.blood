@@ -13,6 +13,7 @@ pub enum Error {
     StepLimit,
     Operation(plasmaflow.operations.Error),
     Inbox(plasmaflow.inbox.Error),
+    Parallel(plasmaflow.parallel.Error),
     Lease(plasmaflow.leases.Error),
 }
 
@@ -23,6 +24,14 @@ priv enum Phase {
     Sleeping { step: plasmaflow.definition.Step, timer: plasmaflow.scheduler.Timer },
     Retrying { step: plasmaflow.definition.Step, identity: plasmaflow.activation.Identity, due_ms: u64 },
     Waiting(plasmaflow.definition.Step),
+    Group(plasmaflow.definition.Step),
+    Coordinating(plasmaflow.definition.Step),
+    Finishing(End),
+    Terminal(End),
+}
+
+@derive(Eq, std.Json)
+priv enum End {
     Complete(str),
     Cancelled,
     Failed,
@@ -40,6 +49,8 @@ pub linear struct Run {
     priv paused: bool = false,
     priv distributed: bool = false,
     priv inbox: plasmaflow.inbox.State,
+    priv group: plasmaflow.parallel.Pool,
+    priv coordinated: bool = false,
     priv limits: plasmaflow.api.Limits = .{},
 }
 
@@ -65,15 +76,16 @@ pub fn Run.status(run: Run) -> plasmaflow.api.Status {
         .Ready => .Ready,
         .Calling { cancelling, .. } => if cancelling { .Cancelling } else { .Executing },
         .Sleeping { .. } | .Retrying { .. } => .Sleeping,
-        .Waiting(_) => .Waiting,
-        .Complete(_) => .Complete,
-        .Cancelled => .Cancelled,
-        .Rejected(_) | .Failed => .Failed,
+        .Waiting(_) | .Group(_) | .Coordinating(_) | .Finishing(.Complete(_)) => .Waiting,
+        .Finishing(_) => .Cancelling,
+        .Terminal(.Complete(_)) => .Complete,
+        .Terminal(.Cancelled) => .Cancelled,
+        .Terminal(.Rejected(_)) | .Terminal(.Failed) => .Failed,
     }
 }
 
 pub fn Run.refusal(run: Run) -> Option<plasmaflow.definition.Refusal> {
-    if run.phase is .Rejected(reason) { return .Some(reason) }
+    if run.phase is .Terminal(.Rejected(reason)) { return .Some(reason) }
     .None
 }
 
@@ -84,7 +96,7 @@ pub fn Run.snapshot(run: Run) -> plasmaflow.activation.Snapshot fails { Error } 
 
 
 pub fn Run.output(run: Run) -> Option<view str> {
-    if run.phase is .Complete(value) { return .Some(value) }
+    if run.phase is .Terminal(.Complete(value)) { return .Some(value) }
     .None
 }
 
@@ -103,6 +115,7 @@ priv fn new_run(fence: plasmaflow.types.Fence, limits: plasmaflow.api.Limits) ->
     Run {
         fence, limits, authority: plasmaflow.leases.State.new(), history: plasmaflow.history.History.new(),
         operations: plasmaflow.operations.State.new(), inbox: plasmaflow.inbox.State.new(limits.signals),
+        group: plasmaflow.parallel.Pool.new(group_limits(limits)),
     }
 }
 

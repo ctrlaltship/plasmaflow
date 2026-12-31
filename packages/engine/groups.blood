@@ -1,0 +1,88 @@
+namespace plasmaflow.engine
+
+/// Serial steps and group tasks occupy disjoint identity ranges.
+priv const TASK_BASE: u64 = 9223372036854775808
+
+priv fn group_limits(limits: plasmaflow.api.Limits) -> plasmaflow.parallel.Limits {
+    .{ steps: limits.steps, items: limits.items.to_u64(), width: limits.parallelism.to_u64() }
+}
+
+pub fn Run.task_info(run: Run, id: u64) -> Option<view plasmaflow.parallel.Task> { run.group.pending(id) }
+
+pub fn Run.task(run: Run, id: u64) -> Option<plasmaflow.activation.Pending> {
+    let .Some(execution) = run.group.execution(id) else { return .None }
+    let .Some(work) = run.task_info(id) else { return .None }
+    let identity = plasmaflow.activation.Identity {
+        run: run.fence.run, step: TASK_BASE + id, attempt: 1, execution,
+    }
+    .Some(.{ identity, cancelling: work.stopping, operation: work.operation.clone() })
+}
+
+pub fn Run.next_claim(run: Run) -> Option<u64> {
+    if run.paused { return .None }
+    run.group.next_claim()
+}
+
+pub fn Run.outstanding(run: Run) -> Vec<u64> { run.group.outstanding() }
+
+pub fn Run.drive_ready(run: Run) -> bool { !run.paused && run.group.drive_ready() }
+
+pub fn Run.parked_id(run: Run) -> Option<u64> { run.group.parked_id() }
+
+pub fn Run.reservation(run: Run, race: u64, wait: u64) -> plasmaflow.parallel.WaitAction fails { Error } {
+    run.group.reservation(race, wait) catch { reason => fail .Parallel(reason) }
+}
+
+priv fn prepare_group(run: Run, target: plasmaflow.types.Fence, move request: plasmaflow.parallel.Request)
+    -> plasmaflow.parallel.Update fails { Error } {
+    run.group.prepare(move request, target.revision) catch { reason => fail .Parallel(reason) }
+}
+
+priv fn start_group(run: Run, target: plasmaflow.types.Fence, move step: plasmaflow.definition.Step)
+    -> Change fails { Error } {
+    let .Parallel(encoded) = step.action else { fail .InvalidStep }
+    let instruction = plasmaflow.parallel.decode_instruction(encoded, group_limits(run.limits)) catch {
+        reason => fail .Parallel(reason),
+    }
+    let update = prepare_group(run, target, .Issue { name: step.name.clone(), instruction })?
+    group_result(move step, move update)
+}
+
+priv fn group_result(move step: plasmaflow.definition.Step, move update: plasmaflow.parallel.Update) -> Change {
+    let change = if update.answer() is .Some(reply) {
+        record(move step, .Value(std.json.encode(reply)), .Ready)
+    } else {
+        Change { phase: .Group(move step) }
+    }
+    change.parallel = .Some(move update)
+    move change
+}
+
+priv fn group_event(run: Run, target: plasmaflow.types.Fence, move request: plasmaflow.parallel.Request)
+    -> Change fails { Error } {
+    if terminal(run.phase) || request is .Issue { .. } | .Cancel { fail .WrongState }
+    if request is .Drive {
+        let .Group(step) = run.phase else { fail .WrongState }
+        return group_result(step.clone(), prepare_group(run, target, .Drive)?)
+    }
+    let update = prepare_group(run, target, move request)?
+    Change { phase: run.phase.clone(), parallel: .Some(move update) }
+}
+
+priv fn observe_task(run: Run, target: plasmaflow.types.Fence, identity: plasmaflow.activation.Identity,
+    move evidence: plasmaflow.activation.Outcome) -> Change fails { Error } {
+    let id = identity.step - TASK_BASE
+    let .Some(task) = run.task(id) else { fail .WrongExecution }
+    if task.identity != identity { fail .WrongExecution }
+    if evidence is .FencedAbsent && run.operations.has_receipt(identity) { fail .Operation(.ReceiptConflict) }
+    let outcome: plasmaflow.parallel.Outcome = match move evidence {
+        .Confirmed(value) => .Value(move value),
+        .Inconclusive => return Change { phase: run.phase.clone() },
+        .FencedAbsent => if task.cancelling { .Stopped(.None) } else {
+            .Failed { reason: "fenced absence", partial: .None }
+        },
+    }
+    group_event(run, target, .Finish { id, execution: identity.execution, outcome })?
+}
+
+pub fn Run.active_tasks(run: Run) -> u64 { run.group.active_count() }

@@ -1,0 +1,41 @@
+namespace plasmaflow.parallel
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn indexed_sum(board: Board) -> u64 fails { Error } {
+    sum_ordinals(board)?
+}
+
+test "all release workloads produce complete observations without allocating during indexed reads" {
+    let request = work_set(WORKLOAD)
+    assert run_each(request)? == WORKLOAD * 2 + WINDOW
+    assert contend(registration())? == CANDIDATES * 2 + 1
+    assert replay_batch(request)? == WORKLOAD
+    let board = restore_rows(work_set(HISTORY), HISTORY)?
+    assert indexed_sum(board)? == HISTORY * (HISTORY + 1) / 2
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn preflight_claim(pool: Pool, id: u64, revision: u64) -> bool fails { Error } {
+    let proposed = pool.prepare(.Claim(id), revision)?
+    proposed.claim() == .Some(id) && !proposed.wake() && !proposed.waiting()
+}
+
+test "a fresh claim proposal borrows a long prefix without allocations or copies" {
+    let pool = Pool.new(.{ width: 1 })
+    for offset in 0..WORKLOAD {
+        let id = offset + 1
+        let revision = offset * 3 + 1
+        let started = pool.prepare(schedule_read(id), revision)?
+        pool.apply(move started)?
+        let claimed = pool.prepare(.Claim(id), revision + 1)?
+        pool.apply(move claimed)?
+        let settled = pool.prepare(receipt(id, revision + 1), revision + 2)?
+        pool.apply(move settled)?
+    }
+    let last = WORKLOAD * 3 + 1
+    let fresh = pool.prepare(schedule_read(0), last)?
+    pool.apply(move fresh)?
+    assert preflight_claim(pool, WORKLOAD + 1, last + 1)?
+    assert pool.execution(WORKLOAD + 1).is_none()
+    assert pool_cycle(sample_items(WORKLOAD))? == WORKLOAD + WINDOW
+}

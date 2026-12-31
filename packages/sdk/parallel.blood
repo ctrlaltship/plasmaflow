@@ -1,0 +1,143 @@
+namespace plasmaflow
+
+/// The request type selects its result codec. Only the step ID is journaled.
+@derive(Copy)
+pub struct Handle<C> { priv step: u64 }
+
+pub fn Handle.id<C>(handle: Handle<C>) -> u64 { handle.step }
+
+pub fn Handle.entry<C>(handle: Handle<C>, key: str) -> plasmaflow.parallel.Entry {
+    .{ key: key.clone(), target: .Started(handle.step) }
+}
+
+/// Reuse a wait ID to give a single reservation another key in the same race.
+pub fn wait_entry(key: str, wait: u64) -> plasmaflow.parallel.Entry {
+    .{ key: key.clone(), target: .Wait(wait) }
+}
+
+pub struct ParallelItem<C> { priv item: plasmaflow.parallel.Item }
+
+pub fn item<T, C: Request<T>>(key: str, move call: C) -> ParallelItem<C> {
+    ParallelItem { item: .{ key: key.clone(), operation: Request.describe(move call) } }
+}
+
+pub enum ParallelResult<T> {
+    Value(T),
+    Failed { reason: str, partial: Option<str> },
+    Stopped(Option<str>),
+}
+
+pub struct Settled<T> {
+    pub ordinal: u64,
+    pub outcome: ParallelResult<T>,
+}
+
+priv fn require_capacity(mut ctx: Context, fits: bool) fails { Exit } {
+    if fits { return }
+    ctx.replay.reject(.InvalidStep)
+    fail Exit {}
+}
+
+priv fn request_parallel(mut ctx: Context, name: str, instruction: plasmaflow.parallel.Instruction)
+    -> plasmaflow.parallel.Answer fails { Exit } {
+    if !(instruction is .Join(_) | .Each { .. }) {
+        let size = plasmaflow.codec.encoded_size(instruction)
+        require_capacity(mut ctx, size <= plasmaflow.parallel.MAX_INSTRUCTION_BYTES)?
+    }
+    let action = plasmaflow.definition.Action.Parallel(std.json.encode(instruction))
+    let body = payload(mut ctx, .{ name: name.clone(), action })?
+    let answer = decode_json<plasmaflow.parallel.Answer>(body)
+    require_value<plasmaflow.parallel.Answer>(mut ctx, move answer)?
+}
+
+priv fn invalid_parallel<T>(mut ctx: Context) -> T fails { Exit } {
+    require_value<T>(mut ctx, .None)?
+}
+
+pub fn Context.start<T, C: Request<T>>(mut ctx: Context, name: str, move call: C)
+    -> Handle<C> fails { Exit } {
+    let answer = request_parallel(mut ctx, name, .Start(Request.describe(move call)))?
+    let .Started(step) = answer else { return invalid_parallel<Handle<C>>(mut ctx)? }
+    Handle { step }
+}
+
+pub fn Context.stop<C>(mut ctx: Context, name: str, handle: Handle<C>) fails { Exit } {
+    let answer = request_parallel(mut ctx, name, .Stop(handle.step))?
+    if !(answer is .Stopping) { invalid_parallel<()>(mut ctx)? }
+}
+
+priv fn read_result<T, C: Request<T>>(move result: plasmaflow.parallel.Completion) -> Option<Settled<T>> {
+    if result.ordinal == 0 { return .None }
+    let outcome: ParallelResult<T> = match move result.outcome {
+        .Value(body) => {
+            let .Some(value) = Request.read<C>(body) else { return .None }
+            .Value(move value)
+        },
+        .Failed { reason, partial } => .Failed { reason, partial },
+        .Stopped(partial) => .Stopped(move partial),
+    }
+    .Some(Settled { ordinal: result.ordinal, outcome })
+}
+
+priv fn read_all<T, C: Request<T>>(mut ctx: Context, move results: Vec<plasmaflow.parallel.Completion>)
+    -> Vec<Settled<T>> fails { Exit } {
+    let values = Vec.with_capacity<Settled<T>>(results.len())
+    for result in move results {
+        let row = read_result<T, C>(move result)
+        values.push(require_value<Settled<T>>(mut ctx, move row)?)
+    }
+    move values
+}
+
+/// Join returns every success, failure and stopped reply in the supplied handle order.
+pub fn Context.join<T, C: Request<T>>(mut ctx: Context, name: str, handles: [Handle<C>])
+    -> Vec<Settled<T>> fails { Exit } {
+    let fits = plasmaflow.parallel.fits_instruction_items(.Join([]), handles.len(), {
+        i => plasmaflow.codec.encoded_size(handles[i].step)
+    })
+    require_capacity(mut ctx, fits)?
+    let ids = Vec.with_capacity<u64>(handles.len())
+    for handle in handles { ids.push(handle.step) }
+    let answer = request_parallel(mut ctx, name, .Join(move ids))?
+    let .Joined(results) = move answer else { return invalid_parallel<Vec<Settled<T>>>(mut ctx)? }
+    if results.len() != handles.len() { return invalid_parallel<Vec<Settled<T>>>(mut ctx)? }
+    read_all<T, C>(mut ctx, move results)?
+}
+
+/// A failure returns just the drained, admitted prefix, preserving original item order.
+pub fn Context.each<T, C: Request<T>>(mut ctx: Context, name: str, width: u64, move items: Vec<ParallelItem<C>>)
+    -> Vec<Settled<T>> fails { Exit } {
+    let count = items.len()
+    let fits = plasmaflow.parallel.fits_instruction_items(.Each { width, items: [] }, count, {
+        i => plasmaflow.codec.encoded_size(items[i].item)
+    })
+    require_capacity(mut ctx, fits)?
+    let requests = Vec.with_capacity<plasmaflow.parallel.Item>(count)
+    for entry in move items { requests.push(move entry.item) }
+    let answer = request_parallel(mut ctx, name, .Each { width, items: move requests })?
+    let .Batch(results) = move answer else { return invalid_parallel<Vec<Settled<T>>>(mut ctx)? }
+    if results.len() < std.num.min(width, count) || results.len() > count {
+        return invalid_parallel<Vec<Settled<T>>>(mut ctx)?
+    }
+    read_all<T, C>(mut ctx, move results)?
+}
+
+/// Races can mix result types. Use the winning handle's codec for a started operation.
+pub fn Context.race(mut ctx: Context, name: str, move entries: Vec<plasmaflow.parallel.Entry>)
+    -> plasmaflow.parallel.Winner fails { Exit } {
+    let instruction = plasmaflow.parallel.Instruction.Race(move entries)
+    let answer = request_parallel(mut ctx, name, instruction)?
+    let .Won(winner) = move answer else { return invalid_parallel<plasmaflow.parallel.Winner>(mut ctx)? }
+    let .Race(registered) = instruction else { return invalid_parallel<plasmaflow.parallel.Winner>(mut ctx)? }
+    for entry in registered {
+        if entry.target != winner.target { continue }
+        if winner.key == entry.key && winner.completion.ordinal > 0 { return move winner }
+        break
+    }
+    invalid_parallel<plasmaflow.parallel.Winner>(mut ctx)?
+}
+
+pub fn Handle.read_winner<T, C: Request<T>>(handle: Handle<C>, winner: plasmaflow.parallel.Winner) -> Option<Settled<T>> {
+    if winner.target != .Started(handle.step) { return .None }
+    read_result<T, C>(winner.completion.clone())
+}

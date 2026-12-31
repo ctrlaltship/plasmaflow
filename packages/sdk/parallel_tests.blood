@@ -1,0 +1,152 @@
+namespace plasmaflow
+
+priv fn lookup_call(id: u64) -> Call<u64> {
+    operation("lookup", .Repeatable, id)
+}
+
+priv fn lookup_request(id: u64) -> plasmaflow.definition.Operation {
+    .{ name: "lookup", input: std.json.encode(id), recovery: .Repeatable }
+}
+
+priv fn parallel_step(name: str, instruction: plasmaflow.parallel.Instruction) -> plasmaflow.definition.Step {
+    .{ name: name.clone(), action: .Parallel(std.json.encode(instruction)) }
+}
+
+priv fn save_parallel(mut history: plasmaflow.history.History, name: str,
+    instruction: plasmaflow.parallel.Instruction, answer: plasmaflow.parallel.Answer) {
+    history.append(.{ step: parallel_step(name, instruction), result: .Value(std.json.encode(answer)) })
+}
+
+priv fn first_lookup(mut ctx: Context) fails { Exit } {
+    let _ = ctx.start("first", lookup_call(42))?
+}
+
+test "an unresolved independent start yields a serialized instruction with the exact request" {
+    let history = plasmaflow.history.History.new()
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    let result = try first_lookup(mut ctx)
+    let step = parallel_step("first", .Start(lookup_request(42)))
+    assert ctx.finish(result) == .Request(move step)
+}
+
+priv fn replay_choices(mut ctx: Context) needs { std.test.Asserts } fails { Exit } {
+    let first = ctx.start("first", lookup_call(42))?
+    let second = ctx.start("second", lookup_call(43))?
+    assert first.id() == 1 && second.id() == 2
+    let winner = ctx.race("first answer", [
+        first.entry("local"), second.entry("remote"), wait_entry("deadline", 7),
+    ])?
+    assert winner.key == "remote" && first.read_winner(winner).is_none()
+    let .Some(reply) = second.read_winner(winner) else { assert false; return }
+    assert reply.ordinal == 1 && reply.outcome is .Value(101)
+    ctx.stop("stop local", first)?
+    let replies = ctx.join("both", [first, second])?
+    assert replies[0].ordinal == 2 && replies[0].outcome is .Stopped(.Some("78"))
+    assert replies[1].ordinal == 1 && replies[1].outcome is .Value(101)
+}
+
+test "typed starts, heterogeneous race entries, stop and ordered join replay without a callback" {
+    let history = plasmaflow.history.History.new()
+    save_parallel(mut history, "first", .Start(lookup_request(42)), .Started(1))
+    save_parallel(mut history, "second", .Start(lookup_request(43)), .Started(2))
+    let completed = plasmaflow.parallel.Completion { ordinal: 1, outcome: .Value("101") }
+    let entries: Vec<plasmaflow.parallel.Entry> = [
+        .{ key: "local", target: .Started(1) },
+        .{ key: "remote", target: .Started(2) },
+        .{ key: "deadline", target: .Wait(7) },
+    ]
+    save_parallel(mut history, "first answer", .Race(move entries),
+        .Won(.{ key: "remote", target: .Started(2), completion: completed.clone() }))
+    save_parallel(mut history, "stop local", .Stop(1), .Stopping)
+    save_parallel(mut history, "both", .Join([1, 2]), .Joined([
+        .{ ordinal: 2, outcome: .Stopped(.Some("78")) }, move completed,
+    ]))
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    let result = try replay_choices(mut ctx)
+    assert ctx.finish(result) == .Complete
+}
+
+priv fn replay_batch(mut ctx: Context) needs { std.test.Asserts } fails { Exit } {
+    let results = ctx.each("read", 2, [
+        item("red", lookup_call(1)), item("blue", lookup_call(2)), item("green", lookup_call(3)),
+    ])?
+    assert results.len() == 2
+    assert results[0].outcome is .Value(77)
+    assert results[1].outcome is .Failed { reason: "refused", partial: .Some("5") }
+}
+
+test "typed each exposes the drained prefix and the exact failure" {
+    let history = plasmaflow.history.History.new()
+    let items: Vec<plasmaflow.parallel.Item> = [
+        .{ key: "red", operation: lookup_request(1) },
+        .{ key: "blue", operation: lookup_request(2) },
+        .{ key: "green", operation: lookup_request(3) },
+    ]
+    save_parallel(mut history, "read", .Each { width: 2, items: move items }, .Batch([
+        .{ ordinal: 2, outcome: .Value("77") },
+        .{ ordinal: 1, outcome: .Failed { reason: "refused", partial: .Some("5") } },
+    ]))
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    let result = try replay_batch(mut ctx)
+    assert ctx.finish(result) == .Complete
+}
+
+priv fn notify_once(mut ctx: Context) needs { std.test.Asserts } fails { Exit } {
+    let note = ctx.start("send", command("notify", .Reconcile, 4u64))?
+    let answers = ctx.join("confirm", [note])?
+    assert answers[0].outcome is .Value(_)
+}
+
+test "a started command has the unit codec and refuses a non-null reply" {
+    for value in ["null", "false"] {
+        let history = plasmaflow.history.History.new()
+        let request = plasmaflow.definition.Operation { name: "notify", input: "4", recovery: .Reconcile }
+        save_parallel(mut history, "send", .Start(move request), .Started(5))
+        save_parallel(mut history, "confirm", .Join([5]), .Joined([.{ ordinal: 1, outcome: .Value(value.clone()) }]))
+        let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+        let result = try notify_once(mut ctx)
+        let decision = ctx.finish(result)
+        if value == "null" { assert decision == .Complete }
+        else { assert decision == .Reject(.InvalidResult) }
+    }
+}
+
+priv fn wait_first(mut ctx: Context) fails { Exit } {
+    let first = ctx.start("first", lookup_call(42))?
+    let _ = ctx.join("wait", [first])?
+}
+
+test "a changed request or an incompatible join answer fails replay" {
+    let wrong: Vec<plasmaflow.parallel.Answer> = [
+        .Stopping, .TooLarge, .Joined([]), .Joined([.{ ordinal: 0, outcome: .Value("42") }]),
+        .Joined([.{ ordinal: 1, outcome: .Value("false") }]),
+    ]
+    for answer in wrong {
+        let history = plasmaflow.history.History.new()
+        save_parallel(mut history, "first", .Start(lookup_request(42)), .Started(1))
+        save_parallel(mut history, "wait", .Join([1]), answer)
+        let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+        let result = try wait_first(mut ctx)
+        assert ctx.finish(result) == .Reject(.InvalidResult)
+    }
+    let history = plasmaflow.history.History.new()
+    save_parallel(mut history, "first", .Start(lookup_request(99)), .Started(1))
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    let result = try first_lookup(mut ctx)
+    assert ctx.finish(result) == .Reject(.ChangedStep)
+}
+
+priv fn oversized_items(mut ctx: Context, move input: Vec<ParallelItem<Call<u64>>>) fails { Exit } {
+    let _ = ctx.each("oversize", 1, move input)?
+}
+
+test "SDK preflight counts escaped JSON before allocating the each request vector" {
+    let history = plasmaflow.history.History.new()
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    let key = ""
+    for _ in 0..(plasmaflow.parallel.MAX_INSTRUCTION_BYTES / 8) { key.push("\n\n\n\n") }
+    let input = item(key, lookup_call(1))
+    assert plasmaflow.codec.encoded_size(input.item) == std.json.encode(input.item).len()
+    let result = try oversized_items(mut ctx, [move input])
+    assert ctx.finish(result) == .Reject(.InvalidStep)
+}

@@ -1,20 +1,25 @@
 namespace plasmaflow.triggers
 
 priv const MAX_PICKS: u64 = 128
-priv const MAX_NAME_BYTES: u64 = 512
+priv const MAX_TITLE_BYTES: u64 = 512
 priv const MAX_DESCRIPTION_BYTES: u64 = 4096
 
+priv fn account(mut used: u64, amount: u64) fails { Error } {
+    if amount > plasmaflow.codec.MAX_PAYLOAD_BYTES - used { fail .Limit }
+    used += amount
+}
 
-priv fn check_path(path: Vec<str>) fails { Error } {
+priv fn check_path(path: Vec<str>, mut used: u64) fails { Error } {
     if path.len() > plasmaflow.codec.MAX_DEPTH { fail .Limit }
     for key in path {
         if !plasmaflow.api.valid_pin(key) { fail .InvalidDefinition }
+        account(mut used, key.len())?
     }
 }
 
 priv fn document(body: str) -> std.json.Doc fails { Error } {
-    plasmaflow.codec.validate(body) catch { _ => fail .InvalidPayload }
-    std.json.Doc.parse_with(body, .{ max_depth: plasmaflow.codec.MAX_DEPTH, surrogates: .Reject }) catch {
+    plasmaflow.codec.document(body) catch {
+        plasmaflow.codec.Error.TooLarge => fail .Limit,
         _ => fail .InvalidPayload,
     }
 }
@@ -32,43 +37,48 @@ priv fn accepts(kind: Kind, node: std.json.DocNode) -> bool {
     }
 }
 
-priv fn check_picks(picks: Vec<Pick>) fails { Error } {
+priv fn check_picks(picks: Vec<Pick>, mut used: u64) fails { Error } {
     let names: Set<str> = Set.new()
     for pick in picks {
         if !plasmaflow.api.valid_pin(pick.to) || !names.insert(pick.to.clone()) { fail .InvalidDefinition }
-        check_path(pick.from)?
+        account(mut used, pick.to.len())?
+        check_path(pick.from, mut used)?
         if pick.fallback is .Some(json) {
+            account(mut used, json.len())?
             let doc = document(json) catch { _ => fail .InvalidDefinition }
             if !accepts(pick.kind, doc.root()) { fail .InvalidDefinition }
         }
     }
 }
 
-priv fn check_subject(subject: Subject) fails { Error } {
+priv fn check_subject(subject: Subject, mut used: u64) fails { Error } {
     match subject {
         .Trigger => (),
         .Fixed(name) => if !plasmaflow.api.valid_pin(name) { fail .InvalidDefinition },
         .Field { group, path } => {
             if !plasmaflow.api.valid_pin(group) { fail .InvalidDefinition }
-            check_path(path)?
+            check_path(path, mut used)?
         },
     }
 }
 
 pub fn Trigger.validate(trigger: Trigger) fails { Error } {
     let target = trigger.target
-    if !plasmaflow.api.valid_pin(trigger.id) || !plasmaflow.api.valid_pin(target.workflow) || !plasmaflow.api.valid_pin(target.version)
-        || !target.limits.valid() || target.program > std.i64.MAX.to_u64() { fail .InvalidDefinition }
-    if trigger.title.len() > MAX_NAME_BYTES || trigger.description.len() > MAX_DESCRIPTION_BYTES
+    let used: u64 = 0
+    if !plasmaflow.api.valid_pin(trigger.id) || !plasmaflow.api.valid_pin(target.workflow)
+        || !plasmaflow.api.valid_pin(target.version) || !target.limits.valid()
+        || target.program > std.i64.MAX.to_u64() { fail .InvalidDefinition }
+    if trigger.title.len() > MAX_TITLE_BYTES || trigger.description.len() > MAX_DESCRIPTION_BYTES
         || trigger.picks.len() > MAX_PICKS || trigger.filters.len() > MAX_PICKS { fail .Limit }
     match trigger.source {
         .Event(name) | .Webhook(name) => if !plasmaflow.api.valid_pin(name) { fail .InvalidDefinition },
         .Schedule(schedule) => schedule.validate()?,
     }
-    check_subject(trigger.subject)?
-    check_picks(trigger.picks)?
+    check_subject(trigger.subject, mut used)?
+    check_picks(trigger.picks, mut used)?
     for filter in trigger.filters {
-        check_path(filter.path)?
+        check_path(filter.path, mut used)?
+        account(mut used, filter.equals.len())?
         plasmaflow.codec.validate(filter.equals) catch { _ => fail .InvalidDefinition }
     }
 }

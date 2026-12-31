@@ -6,6 +6,11 @@ pub fn Run.deferral(run: Run) -> Option<plasmaflow.operations.Wait> {
 }
 
 pub fn Run.cancellation(run: Run, identity: plasmaflow.activation.Identity) -> bool fails { plasmaflow.operations.Error } {
+    if identity.step >= TASK_BASE {
+        let .Some(task) = run.task(identity.step - TASK_BASE) else { fail .Stale }
+        if task.identity != identity { fail .Stale }
+        return task.cancelling
+    }
     let .Calling { identity: active, cancelling, .. } = run.phase else { fail .Stale }
     if active != identity { fail .Stale }
     cancelling
@@ -24,7 +29,12 @@ pub fn Update.operation_answer(update: Update) -> Option<plasmaflow.operations.A
 
 priv fn operation_change(run: Run, at: u64, move request: plasmaflow.operations.Request)
     -> Change fails { Error } {
-    let .Calling { identity, cancelling, .. } = run.phase else { fail .Operation(.Stale) }
+    let identity = request.identity
+    let cancelling = run.cancellation(identity) catch { reason => fail .Operation(reason) }
+    if identity.step >= TASK_BASE && request.command is .Defer(_) | .Poll(_) | .Resume { fail .Operation(.Denied) }
+    if request.command is .WriteReceipt(_) && run.operations.has_receipt(identity) {
+        fail .Operation(.ReceiptConflict)
+    }
     let prepared = run.operations.prepare(identity, cancelling, at, move request) catch {
         reason => fail .Operation(reason),
     }
@@ -37,5 +47,6 @@ priv fn operation_change(run: Run, at: u64, move request: plasmaflow.operations.
 pub fn Run.dispatch_revision(run: Run, identity: plasmaflow.activation.Identity)
     -> u64 fails { plasmaflow.operations.Error } {
     let _ = run.cancellation(identity)?
+    if identity.step >= TASK_BASE { return identity.execution }
     run.dispatch_revision
 }

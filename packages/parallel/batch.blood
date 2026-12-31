@@ -1,0 +1,81 @@
+namespace plasmaflow.parallel
+
+/// Input positions are stable. Item i owns ID id + 1 + i even if never admitted.
+@derive(Eq)
+pub struct Batch {
+    pub id: u64,
+    pub name: str,
+    pub width: u64,
+    pub count: u64,
+    pub admitted: u64 = 0,
+    pub running: u64 = 0,
+    pub first_failure: Option<u64> = .None,
+    pub cancelled: bool = false,
+    priv first: u64,
+}
+
+pub fn Batch.ended(batch: Batch) -> bool {
+    batch.running == 0 && (batch.admitted == batch.count || batch.first_failure.is_some() || batch.cancelled)
+}
+
+priv fn check_items(limits: Limits, width: u64, items: Vec<Item>) fails { Error } {
+    if width == 0 || width > limits.width { fail .InvalidWidth }
+    let keys: Set<str> = Set.new()
+    for item in items {
+        check_key(item.key, mut keys)?
+        check_operation(item.operation)?
+    }
+}
+
+priv fn begin_batch(mut board: Board, id: u64, move name: str, width: u64,
+    move items: Vec<Item>, mut change: Change) {
+    let batch = board.batches.len()
+    board.addresses.insert(id, .Batch(batch))
+    board.batches.push(Batch { id, name, width, count: items.len(), first: board.tasks.len() })
+    let step = id
+    for item in move items {
+        step += 1
+        let _ = append_task(mut board, step, move item.key, move item.operation, .Some(batch))
+    }
+    fill_slots(mut board, batch, mut change)
+}
+
+priv fn accepts_items(batch: Batch) -> bool {
+    !batch.cancelled && batch.first_failure.is_none() && batch.admitted < batch.count
+}
+
+priv fn fill_slots(mut board: Board, index: u64, mut change: Change) {
+    if !accepts_items(board.batches[index]) { return }
+    let available = board.batches[index].width - board.batches[index].running
+    let remaining = board.batches[index].count - board.batches[index].admitted
+    let count = std.num.min(available, remaining)
+    let start = board.batches[index].first + board.batches[index].admitted
+    for offset in 0..count { admit(mut board, start + offset, mut change) }
+    board.batches[index].admitted += count
+    board.batches[index].running += count
+}
+
+priv fn retire_item(mut board: Board, batch: u64, id: u64, failed: bool, mut change: Change) {
+    board.batches[batch].running -= 1
+    if failed && board.batches[batch].first_failure.is_none() {
+        board.batches[batch].first_failure = .Some(id)
+    }
+    fill_slots(mut board, batch, mut change)
+}
+
+pub fn Board.batch(board: Board, id: u64) -> Option<view Batch> {
+    let .Some(.Batch(index)) = board.addresses.lookup(id) else { return .None }
+    .Some(board.batches[index])
+}
+
+/// On failure or cancellation, return only the admitted prefix after it drains.
+pub fn Board.results(board: Board, id: u64) -> Option<Vec<view Completion>> fails { Error } {
+    let .Some(batch) = board.batch(id) else { fail .UnknownBatch }
+    if !batch.ended() { return .None }
+    let results = Vec.with_capacity<view Completion>(batch.admitted)
+    for offset in 0..batch.admitted {
+        let .Some(value) = task_result(board.tasks[batch.first + offset]) else { fail .NotReady }
+        results.push(value)
+    }
+    .Some(move results)
+}

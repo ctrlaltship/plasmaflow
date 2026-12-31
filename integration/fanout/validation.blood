@@ -1,0 +1,42 @@
+namespace fanoutcheck
+
+priv const INVALID_RUN: u64 = 8108
+
+priv fn refuse_instruction(mut session: plasmaflow.durable.Session, instruction: plasmaflow.parallel.Instruction,
+    error: plasmaflow.parallel.Error) needs { plasmaflow.store.Journal } fails { Failure } {
+    refused(mut session, .Propose(.Request(step("request", instruction))), .Rejected(.Parallel(error)))?
+}
+
+priv fn reject_invalid_steps() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = begin(INVALID_RUN, 2)?
+    defer session.close()
+    refuse_instruction(mut session, batch(3), .ItemLimit)?
+    refuse_instruction(mut session, .Each { width: 3, items: [item(0)] }, .InvalidWidth)?
+    refuse_instruction(mut session, .Each { width: 1, items: [item(1), item(1)] }, .DuplicateKey)?
+    let malformed = plasmaflow.definition.Step { name: "broken", action: .Parallel("null") }
+    refused(mut session, .Propose(.Request(move malformed)), .Rejected(.Parallel(.InvalidPayload)))?
+    refused(mut session, .Parallel(.Issue { name: "forged", instruction: batch(1) }), .Rejected(.WrongState))?
+    refused(mut session, .Parallel(.Cancel), .Rejected(.WrongState))?
+    issue(mut session, "request", batch(1))?
+    passive(mut session, .Control(.Pause))?
+    refused(mut session, .Parallel(.Claim(2)), .Rejected(.WrongState))?
+    require(session.paused() && session.next_claim().is_none() && session.wake_at().is_none(),
+        "pause admitted queued work")?
+}
+
+priv fn recover_valid_prefix() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(INVALID_RUN))?
+    defer session.close()
+    require(session.paused() && session.fence().revision == 3 && session.outstanding() == [2]
+        && session.parked_id() == .Some(1), "invalid proposal reserved a task or journal position")?
+    passive(mut session, .Control(.Resume))?
+    let task = claim(mut session, 2, 0)?
+    passive(mut session, .Control(.Pause))?
+    confirm(mut session, task, 0)?
+    refused(mut session, .Parallel(.Drive), .Rejected(.WrongState))?
+    passive(mut session, .Control(.Resume))?
+    require(session.drive_ready() && session.wake_at() == .Some(0), "resume lost a completed batch")?
+    passive(mut session, .Parallel(.Drive))?
+    recorded(session, 0, "request", batch(1), .Batch([.{ ordinal: 1, outcome: .Value("0") }]))?
+    complete(mut session, 1)?
+}

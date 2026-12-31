@@ -93,3 +93,17 @@ test "a definitive launch failure releases ownership without manufacturing an ou
     assert session.drained(owner(1).handle)
     assert session.pending().is_empty()
 }
+
+test "cancelling a draining parent releases a detached join without cancelling the detached run" {
+    let session = empty()
+    let _ = apply(mut session, command(1, .Spawn(child_of(1, 2, .Owned))))?
+    launch_child(mut session, 2)?
+    let _ = apply(mut session, command(2, .Spawn(child_of(2, 3, .Detached))))?
+    let _ = apply(mut session, command(3, .Join { parent: owner(2), address: "child-3" }))?
+    observed(mut session, .Observed(outcome(2, .Complete)))?
+    assert !session.drained(owner(1).handle)
+    let _ = apply(mut session, command(4, .Cancel(owner(1).handle)))?
+    assert session.drained(owner(1).handle)
+    assert session.outcome(owner(2).handle) == .Some(.Ended(outcome(2, .Complete)))
+    assert session.pending() == [Intent.Launch(owner(3).handle)]
+}

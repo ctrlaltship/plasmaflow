@@ -1,0 +1,66 @@
+namespace plasmaflow.runner
+
+/// Reconciliation is a separate host operation. Never invoke the original handler on a lookup miss.
+pub fn reconcile(mut session: plasmaflow.durable.Session, binding: Binding, now_ms: u64) -> u64
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    if !binding.matches(session.start_request()) { fail .WrongVersion }
+    let .Some(request) = session.pending() else { fail .Invalid }
+    if session.deferral().is_some() { fail .Invalid }
+    recover(mut session, now_ms, request)?
+}
+
+/// Each task has its own execution identity. The caller chooses which provider
+/// to query. This lookup cannot mint an initial claim.
+pub fn reconcile_task(mut session: plasmaflow.durable.Session, binding: Binding, now_ms: u64, id: u64) -> u64
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    if !binding.matches(session.start_request()) { fail .WrongVersion }
+    let .Some(request) = session.task(id) else { fail .Invalid }
+    recover(mut session, now_ms, request)?
+}
+
+priv fn recover(mut session: plasmaflow.durable.Session, now_ms: u64, request: plasmaflow.activation.Pending)
+    -> u64 needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    let base = session.fence()
+    let result = plasmaflow.worker.Operations.reconcile(request)
+    refresh(mut session, base.epoch, request.identity)?
+    if result is .Inconclusive { return 0 }
+    let next = commit(mut session, now_ms, .Observe { identity: request.identity, outcome: move result })?
+    let coordinator = plasmaflow.coordination.Session.new()
+    dispatch(mut session, mut coordinator, now_ms, move next)?
+}
+
+priv fn dispatch(mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64, move permit: Option<plasmaflow.activation.Permit>) -> u64
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    let count: u64 = 0
+    while move permit is .Some(work) {
+        let identity = work.identity
+        if session.coordinated() {
+            confirm_authority(session, mut coordinator, now_ms) catch {
+                reason => {
+                    let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+                    fail reason
+                },
+            }
+        }
+        let observation = plasmaflow.worker.dispatch(move work)
+        count += 1
+        refresh(mut session, observation.base.epoch, identity)?
+        if observation.outcome is .Inconclusive { return count }
+        permit = commit(mut session, now_ms, .Observe { identity, outcome: move observation.outcome })?
+    }
+    count
+}
+
+priv fn refresh(mut session: plasmaflow.durable.Session, epoch: u64, identity: plasmaflow.activation.Identity)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    session.refresh() catch { reason => fail plasmaflow.durable.public_error(reason) }
+    if session.fence().epoch != epoch { fail .Stale }
+    let _ = session.cancellation(identity) catch { reason => fail plasmaflow.durable.public_error(reason) }
+}
+
+priv fn commit(mut session: plasmaflow.durable.Session, now_ms: u64, move event: plasmaflow.engine.Event)
+    -> Option<plasmaflow.activation.Permit> needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let applied = session.advance(now_ms, move event) catch { reason => fail plasmaflow.durable.public_error(reason) }
+    plasmaflow.durable.Applied.take(move applied)
+}

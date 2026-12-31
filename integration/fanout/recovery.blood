@@ -1,0 +1,58 @@
+namespace fanoutcheck
+
+priv const LOST_REPLY_RUN: u64 = 8106
+
+priv layer LostReply: plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        let result = plasmaflow.store.Journal.append(change, create)?
+        if result is .Fresh(_) { fail .AmbiguousCommit }
+        result
+    }
+}
+
+priv fn lose_claim_reply() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = begin(LOST_REPLY_RUN)?
+    defer session.close()
+    issue(mut session, "start", .Start(operation(41)))?
+    issue(mut session, "answer", .Join([1]))?
+    let previous = session.fence()
+    provide { LostReply } {
+        let result = try passive(mut session, .Parallel(.Claim(1)))
+        require(result is .Err(.Storage(.AmbiguousCommit)), "lost claim reply yielded a grant")?
+    }
+    require(session.fence() == previous && session.task(1).is_none(), "unacknowledged claim mutated the caller")?
+}
+
+priv fn recover_claim() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(LOST_REPLY_RUN))?
+    defer session.close()
+    let identity = pending(session, 1, 41)?
+    let fence = session.fence()
+    let prior = plasmaflow.types.Fence { revision: fence.revision - 1, ..fence }
+    let retry = session.apply(.{
+        expected: prior, command: plasmaflow.api.RUNNER_KEY_BASE + prior.revision, at_ms: NOW,
+        event: .Parallel(.Claim(1)),
+    })?
+    let receipt = plasmaflow.durable.Applied.passive(move retry)?
+    require(receipt == .Duplicate(fence) && identity.execution == fence.revision && session.fence() == fence,
+        "retry repeated a lost claim")?
+    refused(mut session, .Parallel(.Claim(1)), .Rejected(.Parallel(.NotQueued)))?
+    confirm(mut session, identity, 41)?
+    passive(mut session, .Parallel(.Drive))?
+    recorded(session, 0, "start", .Start(operation(41)), .Started(1))?
+    recorded(session, 1, "answer", .Join([1]), .Joined([.{ ordinal: 1, outcome: .Value("41") }]))?
+    complete(mut session, 2)?
+}

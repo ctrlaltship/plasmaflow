@@ -6,6 +6,11 @@ pub struct Failure { pub rule: str }
 priv const RECOVERY_RUN: u64 = 6001
 priv const DISPATCH_OFFSET: u64 = 8001
 
+priv fn relation_base(base: u64) -> u64 fails { Failure } {
+    if base > std.i64.MAX.to_u64() - 2 * RANGE_SIZE { fail Failure { rule: "invalid profile namespace" } }
+    base + RANGE_SIZE
+}
+
 pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
     dispatchcheck.before_reopen(base + DISPATCH_OFFSET) catch { dispatchcheck.Failure { rule } => fail Failure { rule } }
     provide { Range(base) } {
@@ -13,6 +18,11 @@ pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.sto
         operationcheck.before_reopen() catch { operationcheck.Failure { rule } => fail Failure { rule } }
         coordinationcheck.before_reopen() catch { coordinationcheck.Failure { rule } => fail Failure { rule } }
         catalogcheck.before_reopen() catch { catalogcheck.Failure { rule } => fail Failure { rule } }
+        fanoutcheck.before_reopen() catch { fanoutcheck.Failure { rule } => fail Failure { rule } }
+    }
+    let relations = relation_base(base)?
+    provide { Range(relations) } {
+        relationscheck.before_reopen() catch { relationscheck.Failure { rule } => fail Failure { rule } }
     }
 }
 
@@ -23,5 +33,10 @@ pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.stor
         operationcheck.after_reopen() catch { operationcheck.Failure { rule } => fail Failure { rule } }
         coordinationcheck.after_reopen() catch { coordinationcheck.Failure { rule } => fail Failure { rule } }
         catalogcheck.after_reopen() catch { catalogcheck.Failure { rule } => fail Failure { rule } }
+        fanoutcheck.after_reopen() catch { fanoutcheck.Failure { rule } => fail Failure { rule } }
+    }
+    let relations = relation_base(base)?
+    provide { Range(relations) } {
+        relationscheck.after_reopen() catch { relationscheck.Failure { rule } => fail Failure { rule } }
     }
 }

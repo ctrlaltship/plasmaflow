@@ -1,0 +1,95 @@
+namespace relationscheck
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv const START_MS: u64 = 10
+priv const RESUME_MS: u64 = 20
+priv const EXPIRY_MS: u64 = 30
+priv const RELEASE_MS: u64 = 40
+priv const LEASE_MS: u64 = 90
+priv const SLICE: u64 = 32
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle(id: u64) -> plasmaflow.api.Handle { .{ run: id, program: PROGRAM } }
+priv fn owner(id: u64) -> plasmaflow.coordination.Owner { .{ handle: handle(id), epoch: 0 } }
+
+pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    require(coordinator()?.revision() == 0, "relation contracts require an empty coordination journal")?
+    enqueue_contenders()?
+    start_families()?
+    schedule_latest()?
+    interrupt_commits()?
+}
+
+pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    recover_commits()?
+    recover_families()?
+    recover_latest()?
+    finish_contenders()?
+    let restored = coordinator()?
+    require(restored.pending().is_empty(), "a settled child still needs dispatch")?
+    require(restored.deadline().is_none(), "a completed workflow retained a lease")?
+}
+
+priv fn coordinator() -> plasmaflow.coordination.Session
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    plasmaflow.coordination.open() catch { reason => fail Failure { rule: "coordinator recovery failed ($reason)" } }
+}
+
+priv fn dispatch(id: u64, at: u64) -> Option<plasmaflow.coordination.Intent>
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let session = coordinator()?
+    provide { plasmaflow.durable.Gateway } {
+        session.dispatch(handle(id), at) catch { reason => fail Failure { rule: "dispatch of $id failed ($reason)" } }
+    }
+}
+
+priv fn restored(id: u64) -> plasmaflow.durable.Session needs { plasmaflow.store.Journal } fails { Failure } {
+    plasmaflow.durable.open(handle(id)) catch { reason => fail Failure { rule: "recovery of $id failed ($reason)" } }
+}
+
+priv fn fresh(id: u64, work: Work) -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let started = plasmaflow.durable.start(request(id, work)) catch {
+        reason => fail Failure { rule: "start of $id failed ($reason)" },
+    }
+    require(started is .Fresh(_), "run $id already exists")?
+    restored(id)?
+}
+
+priv fn drive(mut session: plasmaflow.durable.Session, at: u64, budget: u64 = SLICE)
+    -> plasmaflow.runner.Progress needs { plasmaflow.store.Journal } fails { Failure } {
+    let id = session.fence().run
+    run_slice(mut session, at, budget) catch { reason => fail Failure { rule: "driver for $id failed ($reason)" } }
+}
+
+priv fn cancel(mut session: plasmaflow.durable.Session, at: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    let event = plasmaflow.engine.Event.Control(.Cancel)
+    let change = session.advance(at, move event) catch { reason => fail Failure { rule: "cancel failed ($reason)" } }
+    let result = plasmaflow.durable.Applied.passive(move change) catch {
+        reason => fail Failure { rule: "cancel authorized external work ($reason)" },
+    }
+    require(result is .Fresh(_), "cancellation lost the run fence")?
+}
+
+priv fn expect_output(session: plasmaflow.durable.Session, report: Report) fails { Failure } {
+    let view = session.query()
+    let id = view.fence.run
+    require(view.status == .Complete && view.output == .Some(std.json.encode(report)), "wrong output for $id")?
+}
+
+priv fn check_replay(original: plasmaflow.api.View, at: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    let id = original.fence.run
+    let previously = coordinator()?.revision()
+    let replay = restored(id)?
+    defer replay.close()
+    let progress = drive(mut replay, at)?
+    require(progress.reason == .Terminal && progress.dispatches == 0 && progress.activations == 0,
+        "reopening terminal run $id resumed work")?
+    require(replay.query() == original && coordinator()?.revision() == previously,
+        "terminal replay of $id changed a journal")?
+}

@@ -1,0 +1,73 @@
+namespace fanoutcheck
+
+priv const CANCEL_RUN: u64 = 8103
+priv const RETURN_RUN: u64 = 8104
+priv const REJECT_RUN: u64 = 8107
+
+priv fn start_pair(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    issue(mut session, "first", .Start(operation(41)))?
+    issue(mut session, "second", .Start(operation(42)))?
+    let _ = claim(mut session, 1, 41)?
+    require(session.next_claim() == .Some(2) && session.task(2).is_none(), "second task escaped the queue")?
+}
+
+priv fn recorded_pair(session: plasmaflow.durable.Session) fails { Failure } {
+    recorded(session, 0, "first", .Start(operation(41)), .Started(1))?
+    recorded(session, 1, "second", .Start(operation(42)), .Started(2))?
+}
+
+priv fn withdraw(run: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = begin(run)?
+    defer session.close()
+    start_pair(mut session)?
+    if run == CANCEL_RUN {
+        issue(mut session, "race", choices())?
+        passive(mut session, offer(3, 1, 51))?
+        passive(mut session, .Control(.Cancel))?
+    } else {
+        passive(mut session, .Propose(.Reject(.ChangedStep)))?
+    }
+    require(session.status() == .Cancelling && session.outstanding() == [1] && session.next_claim().is_none()
+        && !session.drive_ready() && session.wake_at().is_none(), "closure abandoned a claim or admitted more work")?
+    refused(mut session, .Parallel(.Claim(2)), .Rejected(.Parallel(.Cancelled)))?
+}
+
+priv fn drain_withdrawn(run: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(run))?
+    defer session.close()
+    recorded_pair(session)?
+    let task = pending(session, 1, 41, true)?
+    require(session.status() == .Cancelling && session.parked_id().is_none(), "closure lost a live claim")?
+    if run == CANCEL_RUN {
+        require(session.reservation(3, 1)? == .Release(51) && session.reservation(3, 2)? == .Withdraw,
+            "cancelled race consumed a delivery")?
+        confirm(mut session, task, 41)?
+        terminal(session, .Cancelled, 2, .None)?
+    } else {
+        passive(mut session, .Observe { identity: task, outcome: .FencedAbsent })?
+        terminal(session, .Failed, 2, .None)?
+    }
+}
+
+priv fn return_early() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = begin(RETURN_RUN)?
+    defer session.close()
+    start_pair(mut session)?
+    passive(mut session, .Propose(.Return("77")))?
+    require(session.status() == .Waiting && session.query().output.is_none()
+        && session.next_claim() == .Some(2) && session.wake_at() == .Some(0), "early return lost queued work")?
+}
+
+priv fn publish_return() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(RETURN_RUN))?
+    defer session.close()
+    recorded_pair(session)?
+    let first = pending(session, 1, 41)?
+    let second = claim(mut session, 2, 42)?
+    confirm(mut session, second, 42)?
+    require(session.status() == .Waiting && session.query().output.is_none() && session.wake_at().is_none(),
+        "early result escaped before the final observation")?
+    confirm(mut session, first, 41)?
+    terminal(session, .Complete, 2, .Some("77"))?
+}

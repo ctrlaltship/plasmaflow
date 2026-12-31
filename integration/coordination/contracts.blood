@@ -36,11 +36,13 @@ priv fn prepare() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow
     let _ = session.submit(.{ key: 303, at_ms: 11, action: .Deliver(event(303)) })?
     let _ = session.submit(.{ key: 304, at_ms: 11, action: .Deliver(event(304)) })?
     require(session.outcome(handle(303)) == .Some(.Superseded(handle(304))), "latest waiter did not coalesce")?
+    prepare_bridge(mut session)?
 }
 
 priv fn resume() needs { plasmaflow.store.Journal }
     fails { Failure, plasmaflow.coordination.Error } {
     let session = plasmaflow.coordination.open()?
+    resume_bridge(mut session)?
     check_pool(mut session)?
     provide { plasmaflow.durable.Gateway } {
         resolve_child(mut session)?
@@ -49,6 +51,8 @@ priv fn resume() needs { plasmaflow.store.Journal }
     let recovered = plasmaflow.coordination.open()?
     require(recovered.pending().is_empty(), "terminal work remained dispatchable after reopen")?
     require(recovered.deadline().is_none(), "coordinator retained an expired pool claim")?
+    commit_cuts(mut recovered)?
+    replacement_cuts(mut recovered)?
 }
 
 priv fn event(id: u64) -> plasmaflow.triggers.Delivery {

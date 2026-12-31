@@ -1,0 +1,46 @@
+namespace plasmaflow.parallel
+
+priv fn check_address(board: Board, id: u64, name: str, children: u64) fails { Error } {
+    if board.cancelled { fail .Cancelled }
+    check_name(name)?
+    if children > board.limits.items { fail .ItemLimit }
+    if children >= board.limits.steps - board.reserved() { fail .StepLimit }
+    if children > std.u64.MAX - id { fail .Overflow }
+    for offset in 0..=children {
+        if board.addresses.contains(id + offset) { fail .DuplicateId }
+    }
+}
+
+priv fn check_name(name: str) fails { Error } {
+    if name.trim_view().is_empty() { fail .InvalidName }
+}
+
+priv fn check_key(key: str, mut seen: Set<str>) fails { Error } {
+    check_name(key)?
+    if !seen.insert(key.clone()) { fail .DuplicateKey }
+}
+
+priv fn check_json(body: str) fails { Error } {
+    plasmaflow.codec.validate(body) catch { _ => fail .InvalidPayload }
+}
+
+priv fn check_operation(operation: plasmaflow.definition.Operation) fails { Error } {
+    if !plasmaflow.definition.valid_name(operation.name) { fail .InvalidName }
+    check_json(operation.input)?
+}
+
+priv fn check_partial(partial: Option<str>) fails { Error } {
+    if partial is .Some(body) { check_json(body)? }
+}
+
+priv fn check_outcome(board: Board, outcome: Outcome) fails { Error } {
+    if board.ordinal == std.u64.MAX { fail .Overflow }
+    match outcome {
+        .Value(body) => check_json(body)?,
+        .Failed { reason, partial } => {
+            check_name(reason)?
+            check_partial(partial)?
+        },
+        .Stopped(partial) => check_partial(partial)?,
+    }
+}

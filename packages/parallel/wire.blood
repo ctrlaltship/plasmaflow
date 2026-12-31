@@ -1,0 +1,60 @@
+namespace plasmaflow.parallel
+
+pub const MAX_INSTRUCTION_BYTES: u64 = plasmaflow.codec.MAX_PAYLOAD_BYTES
+
+/// Untrusted requests must pass byte, width and item gates before the typed
+/// decoder can allocate a Vec. The cursor borrows the original frame.
+pub fn decode_instruction(text: str, limits: Limits) -> Instruction fails { Error } {
+    if text.len() > MAX_INSTRUCTION_BYTES { fail .InvalidPayload }
+    check_vectors(std.json.Cursor.new(text), limits, 0)?
+    plasmaflow.codec.decode<Instruction>(text, MAX_INSTRUCTION_BYTES) catch { _ => fail .InvalidPayload }
+}
+
+priv fn check_vectors(value: std.json.Cursor, limits: Limits, depth: u64) fails { Error } {
+    if depth > plasmaflow.codec.MAX_DEPTH { fail .InvalidPayload }
+    let kind = value.kind() catch { _ => fail .InvalidPayload }
+    if kind == .Array { return count_items(value, limits.items)? }
+    if kind != .Object { return }
+    let cursor = value
+    while true {
+        let field = cursor.next_field() catch { _ => fail .InvalidPayload }
+        let .Some(member) = field else { break }
+        if std.json.key_eq(member.key_raw, "width") {
+            let width = member.value.as_u64() catch { _ => fail .InvalidPayload }
+            if width == 0 || width > limits.width { fail .InvalidWidth }
+        }
+        check_vectors(member.value, limits, depth + 1)?
+    }
+}
+
+// Join, Race and Each have a single flat vector. Operation bodies are strings.
+priv fn count_items(value: std.json.Cursor, limit: u64) fails { Error } {
+    let cursor = value
+    let count: u64 = 0
+    while true {
+        let item = cursor.next_elem() catch { _ => fail .InvalidPayload }
+        if item.is_none() { break }
+        if count == limit { fail .ItemLimit }
+        count += 1
+    }
+}
+
+/// Count a flat vector before materializing its elements. The empty encoding
+/// already pays for brackets and metadata. Only elements and commas remain.
+pub fn fits_instruction_items(empty: Instruction, count: u64, size_at: u64 -> u64) -> bool {
+    fits_vector(plasmaflow.codec.encoded_size(empty), count, MAX_INSTRUCTION_BYTES, size_at)
+}
+
+priv fn fits_vector(empty: u64, count: u64, limit: u64, size_at: u64 -> u64) -> bool {
+    if empty > limit { return false }
+    if count == 0 { return true }
+    let commas = count - 1
+    if commas > limit - empty { return false }
+    let remaining = limit - empty - commas
+    for i in 0..count {
+        let bytes = size_at(i)
+        if bytes > remaining { return false }
+        remaining -= bytes
+    }
+    true
+}

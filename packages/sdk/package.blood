@@ -3,8 +3,12 @@ Package {
     caps: []
     test_caps: []
     deps: [
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.codec" }
         Dep { name: "plasmaflow.definition" }
         Dep { name: "plasmaflow.inbox" }
+        Dep { name: "plasmaflow.interrun" }
+        Dep { name: "plasmaflow.parallel" }
         Dep { name: "plasmaflow.reports" }
         Dep { name: "plasmaflow.runtime" }
     ]

@@ -59,7 +59,7 @@ test "page size limits split escaped message bodies without dropping a post" {
     let first = inbox.messages(.{ handle })?
     let cursor = first.len()
     assert cursor > 0 && cursor < MAX_PAGE_SIZE.to_u64()
-    assert encoded_size(Reply.Messages(move first)) <= MAX_FRAME_BYTES
+    assert plasmaflow.codec.encoded_size(Reply.Messages(move first)) <= MAX_FRAME_BYTES
     let second = inbox.messages(.{ handle, after: cursor })?
     assert second[0].ordinal == cursor + 1 && cursor + second.len() == MAX_PAGE_SIZE.to_u64()
 }

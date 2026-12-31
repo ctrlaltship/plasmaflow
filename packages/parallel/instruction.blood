@@ -1,0 +1,96 @@
+namespace plasmaflow.parallel
+
+// The engine reserves the high bit for its parallel operation identities.
+priv const MAX_POOL_ID: u64 = std.u64.MAX >> 1
+
+priv fn allocate(pool: Pool, children: u64) -> u64 fails { Error } {
+    let used = pool.board.reserved()
+    if used >= MAX_POOL_ID || children >= MAX_POOL_ID - used { fail .Overflow }
+    used + 1
+}
+
+priv fn issue(pool: Pool, move name: str, move instruction: Instruction, mut update: Update) fails { Error } {
+    if pool.cancelled() { fail .Cancelled }
+    if pool.waiting() { fail .Busy }
+    if update.width == 0 { fail .InvalidWidth }
+    check_name(name)?
+    match move instruction {
+        .Start(operation) => {
+            let id = allocate(pool, 0)?
+            stage(pool, .Start { id, name, operation }, mut update)?
+            update.queued += 1
+            update.answer = .Some(.Started(id))
+        },
+        .Stop(id) => {
+            stage(pool, .Stop(id), mut update)?
+            if pool.queue.contains(id) { update.withdraw.push(id) }
+            update.answer = .Some(.Stopping)
+        },
+        .Join(ids) => prepare_join(pool, move ids, mut update)?,
+        .Race(entries) => prepare_race(pool, move name, move entries, mut update)?,
+        .Each { width, items } => {
+            let count = items.len()
+            let id = allocate(pool, count)?
+            stage(pool, .Each { id, name, width, items }, mut update)?
+            update.queued += std.num.min(width, count)
+            park(mut update, listener(.Batch(id)), count == 0)
+        },
+    }
+}
+
+priv fn park(mut update: Update, move selection: Listener, ready: bool) {
+    update.park = .Some(move selection)
+    update.waiting = true
+    update.ready = ready
+}
+
+priv fn prepare_join(pool: Pool, move ids: Vec<u64>, mut update: Update) fails { Error } {
+    if ids.len() > pool.board.limits.items { fail .ItemLimit }
+    let selection = listener(.Idle)
+    for id in ids {
+        if pool.board.settle(id)?.is_none() { selection.members.insert(id, ()) }
+    }
+    let ready = selection.members.is_empty()
+    selection.kind = .Join(move ids)
+    park(mut update, move selection, ready)
+}
+
+priv fn prepare_race(pool: Pool, move name: str, move entries: Vec<Entry>, mut update: Update) fails { Error } {
+    let id = allocate(pool, 0)?
+    let event = Event.Race { id, name, entries }
+    pool.board.validate(event)?
+    let selection = listener(.Race(id))
+    let ready = false
+    if event is .Race { entries: targets, .. } {
+        for entry in targets {
+            if entry.target is .Started(task) {
+                selection.members.insert(task, ())
+                if pool.board.settle(task)?.is_some() { ready = true }
+            }
+        }
+    }
+    update.event = .Some(move event)
+    park(mut update, move selection, ready)
+}
+
+/// Produce the answer only after every required input is visible. A decision
+/// consumes its listener, preventing a repeated drive from minting a new answer.
+priv fn drive(pool: Pool, mut update: Update) fails { Error } {
+    if !pool.drive_ready() { fail .NotReady }
+    let limit = pool.board.limits.answer_bytes
+    let answer: Answer = match pool.listener.kind {
+        .Idle => fail .NotReady,
+        .Join(ids) => bounded_group(pool.board.join(ids)?, limit, { move rows => .Joined(move rows) })?,
+        .Batch(id) => bounded_group(pool.board.results(id)?, limit, { move rows => .Batch(move rows) })?,
+        .Race(id) => {
+            let (index, winner) = resolve_choice(pool.board, id)?
+            let .Some(position) = winner else { fail .ClosedRace }
+            let chosen = choice_at(pool.board, index, position)?
+            update.event = .Some(.Resolve(id))
+            bounded_winner(chosen, limit)
+        },
+    }
+    update.answer = .Some(move answer)
+    update.waiting = false
+    update.ready = false
+}

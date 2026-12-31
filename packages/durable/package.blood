@@ -12,6 +12,7 @@ Package {
         Dep { name: "plasmaflow.inbox" }
         Dep { name: "plasmaflow.leases" }
         Dep { name: "plasmaflow.operations" }
+        Dep { name: "plasmaflow.parallel" }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.types" }
     ]

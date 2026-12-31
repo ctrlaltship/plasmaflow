@@ -1,0 +1,124 @@
+namespace plasmaflow.parallel
+
+@derive(Copy, Eq)
+priv enum Decision { Open, Won(u64), Cancelled }
+
+@derive(Eq)
+priv struct Race {
+    priv id: u64,
+    priv name: str,
+    priv entries: Vec<Entry>,
+    priv waits: Vec<Wait> = [],
+    priv slots: Map<u64, u64>,
+    priv decision: Decision = .Open,
+}
+
+@derive(Copy)
+pub struct WinnerView {
+    pub key: view str,
+    pub target: Target,
+    pub completion: view Completion,
+}
+
+priv fn check_entries(board: Board, entries: Vec<Entry>) fails { Error } {
+    if entries.is_empty() { fail .EmptyRace }
+    if entries.len() > board.limits.items { fail .ItemLimit }
+    let keys: Set<str> = Set.new()
+    for entry in entries {
+        check_key(entry.key, mut keys)?
+        if entry.target is .Started(id) { let _ = started_index(board, id)? }
+    }
+}
+
+priv fn register(mut board: Board, id: u64, move name: str, move entries: Vec<Entry>, mut change: Change) {
+    let race = Race { id, name, entries, slots: Map.new() }
+    for entry in race.entries {
+        if entry.target is .Wait(wait) && !race.slots.contains(wait) {
+            race.slots.insert(wait, race.waits.len())
+            race.waits.push(Wait { id: wait })
+            change.waits.push(Reservation { race: id, wait, action: .Register })
+        }
+    }
+    board.addresses.insert(id, .Race(board.races.len()))
+    board.open_races.insert(board.races.len(), ())
+    board.races.push(move race)
+}
+
+priv fn race_index(board: Board, id: u64) -> u64 fails { Error } {
+    let .Some(.Race(index)) = board.addresses.lookup(id) else { fail .UnknownRace }
+    index
+}
+
+priv fn observation(board: Board, index: u64, target: Target) -> Option<view Completion> fails { Error } {
+    match target {
+        .Started(id) => board.settle(id)?,
+        .Wait(id) => {
+            let slot = wait_slot(board.races[index], id)?
+            if board.races[index].waits[slot].result is .Some(result) { return .Some(result) }
+            .None
+        },
+    }
+}
+
+/// Ordinals are unique. Equal observations are aliases, resolved by first declaration.
+priv fn resolve_choice(board: Board, id: u64) -> (u64, Option<u64>) fails { Error } {
+    let index = race_index(board, id)?
+    let race = board.races[index]
+    match race.decision {
+        .Cancelled => fail .ClosedRace,
+        .Won(_) => return (index, .None),
+        .Open => (),
+    }
+    let winner: Option<u64> = .None
+    let earliest: u64 = 0
+    for position in 0..race.entries.len() {
+        let target = race.entries[position].target
+        let .Some(candidate) = observation(board, index, target)? else { continue }
+        if winner.is_none() || candidate.ordinal < earliest {
+            winner = .Some(position)
+            earliest = candidate.ordinal
+        }
+    }
+    if winner.is_none() { fail .NotReady }
+    (index, winner)
+}
+
+priv fn close_race(mut board: Board, index: u64, decision: Decision, mut change: Change) {
+    let _ = board.open_races.remove(index)
+    settle_race(mut board.races[index], decision, mut change)
+}
+
+priv fn settle_race(mut race: Race, decision: Decision, mut change: Change) {
+    let id = race.id
+    let winner: Option<Target> = if decision is .Won(choice) {
+        .Some(race.entries[choice].target)
+    } else { .None }
+    race.decision = decision
+    for wait in mut race.waits {
+        let won = winner == .Some(.Wait(wait.id))
+        wait.action = disposition(wait.action, won)
+        change.waits.push(Reservation { race: id, wait: wait.id, action: wait.action })
+    }
+}
+
+/// A replay reads the immutable selected entry instead of competing again.
+pub fn Board.winner(board: Board, id: u64) -> Option<WinnerView> fails { Error } {
+    let index = race_index(board, id)?
+    let race = board.races[index]
+    match race.decision {
+        .Open => .None,
+        .Cancelled => fail .ClosedRace,
+        .Won(position) => .Some(choice_at(board, index, position)?),
+    }
+}
+
+pub fn Board.race_name(board: Board, id: u64) -> view str fails { Error } {
+    let index = race_index(board, id)?
+    board.races[index].name
+}
+
+priv fn choice_at(board: Board, index: u64, position: u64) -> WinnerView fails { Error } {
+    let entry = board.races[index].entries[position]
+    let .Some(completion) = observation(board, index, entry.target)? else { fail .NotReady }
+    WinnerView { key: entry.key, target: entry.target, completion }
+}

@@ -1,0 +1,179 @@
+namespace relationscheck
+
+priv const JOIN_PARENT: u64 = 8310
+priv const JOIN_CHILD: u64 = 8311
+priv const STOP_PARENT: u64 = 8312
+priv const STOP_CHILD: u64 = 8313
+priv const FREE_PARENT: u64 = 8314
+priv const FREE_CHILD: u64 = 8315
+priv const OWN_PARENT: u64 = 8316
+priv const OWN_CHILD: u64 = 8317
+priv const CHILD_STOCK: str = "child-stock"
+
+priv fn calculation(id: u64, units: u64) -> plasmaflow.api.Start {
+    request(id, .Calculate { units, wake_ms: RESUME_MS })
+}
+
+priv fn launch(id: u64, at: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    let log = coordinator()?
+    require(log.pending().contains(.Launch(handle(id))), "no launch authorization for $id")?
+    require(dispatch(id, at)? == .Some(.Observe(handle(id))), "launch of $id failed")?
+}
+
+priv fn start_child(id: u64, parent: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    let log = coordinator()?
+    require(log.child(handle(parent), "workflow/0") == .Some(handle(id)), "missing child address for $id")?
+    launch(id, START_MS)?
+    let child = restored(id)?
+    defer child.close()
+    require(blocked(drive(mut child, START_MS)?) && child.status() == .Sleeping, "child $id did not sleep")?
+}
+
+priv fn prepare_join() needs { plasmaflow.store.Journal } fails { Failure } {
+    let parent = fresh(JOIN_PARENT, .Join(calculation(JOIN_CHILD, 21)))?
+    defer parent.close()
+    require(blocked(drive(mut parent, START_MS)?) && obligation(parent)?.step == 1, "join did not park")?
+    let state = coordinator()?.state(handle(JOIN_PARENT))
+    require(state is .Some(wait) && wait.owned == 1 && wait.joining == .Some(handle(JOIN_CHILD)),
+        "join did not reserve the owned child")?
+    start_child(JOIN_CHILD, JOIN_PARENT)?
+}
+
+priv fn prepare_stop() needs { plasmaflow.store.Journal } fails { Failure } {
+    let claim = Work.Reserve(.{ name: CHILD_STOCK, units: 15, wait_until: .Some(RELEASE_MS), expires_ms: LEASE_MS })
+    let parent = fresh(STOP_PARENT, .Join(request(STOP_CHILD, claim)))?
+    defer parent.close()
+    require(blocked(drive(mut parent, START_MS)?), "cancellable join did not park")?
+    start_child(STOP_CHILD, STOP_PARENT)?
+    let before = coordinator()?.pool(owner(STOP_CHILD), .Shared, CHILD_STOCK)
+    require(before is .Some(pool) && pool.held == 1, "owned child never acquired its lease")?
+    cancel(mut parent, START_MS)?
+    require(blocked(drive(mut parent, START_MS)?) && parent.closing() == .Some(.Cancel),
+        "parent acknowledged cancellation before its running child")?
+    let log = coordinator()?
+    require(!log.drained(handle(STOP_PARENT)) && log.pending().contains(.Cancel(handle(STOP_CHILD))),
+        "cancellation lost the owned child")?
+    require(log.drained(handle(STOP_CHILD)), "child retained a grant after cancellation")?
+}
+
+priv fn prepare_detached() needs { plasmaflow.store.Journal } fails { Failure } {
+    let parent = fresh(FREE_PARENT, .Launch {
+        request: calculation(FREE_CHILD, 17), policy: .Detached, wait_until: .Some(RELEASE_MS),
+    })?
+    defer parent.close()
+    require(blocked(drive(mut parent, START_MS)?), "detached parent did not sleep")?
+    start_child(FREE_CHILD, FREE_PARENT)?
+    cancel(mut parent, START_MS)?
+    require(drive(mut parent, START_MS)?.reason == .Terminal && parent.status() == .Cancelled,
+        "detached child blocked parent cleanup")?
+    let log = coordinator()?
+    require(log.drained(handle(FREE_PARENT)) && log.pending().contains(.Observe(handle(FREE_CHILD))),
+        "cancelling the parent cancelled its detached child")?
+}
+
+priv fn prepare_owned() needs { plasmaflow.store.Journal } fails { Failure } {
+    let parent = fresh(OWN_PARENT, .Launch {
+        request: calculation(OWN_CHILD, 9), policy: .Owned, wait_until: .None,
+    })?
+    defer parent.close()
+    require(blocked(drive(mut parent, START_MS)?) && parent.closing() == .Some(.Complete)
+        && parent.query().output.is_none(), "completion escaped before child cleanup")?
+    let state = coordinator()?.state(handle(OWN_PARENT))
+    require(state is .Some(run) && run.sealed && run.owned == 1, "finishing parent remained open")?
+    start_child(OWN_CHILD, OWN_PARENT)?
+}
+
+priv fn start_families() needs { plasmaflow.store.Journal } fails { Failure } {
+    prepare_join()?
+    prepare_stop()?
+    prepare_detached()?
+    prepare_owned()?
+}
+
+priv fn finish_calculation(id: u64, quantity: u64) -> plasmaflow.api.View
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let child = restored(id)?
+    defer child.close()
+    let progress = drive(mut child, RESUME_MS)?
+    require(progress.reason == .Terminal && progress.dispatches == 1, "child $id did not pack exactly once")?
+    expect_output(child, .Quantity(quantity))?
+    check_replay(child.query(), RESUME_MS)?
+    child.query()
+}
+
+priv fn publish(result: plasmaflow.api.View) needs { plasmaflow.store.Journal } fails { Failure } {
+    let id = result.fence.run
+    require(dispatch(id, RESUME_MS)?.is_none(), "observed child $id remained dispatchable")?
+    require(coordinator()?.outcome(handle(id)) == .Some(.Ended(result.clone())), "lost outcome for $id")?
+}
+
+priv fn waiting_for_observation(mut parent: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let fence = parent.fence()
+    let before = coordinator()?.revision()
+    require(blocked(drive(mut parent, RESUME_MS)?) && parent.fence() == fence && coordinator()?.revision() == before,
+        "parent resumed without an observed outcome or duplicated its request")?
+}
+
+priv fn recover_join() needs { plasmaflow.store.Journal } fails { Failure } {
+    let parent = restored(JOIN_PARENT)?
+    defer parent.close()
+    let result = finish_calculation(JOIN_CHILD, 42)?
+    waiting_for_observation(mut parent)?
+    publish(result)?
+    require(drive(mut parent, RESUME_MS)?.reason == .Terminal, "observed child did not resolve join")?
+    expect_output(parent, .Joined(.Ended(move result)))?
+    check_replay(parent.query(), RESUME_MS)?
+}
+
+priv fn recover_stop() needs { plasmaflow.store.Journal } fails { Failure } {
+    let parent = restored(STOP_PARENT)?
+    defer parent.close()
+    require(parent.closing() == .Some(.Cancel), "lost parent cancellation on restart")?
+    require(dispatch(STOP_CHILD, RESUME_MS)? == .Some(.Observe(handle(STOP_CHILD))),
+        "cancellation did not schedule terminal observation")?
+    let child = restored(STOP_CHILD)?
+    defer child.close()
+    require(child.closing() == .Some(.Cancel), "child bypassed its cleanup obligation")?
+    let progress = drive(mut child, RESUME_MS)?
+    require(progress.reason == .Terminal && progress.dispatches == 0 && child.status() == .Cancelled,
+        "cancelled child performed work")?
+    waiting_for_observation(mut parent)?
+    publish(child.query())?
+    require(drive(mut parent, RESUME_MS)?.reason == .Terminal && parent.status() == .Cancelled,
+        "parent cancellation did not settle")?
+    require(coordinator()?.read(owner(STOP_CHILD), .Shared, CHILD_STOCK).is_none(), "cancelled child wrote stock")?
+    check_replay(parent.query(), RESUME_MS)?
+}
+
+priv fn recover_detached() needs { plasmaflow.store.Journal } fails { Failure } {
+    let parent = restored(FREE_PARENT)?
+    defer parent.close()
+    let state = coordinator()?.state(handle(FREE_CHILD))
+    require(state is .Some(run) && run.cancellation_ms.is_none(), "detached child inherited cancellation")?
+    publish(finish_calculation(FREE_CHILD, 34)?)?
+    require(parent.status() == .Cancelled, "detached child changed its parent outcome")?
+    check_replay(parent.query(), RESUME_MS)?
+}
+
+priv fn recover_owned() needs { plasmaflow.store.Journal } fails { Failure } {
+    let parent = restored(OWN_PARENT)?
+    defer parent.close()
+    let result = finish_calculation(OWN_CHILD, 18)?
+    waiting_for_observation(mut parent)?
+    publish(result)?
+    require(drive(mut parent, RESUME_MS)?.reason == .Terminal, "owned child did not release its parent")?
+    expect_output(parent, .Started(.{ handle: handle(OWN_CHILD), address: "workflow/0" }))?
+    check_replay(parent.query(), RESUME_MS)?
+}
+
+priv fn recover_families() needs { plasmaflow.store.Journal } fails { Failure } {
+    recover_join()?
+    recover_stop()?
+    recover_detached()?
+    recover_owned()?
+    let log = coordinator()?
+    for id in [JOIN_PARENT, STOP_PARENT, FREE_PARENT, OWN_PARENT] {
+        require(log.drained(handle(id)), "parent $id retained a child")?
+    }
+}

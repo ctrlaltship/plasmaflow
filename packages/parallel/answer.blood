@@ -1,0 +1,30 @@
+namespace plasmaflow.parallel
+
+/// Decide against borrowed completions first. Even many aliases of a large
+/// reply use only one pointer each until the full answer fits the pinned cap.
+priv fn bounded_group(values: Option<Vec<view Completion>>, limit: u64,
+    wrap: (move Vec<Completion>) -> Answer) -> Answer fails { Error } {
+    let .Some(rows) = values else { fail .NotReady }
+    let empty = plasmaflow.codec.encoded_size(wrap([]))
+    let fits = fits_vector(empty, rows.len(), limit, {
+        i => plasmaflow.codec.encoded_size<Completion>(rows[i])
+    })
+    if !fits { return .TooLarge }
+    let results = Vec.with_capacity<Completion>(rows.len())
+    for row in rows { results.push(row.to_owned()) }
+    wrap(move results)
+}
+
+/// Measure the fixed envelope using the actual encoder. Substitute the sizes
+/// of the two borrowed fields without copying the key or the result body.
+priv fn bounded_winner(winner: WinnerView, limit: u64) -> Answer {
+    let blank = Completion { ordinal: 0, outcome: .Value("") }
+    let fields = plasmaflow.codec.encoded_size(blank) + std.json.str_encoded_len("")
+    let template = Answer.Won(.{ key: "", target: winner.target, completion: move blank })
+    let overhead = plasmaflow.codec.encoded_size(template) - fields
+    let key = std.json.str_encoded_len(winner.key)
+    if overhead > limit || key > limit - overhead { return .TooLarge }
+    let remaining = limit - overhead - key
+    if plasmaflow.codec.encoded_size<Completion>(winner.completion) > remaining { return .TooLarge }
+    .Won(winner.owned())
+}

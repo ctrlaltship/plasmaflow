@@ -1,0 +1,69 @@
+namespace plasmaflow.bridge
+
+priv fn token(parent: plasmaflow.coordination.Owner, grant: plasmaflow.interrun.Grant)
+    -> plasmaflow.coordination.Token {
+    .{ owner: .{ handle: parent.handle, epoch: grant.epoch }, ticket: grant.ticket }
+}
+
+priv fn child_address(step: u64) -> str { "workflow/$step" }
+
+priv fn require_child(session: plasmaflow.coordination.Session, parent: plasmaflow.coordination.Owner,
+    child: plasmaflow.interrun.Child) fails { plasmaflow.coordination.Error } {
+    if session.child(parent.handle, child.address) != .Some(child.handle) { fail .WrongOwner }
+}
+
+priv fn translate(session: plasmaflow.coordination.Session, parent: plasmaflow.coordination.Owner,
+    step: u64, request: plasmaflow.interrun.Request) -> plasmaflow.coordination.Action
+    fails { plasmaflow.coordination.Error } {
+    match request {
+        .Acquire(lock) => .Acquire(.{
+            owner: parent, address: "workflow", name: lock.name.clone(), capacity: lock.capacity,
+            scope: if lock.scope == .Run { .Run } else { .Shared }, expires_ms: lock.expires_ms,
+        }),
+        .Release(grant) => .Release(token(parent, grant)),
+        .Renew { grant, expires_ms } => .Renew { token: token(parent, grant), expires_ms },
+        .Write { grant, value } => .Write { token: token(parent, grant), value: value.clone() },
+        .Start { start, policy } => .Spawn(.{
+            parent, address: child_address(step), start: start.clone(),
+            policy: if policy == .Owned { .Owned } else { .Detached },
+        }),
+        .Join(child) => {
+            require_child(session, parent, child)?
+            .Join { parent, address: child.address.clone() }
+        },
+        .Cancel(child) => {
+            require_child(session, parent, child)?
+            .Cancel(child.handle)
+        },
+        .Latest { subject, start } => .Admit { subject: subject.clone(), start: start.clone() },
+    }
+}
+
+priv fn child_result(move result: plasmaflow.coordination.Outcome) -> plasmaflow.interrun.Outcome {
+    match move result {
+        .Ended(view) => .Ended(move view),
+        .Withdrawn => .Withdrawn,
+        .Superseded(handle) => .Superseded(handle),
+        .Rejected(reason) => .Rejected(reason),
+    }
+}
+
+priv fn resolve(session: plasmaflow.coordination.Session, parent: plasmaflow.coordination.Owner,
+    step: u64, ticket: u64, request: plasmaflow.interrun.Request) -> Option<plasmaflow.interrun.Answer>
+    fails { plasmaflow.coordination.Error } {
+    match request {
+        .Acquire(_) => match session.position(.{ owner: parent, ticket }) {
+            .Some(.Held) => .Some(.Held(.{ ticket, epoch: parent.epoch })),
+            .Some(.Waiting) => .None,
+            .None => fail .WrongOwner,
+        },
+        .Start { start, .. } => .Some(.Started(.{ handle: start.handle, address: child_address(step) })),
+        .Join(child) => {
+            let result = session.outcome(child.handle)
+            let .Some(value) = move result else { return .None }
+            .Some(.Joined(child_result(move value)))
+        },
+        .Latest { start, .. } => .Some(.Admitted(start.handle)),
+        .Release(_) | .Renew { .. } | .Write { .. } | .Cancel(_) => .Some(.Done),
+    }
+}

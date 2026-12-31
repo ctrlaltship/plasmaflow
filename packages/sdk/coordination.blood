@@ -1,0 +1,68 @@
+namespace plasmaflow
+
+priv fn coordinate(mut ctx: Context, name: str, move request: plasmaflow.interrun.Request)
+    -> plasmaflow.interrun.Answer fails { Exit } {
+    let action = plasmaflow.definition.Action.Coordinate(std.json.encode(request))
+    let encoded = payload(mut ctx, .{ name: name.clone(), action })?
+    let answer = decode_json<plasmaflow.interrun.Answer>(encoded)
+    if move answer is .Some(reply) {
+        if request.accepts(reply) && std.json.encode(reply) == encoded { return move reply }
+    }
+    ctx.replay.reject(.InvalidResult)
+    fail Exit {}
+}
+
+pub fn Context.acquire(mut ctx: Context, name: str, move lock: plasmaflow.interrun.Lock)
+    -> plasmaflow.interrun.Grant fails { Exit } {
+    let .Held(grant) = coordinate(mut ctx, name, .Acquire(move lock))? else { fail Exit {} }
+    grant
+}
+
+pub fn Context.release(mut ctx: Context, name: str, grant: plasmaflow.interrun.Grant) fails { Exit } {
+    let _ = coordinate(mut ctx, name, .Release(grant))?
+}
+
+pub fn Context.renew_lock(mut ctx: Context, name: str, grant: plasmaflow.interrun.Grant, expires_ms: u64)
+    fails { Exit } {
+    let _ = coordinate(mut ctx, name, .Renew { grant, expires_ms })?
+}
+
+pub fn Context.write_locked<T: std.Json>(mut ctx: Context, name: str, grant: plasmaflow.interrun.Grant, value: T)
+    fails { Exit } {
+    let _ = coordinate(mut ctx, name, .Write { grant, value: std.json.encode(value) })?
+}
+
+/// Yielding inside the body preserves the grant. Only a definitive return records the release.
+pub fn Context.lock<T>(mut ctx: Context, name: str, move lock: plasmaflow.interrun.Lock,
+    body: (mut Context, move plasmaflow.interrun.Grant) -> Result<T, Exit> from {}) -> T fails { Exit } {
+    let grant = ctx.acquire(name, move lock)?
+    let result = body(mut ctx, move grant)
+    let .Ok(value) = move result else { fail Exit {} }
+    ctx.release(name, grant)?
+    move value
+}
+
+pub fn Context.start_child(mut ctx: Context, name: str, move start: plasmaflow.api.Start,
+    policy: plasmaflow.interrun.Policy) -> plasmaflow.interrun.Child fails { Exit } {
+    let answer = coordinate(mut ctx, name, .Start { start, policy })?
+    let .Started(child) = move answer else { fail Exit {} }
+    move child
+}
+
+pub fn Context.join_child(mut ctx: Context, name: str, child: plasmaflow.interrun.Child)
+    -> plasmaflow.interrun.Outcome fails { Exit } {
+    let answer = coordinate(mut ctx, name, .Join(child.clone()))?
+    let .Joined(outcome) = move answer else { fail Exit {} }
+    move outcome
+}
+
+pub fn Context.cancel_child(mut ctx: Context, name: str, child: plasmaflow.interrun.Child) fails { Exit } {
+    let _ = coordinate(mut ctx, name, .Cancel(child.clone()))?
+}
+
+pub fn Context.latest(mut ctx: Context, name: str, subject: str, move start: plasmaflow.api.Start)
+    -> plasmaflow.api.Handle fails { Exit } {
+    let answer = coordinate(mut ctx, name, .Latest { subject: subject.clone(), start })?
+    let .Admitted(handle) = answer else { fail Exit {} }
+    handle
+}

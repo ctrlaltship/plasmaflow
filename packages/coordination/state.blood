@@ -171,3 +171,18 @@ pub fn Session.pending(session: Session) -> Vec<Intent> {
     })
     move work
 }
+
+/// Only queued and unresolved launch intents retain their payload in the active projection.
+pub fn Session.start_request(session: Session, handle: plasmaflow.api.Handle) -> Option<plasmaflow.api.Start> {
+    let .Some(run) = session.runs.get_view(handle.run) else { return .None }
+    if run.state.owner.handle != handle { return .None }
+    run.request.clone()
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct PoolState { pub capacity: u32, pub held: u32, pub waiting: u64 }
+
+pub fn Session.pool(session: Session, owner: Owner, scope: Scope, name: str) -> Option<PoolState> {
+    let .Some(pool) = session.locks.pools.get_view(resource(owner, scope, name)) else { return .None }
+    .Some(.{ capacity: pool.capacity, held: pool.held, waiting: pool.waiting.len() })
+}

@@ -1,10 +1,7 @@
 namespace plasmaflow.catalog
 
-/// Ask the typed encoder for its exact output length using an empty sink.
+/// Bound the exact representation before allocating the serialized source or pin.
 priv fn encode_payload<T: std.Json>(value: T) -> str fails { Error } {
-    let sink: Vec<u8> = []
-    let size: u64 = 0
-    std.Json.to_json(value, mut sink.view_of_mut(), mut size)
-    if size > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .Limit }
+    if plasmaflow.codec.encoded_size(value) > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .Limit }
     std.json.encode(value)
 }

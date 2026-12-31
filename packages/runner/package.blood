@@ -6,10 +6,13 @@ Package {
         Dep { name: "plasmaflow" }
         Dep { name: "plasmaflow.activation" }
         Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.bridge" }
         Dep { name: "plasmaflow.codec" }
+        Dep { name: "plasmaflow.coordination" }
         Dep { name: "plasmaflow.durable" }
         Dep { name: "plasmaflow.engine" }
         Dep { name: "plasmaflow.operations" }
+        Dep { name: "plasmaflow.parallel" }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.worker" }
     ]

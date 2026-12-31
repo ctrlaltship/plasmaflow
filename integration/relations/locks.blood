@@ -1,0 +1,107 @@
+namespace relationscheck
+
+priv const HOLDER: u64 = 8301
+priv const FIRST: u64 = 8302
+priv const LAST: u64 = 8303
+priv const STOCK: str = "bulk-stock"
+
+priv fn grant(history: plasmaflow.history.History) -> plasmaflow.interrun.Grant fails { Failure } {
+    let .Some(entry) = history.at(0) else { fail Failure { rule: "missing acquisition" } }
+    let .Value(encoded) = entry.result else { fail Failure { rule: "missing acquisition receipt" } }
+    let answer = std.json.decode<plasmaflow.interrun.Answer>(encoded) catch {
+        _ => fail Failure { rule: "unreadable acquisition receipt" },
+    }
+    let .Held(value) = answer else { fail Failure { rule: "acquisition resolved without a grant" } }
+    value
+}
+
+priv fn obligation(session: plasmaflow.durable.Session) -> plasmaflow.bridge.Obligation fails { Failure } {
+    let .Some(call) = session.obligation() else { fail Failure { rule: "lost pending obligation" } }
+    .{ expected: session.fence(), step: session.completed_steps(), request: call.to_owned() }
+}
+
+priv fn blocked(progress: plasmaflow.runner.Progress) -> bool {
+    progress.reason == .Blocked && progress.dispatches == 0
+}
+
+priv fn queue(id: u64, units: u64, expires_ms: u64, wait_until: Option<u64>)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let session = fresh(id, .Reserve(.{ name: STOCK, expires_ms, wait_until, units }))?
+    defer session.close()
+    require(blocked(drive(mut session, START_MS)?), "run $id entered its critical section too early")?
+    if id == HOLDER {
+        require(session.deadline() == .Some(EXPIRY_MS), "holder lost its scheduled wake")?
+        return
+    }
+    let request = obligation(session)?
+    require(request.step == 0, "queued claim consumed a history slot")?
+    let log = coordinator()?
+    let prior = log.revision()
+    let duplicate = try plasmaflow.bridge.advance(mut log, request, START_MS)
+    require(duplicate is .Ok(.Pending) && log.revision() == prior, "claim replay took another ticket")?
+}
+
+priv fn check_pool(held: u32, waiting: u64, value: Option<str>) needs { plasmaflow.store.Journal } fails { Failure } {
+    let log = coordinator()?
+    let expected = plasmaflow.coordination.PoolState { capacity: 1, held, waiting }
+    require(log.pool(owner(HOLDER), .Shared, STOCK) == .Some(expected), "wrong stock lease count")?
+    require(log.read(owner(HOLDER), .Shared, STOCK) == value, "wrong protected stock value")?
+}
+
+priv fn enqueue_contenders() needs { plasmaflow.store.Journal } fails { Failure } {
+    queue(HOLDER, 1, EXPIRY_MS, .Some(EXPIRY_MS))?
+    queue(FIRST, 2, LEASE_MS, .Some(RELEASE_MS))?
+    queue(LAST, 3, LEASE_MS, .None)?
+    check_pool(1, 2, .None)?
+}
+
+priv fn expire_holder() -> u64 needs { plasmaflow.store.Journal } fails { Failure } {
+    let session = restored(HOLDER)?
+    defer session.close()
+    let lease = grant(session.history())?
+    let log = coordinator()?
+    require((try plasmaflow.bridge.assert_active(log, session.fence(), EXPIRY_MS - 1)) is .Ok(_),
+        "the live grant was fenced early")?
+    require((try plasmaflow.bridge.assert_active(log, session.fence(), EXPIRY_MS)) is .Err(.WrongOwner),
+        "an expired grant remained active")?
+    let expired = try run_slice(mut session, EXPIRY_MS, SLICE)
+    require(expired is .Err(.Stale) && session.pending().is_none() && session.completed_steps() <= 2,
+        "an expired actor authorized the packing operation")?
+    cancel(mut session, EXPIRY_MS)?
+    require(session.closing() == .Some(.Cancel), "expiry cancellation bypassed cleanup")?
+    let closed = drive(mut session, EXPIRY_MS)?
+    require(closed.reason == .Terminal && closed.dispatches == 0 && session.status() == .Cancelled,
+        "expiry fenced cleanup or issued new work")?
+    check_replay(session.query(), EXPIRY_MS)?
+    lease.ticket
+}
+
+priv fn complete_reservation(mut session: plasmaflow.durable.Session, at: u64, quantity: u64)
+    -> u64 needs { plasmaflow.store.Journal } fails { Failure } {
+    let progress = drive(mut session, at)?
+    require(progress.reason == .Terminal && progress.dispatches == 1, "reservation did not pack exactly once")?
+    let lease = grant(session.history())?
+    expect_output(session, .Reserved { grant: lease, quantity })?
+    check_replay(session.query(), at)?
+    lease.ticket
+}
+
+priv fn finish_contenders() needs { plasmaflow.store.Journal } fails { Failure } {
+    check_pool(1, 2, .None)?
+    let expired = expire_holder()?
+    check_pool(1, 1, .None)?
+    let last = restored(LAST)?
+    defer last.close()
+    let waiting = last.fence()
+    require(blocked(drive(mut last, EXPIRY_MS)?) && last.fence() == waiting,
+        "later waiter overtook an earlier claim")?
+    let first = restored(FIRST)?
+    defer first.close()
+    require(blocked(drive(mut first, EXPIRY_MS)?) && first.deadline() == .Some(RELEASE_MS),
+        "oldest waiter failed to take the lease")?
+    let middle = complete_reservation(mut first, RELEASE_MS, 4)?
+    check_pool(1, 0, .Some("4"))?
+    let final_ticket = complete_reservation(mut last, RELEASE_MS, 6)?
+    require(expired < middle && middle < final_ticket, "lease receipts did not preserve FIFO order")?
+    check_pool(0, 0, .Some("6"))?
+}

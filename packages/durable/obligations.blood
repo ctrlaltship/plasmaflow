@@ -1,0 +1,30 @@
+namespace plasmaflow.durable
+
+pub fn Session.task(session: Session, id: u64) -> Option<plasmaflow.activation.Pending> { session.run.task(id) }
+
+pub fn Session.task_info(session: Session, id: u64) -> Option<view plasmaflow.parallel.Task> {
+    session.run.task_info(id)
+}
+
+pub fn Session.outstanding(session: Session) -> Vec<u64> { session.run.outstanding() }
+
+pub fn Session.next_claim(session: Session) -> Option<u64> { session.run.next_claim() }
+
+pub fn Session.drive_ready(session: Session) -> bool { session.run.drive_ready() }
+
+pub fn Session.parked_id(session: Session) -> Option<u64> { session.run.parked_id() }
+
+pub fn Session.reservation(session: Session, race: u64, wait: u64)
+    -> plasmaflow.parallel.WaitAction fails { Error } {
+    session.run.reservation(race, wait) catch { reason => fail .Rejected(reason) }
+}
+
+pub fn Session.coordinated(session: Session) -> bool { session.run.coordinated() }
+
+pub fn Session.obligation(session: Session) -> Option<view str> { session.run.obligation() }
+
+pub fn Session.closing(session: Session) -> Option<plasmaflow.engine.Closure> { session.run.closing() }
+
+pub fn Session.completed_steps(session: Session) -> u64 { session.run.completed_steps() }
+
+pub fn Session.active_tasks(session: Session) -> u64 { session.run.active_tasks() }

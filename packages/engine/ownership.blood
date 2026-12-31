@@ -35,10 +35,7 @@ priv fn authority(run: Run, at: u64, worker: u64, event: Event) -> plasmaflow.le
 }
 
 priv fn terminal(phase: Phase) -> bool {
-    match phase {
-        .Complete(_) | .Cancelled | .Failed | .Rejected(_) => true,
-        _ => false,
-    }
+    phase is .Terminal(_)
 }
 
 /// A leased run is hidden from other workers until its lease expires. A crashed
@@ -68,7 +65,8 @@ priv fn admission(run: Run, event: Event) -> bool fails { Error } {
             pause
         },
         .Control(.Cancel) => false,
-        .Propose(_) | .Wake | .Lease(.Claim(_)) => {
+        .Propose(_) | .Wake | .Lease(.Claim(_)) | .Parallel(.Claim(_)) | .Parallel(.Drive)
+        | .Coordinated(_) | .Closed => {
             if run.paused { fail .WrongState }
             false
         },

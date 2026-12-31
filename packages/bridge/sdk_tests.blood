@@ -1,0 +1,107 @@
+namespace plasmaflow.bridge
+
+priv fn protected_work(mut ctx: plasmaflow.Context, grant: plasmaflow.interrun.Grant)
+    -> u64 fails { plasmaflow.Exit } {
+    ctx.write_locked("count", grant, 17u64)?
+    17
+}
+
+priv fn workflow(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    let count = ctx.lock<u64>("guard", .{ name: "stock", expires_ms: 99 }, { mut inner, move grant =>
+        try protected_work(mut inner, grant)
+    })?
+    let _ = ctx.record("counted", count)?
+}
+
+priv fn replay(history: plasmaflow.history.History) -> plasmaflow.definition.Decision {
+    let ctx = plasmaflow.Context.new(plasmaflow.runtime.Replay.new(history))
+    let result = try workflow(mut ctx)
+    plasmaflow.Context.finish(move ctx, result)
+}
+
+priv fn answer(mut history: plasmaflow.history.History, request: plasmaflow.interrun.Request,
+    response: plasmaflow.interrun.Answer) needs { std.test.Asserts } {
+    let .Request(step) = replay(history) else { assert false; return }
+    assert step.action == .Coordinate(std.json.encode(request))
+    history.append(.{ step, result: .Value(std.json.encode(response)) })
+}
+
+test "a yielded lock body replays the same grant and records release only at definitive return" {
+    let history = plasmaflow.history.History.new()
+    let grant = plasmaflow.interrun.Grant { ticket: 17, epoch: 2 }
+    answer(mut history, .Acquire(.{ name: "stock", expires_ms: 99 }), .Held(grant))
+    let first = replay(history)
+    assert first == replay(history)
+    answer(mut history, .Write { grant, value: "17" }, .Done)
+    answer(mut history, .Release(grant), .Done)
+    let .Request(record) = replay(history) else { assert false; return }
+    assert record.action == .Record("17")
+    history.append(.{ step: record, result: .Value("null") })
+    assert replay(history) == .Complete
+}
+
+test "the SDK refuses an unrelated or malformed coordination answer" {
+    let history = plasmaflow.history.History.new()
+    answer(mut history, .Acquire(.{ name: "stock", expires_ms: 99 }), .Done)
+    assert replay(history) == .Reject(.InvalidResult)
+    let other = plasmaflow.history.History.new()
+    let .Request(step) = replay(other) else { assert false; return }
+    other.append(.{ step, result: .Value("bad") })
+    assert replay(other) == .Reject(.InvalidResult)
+}
+
+test "a child handle cannot name another parent's address or result" {
+    let first = plasmaflow.api.Handle { run: 8, program: 2 }
+    let second = plasmaflow.api.Handle { run: 9, program: 2 }
+    let start = plasmaflow.api.Start { handle: first, workflow: "child", version: "v1", input: "1" }
+    let request = plasmaflow.interrun.Request.Start { start, policy: .Owned }
+    assert !request.accepts(.Started(.{ handle: second, address: "workflow/1" }))
+    let join = plasmaflow.interrun.Request.Join(.{ handle: first, address: "workflow/1" })
+    let view = plasmaflow.api.View {
+        fence: .{ run: second.run, program: 2, revision: 3 },
+        status: .Complete, steps: 1, bytes: 42, deadline_ms: .None, output: .Some("1"),
+    }
+    assert !join.accepts(.Joined(.Ended(view.clone())))
+    view.fence.run = first.run
+    view.status = .Waiting
+    assert !join.accepts(.Joined(.Ended(view.clone())))
+    view.status = .Complete
+    assert join.accepts(.Joined(.Ended(move view)))
+}
+
+priv fn child_request(id: u64) -> plasmaflow.api.Start {
+    .{ handle: .{ run: id, program: 7 }, workflow: "child", version: "v1", input: "$id" }
+}
+
+priv fn child_flow(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    let child = ctx.start_child("spawn", child_request(20), .Owned)?
+    ctx.cancel_child("cancel", child)?
+    let result = ctx.join_child("join", child)?
+    if result == .Withdrawn { let _ = ctx.latest("replace", "documents", child_request(21))? }
+}
+
+priv fn child_activation(history: plasmaflow.history.History) -> plasmaflow.definition.Decision {
+    let ctx = plasmaflow.Context.new(plasmaflow.runtime.Replay.new(history))
+    let result = try child_flow(mut ctx)
+    plasmaflow.Context.finish(move ctx, result)
+}
+
+test "child lifecycle and latest input replay the same handles and terminal observation" {
+    let history = plasmaflow.history.History.new()
+    let child = plasmaflow.interrun.Child { handle: child_request(20).handle, address: "workflow/0" }
+    let steps: Vec<plasmaflow.interrun.Request> = [
+        .Start { start: child_request(20), policy: .Owned },
+        .Cancel(child.clone()),
+        .Join(child.clone()),
+        .Latest { subject: "documents", start: child_request(21) },
+    ]
+    let replies: Vec<plasmaflow.interrun.Answer> = [
+        .Started(child), .Done, .Joined(.Withdrawn), .Admitted(child_request(21).handle),
+    ]
+    for index in 0..steps.len() {
+        let .Request(step) = child_activation(history) else { assert false; return }
+        assert step.action == .Coordinate(std.json.encode(steps[index]))
+        history.append(.{ step, result: .Value(std.json.encode(replies[index])) })
+    }
+    assert child_activation(history) == .Complete
+}

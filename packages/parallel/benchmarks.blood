@@ -1,0 +1,153 @@
+namespace plasmaflow.parallel
+
+// Pure release workloads. Each iteration constructs a fresh owner except for
+// the indexed observation workload, where preparation precedes measurement.
+priv const WINDOW: u64 = 8
+priv const WORKLOAD: u64 = 128
+priv const CANDIDATES: u64 = 16
+priv const ALIASES: u64 = 4
+priv const HISTORY: u64 = 1024
+
+priv fn lookup_sample() -> plasmaflow.definition.Operation {
+    .{ name: "lookup", input: "1", recovery: .Repeatable }
+}
+
+priv fn sample_items(count: u64) -> Vec<Item> {
+    let items = Vec.with_capacity<Item>(count)
+    for i in 0..count {
+        items.push(Item { key: "row-$i", operation: lookup_sample() })
+    }
+    move items
+}
+
+priv fn work_set(count: u64) -> Event {
+    .Each { id: 0, name: "lookup", width: WINDOW, items: sample_items(count) }
+}
+
+priv fn complete(id: u64) -> Event { .Finish { id, outcome: .Value("true") } }
+
+priv fn run_each(request: Event) -> u64 fails { Error } {
+    let board = Board.new(.{})
+    let count = board.apply(request.clone())?.started.len()
+    for chunk in 0..(WORKLOAD / WINDOW) {
+        let last = (chunk + 1) * WINDOW
+        for offset in 0..WINDOW {
+            count += board.apply(complete(last - offset))?.started.len()
+        }
+    }
+    let .Some(rows) = board.results(0)? else { fail .NotReady }
+    count + rows.len() + rows[0].ordinal
+}
+
+priv fn registration() -> Event {
+    let entries = Vec.with_capacity<Entry>(CANDIDATES * ALIASES)
+    for i in 0..(CANDIDATES * ALIASES) {
+        entries.push(Entry { key: "choice-$i", target: .Wait(i % CANDIDATES) })
+    }
+    .Race { id: 1, name: "reply", entries }
+}
+
+priv fn contend(request: Event) -> u64 fails { Error } {
+    let board = Board.new(.{})
+    let registered = board.apply(request.clone())?.waits.len()
+    for offset in 0..CANDIDATES {
+        let wait = CANDIDATES - offset - 1
+        let _ = board.apply(.Offer { race: 1, wait, delivery: wait, outcome: .Value("1") })?
+    }
+    let resolved = board.apply(.Resolve(1))?.waits.len()
+    let .Some(result) = board.winner(1)? else { fail .NotReady }
+    registered + resolved + result.completion.ordinal
+}
+
+priv fn restore_rows(request: Event, count: u64) -> Board fails { Error } {
+    let board = Board.new(.{})
+    board.restore(request.clone())?
+    for i in 1..=count { board.restore(complete(i))? }
+    move board
+}
+
+priv fn replay_batch(request: Event) -> u64 fails { Error } {
+    let board = restore_rows(request, WORKLOAD)?
+    board.completed()
+}
+
+priv fn sum_ordinals(board: Board) -> u64 fails { Error } {
+    let sum: u64 = 0
+    for i in 1..=HISTORY {
+        let .Some(value) = board.settle(i)? else { fail .NotReady }
+        sum += value.ordinal
+    }
+    sum
+}
+
+priv fn sample(value: Result<u64, Error>) -> u64 requires value is .Ok(_) {
+    match value {
+        .Ok(total) => total,
+        .Err(_) => 0,
+    }
+}
+
+pub fn bench_each_128(mut b: std.perf.Bencher) -> u64 {
+    let request = work_set(WORKLOAD)
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(sample(try run_each(request)).black_box()) }
+    sum
+}
+
+pub fn bench_race_64_aliases(mut b: std.perf.Bencher) -> u64 {
+    let request = registration()
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(sample(try contend(request)).black_box()) }
+    sum
+}
+
+pub fn bench_restore_128(mut b: std.perf.Bencher) -> u64 {
+    let request = work_set(WORKLOAD)
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(sample(try replay_batch(request)).black_box()) }
+    sum
+}
+
+pub fn bench_settle_1024(mut b: std.perf.Bencher) -> u64 {
+    let prepared = try restore_rows(work_set(HISTORY), HISTORY)
+    let .Ok(board) = prepared else { return 0 }
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(sample(try sum_ordinals(board)).black_box()) }
+    sum
+}
+
+priv fn execute_window(mut pool: Pool, chunk: u64) fails { Error } {
+    let claim_base = 2 + chunk * WINDOW * 2
+    for i in 0..WINDOW {
+        let .Some(id) = pool.next_claim() else { fail .NotQueued }
+        let update = pool.prepare(.Claim(id), claim_base + i)?
+        pool.apply(move update)?
+    }
+    for i in 0..WINDOW {
+        let reverse = WINDOW - 1 - i
+        let id = 2 + chunk * WINDOW + reverse
+        let request = Request.Finish { id, execution: claim_base + reverse, outcome: .Value("true") }
+        let update = pool.prepare(move request, claim_base + WINDOW + i)?
+        pool.apply(move update)?
+    }
+}
+
+priv fn pool_cycle(items: Vec<Item>) -> u64 fails { Error } {
+    let pool = Pool.new(.{ width: WINDOW })
+    let request = Request.Issue { name: "load", instruction: .Each { width: WINDOW, items: items.clone() } }
+    let issue_batch = pool.prepare(move request, 1)?
+    pool.apply(move issue_batch)?
+    for chunk in 0..(WORKLOAD / WINDOW) { execute_window(mut pool, chunk)? }
+    let resolve = pool.prepare(.Drive, 2 + WORKLOAD * 2)?
+    let .Some(.Batch(rows)) = resolve.answer() else { fail .NotReady }
+    pool.apply(move resolve)?
+    if !pool.drained() { fail .Busy }
+    rows.len() + rows[0].ordinal
+}
+
+pub fn bench_pool_128(mut b: std.perf.Bencher) -> u64 {
+    let items = sample_items(WORKLOAD)
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(sample(try pool_cycle(items)).black_box()) }
+    sum
+}

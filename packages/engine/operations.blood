@@ -19,6 +19,7 @@ priv fn evidence(outcome: plasmaflow.activation.Outcome) -> plasmaflow.effects.E
 
 priv fn observe(run: Run, target: plasmaflow.types.Fence, reported: plasmaflow.activation.Identity,
     move outcome: plasmaflow.activation.Outcome) -> Change fails { Error } {
+    if reported.step >= TASK_BASE { return observe_task(run, target, reported, move outcome)? }
     let .Calling { step, identity, cancelling } = run.phase else { fail .WrongState }
     if identity != reported { fail .WrongExecution }
     if run.deferral().is_some() { fail .Operation(.Deferred) }
@@ -33,11 +34,11 @@ priv fn observe(run: Run, target: plasmaflow.types.Fence, reported: plasmaflow.a
             }
             retry(step.clone(), identity, target)
         },
-        .Cancel => Change { phase: .Cancelled },
-        .Exhausted => Change { phase: .Failed },
+        .Cancel => Change { phase: .Finishing(.Cancelled) },
+        .Exhausted => Change { phase: .Finishing(.Failed) },
         .Complete | .CancelWithReceipt => {
             let .Confirmed(value) = move outcome else { fail .WrongState }
-            let phase: Phase = if decision == .Complete { .Ready } else { .Cancelled }
+            let phase: Phase = if decision == .Complete { .Ready } else { .Finishing(.Cancelled) }
             record(step.clone(), .Value(move value), move phase)
         },
     }

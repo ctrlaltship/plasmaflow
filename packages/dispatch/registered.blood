@@ -58,7 +58,10 @@ pub layer Registered(programs: view Vec<Program>): Access {
         decision: plasmaflow.definition.Decision) fails { plasmaflow.api.Error } {
         let program = registered(programs, worker, start)?
         if !start.handle.matches(snapshot.base) { fail .WrongVersion }
-        if decision is .Request(step) && step.action is .Call(operation) { permitted(program, operation)? }
+        if decision is .Request(step) {
+            if step.action is .Parallel(_) | .Coordinate(_) { fail .Denied }
+            if step.action is .Call(operation) { permitted(program, operation)? }
+        }
     }
 
     fn operation(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending)

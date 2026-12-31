@@ -19,17 +19,8 @@ priv struct Header {
     priv checksum: u32,
 }
 
-/// The Blood JSON encoder counts every byte past the end of the destination.
-/// A single scratch byte gives the exact wire size without building a temporary string.
-priv fn encoded_size<T: std.Json>(value: T) -> u64 {
-    let sink: [u8; 1] = [0u8]
-    let size: u64 = 0
-    std.Json.to_json(value, mut sink, mut size)
-    size
-}
-
 priv fn frame_size(frame: Frame) -> u64 fails { Error } {
-    let size = encoded_size(frame)
+    let size = plasmaflow.codec.encoded_size(frame)
     if size > MAX_FRAME_BYTES { fail .Limit }
     size + 1
 }

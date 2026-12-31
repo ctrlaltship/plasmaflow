@@ -1,0 +1,189 @@
+namespace plasmaflow.parallel
+
+priv fn read_operation(input: u64) -> plasmaflow.definition.Operation {
+    .{ name: "read", input: std.json.encode(input), recovery: .Repeatable }
+}
+
+priv fn start(id: u64) -> Event {
+    .Start { id, name: "query-$id", operation: read_operation(id) }
+}
+
+priv fn finish_read(id: u64) -> Event {
+    .Finish { id, outcome: .Value(std.json.encode(id)) }
+}
+
+priv fn failure(id: u64) -> Event {
+    .Finish { id, outcome: .Failed { reason: "refused", partial: .Some(std.json.encode(id)) } }
+}
+
+priv fn offer(race: u64, wait: u64, delivery: u64) -> Event {
+    .Offer { race, wait, delivery, outcome: .Value(std.json.encode(delivery)) }
+}
+
+priv fn fanout(id: u64, width: u64, count: u64) -> Event {
+    let items = Vec.with_capacity<Item>(count)
+    for position in 0..count {
+        items.push(Item { key: "key-$position", operation: read_operation(position) })
+    }
+    .Each { id, name: "load", width, items }
+}
+
+priv fn contest(id: u64, task: u64) -> Event {
+    .Race { id, name: "first", entries: [
+        .{ key: "work", target: .Started(task) },
+        .{ key: "slow", target: .Wait(1) },
+        .{ key: "fast", target: .Wait(2) },
+        .{ key: "slow-alias", target: .Wait(1) },
+        .{ key: "fast-alias", target: .Wait(2) },
+        .{ key: "unused", target: .Wait(3) },
+    ] }
+}
+
+test "stop and settle preserve an earlier failure and the cooperative partial reply" {
+    let board = Board.new(.{})
+    assert board.apply(start(10))?.started == [10u64]
+    assert board.apply(start(20))?.started == [20u64]
+    assert board.join([10, 20])?.is_none()
+    assert (try board.join([10, 777])) is .Err(.UnknownTask)
+    assert (try board.apply(.Finish { id: 20, outcome: .Stopped(.None) })) is .Err(.MissingStop)
+    assert board.apply(failure(20))? == Change {}
+    assert board.apply(.Stop(20))? == Change {}
+    assert board.apply(.Stop(10))?.stopping == [10u64]
+    assert board.apply(.Stop(10))? == Change {}
+    assert !board.drained()
+    let partial = Event.Finish { id: 10, outcome: .Stopped(.Some("42")) }
+    assert board.apply(partial.clone())? == Change {}
+    assert board.apply(move partial)? == Change {}
+    assert (try board.apply(finish_read(10))) is .Err(.OutcomeConflict)
+    assert (try board.apply(.Uncertain(10))) is .Err(.AlreadyFinished)
+    assert board.completed() == 2 && board.drained()
+    let .Some(joined) = board.join([10, 20])? else { assert false; return }
+    assert joined[0].ordinal == 2 && joined[0].outcome == .Stopped(.Some("42"))
+    assert joined[1].ordinal == 1 && joined[1].outcome == .Failed { reason: "refused", partial: .Some("20") }
+    assert board.settle(20)? == .Some(joined[1])
+}
+
+test "lost acknowledgment and inconclusive sends remain owned until definitive evidence" {
+    let board = Board.new(.{})
+    board.restore(.Start { id: 7, name: "store", operation: .{
+        name: "write", input: "42", recovery: .Reconcile,
+    } })?
+    assert (try board.apply(start(7))) is .Err(.DuplicateId)
+    assert board.apply(.Uncertain(7))? == Change {}
+    assert board.apply(.Cancel)?.stopping == [7u64]
+    assert board.apply(.Cancel)? == Change {}
+    assert board.apply(.Uncertain(7))? == Change {}
+    let .Some(call) = board.pending(7) else { assert false; return }
+    assert call.uncertain && call.stopping && call.operation.input == "42"
+    assert board.cancelled() && !board.drained() && board.outstanding() == [7u64]
+    assert (try board.apply(start(8))) is .Err(.Cancelled)
+    assert board.apply(finish_read(7))? == Change {}
+    assert board.drained() && board.cancelled()
+    let .Some(receipt) = board.settle(7)? else { assert false; return }
+    assert receipt.outcome == .Value("7")
+}
+
+test "keyed race consumes one aliased delivery, releases the loser and leaves independent work live" {
+    let board = Board.new(.{})
+    let _ = board.apply(start(11))?
+    let registered = board.apply(contest(50, 11))?
+    assert board.race_name(50)? == "first"
+    assert registered.waits.len() == 3
+    assert (try board.apply(.Resolve(50))) is .Err(.NotReady)
+    assert board.apply(offer(50, 2, 72))?.waits.len() == 1
+    assert board.apply(offer(50, 2, 72))? == Change {}
+    assert (try board.apply(offer(50, 1, 72))) is .Err(.DeliveryConflict)
+    assert (try board.apply(offer(50, 2, 99))) is .Err(.DeliveryConflict)
+    let _ = board.apply(offer(50, 1, 71))?
+    let closed = board.apply(.Resolve(50))?
+    assert closed.waits.len() == 3 && closed.stopping.is_empty()
+    assert board.reservation(50, 1)? == .Release(71)
+    assert board.reservation(50, 2)? == .Consume(72)
+    assert board.reservation(50, 3)? == .Withdraw
+    let .Some(winner) = board.winner(50)? else { assert false; return }
+    assert winner.key == "fast" && winner.target == .Wait(2)
+    assert winner.completion.ordinal == 1 && winner.completion.outcome == .Value("72")
+    assert board.pending(11).is_some() && board.active() == 1
+    assert board.apply(.Resolve(50))? == Change {}
+    assert (try board.apply(offer(50, 1, 73))) is .Err(.ClosedRace)
+    let _ = board.apply(contest(51, 11))?
+    assert (try board.apply(offer(51, 2, 72))) is .Err(.DeliveryConflict)
+    let changed = Event.Offer { race: 51, wait: 1, delivery: 71, outcome: .Value("0") }
+    assert (try board.apply(move changed)) is .Err(.DeliveryConflict)
+    let _ = board.apply(offer(51, 1, 71))?
+    let _ = board.apply(.Resolve(51))?
+    assert board.reservation(51, 1)? == .Consume(71)
+    assert board.apply(finish_read(11))? == Change {}
+    assert board.drained()
+}
+
+test "a race declared after both calls finish uses completion order and one stable alias" {
+    let board = Board.new(.{})
+    for id in [5u64, 6] { let _ = board.apply(start(id))? }
+    for id in [6u64, 5] { let _ = board.apply(finish_read(id))? }
+    let edges: Vec<Entry> = [
+        .{ key: "older-start", target: .Started(5) },
+        .{ key: "earlier-finish", target: .Started(6) },
+        .{ key: "alias", target: .Started(6) },
+    ]
+    let _ = board.apply(.Race { id: 7, name: "completed", entries: move edges })?
+    assert !board.drained()
+    let _ = board.apply(.Resolve(7))?
+    let .Some(result) = board.winner(7)? else { assert false; return }
+    assert result.key == "earlier-finish" && result.completion.ordinal == 1 && board.drained()
+}
+
+test "a bounded batch refills only freed slots and returns results in input order" {
+    let board = Board.new(.{ steps: 5, width: 2, items: 4 })
+    assert board.apply(fanout(40, 2, 4))?.started == [41u64, 42]
+    assert (try board.apply(finish_read(43))) is .Err(.NotStarted)
+    assert board.results(40)?.is_none()
+    assert board.apply(finish_read(42))?.started == [43u64]
+    assert board.apply(finish_read(42))? == Change {}
+    assert board.apply(finish_read(43))?.started == [44u64]
+    let _ = board.apply(finish_read(44))?
+    assert board.results(40)?.is_none() && board.active() == 1
+    let _ = board.apply(finish_read(41))?
+    let .Some(values) = board.results(40)? else { assert false; return }
+    assert values.len() == 4 && board.drained()
+    for i in 0..values.len() {
+        assert values[i].outcome == .Value(std.json.encode(41u64 + i))
+    }
+    assert values[0].ordinal == 4 && values[1].ordinal == 1
+}
+
+test "first failure stops new admission and drains all earlier starts" {
+    let board = Board.new(.{})
+    let _ = board.apply(fanout(10, 3, 6))?
+    assert board.apply(finish_read(13))?.started == [14u64]
+    assert board.apply(failure(14))? == Change {}
+    assert board.apply(failure(12))? == Change {}
+    assert board.outstanding() == [11u64] && board.results(10)?.is_none()
+    assert board.apply(finish_read(11))? == Change {}
+    let .Some(batch) = board.batch(10) else { assert false; return }
+    assert batch.admitted == 4 && batch.first_failure == .Some(14)
+    assert batch.ended() && board.drained()
+    let .Some(values) = board.results(10)? else { assert false; return }
+    assert values.len() == 4 && values[3].outcome is .Failed { .. }
+    assert (try board.settle(15)) is .Err(.NotStarted)
+    assert (try board.apply(start(16))) is .Err(.DuplicateId)
+}
+
+test "cancellation releases held and pending waits once and stops only admitted items" {
+    let board = Board.new(.{})
+    let _ = board.apply(fanout(0, 2, 5))?
+    let _ = board.apply(contest(10, 1))?
+    let _ = board.apply(offer(10, 2, 9))?
+    let revoked = board.apply(.Cancel)?
+    assert revoked.stopping == [1u64, 2] && revoked.waits.len() == 3
+    assert board.apply(.Cancel)? == Change {}
+    assert board.reservation(10, 2)? == .Release(9)
+    assert board.reservation(10, 3)? == .Withdraw
+    assert (try board.winner(10)) is .Err(.ClosedRace)
+    assert (try board.apply(.Resolve(10))) is .Err(.ClosedRace)
+    assert board.apply(finish_read(1))? == Change {}
+    assert board.apply(.Finish { id: 2, outcome: .Stopped(.None) })? == Change {}
+    let .Some(batch) = board.batch(0) else { assert false; return }
+    assert batch.cancelled && batch.ended() && batch.admitted == 2
+    assert board.drained()
+}

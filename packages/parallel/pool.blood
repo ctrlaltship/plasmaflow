@@ -1,0 +1,93 @@
+namespace plasmaflow.parallel
+
+/// Persist these requests under the enclosing run's fence and command receipts.
+@derive(Eq, std.Json)
+pub enum Request {
+    Issue { name: str, instruction: Instruction },
+    Drive,
+    Claim(u64),
+    Finish { id: u64, execution: u64, outcome: Outcome },
+    Offer { race: u64, wait: u64, delivery: u64, outcome: Outcome },
+    Cancel,
+}
+
+@derive(Eq)
+priv enum Waiting { Idle, Join(Vec<u64>), Race(u64), Batch(u64) }
+
+/// A workflow has one parked instruction. Its index contains unfinished join
+/// members, eligible race starts or unclaimed members of the current batch.
+@derive(Eq)
+priv struct Listener {
+    priv kind: Waiting,
+    priv members: std.OrderedMap<u64, ()>,
+}
+
+priv fn listener(move kind: Waiting) -> Listener {
+    Listener { kind, members: std.OrderedMap.new() }
+}
+
+/// A queue entry has no execution. A committed claim transfers it to executions.
+@derive(Eq)
+pub struct Pool {
+    priv board: Board,
+    priv queue: std.OrderedMap<u64, ()>,
+    priv executions: Map<u64, u64>,
+    priv listener: Listener,
+    priv ready: bool = false,
+    priv revision: u64 = 0,
+}
+
+pub fn Pool.new(limits: Limits) -> Pool {
+    Pool {
+        board: Board.new(limits),
+        queue: std.OrderedMap.new(),
+        executions: Map.new(),
+        listener: listener(.Idle),
+    }
+}
+
+pub fn Pool.queued(pool: Pool) -> Vec<u64> {
+    let ids = Vec.with_capacity<u64>(pool.queue.len())
+    pool.queue.for_each({ id, _unit => ids.push(id) })
+    move ids
+}
+
+pub fn Pool.pending(pool: Pool, id: u64) -> Option<view Task> { pool.board.pending(id) }
+
+pub fn Pool.execution(pool: Pool, id: u64) -> Option<u64> { pool.executions.lookup(id) }
+
+pub fn Pool.outstanding(pool: Pool) -> Vec<u64> { pool.board.outstanding() }
+
+/// Queued tasks and claimed executions both belong to the run until settled.
+pub fn Pool.active_count(pool: Pool) -> u64 { pool.board.active() }
+
+pub fn Pool.waiting(pool: Pool) -> bool { !(pool.listener.kind is .Idle) }
+
+pub fn Pool.parked_id(pool: Pool) -> Option<u64> {
+    match pool.listener.kind {
+        .Batch(id) | .Race(id) => .Some(id),
+        .Join(_) | .Idle => .None,
+    }
+}
+
+pub fn Pool.drained(pool: Pool) -> bool { pool.board.drained() && !pool.waiting() }
+
+pub fn Pool.cancelled(pool: Pool) -> bool { pool.board.cancelled() }
+
+pub fn Pool.drive_ready(pool: Pool) -> bool { pool.ready }
+
+pub fn Pool.next_claim(pool: Pool) -> Option<u64> {
+    if pool.executions.len() >= pool.board.limits.width { return .None }
+    let .Ok(id) = try pool.queue.key_at(0) else { return .None }
+    .Some(id)
+}
+
+pub fn Pool.wake(pool: Pool) -> bool { pool.ready || pool.next_claim().is_some() }
+
+pub fn Pool.reservation(pool: Pool, race: u64, wait: u64) -> WaitAction fails { Error } {
+    pool.board.reservation(race, wait)?
+}
+
+pub fn Pool.wait_result(pool: Pool, race: u64, wait: u64) -> Option<view Completion> fails { Error } {
+    pool.board.wait_result(race, wait)?
+}

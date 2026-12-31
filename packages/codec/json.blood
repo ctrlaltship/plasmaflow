@@ -49,9 +49,11 @@ priv fn unique_members(node: std.json.DocNode) fails { Error } {
     }
 }
 
+/// The encoder keeps counting bytes past the end of the destination. A
+/// fixed scratch byte avoids allocating a buffer or borrowing a growable one.
 pub fn encoded_size<T: std.Json>(value: T) -> u64 {
-    let sink: Vec<u8> = []
+    let sink: [u8; 1] = [0u8]
     let size: u64 = 0
-    std.Json.to_json(value, mut sink.view_of_mut(), mut size)
+    std.Json.to_json(value, mut sink, mut size)
     size
 }

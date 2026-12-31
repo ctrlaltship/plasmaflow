@@ -1,0 +1,100 @@
+namespace relationscheck
+
+priv const PROGRAM: u64 = 83
+
+priv fn binding() -> plasmaflow.runner.Binding {
+    .{ program: PROGRAM, workflow: "fulfil", version: "fulfil/v1" }
+}
+
+@derive(Eq, std.Json)
+priv struct Stock {
+    pub name: str,
+    pub expires_ms: u64,
+    pub wait_until: Option<u64> = .None,
+    pub release: bool = true,
+    pub units: u64,
+}
+
+@derive(Eq, std.Json)
+priv enum Work {
+    Calculate { units: u64, wake_ms: u64 },
+    Reserve(Stock),
+    Join(plasmaflow.api.Start),
+    Launch { request: plasmaflow.api.Start, policy: plasmaflow.interrun.Policy, wait_until: Option<u64> },
+    Latest { subject: str, candidates: Vec<plasmaflow.api.Start> },
+}
+
+@derive(Eq, std.Json)
+priv enum Report {
+    Quantity(u64),
+    Reserved { grant: plasmaflow.interrun.Grant, quantity: u64 },
+    Joined(plasmaflow.interrun.Outcome),
+    Started(plasmaflow.interrun.Child),
+    Admitted(Vec<plasmaflow.api.Handle>),
+}
+
+priv fn request(id: u64, work: Work) -> plasmaflow.api.Start {
+    let entry = binding()
+    .{ handle: handle(id), workflow: move entry.workflow, version: move entry.version, input: std.json.encode(work) }
+}
+
+priv fn calculate(mut ctx: plasmaflow.Context, units: u64) -> u64 fails { plasmaflow.Exit } {
+    ctx.step("pack", plasmaflow.operation<u64, u64>("packs-of-two", .Repeatable, units))?
+}
+
+priv fn reserve(mut ctx: plasmaflow.Context, stock: Stock) -> Report fails { plasmaflow.Exit } {
+    let grant = ctx.acquire("claim", .{ name: stock.name.clone(), expires_ms: stock.expires_ms })?
+    if stock.wait_until is .Some(at) { ctx.sleep_until("hold", at)? }
+    let quantity = calculate(mut ctx, stock.units)?
+    ctx.write_locked("update", grant, quantity)?
+    if stock.release { ctx.release("return", grant)? }
+    .Reserved { grant, quantity }
+}
+
+priv fn fulfil(mut ctx: plasmaflow.Context, work: Work) -> Report fails { plasmaflow.Exit } {
+    match work {
+        .Calculate { units, wake_ms } => {
+            ctx.sleep_until("await-stock", wake_ms)?
+            .Quantity(calculate(mut ctx, units)?)
+        },
+        .Reserve(stock) => reserve(mut ctx, stock)?,
+        .Join(start) => {
+            let child = ctx.start_child("spawn", start.clone(), .Owned)?
+            .Joined(ctx.join_child("collect", child)?)
+        },
+        .Launch { request, policy, wait_until } => {
+            let child = ctx.start_child("spawn", request.clone(), policy)?
+            if wait_until is .Some(at) { ctx.sleep_until("hold", at)? }
+            .Started(move child)
+        },
+        .Latest { subject, candidates } => {
+            let selected: Vec<plasmaflow.api.Handle> = []
+            for candidate in candidates {
+                selected.push(ctx.latest("queue", subject, candidate.clone())?)
+            }
+            .Admitted(move selected)
+        },
+    }
+}
+
+priv fn packs(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+    if request.operation.name != "packs-of-two" || request.operation.recovery != .Repeatable {
+        return .FencedAbsent
+    }
+    let .Ok(units) = try std.json.decode<u64>(request.operation.input) else { return .FencedAbsent }
+    if units > std.u64.MAX / 2 { return .FencedAbsent }
+    .Confirmed(std.json.encode(units * 2))
+}
+
+priv layer Packing: plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { packs(request) }
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { packs(request) }
+}
+
+priv fn run_slice(mut session: plasmaflow.durable.Session, at: u64, budget: u64)
+    -> plasmaflow.runner.Progress needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    provide { Packing } {
+        plasmaflow.runner.drive<Work, Report>(mut session, binding(), at, budget,
+            { mut ctx, work => try fulfil(mut ctx, work) })?
+    }
+}

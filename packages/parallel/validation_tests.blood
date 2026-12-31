@@ -1,0 +1,133 @@
+namespace plasmaflow.parallel
+
+priv fn reject(board: Board, move event: Event, expected: Error) needs { std.test.Asserts } {
+    let candidate = board.clone()
+    assert (try board.validate(event)) == .Err(expected)
+    assert (try candidate.apply(move event)) == .Err(expected)
+    assert candidate == board
+}
+
+test "all item keys, bodies, bounds and sparse IDs are validated before the first admission" {
+    let board = Board.new(.{ steps: 4, width: 2, items: 2 })
+    reject(board, fanout(0, 0, 1), .InvalidWidth)
+    reject(board, fanout(0, 3, 1), .InvalidWidth)
+    reject(board, fanout(0, 1, 3), .ItemLimit)
+    reject(board, fanout(std.u64.MAX, 1, 1), .Overflow)
+    let duplicate: Vec<Item> = [
+        .{ key: "one", operation: read_operation(1) },
+        .{ key: "one", operation: read_operation(2) },
+    ]
+    reject(board, .Each { id: 0, name: "items", width: 2, items: move duplicate }, .DuplicateKey)
+    let malformed: Vec<Item> = [
+        .{ key: "one", operation: read_operation(1) },
+        .{ key: "two", operation: .{ input: "1 2", ..read_operation(2) } },
+    ]
+    reject(board, .Each { id: 0, name: "items", width: 1, items: move malformed }, .InvalidPayload)
+    let _ = board.apply(start(2))?
+    reject(board, fanout(0, 1, 2), .DuplicateId)
+    let _ = board.apply(fanout(std.u64.MAX - 2, 1, 2))?
+    reject(board, start(1), .StepLimit)
+    assert board.active() == 2 && board.reserved() == 4
+    assert board.apply(finish_read(std.u64.MAX - 1))?.started == [std.u64.MAX]
+    assert board.apply(finish_read(std.u64.MAX))? == Change {}
+}
+
+test "nested operation names obey the same limits as serial steps before any item starts" {
+    let board = Board.new(.{})
+    let long_name = ""
+    for _ in 0..513 { long_name.push("x") }
+    for name in ["hidden\0suffix", move long_name] {
+        let operation = plasmaflow.definition.Operation { name: name.clone(), ..read_operation(2) }
+        reject(board, .Start { id: 1, name: "one", operation: operation.clone() }, .InvalidName)
+        let items: Vec<Item> = [
+            .{ key: "valid", operation: read_operation(1) },
+            .{ key: "invalid", operation },
+        ]
+        reject(board, .Each { id: 1, name: "pair", width: 1, items }, .InvalidName)
+    }
+}
+
+test "an empty batch is already drained with an empty result" {
+    let board = Board.new(.{ steps: 1, items: 0, width: 1 })
+    assert board.apply(fanout(0, 1, 0))? == Change {}
+    let .Some(results) = board.results(0)? else { assert false; return }
+    assert results.is_empty() && board.drained()
+    reject(board, start(0), .StepLimit)
+}
+
+test "malformed and duplicate observations cannot advance or replace receipts" {
+    let board = Board.new(.{})
+    reject(board, .Start { id: 1, name: " ", operation: read_operation(1) }, .InvalidName)
+    reject(board, .Start { id: 1, name: "X", operation: .{ name: "", ..read_operation(1) } }, .InvalidName)
+    reject(board, .Stop(3), .UnknownTask)
+    let _ = board.apply(start(3))?
+    reject(board, .Finish { id: 3, outcome: .Value(" 1") }, .InvalidPayload)
+    reject(board, .Finish { id: 3, outcome: .Failed { reason: "", partial: .None } }, .InvalidName)
+    let bad = Event.Finish { id: 3, outcome: .Failed { reason: "refused", partial: .Some("[") } }
+    reject(board, move bad, .InvalidPayload)
+    let _ = board.apply(finish_read(3))?
+    reject(board, failure(3), .OutcomeConflict)
+    reject(board, .Uncertain(3), .AlreadyFinished)
+    reject(board, start(3), .DuplicateId)
+}
+
+test "race validation rejects missing targets, duplicate keys and invalid deliveries atomically" {
+    let board = Board.new(.{})
+    reject(board, .Race { id: 1, name: "first", entries: [] }, .EmptyRace)
+    reject(board, contest(1, 9), .UnknownTask)
+    let aliases: Vec<Entry> = [
+        .{ key: "same", target: .Wait(1) }, .{ key: "same", target: .Wait(2) },
+    ]
+    reject(board, .Race { id: 1, name: "first", entries: move aliases }, .DuplicateKey)
+    let _ = board.apply(start(9))?
+    let _ = board.apply(contest(1, 9))?
+    reject(board, offer(1, 4, 6), .UnknownWait)
+    reject(board, offer(3, 1, 6), .UnknownRace)
+    reject(board, .Resolve(1), .NotReady)
+    let _ = board.apply(offer(1, 1, 7))?
+    let _ = board.apply(contest(2, 9))?
+    reject(board, offer(2, 1, 7), .DeliveryConflict)
+    reject(board, offer(1, 1, 8), .DeliveryConflict)
+    let _ = board.apply(.Resolve(1))?
+    reject(board, offer(2, 1, 7), .DeliveryConflict)
+    reject(board, offer(1, 2, 8), .ClosedRace)
+}
+
+priv fn history() -> Vec<Event> {
+    [
+        start(8), fanout(20, 2, 3), contest(10, 8), offer(10, 2, 99),
+        .Uncertain(8), finish_read(22), offer(10, 1, 100), .Resolve(10),
+        .Stop(8), failure(23), .Cancel, .Finish { id: 8, outcome: .Stopped(.Some("42")) },
+        finish_read(21),
+    ]
+}
+
+priv fn rebuild(log: Vec<Event>, count: u64) -> Board fails { Error, plasmaflow.codec.Error } {
+    let recovered = Board.new(.{})
+    for i in 0..count {
+        let wire = std.json.encode(log[i])
+        let event = plasmaflow.codec.decode<Event>(wire, wire.len())?
+        recovered.restore(move event)?
+    }
+    move recovered
+}
+
+test "every encoded prefix recovers the same ownership and exactly the same next change" {
+    let live = Board.new(.{})
+    let log = history()
+    for cut in 0..log.len() {
+        let recovered = rebuild(log, cut)?
+        assert recovered == live
+        let actual = live.apply(log[cut].clone())?
+        assert recovered.apply(log[cut].clone())? == actual
+        let wire = std.json.encode(actual)
+        assert plasmaflow.codec.decode<Change>(wire, wire.len())? == actual
+    }
+    let final_board = rebuild(log, log.len())?
+    assert final_board == live && live.drained() && live.cancelled()
+    let .Some(winner) = final_board.winner(10)? else { assert false; return }
+    assert winner.key == "fast" && winner.completion.outcome == .Value("99")
+    let .Some(loser) = final_board.wait_result(10, 1)? else { assert false; return }
+    assert loser.outcome == .Value("100")
+    assert (try plasmaflow.codec.decode<Event>(r#"{"unknown":42}"#, 128)).is_err()
+}

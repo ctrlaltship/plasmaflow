@@ -1,0 +1,72 @@
+namespace plasmaflow.parallel
+
+@derive(Eq)
+priv struct Wait {
+    priv id: u64,
+    priv action: WaitAction = .Register,
+    priv result: Option<Completion> = .None,
+}
+
+@derive(Copy, Eq)
+priv struct Claim { priv race: u64, priv slot: u64 }
+
+priv fn wait_slot(race: Race, id: u64) -> u64 fails { Error } {
+    let .Some(slot) = race.slots.lookup(id) else { fail .UnknownWait }
+    slot
+}
+
+pub fn Board.reservation(board: Board, race: u64, wait: u64) -> WaitAction fails { Error } {
+    let index = race_index(board, race)?
+    let slot = wait_slot(board.races[index], wait)?
+    board.races[index].waits[slot].action
+}
+
+priv fn disposition(action: WaitAction, won: bool) -> WaitAction {
+    if action is .Hold(delivery) {
+        if won { return .Consume(delivery) }
+        return .Release(delivery)
+    }
+    .Withdraw
+}
+
+/// A returned delivery can be offered again with its original immutable body.
+priv fn check_delivery(board: Board, delivery: u64, outcome: Outcome) fails { Error } {
+    let .Some(claim) = board.deliveries.lookup(delivery) else { return }
+    let previous = board.races[claim.race].waits[claim.slot]
+    if !(previous.action is .Release(_)) { fail .DeliveryConflict }
+    let .Some(result) = previous.result else { fail .DeliveryConflict }
+    if result.outcome != outcome { fail .DeliveryConflict }
+}
+
+priv fn check_offer(board: Board, race: u64, wait: u64, delivery: u64, outcome: Outcome) fails { Error } {
+    let index = race_index(board, race)?
+    let slot = wait_slot(board.races[index], wait)?
+    if !(board.races[index].decision is .Open) { fail .ClosedRace }
+    let reservation = board.races[index].waits[slot]
+    if reservation.result is .Some(previous) {
+        if reservation.action != .Hold(delivery) || previous.outcome != outcome { fail .DeliveryConflict }
+        return
+    }
+    check_delivery(board, delivery, outcome)?
+    check_outcome(board, outcome)?
+}
+
+priv fn hold(mut board: Board, race: u64, wait: u64, delivery: u64, move outcome: Outcome,
+    mut change: Change) fails { Error } {
+    let index = race_index(board, race)?
+    let slot = wait_slot(board.races[index], wait)?
+    if board.races[index].waits[slot].result.is_some() { return }
+    board.deliveries.insert(delivery, Claim { race: index, slot })
+    board.ordinal += 1
+    board.races[index].waits[slot].result = .Some(Completion { ordinal: board.ordinal, outcome })
+    board.races[index].waits[slot].action = .Hold(delivery)
+    change.waits.push(Reservation { race, wait, action: .Hold(delivery) })
+}
+
+/// Access the original body and ordinal even after a release or consumption.
+pub fn Board.wait_result(board: Board, race: u64, wait: u64) -> Option<view Completion> fails { Error } {
+    let index = race_index(board, race)?
+    let slot = wait_slot(board.races[index], wait)?
+    if board.races[index].waits[slot].result is .Some(result) { return .Some(result) }
+    .None
+}

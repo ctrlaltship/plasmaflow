@@ -1,0 +1,272 @@
+namespace plasmaflow.parallel
+
+// Two starts compete for one execution slot. The action alphabet supplies
+// fixed revisions, including two possible claims for the second task.
+@derive(Copy, Eq, Hash)
+priv enum Dispatch { Missing, Queued, Executing(u64), Settled, Withdrawn, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct DispatchState {
+    priv revision: u64 = 0,
+    priv first: Dispatch = .Missing,
+    priv second: Dispatch = .Missing,
+    priv waiting: bool = false,
+    priv cancelled: bool = false,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum DispatchAction {
+    Start, StartAgain, ClaimFirst, LoseFirst, EarlyClaim, EarlyCancel, Join,
+    FinishFirst, EarlyFinish, ClaimSecond, FinishSecond, Drive, LateCancel,
+}
+
+priv fn target_revision(action: DispatchAction) -> u64 {
+    match action {
+        .Start => 1,
+        .StartAgain => 2,
+        .ClaimFirst | .LoseFirst => 3,
+        .EarlyClaim | .EarlyCancel => 4,
+        .Join => 5,
+        .FinishFirst | .EarlyFinish => 6,
+        .ClaimSecond => 7,
+        .FinishSecond => 8,
+        .Drive => 9,
+        .LateCancel => 10,
+    }
+}
+
+priv fn running(state: DispatchState) -> bool {
+    state.first is .Executing(_) || state.second is .Executing(_)
+}
+
+priv fn can_drive(state: DispatchState) -> bool {
+    state.waiting && state.first == .Settled && state.second == .Settled
+}
+
+priv fn expected_wake(state: DispatchState) -> bool {
+    let queued = state.first == .Queued || state.second == .Queued
+    can_drive(state) || (queued && !running(state))
+}
+
+priv fn dispatch_step(s: DispatchState, action: DispatchAction) -> Option<DispatchState> {
+    let revision = target_revision(action)
+    if revision <= s.revision { return .None }
+    let next = DispatchState { revision, ..s }
+    match action {
+        .Start | .StartAgain => {
+            if s.cancelled || s.waiting { return .None }
+            if s.first == .Missing { next.first = .Queued }
+            else { next.second = .Queued }
+        },
+        .ClaimFirst | .LoseFirst => {
+            if s.first != .Queued || running(s) { return .None }
+            next.first = .Executing(revision)
+        },
+        .EarlyClaim | .ClaimSecond => {
+            if s.second != .Queued || running(s) { return .None }
+            next.second = .Executing(revision)
+        },
+        .EarlyCancel | .LateCancel => {
+            next.cancelled = true
+            next.waiting = false
+            if s.first == .Queued { next.first = .Withdrawn }
+            if s.second == .Queued { next.second = .Withdrawn }
+        },
+        .Join => {
+            if s.cancelled || s.second == .Missing { return .None }
+            next.waiting = true
+        },
+        .FinishFirst => {
+            if s.first != .Executing(3) { return .None }
+            next.first = .Settled
+        },
+        .EarlyFinish | .FinishSecond => {
+            let execution: u64 = if action == .EarlyFinish { 4 } else { 7 }
+            if s.second != .Executing(execution) { return .None }
+            next.second = .Settled
+        },
+        .Drive => {
+            if !can_drive(s) { return .None }
+            next.waiting = false
+        },
+    }
+    .Some(next)
+}
+
+@derive(Copy)
+priv struct DispatchProtocol {}
+
+impl verify.Named<DispatchAction> for DispatchProtocol {
+    fn action_name(_m: Self, action: DispatchAction) -> str { action.name().clone() }
+}
+
+impl verify.Model<DispatchState, DispatchAction> for DispatchProtocol {
+    fn init(_m: Self, mut out: Vec<DispatchState>) { out.push(DispatchState {}) }
+
+    fn actions(_m: Self, s: DispatchState, mut out: Vec<DispatchAction>) {
+        for action in DispatchAction.values() {
+            if dispatch_step(s, action).is_some() { out.push(action) }
+        }
+    }
+
+    fn step(_m: Self, s: DispatchState, action: DispatchAction) -> Option<DispatchState> {
+        dispatch_step(s, action)
+    }
+
+    fn check(_m: Self, s: DispatchState, mut broken: Vec<verify.FailureId>) {
+        if s.first is .Executing(_) && s.second is .Executing(_) {
+            broken.push(verify.FailureId.invariant("dispatch", .Custom("over-capacity")))
+        }
+        if s.cancelled && (s.first == .Queued || s.second == .Queued || s.waiting) {
+            broken.push(verify.FailureId.invariant("dispatch", .Custom("queued-after-cancel")))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum DispatchFault { None, WakeWhileFull, SubstituteExecution }
+
+priv struct DispatchOwner {
+    priv pool: Pool,
+    priv fault: DispatchFault,
+    priv claimed: Option<u64> = .None,
+    priv answer: Option<Answer> = .None,
+    priv wake: bool = false,
+    priv waiting: bool = false,
+    priv count: u64 = 0,
+    priv drained: bool = true,
+}
+
+priv fn dispatch_owner(fault: DispatchFault) -> DispatchOwner {
+    DispatchOwner { pool: Pool.new(.{ width: 1 }), fault }
+}
+
+impl verify.Snapshot<Pool> for DispatchOwner {
+    fn save(sut: Self) -> Pool { sut.pool.clone() }
+    fn restore(mut sut: Self, move saved: Pool) {
+        sut.pool = move saved
+        sut.claimed = .None
+        sut.answer = .None
+        sut.wake = false
+        sut.waiting = false
+        sut.count = 0
+        sut.drained = true
+    }
+}
+
+priv fn dispatch_request(action: DispatchAction) -> Request {
+    match action {
+        .Start => schedule_read(42),
+        .StartAgain => schedule_read(43),
+        .ClaimFirst | .LoseFirst => .Claim(1),
+        .EarlyClaim | .ClaimSecond => .Claim(2),
+        .EarlyCancel | .LateCancel => .Cancel,
+        .Join => issue_request(.Join([1, 2])),
+        .FinishFirst => receipt(1, 3),
+        .EarlyFinish => receipt(2, 4),
+        .FinishSecond => receipt(2, 7),
+        .Drive => .Drive,
+    }
+}
+
+priv fn inspect_dispatch(pool: Pool, id: u64) -> Dispatch {
+    if pool.pending(id) is .Some(task) {
+        if task.stopping != pool.cancelled() { return .Invalid }
+        if pool.execution(id) is .Some(execution) { return .Executing(execution) }
+        if pool.queued().contains(id) { return .Queued }
+        return .Invalid
+    }
+    if pool.execution(id).is_some() || pool.queued().contains(id) { return .Invalid }
+    match try pool.board.settle(id) {
+        .Err(.UnknownTask) => .Missing,
+        .Ok(.Some(result)) => {
+            if result.outcome == .Value(std.json.encode(id)) { return .Settled }
+            if result.outcome == .Stopped(.None) { return .Withdrawn }
+            .Invalid
+        },
+        _ => .Invalid,
+    }
+}
+
+impl verify.Sut<DispatchState, DispatchAction> for DispatchOwner {
+    fn reset(mut sut: Self) { sut = dispatch_owner(sut.fault) }
+
+    fn apply(mut sut: Self, action: DispatchAction) fails { verify.Refused } {
+        let request = dispatch_request(action)
+        if sut.fault == .SubstituteExecution && action == .FinishSecond {
+            if sut.pool.execution(2) is .Some(actual) { request = receipt(2, actual) }
+        }
+        let update = sut.pool.prepare(move request, target_revision(action)) catch { _ => fail verify.Refused {} }
+        sut.claimed = if action == .LoseFirst { .None } else { update.claim() }
+        sut.wake = update.wake()
+        sut.waiting = update.waiting()
+        sut.count = update.active_count()
+        sut.drained = update.drained()
+        sut.answer = update.answer()
+        sut.pool.apply(move update) catch { _ => fail verify.Refused {} }
+        if sut.fault == .WakeWhileFull && !sut.pool.queued().is_empty() { sut.wake = true }
+    }
+
+    fn observe(sut: Self) -> DispatchState {
+        let state = DispatchState {
+            first: inspect_dispatch(sut.pool, 1), second: inspect_dispatch(sut.pool, 2),
+            cancelled: sut.pool.cancelled(), waiting: sut.pool.waiting(), revision: sut.pool.revision,
+        }
+        let queued = state.first == .Queued || state.second == .Queued
+        let drained = !state.waiting && !queued && !running(state)
+        if sut.pool.drained() != drained || sut.pool.drive_ready() != can_drive(state)
+            || sut.pool.wake() != expected_wake(state) {
+            return DispatchState { first: .Invalid }
+        }
+        state
+    }
+}
+
+priv fn dispatch_output(s: DispatchState, action: DispatchAction, sut: DispatchOwner) -> bool {
+    let .Some(next) = dispatch_step(s, action) else { return false }
+    if sut.wake != expected_wake(next) || sut.waiting != next.waiting { return false }
+    if sut.count != sut.pool.outstanding().len() || sut.drained != sut.pool.drained() { return false }
+    let expected_claim: Option<u64> = match action {
+        .ClaimFirst => .Some(1),
+        .EarlyClaim | .ClaimSecond => .Some(2),
+        _ => .None,
+    }
+    if sut.claimed != expected_claim { return false }
+    match action {
+        .Start | .StartAgain => {
+            let id: u64 = if s.first == .Missing { 1 } else { 2 }
+            sut.answer == .Some(.Started(id))
+        },
+        .Drive => {
+            let .Some(.Joined(rows)) = sut.answer else { return false }
+            rows.len() == 2 && rows[0].outcome == .Value("1") && rows[1].outcome == .Value("2")
+        },
+        _ => sut.answer.is_none(),
+    }
+}
+
+priv fn prove_dispatch(fault: DispatchFault) -> verify.Proof<DispatchAction> needs { std.test.Asserts } {
+    let spec = verify.spec<DispatchProtocol, DispatchState, DispatchAction>(DispatchProtocol {})
+    let found = spec.try_explore(.{ name: "dispatch" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 43, edges: 66, depth: 9, .. } }
+    let owner = dispatch_owner(fault)
+    spec.try_refine_out(
+        found.space, mut owner, .{ name: "pool" },
+        { state => state },
+        { state, action, sut => dispatch_output(state, action, sut) },
+    )
+}
+
+test "all modeled claim orders, late reports, cancellation and joins refine a single shared slot" {
+    prove_dispatch(.None).assert_proved()
+}
+
+test "a wake for blocked queued work violates projected scheduling" {
+    verify.breaks("blocked-wake", prove_dispatch(.WakeWhileFull), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "substituting an execution makes a stale report illegally acceptable" {
+    verify.breaks("substitution", prove_dispatch(.SubstituteExecution), kind: .Some(.ConformAccepted)).assert_caught()
+}

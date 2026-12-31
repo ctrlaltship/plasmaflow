@@ -1,0 +1,65 @@
+namespace coordinationcheck
+
+priv const HOLDER: u64 = 501
+priv const WAITER: u64 = 502
+
+priv fn root(id: u64) -> plasmaflow.api.Start {
+    .{ handle: handle(id), workflow: "allocation", version: "v1", input: "$id" }
+}
+
+priv fn request(expected: plasmaflow.types.Fence, step: u64, call: plasmaflow.interrun.Request)
+    -> plasmaflow.bridge.Obligation {
+    .{ expected, step, request: std.json.encode(call) }
+}
+
+priv fn shared(expected: plasmaflow.types.Fence) -> plasmaflow.bridge.Obligation {
+    request(expected, 0, .Acquire(.{ name: "table", expires_ms: 200 }))
+}
+
+priv fn holder(answer: plasmaflow.bridge.Progress) -> plasmaflow.interrun.Grant fails { Failure } {
+    let .Ready(value) = answer else { fail Failure { rule: "missing grant" } }
+    let decoded = std.json.decode<plasmaflow.interrun.Answer>(value) catch {
+        _ => fail Failure { rule: "invalid grant" },
+    }
+    let .Held(grant) = decoded else { fail Failure { rule: "wrong reply to an acquisition" } }
+    grant
+}
+
+priv fn prepare_bridge(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    provide { plasmaflow.durable.Gateway } {
+        let first = plasmaflow.api.Gateway.launch(root(HOLDER)) catch { reason => fail .Gateway(reason) }
+        let second = plasmaflow.api.Gateway.launch(root(WAITER)) catch { reason => fail .Gateway(reason) }
+        let grant = holder(plasmaflow.bridge.advance(mut session, shared(first.fence), 12)?)?
+        require(grant.ticket == session.revision(), "ticket lost coordinator identity")?
+        let queued = plasmaflow.bridge.advance(mut session, shared(second.fence), 12)?
+        require(queued == .Pending, "contended lock was granted twice")?
+    }
+}
+
+priv fn resume_bridge(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    provide { plasmaflow.durable.Gateway } {
+        let first = plasmaflow.api.Gateway.inspect(handle(HOLDER)) catch { reason => fail .Gateway(reason) }
+        let second = plasmaflow.api.Gateway.inspect(handle(WAITER)) catch { reason => fail .Gateway(reason) }
+        let prior = session.revision()
+        let grant = holder(plasmaflow.bridge.advance(mut session, shared(first.fence), 50)?)?
+        require(grant.ticket + 1 == prior && session.revision() == prior, "replay allocated a duplicate ticket")?
+        plasmaflow.bridge.assert_active(session, first.fence, 50)?
+        let renew = request(first.fence, 1, .Renew { grant, expires_ms: 400 })
+        let _ = plasmaflow.bridge.advance(mut session, renew, 50)?
+        let write = request(first.fence, 2, .Write { grant, value: "19" })
+        let committed = plasmaflow.bridge.advance(mut session, write, 50)?
+        require(plasmaflow.bridge.advance(mut session, write, 51)? == committed, "write retry changed reply")?
+        let conflict = request(first.fence, 2, .Write { grant, value: "20" })
+        require((try plasmaflow.bridge.advance(mut session, conflict, 51)) is .Err(.KeyReuse), "changed step accepted")?
+        require(session.read(owner(HOLDER), .Shared, "table") == .Some("19"), "protected register changed")?
+        require(plasmaflow.bridge.close(mut session, first.fence, .Complete, 51)?, "unwind held a slot")?
+        let next = holder(plasmaflow.bridge.advance(mut session, shared(second.fence), 51)?)?
+        require(next.ticket > grant.ticket, "promotion reused the old fence")?
+        require(plasmaflow.bridge.close(mut session, second.fence, .Revoke, 52)?, "owner handoff failed")?
+        require((try plasmaflow.bridge.assert_active(session, second.fence, 52)) is .Err(.WrongOwner),
+            "old worker still has dispatch authority")?
+        require(!session.current(.{ owner: owner(WAITER), ticket: next.ticket }, 52)?, "revoked grant still current")?
+    }
+}

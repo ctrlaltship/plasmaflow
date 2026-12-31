@@ -1,0 +1,113 @@
+namespace plasmaflow.parallel
+
+// Every model uses the actual Board as the concrete snapshot, including private
+// ownership and delivery indexes. No projection is used to restore a prefix.
+priv trait Scenario<S, A> {
+    fn input(protocol: Self, action: A) -> Event from {};
+    fn lost(protocol: Self, action: A) -> bool;
+    fn inspect(protocol: Self, board: Board) -> S from {};
+    fn permits(protocol: Self, before: S, action: A, change: Change) -> bool;
+}
+
+@derive(Copy, Eq)
+priv enum Fault { None, Reissue, Abandon, PreferDeclaration, DuplicateRelease, IgnoreFailure }
+
+priv struct Owner<P> {
+    priv protocol: P,
+    priv board: Board,
+    priv change: Change = .{},
+    priv fault: Fault,
+}
+
+impl<P> verify.Snapshot<Board> for Owner<P> {
+    fn save(sut: Self) -> Board { sut.board.clone() }
+
+    fn restore(mut sut: Self, move saved: Board) {
+        sut.board = move saved
+        sut.change = Change {}
+    }
+}
+
+impl<S, A, P: Scenario<S, A>> verify.Sut<S, A> for Owner<P> {
+    fn reset(mut sut: Self) {
+        sut.board = Board.new(.{})
+        sut.change = Change {}
+    }
+
+    fn apply(mut sut: Self, action: A) fails { verify.Refused } {
+        sut.change = Change {}
+        let event = Scenario.input(sut.protocol, action)
+        if Scenario.lost(sut.protocol, action) {
+            sut.board.restore(move event) catch { _ => fail verify.Refused {} }
+            if sut.fault == .Reissue { sut.change.started = sut.board.outstanding() }
+            return
+        }
+        sut.change = sut.board.apply(move event) catch { _ => fail verify.Refused {} }
+        inject(sut.fault, mut sut.board, mut sut.change)?
+    }
+
+    fn observe(sut: Self) -> S { Scenario.inspect(sut.protocol, sut.board) }
+}
+
+// Each counterexample independently corrupts one rule in the implementation
+// adapter. The safety checks and the model stay unchanged.
+priv fn inject(fault: Fault, mut board: Board, mut change: Change) fails { verify.Refused } {
+    match fault {
+        .None | .Reissue => (),
+        .Abandon => {
+            if !board.cancelled() { return }
+            for id in board.outstanding() {
+                if board.pending(id) is .Some(task) && task.uncertain {
+                    let _ = board.apply(finish_read(id)) catch { _ => fail verify.Refused {} }
+                }
+            }
+        },
+        .PreferDeclaration => {
+            for i in 0..board.races.len() {
+                let .Won(chosen) = board.races[i].decision else { continue }
+                for j in 0..chosen {
+                    let target = board.races[i].entries[j].target
+                    let candidate = observation(board, i, target) catch { _ => fail verify.Refused {} }
+                    if candidate.is_some() { board.races[i].decision = .Won(j); return }
+                }
+            }
+        },
+        .DuplicateRelease => {
+            for i in 0..change.waits.len() {
+                let action = change.waits[i]
+                if action.action is .Release(_) { change.waits.push(action); return }
+            }
+        },
+        .IgnoreFailure => {
+            for batch in board.batches {
+                if batch.first_failure.is_some() && batch.admitted < batch.count {
+                    change.started.push(batch.id + 1 + batch.admitted)
+                }
+            }
+        },
+    }
+}
+
+@derive(Copy)
+priv struct Size { priv states: u64, priv edges: u64, priv depth: u32 }
+
+priv fn prove_board<
+    S: Copy + std.Clone + Eq + Hash + std.Storable,
+    A: std.Clone + Eq + std.Storable,
+    P: std.Storable + std.Clone + verify.Model<S, A> + verify.Named<A> + Scenario<S, A>,
+>(protocol: P, name: str, expected: Size, fault: Fault, project: S -> S from {}) -> verify.Proof<A> needs { std.test.Asserts } {
+    let spec = verify.spec<P, S, A>(protocol.clone())
+    let found = spec.try_explore(.{ name: name.clone(), deadlock: true })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    let .Proved { stats: .Graph { states, edges, depth, .. } } = found.verdict else { return found.verdict.clone() }
+    assert states == expected.states
+    assert edges == expected.edges
+    assert depth == expected.depth
+    let owner = Owner { protocol: protocol.clone(), board: Board.new(.{}), fault }
+    spec.try_refine_out<P, Owner<P>, S, A, S, Board>(
+        found.space, mut owner, .{ name: name.clone() },
+        project,
+        { state, action, sut => Scenario.permits(sut.protocol, state, action, sut.change) },
+    )
+}

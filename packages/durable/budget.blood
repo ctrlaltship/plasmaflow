@@ -1,19 +1,26 @@
 namespace plasmaflow.durable
 
-/// A full work journal cannot prevent cancellation and a final receipt. Only
-/// cleanup commands can use this extra space. The hard frame limit still applies.
-pub const CLEANUP_BYTES: u64 = 3 * plasmaflow.store.MAX_EVENT_BYTES
+/// Cancellation, coordinator closure and the serial execution's receipt and
+/// conclusive observation each have one frame. Each occupied task slot may
+/// need its own receipt and observation. No new claim is legal during drain.
+pub const CLEANUP_BYTES: u64 = 4 * plasmaflow.store.MAX_EVENT_BYTES
+priv const RECOVERY_BYTES: u64 = plasmaflow.store.MAX_EVENT_BYTES
+
+pub fn cleanup_limit(limits: plasmaflow.api.Limits) -> u64 {
+    CLEANUP_BYTES + 2 * limits.parallelism.to_u64() * plasmaflow.store.MAX_EVENT_BYTES
+}
 
 @derive(Copy, Eq)
 pub struct Usage {
     pub work: u64 = 0,
     pub administrative: u64 = 0,
     pub cleanup: u64 = 0,
+    pub recovery: u64 = 0,
 }
 
 pub fn Session.usage(session: Session) -> Usage { session.usage }
 
-pub fn Usage.total(usage: Usage) -> u64 { usage.work + usage.cleanup }
+pub fn Usage.total(usage: Usage) -> u64 { usage.work + usage.cleanup + usage.recovery }
 
 priv fn charge(used: u64, size: u64, limit: u64) -> u64 fails { Error } {
     if used > limit || size > limit - used { fail .Limit }
@@ -29,11 +36,11 @@ priv fn administrative(event: plasmaflow.engine.Event) -> bool {
 }
 
 priv fn cleanup(session: Session, event: plasmaflow.engine.Event) -> bool {
-    if event is .Control(.Cancel) { return true }
+    if event is .Control(.Cancel) | .Closed { return true }
     if session.status() != .Cancelling { return false }
     match event {
         .Observe { outcome: .Inconclusive, .. } => false,
-        .Observe { .. } => true,
+        .Observe { .. } | .Parallel(.Finish { .. }) => true,
         .Operation(request) => request.command is .WriteReceipt(_),
         _ => false,
     }
@@ -43,7 +50,12 @@ priv fn budget(session: Session, event: plasmaflow.engine.Event, size: u64) -> U
     let limits = session.request.limits
     let used = session.usage
     if cleanup(session, event) {
-        used.cleanup = charge(used.cleanup, size, CLEANUP_BYTES)?
+        used.cleanup = charge(used.cleanup, size, cleanup_limit(limits))?
+        return used
+    }
+    // Replacement owners cannot spend the reserved receipt and result bytes.
+    if session.status() == .Cancelling && event is .Lease(_) | .Handoff {
+        used.recovery = charge(used.recovery, size, RECOVERY_BYTES)?
         return used
     }
     used.work = charge(used.work, size, limits.bytes)?

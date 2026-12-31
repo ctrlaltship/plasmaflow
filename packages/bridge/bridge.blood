@@ -1,0 +1,51 @@
+namespace plasmaflow.bridge
+
+/// The trusted runner supplies an already committed wait, including its exact parent fence.
+@derive(Eq, std.Json)
+pub struct Obligation {
+    pub expected: plasmaflow.types.Fence,
+    pub step: u64,
+    pub request: str,
+}
+
+@derive(Eq, std.Json)
+pub enum Progress { Pending, Ready(str) }
+
+priv fn owner(expected: plasmaflow.types.Fence) -> plasmaflow.coordination.Owner
+    needs { plasmaflow.store.Journal } fails { plasmaflow.coordination.Error } {
+    if expected.run == plasmaflow.coordination.STREAM || expected.revision == 0 { fail .Invalid }
+    let head = plasmaflow.store.Journal.head(expected.run) catch { reason => fail .Storage(reason) }
+    if head != .Some(expected) { fail .Stale }
+    .{ handle: .{ run: expected.run, program: expected.program }, epoch: expected.epoch }
+}
+
+pub fn assert_active(session: plasmaflow.coordination.Session, expected: plasmaflow.types.Fence, at_ms: u64)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.coordination.Error } {
+    session.assert_active(owner(expected)?, at_ms)?
+}
+
+/// Pending leaves the engine's wait unresolved. Only Ready supplies bytes for the durable reply.
+pub fn advance(mut session: plasmaflow.coordination.Session, obligation: Obligation, at_ms: u64)
+    -> Progress needs { plasmaflow.store.Journal } fails { plasmaflow.coordination.Error } {
+    let parent = owner(obligation.expected)?
+    session.follow(obligation.expected, at_ms)?
+    let request = plasmaflow.codec.decode<plasmaflow.interrun.Request>(
+        obligation.request, plasmaflow.codec.MAX_PAYLOAD_BYTES,
+    ) catch { _ => fail .Invalid }
+    let action = translate(session, parent, obligation.step, request)?
+    let ack = session.invoke(.{ owner: parent, step: obligation.step, action }, at_ms)?
+    let result = resolve(session, parent, obligation.step, ack.revision, request)?
+    let .Some(answer) = result else { return .Pending }
+    if !request.accepts(answer) { fail .Corrupt }
+    let encoded = std.json.encode(answer)
+    if encoded.len() > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .Limit }
+    .Ready(move encoded)
+}
+
+pub fn close(mut session: plasmaflow.coordination.Session, expected: plasmaflow.types.Fence,
+    reason: plasmaflow.coordination.Closure, at_ms: u64) -> bool
+    needs { plasmaflow.store.Journal } fails { plasmaflow.coordination.Error } {
+    let parent = owner(expected)?
+    session.follow(expected, at_ms)?
+    session.close_owner(parent, reason, at_ms)?
+}

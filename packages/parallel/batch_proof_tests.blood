@@ -1,0 +1,189 @@
+namespace plasmaflow.parallel
+
+// Two slots, three inputs. The specification models the single spare directly.
+// It does not derive admission from the production fill_slots implementation.
+@derive(Copy, Eq, Hash)
+priv enum Slot { Queued, Live, Succeeded, Failed, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct Window {
+    priv begun: bool = false,
+    priv a: Slot = .Queued,
+    priv b: Slot = .Queued,
+    priv c: Slot = .Queued,
+    priv first: Option<u64> = .None,
+    priv cancelled: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum WindowAction { Begin, Cancel, Success(u64), Failure(u64) }
+
+@derive(Copy)
+priv struct BatchProtocol {}
+
+priv fn slot_at(s: Window, id: u64) -> Slot {
+    match id { 1 => s.a, 2 => s.b, 3 => s.c, _ => .Invalid }
+}
+
+priv fn count_slots(s: Window, state: Slot) -> u64 {
+    let count: u64 = 0
+    for slot in [s.a, s.b, s.c] {
+        if slot == state { count += 1 }
+    }
+    count
+}
+
+priv fn finish_slot(s: Window, id: u64, outcome: Slot) -> Option<Window> {
+    let slot = slot_at(s, id)
+    if slot == outcome { return .Some(s) }
+    if slot != .Live { return .None }
+    let next = s
+    match id {
+        1 => next.a = outcome,
+        2 => next.b = outcome,
+        3 => next.c = outcome,
+        _ => return .None,
+    }
+    if outcome == .Failed && s.first.is_none() { next.first = .Some(id) }
+    if outcome == .Succeeded && s.c == .Queued && s.first.is_none() && !s.cancelled {
+        next.c = .Live
+    }
+    .Some(next)
+}
+
+priv fn window_step(s: Window, action: WindowAction) -> Option<Window> {
+    match action {
+        .Begin => {
+            if s.begun || s.cancelled { return .None }
+            .Some(Window { begun: true, a: .Live, b: .Live })
+        },
+        .Cancel => .Some(Window { cancelled: true, ..s }),
+        .Success(id) => finish_slot(s, id, .Succeeded),
+        .Failure(id) => finish_slot(s, id, .Failed),
+    }
+}
+
+impl verify.Named<WindowAction> for BatchProtocol {
+    fn action_name(_m: Self, input: WindowAction) -> str { std.text.show(input) }
+}
+
+impl verify.Model<Window, WindowAction> for BatchProtocol {
+    fn init(_m: Self, mut out: Vec<Window>) { out.push(Window {}) }
+
+    fn actions(_m: Self, s: Window, mut out: Vec<WindowAction>) {
+        if window_step(s, .Begin).is_some() { out.push(.Begin) }
+        out.push(.Cancel)
+        for id in 1..=3 {
+            if window_step(s, .Success(id)).is_some() { out.push(.Success(id)) }
+            if window_step(s, .Failure(id)).is_some() { out.push(.Failure(id)) }
+        }
+    }
+
+    fn step(_m: Self, s: Window, input: WindowAction) -> Option<Window> { window_step(s, input) }
+
+    fn check(_m: Self, s: Window, mut broken: Vec<verify.FailureId>) {
+        if count_slots(s, .Live) > 2 {
+            broken.push(verify.FailureId.invariant("batch", .Custom("over-width")))
+        }
+        if s.first is .Some(id) && slot_at(s, id) != .Failed {
+            broken.push(verify.FailureId.invariant("batch", .Custom("wrong-first-failure")))
+        }
+        if s.begun && count_slots(s, .Live) == 0 && !s.cancelled && s.first.is_none() && s.c == .Queued {
+            broken.push(verify.FailureId.invariant("batch", .Custom("stranded-input")))
+        }
+    }
+}
+
+priv fn inspect_slot(board: Board, id: u64) -> Slot {
+    let result = try board.settle(id)
+    match result {
+        .Err(.NotStarted) => .Queued,
+        .Ok(.None) => {
+            let .Some(task) = board.pending(id) else { return .Invalid }
+            if task.stopping != board.cancelled() { return .Invalid }
+            .Live
+        },
+        .Ok(.Some(ended)) => {
+            if ended.outcome == .Value(std.json.encode(id)) { return .Succeeded }
+            if ended.outcome == (.Failed { reason: "refused", partial: .Some(std.json.encode(id)) }) { return .Failed }
+            .Invalid
+        },
+        _ => .Invalid,
+    }
+}
+
+priv fn ordered_results(board: Board, admitted: u64, drained: bool) -> bool {
+    let .Ok(values) = try board.results(0) else { return false }
+    if !drained { return values.is_none() }
+    let .Some(items) = values else { return false }
+    if items.len() != admitted { return false }
+    for i in 0..items.len() {
+        let .Ok(.Some(result)) = try board.settle(i + 1) else { return false }
+        if items[i] != result { return false }
+    }
+    true
+}
+
+priv fn inspect_window(board: Board) -> Window {
+    let .Some(batch) = board.batch(0) else { return Window { cancelled: board.cancelled() } }
+    let state = Window {
+        begun: true, cancelled: board.cancelled(), first: batch.first_failure,
+        a: inspect_slot(board, 1), b: inspect_slot(board, 2), c: inspect_slot(board, 3),
+    }
+    let live = count_slots(state, .Live)
+    let admitted = 3u64 - count_slots(state, .Queued)
+    if batch.width != 2 || batch.count != 3 || batch.running != live || batch.admitted != admitted
+        || board.active() != live || board.completed() != admitted - live
+        || board.drained() != (live == 0) || batch.ended() != (live == 0)
+        || !ordered_results(board, admitted, live == 0) {
+        return Window { a: .Invalid }
+    }
+    state
+}
+
+impl Scenario<Window, WindowAction> for BatchProtocol {
+    fn input(_m: Self, action: WindowAction) -> Event {
+        match action {
+            .Begin => fanout(0, 2, 3),
+            .Cancel => .Cancel,
+            .Success(id) => finish_read(id),
+            .Failure(id) => failure(id),
+        }
+    }
+
+    fn lost(_m: Self, _action: WindowAction) -> bool { false }
+
+    fn inspect(_m: Self, board: Board) -> Window { inspect_window(board) }
+
+    fn permits(_m: Self, before: Window, action: WindowAction, change: Change) -> bool {
+        let expected = Change {}
+        match action {
+            .Begin => expected.started = [1, 2],
+            .Cancel if !before.cancelled => {
+                for id in 1..=3 {
+                    if slot_at(before, id) == .Live { expected.stopping.push(id) }
+                }
+            },
+            .Success(id) if slot_at(before, id) == .Live => {
+                if before.c == .Queued && before.first.is_none() && !before.cancelled {
+                    expected.started.push(3)
+                }
+            },
+            _ => (),
+        }
+        change == expected
+    }
+}
+
+priv fn prove_batch(fault: Fault) -> verify.Proof<WindowAction> needs { std.test.Asserts } {
+    let size = Size { states: 53, edges: 222, depth: 6 }
+    prove_board<Window, WindowAction, BatchProtocol>(BatchProtocol {}, "batch", size, fault, { s => s })
+}
+
+test "all bounded batch edges preserve two slots, causal failure, drain and ordered replies" {
+    prove_batch(.None).assert_proved()
+}
+
+test "dispatching the spare after failure violates batch output refinement" {
+    verify.breaks("admit-after-failure", prove_batch(.IgnoreFailure), kind: .Some(.ConformOutput)).assert_caught()
+}

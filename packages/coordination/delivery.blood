@@ -47,6 +47,7 @@ priv fn decide(session: Session, delivery: plasmaflow.triggers.Delivery, at_ms: 
     check_tick(session, delivery, at_ms)?
     let preview = delivery.trigger.evaluate(delivery.event) catch {
         plasmaflow.triggers.Error.WrongSource => fail .Trigger(.WrongSource),
+        plasmaflow.triggers.Error.Limit => fail .Trigger(.Limit),
         reason => return .Reject(reason),
     }
     let request = delivery.resolve(preview) catch { reason => fail .Trigger(reason) }

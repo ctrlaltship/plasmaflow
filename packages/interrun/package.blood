@@ -1,0 +1,6 @@
+Package {
+    name: "plasmaflow.interrun"
+    caps: []
+    test_caps: []
+    deps: [Dep { name: "plasmaflow.api" }]
+}

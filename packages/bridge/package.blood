@@ -1,0 +1,19 @@
+Package {
+    name: "plasmaflow.bridge"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.codec" }
+        Dep { name: "plasmaflow.coordination" }
+        Dep { name: "plasmaflow.interrun" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.types" }
+    ]
+    test_deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.runtime" }
+    ]
+}

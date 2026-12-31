@@ -6,6 +6,7 @@ priv enum Fact {
     Submit(Action),
     Invoke(Invocation),
     Close { owner: Owner, reason: Closure },
+    Replace(Owner),
     Expire,
     Authorize(plasmaflow.api.Handle),
     Launched(plasmaflow.types.Fence),
@@ -49,7 +50,7 @@ priv fn validate_action(session: Session, action: Action, at_ms: u64) -> Option<
         .Advance => (),
         .Revoke(owner) => {
             check_owner(session, owner)?
-            if owner.epoch == std.u64.MAX { fail .Limit }
+            if owner.epoch == std.i64.MAX.to_u64() { fail .Limit }
         },
         .Cancel(handle) => check_cancel(session, handle)?,
         .Spawn(child) => check_spawn(session, child)?,
@@ -109,6 +110,7 @@ priv fn validate_fact(session: Session, fact: Fact, at_ms: u64) -> Option<Decisi
         .Submit(action) => return validate_action(session, action, at_ms)?,
         .Invoke(call) => return validate_call(session, call, at_ms)?,
         .Close { owner, reason } => validate_close(session, owner, reason)?,
+        .Replace(owner) => validate_replacement(session, owner)?,
         .Expire => if !due(session, at_ms) { fail .NotDue },
         .Authorize(handle) => require_phase(session, handle, .Ready)?,
         .Launched(fence) => {
@@ -149,6 +151,7 @@ priv fn install(mut session: Session, entry: Entry, decision: Option<Decision>) 
         .Submit(action) => apply_action(mut session, action, entry.key, decision),
         .Invoke(call) => apply_call(mut session, call, entry.key, decision),
         .Close { owner, reason } => close_owner(mut session, owner, reason),
+        .Replace(owner) => replace_owner(mut session, owner),
         .Expire => (),
         .Authorize(handle) => {
             let _ = session.runs.modify(handle.run, { mut run => run.state.phase = .Sending })

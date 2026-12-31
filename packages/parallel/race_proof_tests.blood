@@ -1,0 +1,209 @@
+namespace plasmaflow.parallel
+
+// The independent start can finish before registration, during contention,
+// after a decision or while cancelling. Both contending waits have aliases.
+@derive(Copy, Eq, Hash)
+priv enum Choice { Missing, Open, Work, Left, Right, Cancelled, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct Contest {
+    priv issued: bool = false,
+    priv decision: Choice = .Missing,
+    priv work: u64 = 0,
+    priv left: u64 = 0,
+    priv right: u64 = 0,
+    priv cancelled: bool = false,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum ContestAction { Issue, Register, Complete, Left, Right, Choose, Cancel }
+
+@derive(Copy)
+priv struct RaceProtocol {}
+
+priv fn last_arrival(s: Contest) -> u64 { std.num.max(s.work, std.num.max(s.left, s.right)) }
+
+priv fn first_arrival(s: Contest) -> Choice {
+    if s.work == 1 { return .Work }
+    if s.left == 1 { return .Left }
+    if s.right == 1 { return .Right }
+    .Open
+}
+
+priv fn contest_step(s: Contest, input: ContestAction) -> Option<Contest> {
+    let next = s
+    let ordinal = last_arrival(s) + 1
+    match input {
+        .Issue => {
+            if s.cancelled || s.issued { return .None }
+            next.issued = true
+        },
+        .Register => {
+            if s.cancelled || !s.issued || s.decision != .Missing { return .None }
+            next.decision = .Open
+        },
+        .Complete => {
+            if !s.issued { return .None }
+            if s.work == 0 { next.work = ordinal }
+        },
+        .Left | .Right => {
+            if s.decision != .Open { return .None }
+            if input == .Left && s.left == 0 { next.left = ordinal }
+            if input == .Right && s.right == 0 { next.right = ordinal }
+        },
+        .Choose => {
+            if s.decision == .Missing || s.decision == .Cancelled || ordinal == 1 { return .None }
+            next.decision = first_arrival(s)
+        },
+        .Cancel => {
+            next.cancelled = true
+            if s.decision == .Open { next.decision = .Cancelled }
+        },
+    }
+    .Some(next)
+}
+
+impl verify.Named<ContestAction> for RaceProtocol {
+    fn action_name(_m: Self, input: ContestAction) -> str { input.name().clone() }
+}
+
+impl verify.Model<Contest, ContestAction> for RaceProtocol {
+    fn init(_m: Self, mut out: Vec<Contest>) { out.push(Contest {}) }
+
+    fn actions(_m: Self, s: Contest, mut out: Vec<ContestAction>) {
+        for input in ContestAction.values() {
+            if contest_step(s, input).is_some() { out.push(input) }
+        }
+    }
+
+    fn step(_m: Self, s: Contest, input: ContestAction) -> Option<Contest> { contest_step(s, input) }
+
+    fn check(_m: Self, s: Contest, mut broken: Vec<verify.FailureId>) {
+        if s.cancelled && s.decision == .Open {
+            broken.push(verify.FailureId.invariant("contest", .Custom("live-wait-after-cancel")))
+        }
+        if s.decision is .Work | .Left | .Right {
+            if first_arrival(s) != s.decision {
+                broken.push(verify.FailureId.invariant("contest", .Custom("winner-order")))
+            }
+        }
+    }
+}
+
+priv fn wait_action(s: Contest, slot: u64) -> WaitAction {
+    let order: u64 = match slot { 1 => s.left, 2 => s.right, _ => 0 }
+    let delivery = slot + 70
+    if s.decision == .Open {
+        return if order == 0 { .Register } else { .Hold(delivery) }
+    }
+    if order == 0 { return .Withdraw }
+    let wins = (s.decision == .Left && slot == 1) || (s.decision == .Right && slot == 2)
+    if wins { .Consume(delivery) } else { .Release(delivery) }
+}
+
+priv fn expected_reservations(mut change: Change, state: Contest) {
+    for slot in 1..=3 {
+        change.waits.push(Reservation { race: 50, wait: slot, action: wait_action(state, slot) })
+    }
+}
+
+priv fn contest_change(before: Contest, input: ContestAction) -> Change {
+    let change = Change {}
+    match input {
+        .Issue => change.started.push(11),
+        .Register => expected_reservations(mut change, Contest { decision: .Open }),
+        .Left if before.left == 0 => change.waits.push(.{ race: 50, wait: 1, action: .Hold(71) }),
+        .Right if before.right == 0 => change.waits.push(.{ race: 50, wait: 2, action: .Hold(72) }),
+        .Choose | .Cancel => {
+            if input == .Cancel && before.issued && before.work == 0 && !before.cancelled {
+                change.stopping.push(11)
+            }
+            if before.decision == .Open {
+                let decision: Choice = if input == .Cancel { .Cancelled } else { first_arrival(before) }
+                expected_reservations(mut change, Contest { decision, ..before })
+            }
+        },
+        _ => (),
+    }
+    move change
+}
+
+priv fn inspect_choice(board: Board) -> Choice {
+    match try board.winner(50) {
+        .Err(.UnknownRace) => .Missing,
+        .Err(.ClosedRace) => .Cancelled,
+        .Ok(.None) => .Open,
+        .Ok(.Some(winner)) => {
+            if winner.completion.ordinal != 1 { return .Invalid }
+            if winner.key == "work" && winner.target == .Started(11) { return .Work }
+            if winner.key == "slow" && winner.target == .Wait(1) { return .Left }
+            if winner.key == "fast" && winner.target == .Wait(2) { return .Right }
+            .Invalid
+        },
+        _ => .Invalid,
+    }
+}
+
+priv fn inspect_contest(board: Board) -> Contest fails { Error } {
+    let state = Contest { decision: inspect_choice(board), cancelled: board.cancelled() }
+    let live = board.pending(11)
+    if live is .Some(task) {
+        if task.stopping != state.cancelled { fail .MissingStop }
+        state.issued = true
+    } else if (try board.settle(11)) is .Ok(.Some(result)) {
+        state.issued = true
+        state.work = result.ordinal
+    }
+    if state.decision != .Missing {
+        if board.wait_result(50, 1)? is .Some(left) { state.left = left.ordinal }
+        if board.wait_result(50, 2)? is .Some(right) { state.right = right.ordinal }
+        for slot in 1..=3 {
+            if board.reservation(50, slot)? != wait_action(state, slot) { fail .DeliveryConflict }
+        }
+    }
+    if board.completed() != last_arrival(state) { fail .OutcomeConflict }
+    if board.drained() != (live.is_none() && state.decision != .Open) { fail .NotReady }
+    state
+}
+
+impl Scenario<Contest, ContestAction> for RaceProtocol {
+    fn input(_m: Self, action: ContestAction) -> Event {
+        match action {
+            .Issue => start(11),
+            .Register => contest(50, 11),
+            .Complete => finish_read(11),
+            .Left => offer(50, 1, 71),
+            .Right => offer(50, 2, 72),
+            .Choose => .Resolve(50),
+            .Cancel => .Cancel,
+        }
+    }
+
+    fn lost(_m: Self, _action: ContestAction) -> bool { false }
+
+    fn inspect(_m: Self, board: Board) -> Contest {
+        let .Ok(state) = try inspect_contest(board) else { return Contest { decision: .Invalid } }
+        state
+    }
+
+    fn permits(_m: Self, before: Contest, action: ContestAction, change: Change) -> bool {
+        change == contest_change(before, action)
+    }
+}
+
+priv fn prove_contest(fault: Fault) -> verify.Proof<ContestAction> needs { std.test.Asserts } {
+    let size = Size { states: 68, edges: 214, depth: 8 }
+    prove_board<Contest, ContestAction, RaceProtocol>(RaceProtocol {}, "contest", size, fault, { s => s })
+}
+
+test "all race edges conserve reservations and choose the first durable completion" {
+    prove_contest(.None).assert_proved()
+}
+
+test "choosing a preceding declaration violates winner refinement" {
+    verify.breaks("declaration", prove_contest(.PreferDeclaration), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "a second release through an alias violates reservation output refinement" {
+    verify.breaks("alias", prove_contest(.DuplicateRelease), kind: .Some(.ConformOutput)).assert_caught()
+}

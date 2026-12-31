@@ -1,0 +1,141 @@
+namespace relationscheck
+
+@derive(Copy, Eq)
+priv enum Stage { Acquire, Write, Close }
+
+@derive(Copy, Eq)
+priv enum Target { Coordinator, Parent }
+
+@derive(Copy, Eq)
+priv enum Cut { Before, After }
+
+@derive(Copy, Eq)
+priv struct Checkpoint { pub id: u64, pub stage: Stage, pub target: Target }
+
+priv fn checkpoints() -> Vec<Checkpoint> {
+    [
+        .{ id: 8330, stage: .Acquire, target: .Coordinator },
+        .{ id: 8331, stage: .Acquire, target: .Parent },
+        .{ id: 8332, stage: .Write, target: .Coordinator },
+        .{ id: 8333, stage: .Write, target: .Parent },
+        .{ id: 8334, stage: .Close, target: .Coordinator },
+        .{ id: 8335, stage: .Close, target: .Parent },
+    ]
+}
+
+/// Forward the other journal unchanged, including reads used to recover an earlier coordinator receipt.
+priv layer Interrupted(stream: u64, cut: Cut): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        if change.expected.run != stream { return plasmaflow.store.Journal.append(change, create)? }
+        if cut == .Before { fail .Unavailable }
+        let result = plasmaflow.store.Journal.append(change, create)?
+        if result is .Fresh(_) { fail .AmbiguousCommit }
+        result
+    }
+}
+
+priv fn resource(id: u64) -> str { "cut-$id" }
+
+priv fn reach(mut session: plasmaflow.durable.Session, stage: Stage)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let slices: u64 = match stage { .Acquire => 1, .Write => 4, .Close => 6 }
+    let progress = drive(mut session, START_MS, slices)?
+    let packs: u64 = if stage == .Acquire { 0 } else { 1 }
+    require(progress.activations == slices && progress.dispatches == packs, "unexpected authority boundary")?
+    if stage == .Close {
+        require(session.closing() == .Some(.Complete) && session.query().output.is_none(),
+            "a result escaped before the release")?
+        return
+    }
+    let pending = obligation(session)?
+    let call = std.json.decode<plasmaflow.interrun.Request>(pending.request) catch {
+        _ => fail Failure { rule: "invalid persisted request" },
+    }
+    require((stage == .Acquire && call is .Acquire(_)) || (stage == .Write && call is .Write { .. }),
+        "driver did not stop at the intended request")?
+}
+
+priv fn interrupt(mut session: plasmaflow.durable.Session, stream: u64, cut: Cut)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let prior = session.query()
+    let expected = if cut == .Before { plasmaflow.api.Error.Unavailable } else { plasmaflow.api.Error.UnknownCommit }
+    provide { Interrupted(stream, cut) } {
+        let run = try run_slice(mut session, START_MS, 1)
+        require(run is .Err(reason) && reason == expected, "driver lost the boundary failure")?
+    }
+    require(session.query() == prior, "uncertain receipt escaped into the live session")?
+}
+
+priv fn interrupt_one(point: Checkpoint) needs { plasmaflow.store.Journal } fails { Failure } {
+    let session = fresh(point.id, .Reserve(.{
+        name: resource(point.id), units: 7, expires_ms: LEASE_MS, release: false,
+    }))?
+    defer session.close()
+    reach(mut session, point.stage)?
+    let prior = coordinator()?.revision()
+    let stream = if point.target == .Parent { point.id } else { plasmaflow.coordination.STREAM }
+    interrupt(mut session, stream, .Before)?
+    let recorded = if point.target == .Parent { prior + 1 } else { prior }
+    require(coordinator()?.revision() == recorded, "wrong journal advanced before the interrupted append")?
+    interrupt(mut session, stream, .After)?
+    let log = coordinator()?
+    require(log.revision() == prior + 1, "retry repeated a coordinator mutation")?
+    let head = session.fence()
+    let revision = if point.target == .Parent { head.revision + 1 } else { head.revision }
+    let expected = plasmaflow.types.Fence { revision, ..head }
+    require((try plasmaflow.store.Journal.head(point.id)) is .Ok(.Some(cursor)) && cursor == expected,
+        "parent journal lost its commit boundary")?
+    if point.target == .Parent {
+        require((try plasmaflow.bridge.assert_active(log, head, START_MS)) is .Err(.Stale),
+            "old parent fence retained authority")?
+    }
+}
+
+priv fn interrupt_commits() needs { plasmaflow.store.Journal } fails { Failure } {
+    for point in checkpoints() { interrupt_one(point)? }
+}
+
+priv fn recover_one(point: Checkpoint) needs { plasmaflow.store.Journal } fails { Failure } {
+    let session = restored(point.id)?
+    defer session.close()
+    let before = coordinator()?
+    let claimant = owner(point.id)
+    let name = resource(point.id)
+    let expected: Option<str> = if point.stage == .Acquire { .None } else { .Some("14") }
+    require(before.read(claimant, .Shared, name) == expected, "write differed after restart")?
+    require(before.drained(claimant.handle) == (point.stage == .Close), "lease recovery lost cleanup state")?
+    if point.target == .Coordinator {
+        let revision = session.fence().revision
+        let one = drive(mut session, RESUME_MS, 1)?
+        require(one.activations == 1 && one.dispatches == 0 && session.fence().revision == revision + 1,
+            "lost receipt was not installed exactly once")?
+        require(coordinator()?.revision() == before.revision(), "replaying a receipt repeated the mutation")?
+    } else {
+        require(session.obligation().is_none() && session.closing().is_none(), "committed response was missing")?
+    }
+    let packs: u64 = if point.stage == .Acquire { 1 } else { 0 }
+    let progress = drive(mut session, RESUME_MS)?
+    require(progress.reason == .Terminal && progress.dispatches == packs, "committed operation repeated after cut")?
+    expect_output(session, .Reserved { grant: grant(session.history())?, quantity: 14 })?
+    let after = coordinator()?
+    require(after.drained(claimant.handle) && after.read(claimant, .Shared, name) == .Some("14"),
+        "recovered reservation did not commit and drain")?
+    check_replay(session.query(), RESUME_MS)?
+}
+
+priv fn recover_commits() needs { plasmaflow.store.Journal } fails { Failure } {
+    for point in checkpoints() { recover_one(point)? }
+}

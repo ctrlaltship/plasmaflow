@@ -34,6 +34,8 @@ priv fn schedule(run: Run, target: plasmaflow.types.Fence, move step: plasmaflow
         .Now => record(move step, .Value(std.json.encode(now)), .Ready),
         .Record(_) | .Publish(_) => record(move step, .Value("null"), .Ready),
         .Inbox(request) => begin_wait(run, now, request.clone(), move step)?,
+        .Parallel(_) => start_group(run, target, move step)?,
+        .Coordinate(_) => coordinate(move step)?,
         .Signal(_) => Change { phase: .Waiting(move step) },
     }
 }
@@ -88,10 +90,11 @@ priv fn cancel(run: Run) -> Change fails { Error } {
     match run.phase {
         .Calling { step, identity, cancelling } => {
             if cancelling { fail .WrongState }
-            if run.deferral().is_some() { return Change { phase: .Cancelled } }
+            if run.deferral().is_some() { return Change { phase: .Finishing(.Cancelled) } }
             Change { phase: .Calling { step: step.clone(), identity, cancelling: true } }
         },
-        .Ready | .Sleeping { .. } | .Retrying { .. } | .Waiting(_) => Change { phase: .Cancelled },
-        .Complete(_) | .Cancelled | .Failed | .Rejected(_) => fail .WrongState,
+        .Ready | .Sleeping { .. } | .Retrying { .. } | .Waiting(_) | .Group(_) | .Coordinating(_)
+        | .Finishing(.Complete(_)) => Change { phase: .Finishing(.Cancelled) },
+        .Finishing(_) | .Terminal(_) => fail .WrongState,
     }
 }

@@ -1,0 +1,89 @@
+namespace coordinationcheck
+
+@derive(Copy, Eq)
+priv enum Cut { Before, After }
+
+priv layer Interrupted(move point: Cut): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        if point == .Before { fail .Unavailable }
+        let result = plasmaflow.store.Journal.append(change, create)?
+        if result is .Fresh(_) { fail .AmbiguousCommit }
+        result
+    }
+}
+
+priv fn commit_cuts(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    let claim = plasmaflow.coordination.Claim {
+        owner: owner(601), scope: .Shared, name: "transfer", expires_ms: 110,
+    }
+    let request = plasmaflow.coordination.Command { key: 601, at_ms: 101, action: .Acquire(move claim) }
+    let prior = session.revision()
+    let ticket = plasmaflow.coordination.Token { owner: owner(601), ticket: prior + 1 }
+    provide { Interrupted(.Before) } {
+        require((try session.submit(request)) is .Err(.Storage(.Unavailable)), "write failure disappeared")?
+    }
+    require(session.revision() == prior && session.position(ticket).is_none(), "pre-commit change escaped")?
+    provide { Interrupted(.After) } {
+        require((try session.submit(request)) is .Err(.Storage(.AmbiguousCommit)), "lost commit appeared fresh")?
+    }
+    require(session.revision() == prior && session.position(ticket).is_none(), "uncertain change escaped")?
+    let restored = plasmaflow.coordination.open()?
+    let ack = restored.submit(request)?
+    require(ack.duplicate && ack.revision == ticket.ticket && restored.current(ticket, 101)?,
+        "lost commit was not recoverable by the original key")?
+    let _ = restored.submit(.{ key: 602, at_ms: 101, action: .Release(ticket) })?
+    require(restored.deadline().is_none(), "resolved claim did not unwind")?
+}
+
+priv fn replace_twice(parent: plasmaflow.api.Handle) -> plasmaflow.types.Fence
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let run = plasmaflow.durable.open(parent)?
+    defer run.close()
+    for _ in 0..2 {
+        let step = run.advance(103, .Handoff)?
+        let _ = plasmaflow.durable.Applied.passive(move step)?
+    }
+    run.fence()
+}
+
+priv fn replacement_cuts(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    session.refresh()?
+    let workflow = root(603)
+    let original = plasmaflow.durable.start(workflow) catch {
+        _ => fail Failure { rule: "cannot start handoff fixture" },
+    }
+    let .Fresh(base) = original else { fail Failure { rule: "handoff fixture reused" } }
+    let grant = holder(plasmaflow.bridge.advance(mut session, shared(base), 102)?)?
+    let token = plasmaflow.coordination.Token { owner: owner(603), ticket: grant.ticket }
+    let next = replace_twice(workflow.handle) catch { _ => fail Failure { rule: "parent handoff failed" } }
+    let forged = plasmaflow.types.Fence { epoch: next.epoch + 1, ..next }
+    require((try session.follow(forged, 103)) is .Err(.Stale), "accepted an invented epoch")?
+    provide { Interrupted(.After) } {
+        require((try session.follow(next, 103)) is .Err(.Storage(.AmbiguousCommit)), "lost transfer appeared fresh")?
+    }
+    session.refresh()?
+    let prior = session.revision()
+    session.follow(next, 103)?
+    require(session.revision() == prior && !session.current(token, 103)?, "replacement inherited an old grant")?
+    require((try plasmaflow.bridge.assert_active(session, next, 103)) is .Err(.WrongOwner),
+        "protected code resumed without its lock")?
+    require(plasmaflow.bridge.close(mut session, next, .Cancel, 103)?, "replacement could not cancel")?
+    let restored = plasmaflow.coordination.open()?
+    require(restored.drained(workflow.handle), "cancelled owner retained a live slot")?
+    require((try restored.follow(base, 103)) is .Err(.WrongOwner), "coordinator accepted epoch rollback")?
+}

@@ -1,0 +1,67 @@
+namespace fanoutcheck
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv const PROGRAM: u64 = 81
+priv const NOW: u64 = 100
+priv const TASK_BASE: u64 = 9223372036854775808
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: PROGRAM } }
+
+priv fn binding() -> plasmaflow.runner.Binding { .{ program: PROGRAM, workflow: "queries", version: "queries/v1" } }
+
+priv fn begin(run: u64, items: u32 = 32) -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let code = binding()
+    let start = plasmaflow.api.Start {
+        handle: handle(run), workflow: code.workflow, version: code.version, input: "41",
+        limits: .{ parallelism: 2, items },
+    }
+    require(plasmaflow.durable.start(start)? is .Fresh(_), "run $run reused an existing journal")?
+    plasmaflow.durable.open(handle(run))?
+}
+
+pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    prepare() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "fan-out setup $reason" },
+    }
+}
+
+pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    resume() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "fan-out recovery $reason" },
+    }
+}
+
+priv fn prepare() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    reserve_waits()?
+    stop_admission()?
+    withdraw(CANCEL_RUN)?
+    return_early()?
+    dispatch_workflow()?
+    lose_claim_reply()?
+    withdraw(REJECT_RUN)?
+    reject_invalid_steps()?
+    cross_page()?
+    overlap_serial()?
+}
+
+priv fn resume() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    resolve_race()?
+    drain_batch()?
+    drain_withdrawn(CANCEL_RUN)?
+    publish_return()?
+    reconcile_workflow()?
+    recover_claim()?
+    drain_withdrawn(REJECT_RUN)?
+    recover_valid_prefix()?
+    finish_page()?
+    finish_serial()?
+}

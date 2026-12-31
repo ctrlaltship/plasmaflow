@@ -1,0 +1,82 @@
+namespace plasmaflow.parallel
+
+/// Pin these limits alongside the run. Steps include groups and reserved item IDs.
+@derive(Copy, Eq, std.Json)
+pub struct Limits {
+    pub steps: u64 = 65536,
+    pub items: u64 = 4096,
+    pub width: u64 = 64,
+    pub answer_bytes: u64 = plasmaflow.codec.MAX_PAYLOAD_BYTES,
+}
+
+@derive(Eq, std.Json)
+pub struct Item {
+    pub key: str,
+    pub operation: plasmaflow.definition.Operation,
+}
+
+/// Wait IDs belong to one race. Several entries can alias one target.
+@derive(Copy, Eq, std.Json)
+pub enum Target { Started(u64), Wait(u64) }
+
+@derive(Eq, std.Json)
+pub struct Entry {
+    pub key: str,
+    pub target: Target,
+}
+
+/// Only conclusive observations are outcomes. Values and partial replies are JSON.
+@derive(Eq, std.Json)
+pub enum Outcome {
+    Value(str),
+    Failed { reason: str, partial: Option<str> },
+    Stopped(Option<str>),
+}
+
+@derive(Eq, std.Json)
+pub struct Completion {
+    pub ordinal: u64,
+    pub outcome: Outcome,
+}
+
+/// Persist in the run's fenced event stream. No event carries a send permission.
+@derive(Eq, std.Json)
+pub enum Event {
+    Start { id: u64, name: str, operation: plasmaflow.definition.Operation },
+    Stop(u64),
+    Uncertain(u64),
+    Finish { id: u64, outcome: Outcome },
+    Each { id: u64, name: str, width: u64, items: Vec<Item> },
+    Race { id: u64, name: str, entries: Vec<Entry> },
+    Offer { race: u64, wait: u64, delivery: u64, outcome: Outcome },
+    Resolve(u64),
+    Cancel,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum WaitAction { Register, Hold(u64), Consume(u64), Release(u64), Withdraw }
+
+@derive(Copy, Eq, std.Json)
+pub struct Reservation {
+    pub race: u64,
+    pub wait: u64,
+    pub action: WaitAction,
+}
+
+/// Changes describe the difference from the preceding prefix exactly once.
+/// The transaction owner commits wait actions with the event and fences dispatch.
+@derive(Eq, std.Json)
+pub struct Change {
+    pub started: Vec<u64> = [],
+    pub stopping: Vec<u64> = [],
+    pub waits: Vec<Reservation> = [],
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Cancelled, DuplicateId, StepLimit, ItemLimit, InvalidWidth, Overflow,
+    InvalidName, InvalidPayload, DuplicateKey, UnknownTask, NotStarted,
+    UnknownBatch, EmptyRace, UnknownRace, UnknownWait, ClosedRace, NotReady,
+    DeliveryConflict, OutcomeConflict, MissingStop, AlreadyFinished,
+    StaleUpdate, WrongExecution, NotQueued, Capacity, Busy,
+}

@@ -1,0 +1,67 @@
+namespace plasmaflow.engine
+
+@derive(Copy, Eq)
+pub enum Closure { Complete, Cancel, Revoke }
+
+pub fn Run.coordinated(run: Run) -> bool { run.coordinated }
+
+pub fn Run.obligation(run: Run) -> Option<view str> {
+    let .Coordinating(step) = run.phase else { return .None }
+    let .Coordinate(request) = step.action else { return .None }
+    .Some(request)
+}
+
+pub fn Run.closing(run: Run) -> Option<Closure> {
+    if !run.coordinated || !run.group.drained() { return .None }
+    let .Finishing(end) = run.phase else { return .None }
+    if end is .Complete(_) { .Some(.Complete) } else { .Some(.Cancel) }
+}
+
+priv fn request_for(bytes: str) -> plasmaflow.interrun.Request fails { Error } {
+    plasmaflow.codec.decode<plasmaflow.interrun.Request>(bytes, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
+        _ => fail .InvalidStep,
+    }
+}
+
+priv fn coordinate(move step: plasmaflow.definition.Step) -> Change fails { Error } {
+    let .Coordinate(request) = step.action else { fail .InvalidStep }
+    let _ = request_for(request)?
+    Change { phase: .Coordinating(move step) }
+}
+
+priv fn coordinate_result(run: Run, move encoded: str) -> Change fails { Error } {
+    let .Coordinating(step) = run.phase else { fail .WrongState }
+    let .Some(request) = run.obligation() else { fail .WrongState }
+    let answer = plasmaflow.codec.decode<plasmaflow.interrun.Answer>(
+        encoded, plasmaflow.codec.MAX_PAYLOAD_BYTES,
+    ) catch { _ => fail .InvalidStep }
+    let original = request_for(request)?
+    if !original.accepts(answer) { fail .InvalidStep }
+    record(step.clone(), .Value(move encoded), .Ready)
+}
+
+priv fn closed(run: Run) -> Change fails { Error } {
+    if run.closing().is_none() { fail .WrongState }
+    let .Finishing(end) = run.phase else { fail .WrongState }
+    Change { phase: .Terminal(end.clone()) }
+}
+
+priv fn withdraw(phase: Phase) -> bool {
+    match phase {
+        .Finishing(.Complete(_)) => false,
+        .Finishing(_) | .Calling { cancelling: true, .. } => true,
+        _ => false,
+    }
+}
+
+/// A returned result remains private until every claim and owned child has
+/// settled. Cancellation can withdraw queued work, never an issued permission.
+priv fn finish_transition(run: Run, target: plasmaflow.types.Fence, mut change: Change) fails { Error } {
+    if withdraw(change.phase) && !run.group.drained() && !run.group.cancelled() {
+        if change.parallel.is_some() { fail .InvalidCommit }
+        change.parallel = .Some(prepare_group(run, target, .Cancel)?)
+    }
+    if run.coordinated || !(change.phase is .Finishing(_)) { return }
+    let drained = if change.parallel is .Some(next) { next.drained() } else { run.group.drained() }
+    if drained && change.phase is .Finishing(end) { change.phase = .Terminal(end.clone()) }
+}

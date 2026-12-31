@@ -12,10 +12,12 @@ priv fn check_start(session: Session, start: plasmaflow.api.Start) fails { Error
 
 priv fn check_owner(session: Session, owner: Owner) fails { Error } {
     check_handle(owner.handle)?
+    if owner.epoch > std.i64.MAX.to_u64() { fail .Limit }
     let .Some(run) = session.runs.get_view(owner.handle.run) else { return }
     if run.state.owner != owner { fail .WrongOwner }
     let phase = run.state.phase
-    if run.state.sealed || run.state.cancellation_ms.is_some() || (phase != .External && phase != .Running) { fail .Closed }
+    if run.state.sealed || run.state.cancellation_ms.is_some() { fail .Closed }
+    if phase != .External && phase != .Running { fail .Closed }
 }
 
 priv fn check_spawn(session: Session, child: Child) fails { Error } {
@@ -77,8 +79,7 @@ priv fn join_child(mut session: Session, parent: Owner, address: str) {
 
 priv fn revoke(mut session: Session, owner: Owner) {
     register(mut session, owner)
-    release_run(mut session.locks, owner.handle.run)
-    let _ = session.runs.modify(owner.handle.run, { mut run => run.state.owner.epoch += 1 })
+    replace_owner(mut session, .{ epoch: owner.epoch + 1, ..owner })
 }
 
 priv fn owned_children(session: Session, id: u64) -> Vec<u64> {
@@ -104,6 +105,7 @@ priv fn cancel(mut session: Session, id: u64) {
     release_run(mut session.locks, id)
     for child in owned_children(session, id) { cancel(mut session, child) }
     if withdraw { finish_run(mut session, id, .Withdrawn) }
+    else { close_if_drained(mut session, id) }
 }
 
 priv fn finish_run(mut session: Session, id: u64, result: Outcome) {

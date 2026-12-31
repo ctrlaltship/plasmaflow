@@ -1,0 +1,48 @@
+namespace fanoutcheck
+
+priv const HANDOFF_RUN: u64 = 8110
+
+priv fn serial_step() -> plasmaflow.definition.Step { .{ name: "serial", action: .Call(operation(52)) } }
+
+priv fn overlap_serial() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = begin(HANDOFF_RUN)?
+    defer session.close()
+    issue(mut session, "parallel", .Start(operation(51)))?
+    let task = claim(mut session, 1, 51)?
+    let serial = fresh(mut session, .Propose(.Request(serial_step())), 1, 52)?
+    require(session.status() == .Executing && task.step != serial.step && task.execution != serial.execution,
+        "parallel and serial execution identities collided")?
+    let prior = session.fence()
+    passive(mut session, .Handoff)?
+    let stale = plasmaflow.durable.Mutation {
+        expected: prior, command: 1, at_ms: NOW, event: .Observe { identity: task, outcome: .Confirmed("51") },
+    }
+    let result = try report(mut session, move stale)
+    require(result is .Err(.Rejected(.Conflict(.StaleEpoch))) && session.fence().epoch == prior.epoch + 1,
+        "handoff accepted a report fenced by the old epoch")?
+}
+
+priv fn report(mut session: plasmaflow.durable.Session, move mutation: plasmaflow.durable.Mutation)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let _ = plasmaflow.durable.Applied.passive(session.apply(move mutation)?)?
+}
+
+priv fn finish_serial() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(HANDOFF_RUN))?
+    defer session.close()
+    let task = pending(session, 1, 51)?
+    let .Some(serial) = session.pending() else { fail Failure { rule: "handoff dropped the serial obligation" } }
+    require(session.fence().epoch == 1 && task.execution == 3 && serial.identity.execution == 4
+        && serial.dispatch.is_none() && serial.operation == operation(52), "handoff minted new work")?
+    confirm(mut session, task, 51)?
+    require(session.pending() == .Some(serial.clone()) && session.completed_steps() == 1 && session.status() == .Executing,
+        "parallel receipt advanced the pending serial step")?
+    confirm(mut session, serial.identity, 52)?
+    issue(mut session, "join", .Join([1]))?
+    passive(mut session, .Parallel(.Drive))?
+    recorded(session, 0, "parallel", .Start(operation(51)), .Started(1))?
+    let .Some(row) = session.history().at(1) else { fail Failure { rule: "missing serial receipt" } }
+    require(row.step == serial_step() && row.result == .Value("52"), "serial result changed after handoff")?
+    recorded(session, 2, "join", .Join([1]), .Joined([.{ ordinal: 1, outcome: .Value("51") }]))?
+    complete(mut session, 3)?
+}

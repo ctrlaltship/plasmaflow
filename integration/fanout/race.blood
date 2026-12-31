@@ -1,0 +1,67 @@
+namespace fanoutcheck
+
+priv const RACE_RUN: u64 = 8101
+
+priv fn choices() -> plasmaflow.parallel.Instruction {
+    .Race([
+        .{ key: "live", target: .Started(1) },
+        .{ key: "later", target: .Wait(1) },
+        .{ key: "earlier", target: .Wait(2) },
+        .{ key: "alias", target: .Wait(2) },
+        .{ key: "unused", target: .Wait(3) },
+    ])
+}
+
+priv fn offer(race: u64, wait: u64, delivery: u64) -> plasmaflow.engine.Event {
+    .Parallel(.Offer { race, wait, delivery, outcome: .Value(std.json.encode(delivery)) })
+}
+
+priv fn reserve_waits() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = begin(RACE_RUN)?
+    defer session.close()
+    issue(mut session, "live", .Start(operation(23)))?
+    let _ = claim(mut session, 1, 23)?
+    issue(mut session, "first", choices())?
+    require(session.parked_id() == .Some(2) && !session.drive_ready(), "race lacked a stable listener")?
+    passive(mut session, offer(2, 2, 72))?
+    passive(mut session, offer(2, 1, 71))?
+    require(session.status() == .Waiting && session.drive_ready() && session.wake_at() == .Some(0)
+        && session.completed_steps() == 1, "race published before the decision committed")?
+}
+
+priv fn resolve_race() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(RACE_RUN))?
+    defer session.close()
+    require(session.parked_id() == .Some(2) && session.drive_ready()
+        && session.reservation(2, 1)? == .Hold(71) && session.reservation(2, 2)? == .Hold(72),
+        "replay dropped a held delivery")?
+    passive(mut session, .Parallel(.Drive))?
+    recorded(session, 0, "live", .Start(operation(23)), .Started(1))?
+    recorded(session, 1, "first", choices(), .Won(.{
+        key: "earlier", target: .Wait(2), completion: .{ ordinal: 1, outcome: .Value("72") },
+    }))?
+    require(session.reservation(2, 1)? == .Release(71) && session.reservation(2, 2)? == .Consume(72)
+        && session.reservation(2, 3)? == .Withdraw, "losing waits retained reservations")?
+    let original = pending(session, 1, 23)?
+    issue(mut session, "stop", .Stop(1))?
+    require(pending(session, 1, 23, true)? == original, "stop replaced the losing task")?
+    finish(mut session, original, .Stopped(.Some("23")))?
+    issue(mut session, "settled", .Join([1]))?
+    passive(mut session, .Parallel(.Drive))?
+    recorded(session, 2, "stop", .Stop(1), .Stopping)?
+    recorded(session, 3, "settled", .Join([1]), .Joined([.{ ordinal: 3, outcome: .Stopped(.Some("23")) }]))?
+    reuse_delivery(mut session)?
+    complete(mut session, 5)?
+}
+
+priv fn reuse_delivery(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let race = plasmaflow.parallel.Instruction.Race([.{ key: "released", target: .Wait(1) }])
+    issue(mut session, "reuse", race)?
+    refused(mut session, offer(3, 1, 72), .Rejected(.Parallel(.DeliveryConflict)))?
+    passive(mut session, offer(3, 1, 71))?
+    passive(mut session, .Parallel(.Drive))?
+    recorded(session, 4, "reuse", race, .Won(.{
+        key: "released", target: .Wait(1), completion: .{ ordinal: 4, outcome: .Value("71") },
+    }))?
+}

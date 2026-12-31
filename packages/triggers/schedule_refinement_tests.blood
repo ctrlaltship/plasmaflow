@@ -1,0 +1,100 @@
+namespace plasmaflow.triggers
+
+/// Exhaust two nine-millisecond windows at opposite ends of the clock domain.
+@derive(Copy, Eq, std.Json)
+priv struct Window {
+    priv base: u64,
+    priv interval: u64,
+    priv through: u64,
+    priv cursor: Option<u64>,
+    priv policy: Missed,
+}
+
+@derive(Copy)
+priv struct Calendar {}
+
+impl verify.Named<Window> for Calendar {
+    fn action_name(_model: Self, input: Window) -> str { std.json.encode(input) }
+}
+
+impl verify.Model<bool, Window> for Calendar {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _state: bool, mut out: Vec<Window>) {
+        for base in [0u64, std.u64.MAX - 8] {
+            for interval in 1..4 {
+                let first = base + 1
+                let last = first + (7 / interval) * interval
+                let cursors: Vec<Option<u64>> = [.None, .Some(first), .Some(last)]
+                for cursor in cursors {
+                    for policy in [Missed.CatchUp, .Coalesce] {
+                        for offset in 0..9 {
+                            out.push(Window { base, interval, through: base + offset, cursor, policy })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _input: Window) -> Option<bool> { .Some(state) }
+
+    fn check(_model: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+/// Enumerate candidate instants independently from the production quotient calculation.
+priv fn enumerate(window: Window) -> Option<Tick> {
+    let candidate = window.base + 1
+    let selected: Option<Tick> = .None
+    let count: u64 = 0
+    while candidate <= window.through {
+        let elapsed = window.cursor is .Some(previous) && candidate <= previous
+        if !elapsed {
+            selected = .Some(.{ due_ms: candidate, omitted: count })
+            if window.policy == .CatchUp { return selected }
+            count += 1
+        }
+        if window.interval > std.u64.MAX - candidate { break }
+        candidate += window.interval
+    }
+    selected
+}
+
+@derive(Copy)
+priv struct Scheduler { priv latest: Option<Tick> = .None, priv forget_misses: bool }
+
+impl verify.Snapshot<bool> for Scheduler {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _state: bool) { sut.latest = .None }
+}
+
+impl verify.Sut<bool, Window> for Scheduler {
+    fn reset(mut sut: Self) { sut.latest = .None }
+
+    fn apply(mut sut: Self, input: Window) fails { verify.Refused } {
+        let schedule = Schedule { first_ms: input.base + 1, interval_ms: input.interval, missed: input.policy }
+        sut.latest = schedule.next_tick(input.cursor, input.through) catch { _ => fail verify.Refused {} }
+        if sut.forget_misses && sut.latest is .Some(tick) { sut.latest = .Some(.{ due_ms: tick.due_ms }) }
+    }
+
+    fn observe(_sut: Self) -> bool { false }
+}
+
+priv fn schedule_proof(forget_misses: bool) -> verify.Proof<Window> needs { std.test.Asserts } {
+    let spec = verify.spec<Calendar, bool, Window>(Calendar {})
+    let found = spec.try_explore(.{ name: "due ticks" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 324, depth: 1, .. } }
+    let scheduler = Scheduler { forget_misses }
+    spec.try_refine_out(
+        found.space, mut scheduler, .{ name: "constant time next tick" },
+        { state => state },
+        { _state, window, sut => sut.latest == enumerate(window) },
+    )
+}
+
+test "all boundary windows agree with tick enumeration and preserve coalesced counts" {
+    schedule_proof(false).assert_proved()
+    assert schedule_proof(true) is .Violated { .. }
+}

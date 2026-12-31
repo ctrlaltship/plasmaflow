@@ -27,8 +27,7 @@ pub fn resolve(request: Mutation) -> Option<plasmaflow.store.Commit>
 
 priv fn prepare(session: Session, move request: Mutation) -> plasmaflow.engine.Update fails { Error } {
     if request.command == 0 { fail .InvalidKey }
-    validate_event(request.event)?
-    if session.request.profile == .Finite { finite_event(request.event)? }
+    validate_event(session.request.profile, request.event)?
     session.run.prepare(request.expected, request.at_ms, move request.event, request.worker) catch {
         plasmaflow.engine.Error.Operation(reason) => fail .Operation(reason),
         reason => fail .Rejected(reason),

@@ -1,0 +1,312 @@
+namespace plasmaflow.proofs.fanout
+
+// A single two-item batch. Both claims can lose their acknowledgement.
+// The left task succeeds and the right task fails. Either may finish first.
+// Cancellation and crash are available at every prefix allowed by the owner.
+@derive(Copy, Eq, Hash)
+priv enum Phase { Ready, Waiting, Closing, Cancelled, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv enum Slot { Idle, Queued, Claimed(u64), Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv revision: u64 = 1,
+    priv phase: Phase = .Ready,
+    priv left: Slot = .Idle,
+    priv right: Slot = .Idle,
+    priv answered: bool = false,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Input {
+    Issue, ClaimLeft, LoseLeft, ClaimRight, LoseRight, Confirm, Fail, Cancel, Drive, Crash,
+}
+
+priv fn empty(state: State) -> bool { state.left == .Idle && state.right == .Idle }
+
+priv fn withdraw(slot: Slot) -> Slot { if slot == .Queued { .Idle } else { slot } }
+
+priv fn successor(state: State, input: Input) -> Option<State> {
+    let next = State { revision: state.revision + 1, ..state }
+    match input {
+        .Crash => return .Some(state),
+        .Issue => {
+            if state.revision != 1 { return .None }
+            next.phase = .Waiting
+            next.left = .Queued
+            next.right = .Queued
+        },
+        .ClaimLeft | .LoseLeft => {
+            if state.left != .Queued { return .None }
+            next.left = .Claimed(next.revision)
+        },
+        .ClaimRight | .LoseRight => {
+            if state.right != .Queued { return .None }
+            next.right = .Claimed(next.revision)
+        },
+        .Confirm => {
+            if !(state.left is .Claimed(_)) { return .None }
+            next.left = .Idle
+        },
+        .Fail => {
+            if !(state.right is .Claimed(_)) { return .None }
+            next.right = .Idle
+            next.left = withdraw(state.left)
+        },
+        .Cancel => {
+            if !(state.phase is .Ready | .Waiting) { return .None }
+            next.left = withdraw(state.left)
+            next.right = withdraw(state.right)
+            next.phase = .Closing
+        },
+        .Drive => {
+            if state.phase != .Waiting || !empty(state) { return .None }
+            next.phase = .Ready
+            next.answered = true
+        },
+    }
+    if next.phase == .Closing && empty(next) { next.phase = .Cancelled }
+    .Some(next)
+}
+
+@derive(Copy)
+priv struct Protocol {}
+
+impl verify.Named<Input> for Protocol {
+    fn action_name(_m: Self, input: Input) -> str { input.name().clone() }
+}
+
+impl verify.Model<State, Input> for Protocol {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_m: Self, state: State, mut out: Vec<Input>) {
+        for input in Input.values() {
+            if successor(state, input).is_some() { out.push(input) }
+        }
+    }
+
+    fn step(_m: Self, state: State, input: Input) -> Option<State> { successor(state, input) }
+
+    fn check(_m: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        if (state.answered || state.phase == .Cancelled) && !empty(state) {
+            broken.push(verify.FailureId.invariant("fanout", .Custom("premature-result")))
+        }
+        if state.phase == .Closing && (empty(state) || state.left == .Queued || state.right == .Queued) {
+            broken.push(verify.FailureId.invariant("fanout", .Custom("invalid-drain")))
+        }
+        if state.left is .Claimed(revision) && state.right == .Claimed(revision) {
+            broken.push(verify.FailureId.invariant("fanout", .Custom("execution-reuse")))
+        }
+    }
+}
+
+priv const RUN: u64 = 8102
+priv const PROGRAM: u64 = 81
+priv const TASK_BASE: u64 = 9223372036854775808
+
+priv fn lookup(id: u64) -> plasmaflow.definition.Operation {
+    .{ name: "lookup", input: std.json.encode(id), recovery: .Reconcile }
+}
+
+priv fn step() -> plasmaflow.definition.Step {
+    let instruction = plasmaflow.parallel.Instruction.Each { width: 2, items: [
+        .{ key: "left", operation: lookup(2) }, .{ key: "right", operation: lookup(3) },
+    ] }
+    .{ name: "pair", action: .Parallel(std.json.encode(instruction)) }
+}
+
+priv fn failure() -> plasmaflow.parallel.Outcome { .Failed { reason: "refused", partial: .Some("3") } }
+
+priv fn execution(run: plasmaflow.engine.Run, id: u64) -> u64 {
+    if run.task(id) is .Some(work) { return work.identity.execution }
+    0
+}
+
+priv fn identity(id: u64, revision: u64) -> plasmaflow.activation.Identity {
+    .{ run: RUN, step: TASK_BASE + id, attempt: 1, execution: revision }
+}
+
+priv fn event(run: plasmaflow.engine.Run, input: Input) -> plasmaflow.engine.Event fails { verify.Refused } {
+    match input {
+        .Issue => .Propose(.Request(step())),
+        .ClaimLeft | .LoseLeft => .Parallel(.Claim(2)),
+        .ClaimRight | .LoseRight => .Parallel(.Claim(3)),
+        .Confirm => .Observe { identity: identity(2, execution(run, 2)), outcome: .Confirmed("2") },
+        .Fail => .Parallel(.Finish { id: 3, execution: execution(run, 3), outcome: failure() }),
+        .Cancel => .Control(.Cancel),
+        .Drive => .Parallel(.Drive),
+        .Crash => fail verify.Refused {},
+    }
+}
+
+priv fn slot(run: plasmaflow.engine.Run, id: u64) -> Slot {
+    let .Some(task) = run.task(id) else {
+        if run.task_info(id).is_some() { return .Queued }
+        return .Idle
+    }
+    if task.dispatch.is_some() || task.cancelling != (run.status() == .Cancelling)
+        || task.identity != identity(id, task.identity.execution) || task.operation != lookup(id) { return .Invalid }
+    .Claimed(task.identity.execution)
+}
+
+priv fn phase(status: plasmaflow.api.Status) -> Phase {
+    match status {
+        .Ready => .Ready,
+        .Waiting => .Waiting,
+        .Cancelling => .Closing,
+        .Cancelled => .Cancelled,
+        _ => .Invalid,
+    }
+}
+
+priv fn scheduled(run: plasmaflow.engine.Run, state: State) -> bool {
+    let queued: Option<u64> = if state.left == .Queued { .Some(2) }
+        else if state.right == .Queued { .Some(3) } else { .None }
+    let parked: Option<u64> = if state.phase == .Waiting { .Some(1) } else { .None }
+    let ready = state.phase == .Waiting && empty(state)
+    let wake = state.phase == .Ready || ready || queued.is_some()
+    let expected: Option<u64> = if wake { .Some(0) } else { .None }
+    run.wake_at() == expected && run.next_claim() == queued && run.drive_ready() == ready && run.parked_id() == parked
+}
+
+priv fn project(run: plasmaflow.engine.Run) -> State {
+    let state = State {
+        revision: run.fence().revision, phase: phase(run.status()),
+        left: slot(run, 2), right: slot(run, 3), answered: run.completed_steps() == 1,
+    }
+    let live: Vec<u64> = []
+    if state.left != .Idle { live.push(2) }
+    if state.right != .Idle { live.push(3) }
+    if !scheduled(run, state) || run.outstanding() != live || run.active_tasks() != live.len()
+        || run.pending().is_some() || run.completed_steps() > 1 { return State { phase: .Invalid } }
+    state
+}
+
+// Position in the accepted event stream determines ordinal independently
+// of the implementation's result vector. A failed sibling withdraws a queued task.
+priv fn expected_answer(log: Vec<plasmaflow.engine.Event>) -> plasmaflow.parallel.Answer {
+    let left: u64 = 0
+    let right: u64 = 0
+    for entry in log {
+        if entry is .Observe { .. } { left = right + 1 }
+        if entry is .Parallel(.Finish { .. }) { right = left + 1 }
+    }
+    let first: plasmaflow.parallel.Completion = if left == 0 {
+        .{ ordinal: 2, outcome: .Stopped(.None) }
+    } else {
+        .{ ordinal: left, outcome: .Value("2") }
+    }
+    .Batch([move first, .{ ordinal: right, outcome: failure() }])
+}
+
+priv fn history_matches(run: plasmaflow.engine.Run, log: Vec<plasmaflow.engine.Event>) -> bool {
+    let .Some(row) = run.history().at(0) else { return run.completed_steps() == 0 }
+    row.step == step() && row.result == .Value(std.json.encode(expected_answer(log)))
+}
+
+priv fn rebuild(log: Vec<plasmaflow.engine.Event>) -> plasmaflow.engine.Run fails { verify.Refused } {
+    let run = plasmaflow.engine.Run.admitted(RUN, PROGRAM, .{ parallelism: 2, items: 2 })
+    errdefer run.close()
+    for entry in log {
+        let update = run.prepare(run.fence(), 0, entry.clone()) catch { _ => fail verify.Refused {} }
+        let target = update.target()
+        run.restore(move update, target) catch { _ => fail verify.Refused {} }
+    }
+    move run
+}
+
+@derive(Eq)
+priv struct Snapshot {
+    priv log: Vec<plasmaflow.engine.Event> = [],
+    priv state: State = .{},
+}
+
+@derive(Copy, Eq)
+priv enum Fault { None, Reissue, Abandon, IgnoreStaleBase }
+
+priv struct Machine {
+    priv fault: Fault,
+    priv saved: Snapshot = .{},
+    priv permission: Option<plasmaflow.activation.Pending> = .None,
+}
+
+impl verify.Snapshot<Snapshot> for Machine {
+    fn save(sut: Self) -> Snapshot { sut.saved.clone() }
+    fn restore(mut sut: Self, move saved: Snapshot) { sut.saved = move saved; sut.permission = .None }
+}
+
+impl verify.Sut<State, Input> for Machine {
+    fn reset(mut sut: Self) { sut = Machine { fault: sut.fault } }
+
+    fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
+        sut.permission = .None
+        let run = rebuild(sut.saved.log)?
+        defer run.close()
+        if project(run) != sut.saved.state || !history_matches(run, sut.saved.log) { fail verify.Refused {} }
+        if input == .Crash { return }
+        let next = event(run, input)?
+        let base = run.fence()
+        if input == .Issue && sut.fault != .IgnoreStaleBase { base.revision = 1 }
+        let update = run.prepare(base, 0, next.clone()) catch { _ => fail verify.Refused {} }
+        let target = update.target()
+        let wake = update.wake_at()
+        if input is .LoseLeft | .LoseRight && sut.fault != .Reissue {
+            run.restore(move update, target) catch { _ => fail verify.Refused {} }
+        } else {
+            let permit = run.accept(move update, .Fresh(target)) catch { _ => fail verify.Refused {} }
+            if move permit is .Some(grant) {
+                sut.permission = .Some(plasmaflow.activation.Permit.into_request(move grant))
+            }
+        }
+        sut.saved.log.push(move next)
+        sut.saved.state = project(run)
+        if wake != run.wake_at() || !history_matches(run, sut.saved.log) { sut.saved.state.phase = .Invalid }
+        if sut.fault == .Abandon && run.status() == .Cancelling { sut.saved.state.phase = .Cancelled }
+    }
+
+    fn observe(sut: Self) -> State { sut.saved.state }
+}
+
+priv fn output(state: State, input: Input, sut: Machine) -> bool {
+    let id: u64 = match input {
+        .ClaimLeft => 2,
+        .ClaimRight => 3,
+        _ => return sut.permission.is_none(),
+    }
+    let target = plasmaflow.types.Fence { run: RUN, program: PROGRAM, revision: state.revision + 1 }
+    let expected = plasmaflow.activation.Pending {
+        identity: identity(id, target.revision), operation: lookup(id), dispatch: .Some(target), cancelling: false,
+    }
+    sut.permission == .Some(move expected)
+}
+
+priv fn prove(fault: Fault) -> verify.Proof<Input> needs { std.test.Asserts } {
+    let spec = verify.spec<Protocol, State, Input>(Protocol {})
+    let found = spec.try_explore(.{ name: "fanout" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 31, edges: 82, depth: 8, .. } }
+    let machine = Machine { fault }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "engine" },
+        { state => state },
+        { state, input, sut => output(state, input, sut) },
+    )
+}
+
+test "all two-item fan-out prefixes refine admission, recovery, cancellation and ordered settlement" {
+    prove(.None).assert_proved()
+}
+
+test "replaying a lost task permission violates fan-out output refinement" {
+    verify.breaks("lost-grant", prove(.Reissue), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "a cancelled run cannot discard an unobserved parallel dispatch" {
+    verify.breaks("outstanding", prove(.Abandon), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "reissuing a settled batch with its original fence is illegal" {
+    verify.breaks("stale", prove(.IgnoreStaleBase), kind: .Some(.ConformAccepted)).assert_caught()
+}

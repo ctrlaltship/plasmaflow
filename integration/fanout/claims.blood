@@ -1,0 +1,47 @@
+namespace fanoutcheck
+
+priv fn fresh(mut session: plasmaflow.durable.Session, move event: plasmaflow.engine.Event, step_id: u64, value: u64)
+    -> plasmaflow.activation.Identity needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let applied = session.advance(NOW, move event)?
+    let receipt = applied.receipt
+    let .Some(grant) = plasmaflow.durable.Applied.take(move applied) else {
+        fail Failure { rule: "fresh dispatch missing for $step_id" }
+    }
+    let request = plasmaflow.activation.Permit.into_request(move grant)
+    let fence = session.fence()
+    let identity = plasmaflow.activation.Identity {
+        run: fence.run, step: step_id, attempt: 1, execution: fence.revision,
+    }
+    require(receipt == .Fresh(fence) && request.dispatch == .Some(fence), "permission preceded the commit")?
+    require(request.identity == identity && request.operation == operation(value) && !request.cancelling,
+        "unexpected task identity or payload for $step_id")?
+    identity
+}
+
+priv fn pending(session: plasmaflow.durable.Session, id: u64, value: u64, cancelling: bool = false)
+    -> plasmaflow.activation.Identity fails { Failure } {
+    let .Some(task) = session.task(id) else { fail Failure { rule: "lost pending task $id" } }
+    require(task.dispatch.is_none() && task.identity.run == session.lineage() && task.identity.step == TASK_BASE + id
+        && task.identity.attempt == 1 && task.identity.execution <= session.fence().revision
+        && task.operation == operation(value) && task.cancelling == cancelling, "invalid restored task $id")?
+    task.identity
+}
+
+priv fn claim(mut session: plasmaflow.durable.Session, id: u64, value: u64) -> plasmaflow.activation.Identity
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let identity = fresh(mut session, .Parallel(.Claim(id)), TASK_BASE + id, value)?
+    require(pending(session, id, value)? == identity, "claim did not retain execution $id")?
+    identity
+}
+
+priv fn confirm(mut session: plasmaflow.durable.Session, identity: plasmaflow.activation.Identity, value: u64)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    passive(mut session, .Observe { identity, outcome: .Confirmed(std.json.encode(value)) })?
+}
+
+priv fn finish(mut session: plasmaflow.durable.Session, identity: plasmaflow.activation.Identity,
+    move outcome: plasmaflow.parallel.Outcome) needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    passive(mut session, .Parallel(.Finish {
+        id: identity.step - TASK_BASE, execution: identity.execution, outcome,
+    }))?
+}

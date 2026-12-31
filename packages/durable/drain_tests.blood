@@ -1,0 +1,68 @@
+namespace plasmaflow.durable
+
+priv fn independent(name: str) -> plasmaflow.engine.Event {
+    let instruction = plasmaflow.parallel.Instruction.Start(.{
+        name: "mail", input: "1", recovery: .Reconcile,
+    })
+    .Propose(.Request(.{ name: name.clone(), action: .Parallel(std.json.encode(instruction)) }))
+}
+
+test "parallel cancellation reserves evidence separately from lease replacement and ordinary work" {
+    let request = initial()
+    request.limits.administrative_bytes = .Some(0)
+    request.limits.parallelism = 2
+    let row = open_row()?
+    row.event = encode(request)?
+    let session = restore_start(request.handle, row)?
+    defer session.close()
+    restore(mut session, entry(session.fence(), 1, independent("one"), .Some(0))?)?
+    restore(mut session, entry(session.fence(), 2, independent("two"), .Some(0))?)?
+    restore(mut session, entry(session.fence(), 3, .Parallel(.Claim(1)), .Some(0))?)?
+    restore(mut session, entry(session.fence(), 4, .Parallel(.Claim(2)), .Some(0))?)?
+    let .Some(first) = session.task(1) else { assert false; return }
+    let .Some(second) = session.task(2) else { assert false; return }
+    let used = session.usage().work
+    restore(mut session, entry(session.fence(), 5, .Control(.Cancel), .None)?)?
+    let cancellation = session.usage().cleanup
+    assert cancellation > 0 && session.status() == .Cancelling
+    restore(mut session, lease_entry(session, 6, 8, .Claim(3), .Some(9))?)?
+    restore(mut session, lease_entry(session, 8, 8, .Release, .Some(0))?)?
+    assert session.usage().cleanup == cancellation && session.usage().recovery > 0
+    let receipt = plasmaflow.engine.Event.Operation(.{
+        identity: first.identity, command: .WriteReceipt(.{ schema: "provider", json: "true" }),
+    })
+    restore(mut session, entry(session.fence(), 9, receipt.clone(), .Some(0))?)?
+    let fence = session.fence()
+    let duplicate = entry(fence, 10, move receipt, .Some(0))?
+    assert (try restore(mut session, duplicate)) is .Err(.Operation(.ReceiptConflict))
+    let absent = plasmaflow.engine.Event.Observe { identity: first.identity, outcome: .FencedAbsent }
+    assert (try restore(mut session, entry(fence, 11, move absent, .Some(0))?)) is .Err(.Operation(.ReceiptConflict))
+    assert session.fence() == fence && session.active_tasks() == 2
+    let done = plasmaflow.engine.Event.Observe { identity: first.identity, outcome: .Confirmed("true") }
+    restore(mut session, entry(fence, 12, move done, .Some(0))?)?
+    let stopped = plasmaflow.parallel.Request.Finish {
+        id: 2, execution: second.identity.execution, outcome: .Stopped(.None),
+    }
+    restore(mut session, entry(session.fence(), 13, .Parallel(move stopped), .None)?)?
+    assert session.status() == .Cancelled && session.active_tasks() == 0
+    let cost = session.usage()
+    assert cost.work == used && cost.administrative == 0 && cost.cleanup > cancellation
+    assert cost.total() == used + cost.cleanup + cost.recovery
+    assert cleanup_limit(request.limits) == 8 * plasmaflow.store.MAX_EVENT_BYTES
+}
+
+test "checked profiles cannot journal a secondary execution channel" {
+    let request = initial()
+    request.profile = .Finite
+    request.limits.administrative_bytes = .Some(0)
+    let row = open_row()?
+    row.event = encode(request)?
+    let session = restore_start(request.handle, row)?
+    defer session.close()
+    let base = session.fence()
+    for event in [independent("bypass"), .Parallel(.Claim(1)), .Coordinated("true"), .Closed] {
+        let attempted = entry(base, 1, event.clone(), .Some(0))?
+        assert (try restore(mut session, attempted)) is .Err(.InvalidPayload)
+        assert session.fence() == base
+    }
+}

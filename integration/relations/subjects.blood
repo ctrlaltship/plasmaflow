@@ -1,0 +1,45 @@
+namespace relationscheck
+
+priv const SCHEDULER: u64 = 8320
+priv const ACTIVE: u64 = 8321
+priv const SKIPPED: u64 = 8322
+priv const LATEST: u64 = 8323
+priv const SUBJECT: str = "recount"
+
+priv fn check_subject(active: Option<plasmaflow.api.Handle>, queued: Option<plasmaflow.api.Handle>)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let log = coordinator()?
+    let group = plasmaflow.triggers.Group.Fixed(SUBJECT)
+    require(log.subject(group) == .Some(.{ active, queued, overlap: .Latest }), "the latest-only subject selected the wrong runs")?
+    require(log.outcome(handle(SKIPPED)) == .Some(.Superseded(handle(LATEST))), "replacement lost its outcome")?
+    let skipped = try plasmaflow.store.Journal.head(SKIPPED)
+    require(skipped is .Ok(.None), "superseded request launched a workflow")?
+}
+
+priv fn schedule_latest() needs { plasmaflow.store.Journal } fails { Failure } {
+    let scheduler = fresh(SCHEDULER, .Latest {
+        subject: SUBJECT, candidates: [calculation(ACTIVE, 1), calculation(SKIPPED, 2), calculation(LATEST, 3)],
+    })?
+    defer scheduler.close()
+    let progress = drive(mut scheduler, START_MS)?
+    require(progress.reason == .Terminal && progress.dispatches == 0, "admission blocked on a subject member")?
+    expect_output(scheduler, .Admitted([handle(ACTIVE), handle(SKIPPED), handle(LATEST)]))?
+    check_subject(.Some(handle(ACTIVE)), .Some(handle(LATEST)))?
+    launch(ACTIVE, START_MS)?
+    require(dispatch(LATEST, START_MS)?.is_none() && (try plasmaflow.store.Journal.head(LATEST)) is .Ok(.None),
+        "queued input started alongside the active input")?
+}
+
+priv fn recover_latest() needs { plasmaflow.store.Journal } fails { Failure } {
+    check_subject(.Some(handle(ACTIVE)), .Some(handle(LATEST)))?
+    let first = finish_calculation(ACTIVE, 2)?
+    check_subject(.Some(handle(ACTIVE)), .Some(handle(LATEST)))?
+    publish(first)?
+    check_subject(.Some(handle(LATEST)), .None)?
+    launch(LATEST, RESUME_MS)?
+    publish(finish_calculation(LATEST, 6)?)?
+    check_subject(.None, .None)?
+    let scheduler = restored(SCHEDULER)?
+    defer scheduler.close()
+    check_replay(scheduler.query(), RESUME_MS)?
+}

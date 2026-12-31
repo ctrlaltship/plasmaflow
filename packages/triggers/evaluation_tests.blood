@@ -90,3 +90,13 @@ test "a fixed offset daily schedule respects midnight and the integer boundary" 
     assert (try daily(0, 1440, 0, .CatchUp)) is .Err(.InvalidDefinition)
     assert (try daily(0, 0, 841, .CatchUp)) is .Err(.InvalidDefinition)
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn long_outage(schedule: Schedule, through: u64) -> Option<Tick> fails { Error } {
+    schedule.next_tick(.Some(1), through)?
+}
+
+test "coalescing the largest representable gap allocates nothing" {
+    let cadence = Schedule { first_ms: 1, interval_ms: 1, missed: .Coalesce }
+    assert long_outage(cadence, std.u64.MAX)? == .Some(.{ due_ms: std.u64.MAX, omitted: std.u64.MAX - 2 })
+}

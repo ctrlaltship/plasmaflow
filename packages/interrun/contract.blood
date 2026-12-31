@@ -1,0 +1,65 @@
+namespace plasmaflow.interrun
+
+@derive(Copy, Eq, std.Json)
+pub enum Scope { Run, Shared }
+
+/// The deadline is absolute. Replaying a request cannot extend its lease.
+@derive(Eq, std.Json)
+pub struct Lock {
+    pub name: str,
+    pub scope: Scope = .Shared,
+    pub capacity: u32 = 1,
+    pub expires_ms: u64,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Grant { pub ticket: u64, pub epoch: u64 }
+
+@derive(Copy, Eq, std.Json)
+pub enum Policy { Owned, Detached }
+
+@derive(Eq, std.Json)
+pub struct Child { pub handle: plasmaflow.api.Handle, pub address: str }
+
+@derive(Eq, std.Json)
+pub enum Outcome {
+    Ended(plasmaflow.api.View),
+    Withdrawn,
+    Superseded(plasmaflow.api.Handle),
+    Rejected(plasmaflow.api.Error),
+}
+
+/// The engine supplies the owning run, epoch and occurrence. Workflow bytes cannot replace them.
+@derive(Eq, std.Json)
+pub enum Request {
+    Acquire(Lock),
+    Release(Grant),
+    Renew { grant: Grant, expires_ms: u64 },
+    Write { grant: Grant, value: str },
+    Start { start: plasmaflow.api.Start, policy: Policy },
+    Join(Child),
+    Cancel(Child),
+    Latest { subject: str, start: plasmaflow.api.Start },
+}
+
+@derive(Eq, std.Json)
+pub enum Answer {
+    Held(Grant),
+    Started(Child),
+    Joined(Outcome),
+    Admitted(plasmaflow.api.Handle),
+    Done,
+}
+
+pub fn Request.accepts(request: Request, answer: Answer) -> bool {
+    match (request, answer) {
+        (.Acquire(_), .Held(grant)) => grant.ticket > 0,
+        (.Start { start, .. }, .Started(child)) => child.handle == start.handle && plasmaflow.api.valid_pin(child.address),
+        (.Join(child), .Joined(.Ended(view))) => child.handle.matches(view.fence)
+            && (view.status == .Complete || view.status == .Failed || view.status == .Cancelled),
+        (.Join(_), .Joined(_)) => true,
+        (.Latest { start, .. }, .Admitted(handle)) => handle == start.handle,
+        (.Release(_), .Done) | (.Renew { .. }, .Done) | (.Write { .. }, .Done) | (.Cancel(_), .Done) => true,
+        _ => false,
+    }
+}

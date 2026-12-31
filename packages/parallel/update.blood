@@ -1,0 +1,108 @@
+namespace plasmaflow.parallel
+
+/// A proposal owns only its input, affected queue entries and optional answer.
+/// The enclosing owner binds it to the correct run and persists the request.
+pub struct Update {
+    priv base: u64,
+    priv revision: u64,
+    priv event: Option<Event> = .None,
+    priv claim: Option<u64> = .None,
+    priv withdraw: Vec<u64> = [],
+    priv park: Option<Listener> = .None,
+    priv answer: Option<Answer> = .None,
+    priv waiting: bool,
+    priv ready: bool,
+    priv queued: u64,
+    priv executing: u64,
+    priv width: u64,
+}
+
+pub fn Update.answer(update: Update) -> Option<Answer> { update.answer.clone() }
+
+pub fn Update.waiting(update: Update) -> bool { update.waiting }
+
+pub fn Update.active_count(update: Update) -> u64 { update.queued + update.executing }
+
+pub fn Update.drained(update: Update) -> bool { !update.waiting && update.active_count() == 0 }
+
+pub fn Update.wake(update: Update) -> bool {
+    update.ready || (update.queued > 0 && update.executing < update.width)
+}
+
+pub fn Update.claim(update: Update) -> Option<u64> { update.claim }
+
+/// A claim's execution ID is exactly the target commit revision. Other engine
+/// events may occupy intervening revisions without touching this pool.
+pub fn Pool.prepare(pool: Pool, move request: Request, revision: u64) -> Update fails { Error } {
+    if revision <= pool.revision { fail .StaleUpdate }
+    let update = Update {
+        base: pool.revision, revision,
+        waiting: pool.waiting(), ready: pool.ready,
+        queued: pool.queue.len(), executing: pool.executions.len(),
+        width: pool.board.limits.width,
+    }
+    match move request {
+        .Issue { name, instruction } => issue(pool, move name, move instruction, mut update)?,
+        .Drive => drive(pool, mut update)?,
+        .Claim(id) => claim(pool, id, mut update)?,
+        .Finish { id, execution, outcome } => report(pool, id, execution, move outcome, mut update)?,
+        .Offer { race, wait, delivery, outcome } => {
+            stage(pool, .Offer { race, wait, delivery, outcome }, mut update)?
+            update.ready = true
+        },
+        .Cancel => {
+            stage(pool, .Cancel, mut update)?
+            update.withdraw = pool.queued()
+            update.waiting = false
+            update.ready = false
+        },
+    }
+    let finishing: u64 = if update.event is .Some(.Finish { .. }) { 1 } else { 0 }
+    if update.withdraw.len() > std.u64.MAX - pool.board.completed() - finishing { fail .Overflow }
+    update.queued -= update.withdraw.len()
+    move update
+}
+
+priv fn stage(pool: Pool, move event: Event, mut update: Update) fails { Error } {
+    pool.board.validate(event)?
+    update.event = .Some(move event)
+}
+
+priv fn claim(pool: Pool, id: u64, mut update: Update) fails { Error } {
+    if pool.cancelled() { fail .Cancelled }
+    if !pool.queue.contains(id) { fail .NotQueued }
+    if update.executing >= update.width { fail .Capacity }
+    update.claim = .Some(id)
+    update.queued -= 1
+    update.executing += 1
+}
+
+priv fn report(pool: Pool, id: u64, execution: u64, move outcome: Outcome, mut update: Update) fails { Error } {
+    if pool.execution(id) != .Some(execution) { fail .WrongExecution }
+    let failed = !(outcome is .Value(_))
+    stage(pool, .Finish { id, outcome }, mut update)?
+    update.executing -= 1
+    match pool.listener.kind {
+        .Idle => (),
+        .Join(_) => {
+            if pool.listener.members.contains(id) && pool.listener.members.len() == 1 { update.ready = true }
+        },
+        .Race(_) => {
+            if pool.listener.members.contains(id) { update.ready = true }
+        },
+        .Batch(group) => project_batch(pool, group, id, failed, mut update)?,
+    }
+}
+
+priv fn project_batch(pool: Pool, group: u64, id: u64, failed: bool, mut update: Update) fails { Error } {
+    let .Some(batch) = pool.board.batch(group) else { fail .UnknownBatch }
+    if id <= group || id - group > batch.admitted { return }
+    if failed && batch.first_failure.is_none() {
+        pool.listener.members.for_each({ queued, _unit => update.withdraw.push(queued) })
+    }
+    if !failed && accepts_items(batch) {
+        update.queued += 1
+    } else {
+        update.ready = batch.running == update.withdraw.len() + 1
+    }
+}

@@ -1,0 +1,86 @@
+namespace plasmaflow.parallel
+
+priv fn long_value() -> str {
+    let value = ""
+    for _ in 0..512 { value.push("0123456789abcdef") }
+    std.json.encode(value)
+}
+
+@budget(max_heap_allocs: 1, max_buffer_copies: 0)
+priv fn oversized_join(pool: Pool, revision: u64) -> Update fails { Error } {
+    pool.prepare(.Drive, revision)?
+}
+
+test "joining aliases refuses the aggregate before cloning a large payload and unblocks the owner" {
+    let pool = Pool.new(.{})
+    let _ = publish(mut pool, schedule_read(1), 1)?
+    let _ = publish(mut pool, .Claim(1), 2)?
+    let value = long_value()
+    let _ = publish(mut pool, .Finish { id: 1, execution: 2, outcome: .Value(move value) }, 3)?
+    let aliases = Vec.filled<u64>(64, 1)
+    let _ = publish(mut pool, issue_request(.Join(move aliases)), 4)?
+    let blocked = oversized_join(pool, 5)?
+    assert blocked.answer() == .Some(.TooLarge)
+    assert pool.waiting() && pool.drive_ready()
+    assert blocked.drained() && !blocked.wake()
+    pool.apply(move blocked)?
+    assert pool.drained() && !pool.wake()
+    let _ = publish(mut pool, issue_request(.Join([1])), 6)?
+    let .Some(.Joined(rows)) = publish(mut pool, .Drive, 7)? else { assert false; return }
+    assert rows.len() == 1 && rows[0].outcome == .Value(long_value())
+}
+
+test "aggregate accounting includes the vector separators, wrapper and escaped partial replies" {
+    let first = Completion { ordinal: 1, outcome: .Value("true") }
+    let second = Completion { ordinal: 2, outcome: .Failed { reason: "a \"quoted\" reason", partial: .Some("5") } }
+    let expected = Answer.Joined([first.clone(), second.clone()])
+    let bytes = std.json.encode(expected).len()
+    for limit in [bytes, bytes - 1] {
+        let pool = Pool.new(.{ answer_bytes: limit })
+        let _ = publish(mut pool, schedule_read(1), 1)?
+        let _ = publish(mut pool, schedule_read(2), 2)?
+        let _ = publish(mut pool, .Claim(1), 3)?
+        let _ = publish(mut pool, .Claim(2), 4)?
+        let _ = publish(mut pool, .Finish { id: 1, execution: 3, outcome: first.outcome.clone() }, 5)?
+        let _ = publish(mut pool, .Finish { id: 2, execution: 4, outcome: second.outcome.clone() }, 6)?
+        let _ = publish(mut pool, issue_request(.Join([1, 2])), 7)?
+        let answer = publish(mut pool, .Drive, 8)?
+        if limit == bytes { assert answer == .Some(expected.clone()) }
+        else { assert answer == .Some(.TooLarge) }
+        assert pool.drained()
+    }
+}
+
+test "a race discharges every reservation even when the exact keyed reply exceeds its cap" {
+    let chosen = Winner {
+        key: "line\nbreak", target: .Wait(2),
+        completion: .{ ordinal: 1, outcome: .Value(long_value()) },
+    }
+    let expected = Answer.Won(chosen.clone())
+    let bytes = std.json.encode(expected).len()
+    for limit in [bytes, bytes - 1] {
+        let pool = Pool.new(.{ answer_bytes: limit })
+        let entries: Vec<Entry> = [
+            .{ key: "left", target: .Wait(1) },
+            .{ key: chosen.key.clone(), target: .Wait(2) },
+        ]
+        let _ = publish(mut pool, issue_request(.Race(move entries)), 1)?
+        let delivered = Request.Offer { race: 1, wait: 2, delivery: 42, outcome: chosen.completion.outcome.clone() }
+        let _ = publish(mut pool, move delivered, 2)?
+        let answer = publish(mut pool, .Drive, 3)?
+        if limit == bytes { assert answer == .Some(expected.clone()) }
+        else { assert answer == .Some(.TooLarge) }
+        assert pool.drained() && pool.reservation(1, 2)? == .Consume(42)
+        assert pool.reservation(1, 1)? == .Withdraw
+    }
+}
+
+test "an oversized batch yields a fixed refusal once without retaining a pending drive" {
+    let pool = Pool.new(.{ answer_bytes: 0 })
+    let _ = publish(mut pool, schedule_batch(1, 1), 1)?
+    let _ = publish(mut pool, .Claim(2), 2)?
+    let _ = publish(mut pool, receipt(2, 2), 3)?
+    assert publish(mut pool, .Drive, 4)? == .Some(.TooLarge)
+    assert pool.drained() && !pool.drive_ready()
+    assert (try pool.prepare(.Drive, 5)) is .Err(.NotReady)
+}

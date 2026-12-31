@@ -48,9 +48,18 @@ priv fn head() -> plasmaflow.types.Fence needs { plasmaflow.store.Journal } fail
     found
 }
 
+/// A runner may keep its own read-through projection across bounded slices.
+pub fn Session.new() -> Session { empty() }
+
 pub fn open() -> Session needs { plasmaflow.store.Journal } fails { Error } {
-    let target = head()?
     let session = empty()
+    session.refresh()?
+    move session
+}
+
+pub fn Session.refresh(mut session: Session) needs { plasmaflow.store.Journal } fails { Error } {
+    let target = head()?
+    if target.revision < session.revision { fail .Corrupt }
     while session.revision < target.revision {
         let page = plasmaflow.store.Journal.page(STREAM, session.revision) catch { reason => fail .Storage(reason) }
         if page.is_empty() || page.len() > plasmaflow.store.PAGE_SIZE.to_u64() { fail .Corrupt }
@@ -59,7 +68,6 @@ pub fn open() -> Session needs { plasmaflow.store.Journal } fails { Error } {
             restore(mut session, row)?
         }
     }
-    move session
 }
 
 priv fn original(key: u64, revision: u64) -> Entry needs { plasmaflow.store.Journal } fails { Error } {
@@ -100,7 +108,10 @@ priv fn append(mut session: Session, entry: Entry) -> Ack needs { plasmaflow.sto
     let target = fence(session.revision + 1)
     match receipt {
         .Refused(_) | .UnknownRun => fail .Stale,
-        .KeyReuse => fail .KeyReuse,
+        .KeyReuse => {
+            if entry.fact is .Submit(_) { fail .KeyReuse }
+            fail .Stale
+        },
         .Fresh(saved) | .Duplicate(saved) => if saved != target { fail .Corrupt },
     }
     install(mut session, entry, decision)

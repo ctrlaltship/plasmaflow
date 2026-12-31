@@ -1,0 +1,28 @@
+namespace plasmaflow.coordination
+
+priv fn validate_replacement(session: Session, owner: Owner) fails { Error } {
+    let .Some(run) = session.runs.get_view(owner.handle.run) else { fail .Missing }
+    if run.state.owner.handle != owner.handle || owner.epoch <= run.state.owner.epoch { fail .WrongOwner }
+    if owner.epoch > std.i64.MAX.to_u64() { fail .Limit }
+}
+
+priv fn replace_owner(mut session: Session, owner: Owner) {
+    // The old holder loses all slots. Keep its unresolved reservations as
+    // evidence that the new worker cannot continue a protected operation.
+    release_run(mut session.locks, owner.handle.run)
+    let _ = session.runs.modify(owner.handle.run, { mut run => run.state.owner = owner })
+}
+
+/// Follow a committed parent handoff even if several lease epochs elapsed
+/// while the coordinator was offline. The journal supplies the authority.
+pub fn Session.follow(mut session: Session, expected: plasmaflow.types.Fence, at_ms: u64)
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let .Some(run) = session.runs.get_view(expected.run) else { return }
+    let prior = run.state.owner
+    if !prior.handle.matches(expected) || expected.epoch < prior.epoch { fail .WrongOwner }
+    if expected.epoch == prior.epoch { return }
+    check_prefix(session, at_ms)?
+    let actual = plasmaflow.store.Journal.head(expected.run) catch { reason => fail .Storage(reason) }
+    if actual != .Some(expected) { fail .Stale }
+    record(mut session, at_ms, .Replace(.{ handle: prior.handle, epoch: expected.epoch }))?
+}

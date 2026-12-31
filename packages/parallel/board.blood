@@ -1,0 +1,117 @@
+namespace plasmaflow.parallel
+
+@derive(Copy, Eq)
+priv enum Address { Task(u64), Batch(u64), Race(u64) }
+
+/// A single run's derived state. Rebuild only by folding admitted events in order.
+@derive(Eq)
+pub struct Board {
+    priv limits: Limits,
+    priv addresses: Map<u64, Address>,
+    priv tasks: Vec<Task> = [],
+    priv batches: Vec<Batch> = [],
+    priv races: Vec<Race> = [],
+    priv deliveries: Map<u64, Claim>,
+    priv ordinal: u64 = 0,
+    priv live: std.OrderedMap<u64, u64>,
+    priv open_races: std.OrderedMap<u64, ()>,
+    priv cancelled: bool = false,
+}
+
+pub fn Board.new(limits: Limits) -> Board {
+    Board {
+        limits, addresses: Map.new(), deliveries: Map.new(),
+        live: std.OrderedMap.new(), open_races: std.OrderedMap.new(),
+    }
+}
+
+pub fn Board.active(board: Board) -> u64 { board.live.len() }
+
+pub fn Board.cancelled(board: Board) -> bool { board.cancelled }
+
+/// Open races own their wait reservations even after a candidate is available.
+pub fn Board.drained(board: Board) -> bool { board.live.is_empty() && board.open_races.is_empty() }
+
+pub fn Board.completed(board: Board) -> u64 { board.ordinal }
+
+pub fn Board.reserved(board: Board) -> u64 { board.addresses.len() }
+
+/// Preflight a proposed event without changing the owner or allocating a state copy.
+pub fn Board.validate(board: Board, event: Event) fails { Error } {
+    match event {
+        .Start { id, name, operation } => {
+            check_address(board, id, name, 0)?
+            check_operation(operation)?
+        },
+        .Each { id, name, width, items } => {
+            check_address(board, id, name, items.len())?
+            check_items(board.limits, width, items)?
+        },
+        .Race { id, name, entries } => {
+            check_address(board, id, name, 0)?
+            check_entries(board, entries)?
+        },
+        .Offer { race, wait, delivery, outcome } => check_offer(board, race, wait, delivery, outcome)?,
+        .Resolve(id) => { let _ = resolve_choice(board, id)? },
+        .Stop(id) => { let _ = started_index(board, id)? },
+        .Uncertain(id) => {
+            let index = started_index(board, id)?
+            if board.tasks[index].result.is_some() { fail .AlreadyFinished }
+        },
+        .Finish { id, outcome } => check_finish(board, id, outcome)?,
+        .Cancel => (),
+    }
+}
+
+/// Apply only to the uniquely owned committed prefix or an isolated candidate.
+pub fn Board.apply(mut board: Board, move event: Event) -> Change fails { Error } {
+    board.validate(event)?
+    let change = Change {}
+    match move event {
+        .Start { id, name, operation } => {
+            let index = append_task(mut board, id, move name, move operation, .None)
+            admit(mut board, index, mut change)
+        },
+        .Stop(id) => {
+            let index = started_index(board, id)?
+            request_stop(mut board.tasks[index], mut change)
+        },
+        .Uncertain(id) => {
+            let index = started_index(board, id)?
+            board.tasks[index].uncertain = true
+        },
+        .Finish { id, outcome } => {
+            let index = started_index(board, id)?
+            finish(mut board, index, move outcome, mut change)
+        },
+        .Each { id, name, width, items } => begin_batch(mut board, id, move name, width, move items, mut change),
+        .Race { id, name, entries } => register(mut board, id, move name, move entries, mut change),
+        .Offer { race, wait, delivery, outcome } => {
+            hold(mut board, race, wait, delivery, move outcome, mut change)?
+        },
+        .Resolve(id) => {
+            let (index, winner) = resolve_choice(board, id)?
+            if winner is .Some(choice) { close_race(mut board, index, .Won(choice), mut change) }
+        },
+        .Cancel => cancel(mut board, mut change),
+    }
+    move change
+}
+
+/// A missing acknowledgment can only reconstruct ownership. It never authorizes a send.
+pub fn Board.restore(mut board: Board, move event: Event) fails { Error } {
+    let _ = board.apply(move event)?
+}
+
+priv fn cancel(mut board: Board, mut change: Change) {
+    if board.cancelled { return }
+    board.cancelled = true
+    board.live.for_each({ _id, index =>
+        request_stop(mut board.tasks[index], mut change)
+        if board.tasks[index].batch is .Some(batch) { board.batches[batch].cancelled = true }
+    })
+    board.open_races.for_each({ index, _unit =>
+        settle_race(mut board.races[index], .Cancelled, mut change)
+    })
+    board.open_races.clear()
+}

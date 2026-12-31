@@ -55,7 +55,8 @@ priv const MAX_NESTING: u32 = 128
 
 pub fn Limits.valid(limits: Limits) -> bool {
     if limits.administrative_bytes is .Some(reserved) && reserved > limits.bytes { return false }
-    limits.steps != 0 && limits.bytes != 0 && limits.bytes <= MAX_JOURNAL_BYTES
+    limits.steps != 0 && limits.steps <= std.i64.MAX.to_u64()
+        && limits.bytes != 0 && limits.bytes <= MAX_JOURNAL_BYTES
         && limits.attempts != 0 && limits.attempts <= MAX_ATTEMPTS
         && limits.nesting != 0 && limits.nesting <= MAX_NESTING
         && limits.parallelism != 0 && limits.items != 0 && limits.signals != 0

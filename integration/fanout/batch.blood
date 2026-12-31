@@ -1,0 +1,88 @@
+namespace fanoutcheck
+
+priv const FAILURE_RUN: u64 = 8102
+priv const PAGE_RUN: u64 = 8109
+priv const COUNT: u64 = 18
+
+priv fn item(value: u64) -> plasmaflow.parallel.Item { .{ key: "item$value", operation: operation(value) } }
+
+priv fn batch(count: u64) -> plasmaflow.parallel.Instruction {
+    let items = Vec.with_capacity<plasmaflow.parallel.Item>(count)
+    for i in 0..count { items.push(item(i)) }
+    .Each { width: 2, items }
+}
+
+priv fn failure() -> plasmaflow.parallel.Outcome { .Failed { reason: "refused", partial: .Some("2") } }
+
+priv fn stop_admission() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = begin(FAILURE_RUN)?
+    defer session.close()
+    issue(mut session, "batch", batch(5))?
+    require(session.outstanding() == [2, 3] && session.parked_id() == .Some(1), "wrong initial admission")?
+    let _ = claim(mut session, 2, 0)?
+    let second = claim(mut session, 3, 1)?
+    refused(mut session, .Parallel(.Claim(4)), .Rejected(.Parallel(.NotQueued)))?
+    confirm(mut session, second, 1)?
+    let third = claim(mut session, 4, 2)?
+    finish(mut session, third, failure())?
+    require(session.outstanding() == [2] && session.next_claim().is_none() && session.wake_at().is_none()
+        && !session.drive_ready() && session.status() == .Waiting, "failure admitted a suffix or failed to drain")?
+}
+
+priv fn drain_batch() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(FAILURE_RUN))?
+    defer session.close()
+    let first = pending(session, 2, 0)?
+    let stale = plasmaflow.engine.Event.Parallel(.Finish {
+        id: 2, execution: first.execution + 1, outcome: .Value("0"),
+    })
+    refused(mut session, move stale, .Rejected(.Parallel(.WrongExecution)))?
+    refused(mut session, .Parallel(.Drive), .Rejected(.Parallel(.NotReady)))?
+    confirm(mut session, first, 0)?
+    require(session.drive_ready() && session.next_claim().is_none(), "failed batch reopened admission")?
+    passive(mut session, .Parallel(.Drive))?
+    recorded(session, 0, "batch", batch(5), .Batch([
+        .{ ordinal: 3, outcome: .Value("0") },
+        .{ ordinal: 1, outcome: .Value("1") },
+        .{ ordinal: 2, outcome: failure() },
+    ]))?
+    issue(mut session, "next", .Start(operation(99)))?
+    recorded(session, 1, "next", .Start(operation(99)), .Started(7))?
+    issue(mut session, "withdraw", .Stop(7))?
+    recorded(session, 2, "withdraw", .Stop(7), .Stopping)?
+    complete(mut session, 3)?
+}
+
+// The batch owns ID 1. Its ith input owns ID i + 2, even before admission.
+priv fn reverse_pair(mut session: plasmaflow.durable.Session, i: u64)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let left = claim(mut session, i + 2, i)?
+    let right = claim(mut session, i + 3, i + 1)?
+    confirm(mut session, right, i + 1)?
+    confirm(mut session, left, i)?
+}
+
+priv fn cross_page() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = begin(PAGE_RUN)?
+    defer session.close()
+    issue(mut session, "pages", batch(COUNT))?
+    for pair in 0..(COUNT / 2 - 1) { reverse_pair(mut session, 2 * pair)? }
+    require(session.fence().revision > plasmaflow.store.PAGE_SIZE.to_u64()
+        && session.next_claim() == .Some(COUNT), "batch did not cross a journal page")?
+}
+
+priv fn finish_page() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(PAGE_RUN))?
+    defer session.close()
+    require(session.outstanding() == [COUNT, COUNT + 1] && session.history().len() == 0,
+        "cross-page recovery resurrected settled work")?
+    reverse_pair(mut session, COUNT - 2)?
+    passive(mut session, .Parallel(.Drive))?
+    let answers = Vec.with_capacity<plasmaflow.parallel.Completion>(COUNT)
+    for i in 0..COUNT {
+        let ordinal = if i % 2 == 0 { i + 2 } else { i }
+        answers.push(.{ ordinal, outcome: .Value(std.json.encode(i)) })
+    }
+    recorded(session, 0, "pages", batch(COUNT), .Batch(move answers))?
+    complete(mut session, 1)?
+}

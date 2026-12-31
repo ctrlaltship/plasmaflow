@@ -1,0 +1,67 @@
+namespace plasmaflow.parallel
+
+/// Install once against the same committed prefix. Reconstruction calls this
+/// method too, and receives no dispatch permission from it.
+pub fn Pool.apply(mut pool: Pool, move update: Update) fails { Error } {
+    if update.base != pool.revision { fail .StaleUpdate }
+    if update.claim is .Some(id) {
+        if !pool.queue.contains(id) { fail .NotQueued }
+        if pool.executions.len() >= pool.board.limits.width { fail .Capacity }
+        remove_queued(mut pool, id)
+        pool.executions.insert(id, update.revision)
+    } else {
+        let retiring = queued_positions(pool, update.withdraw)?
+        let changes = apply_event(mut pool, move update.event)?
+        update_listener(mut pool, move update.park, update.waiting, update.ready)
+        for id in changes.started { enqueue(mut pool, id) }
+        withdraw(mut pool, retiring)
+    }
+    pool.revision = update.revision
+}
+
+priv fn apply_event(mut pool: Pool, move event: Option<Event>) -> Change fails { Error } {
+    let .Some(action) = move event else { return Change {} }
+    let finished: Option<u64> = if action is .Finish { id, .. } { .Some(id) } else { .None }
+    let change = pool.board.apply(move action)?
+    if finished is .Some(id) {
+        let _ = pool.executions.remove(id)
+        if pool.listener.kind is .Join(_) { let _ = pool.listener.members.remove(id) }
+    }
+    move change
+}
+
+priv fn update_listener(mut pool: Pool, move next: Option<Listener>, waiting: bool, ready: bool) {
+    if move next is .Some(selection) { pool.listener = move selection }
+    else if !waiting && pool.waiting() { pool.listener = listener(.Idle) }
+    pool.ready = ready
+}
+
+priv fn enqueue(mut pool: Pool, id: u64) {
+    pool.queue.insert(id, ())
+    if pool.listener.kind is .Batch(_) { pool.listener.members.insert(id, ()) }
+}
+
+priv fn remove_queued(mut pool: Pool, id: u64) {
+    let _ = pool.queue.remove(id)
+    if pool.listener.kind is .Batch(_) { let _ = pool.listener.members.remove(id) }
+}
+
+priv fn queued_positions(pool: Pool, ids: Vec<u64>) -> Vec<u64> fails { Error } {
+    let result = Vec.with_capacity<u64>(ids.len())
+    for id in ids {
+        if !pool.queue.contains(id) { fail .NotQueued }
+        result.push(started_index(pool.board, id)?)
+    }
+    move result
+}
+
+/// These steps have never received a claim. Their absence is locally known.
+priv fn withdraw(mut pool: Pool, positions: Vec<u64>) {
+    let ignored = Change {}
+    for index in positions {
+        let id = pool.board.tasks[index].id
+        remove_queued(mut pool, id)
+        request_stop(mut pool.board.tasks[index], mut ignored)
+        finish(mut pool.board, index, .Stopped(.None), mut ignored)
+    }
+}

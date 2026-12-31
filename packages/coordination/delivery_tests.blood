@@ -80,3 +80,10 @@ test "due cursor advances only with an exact scheduled receipt including a filte
     assert session.next_tick(delivery.trigger, 40)? == .Some(.{ due_ms: 40 })
     assert session.pending().is_empty()
 }
+
+test "the first workflow call cannot re-admit its own unregistered parent as a subject" {
+    let session = empty()
+    let call = Invocation { owner: owner(1), step: 0, action: .Admit { subject: "queue", start: start(1) } }
+    assert (try observed(mut session, .Invoke(move call))) is .Err(.RunInUse)
+    assert session.revision() == 0 && session.pending().is_empty()
+}

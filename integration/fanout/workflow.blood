@@ -1,0 +1,108 @@
+namespace fanoutcheck
+
+priv const WORKFLOW_RUN: u64 = 8105
+
+priv layer Provider: plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let .Some(fence) = request.dispatch else { return .FencedAbsent }
+        if fence.run != WORKFLOW_RUN || fence.revision != request.identity.execution
+            || request.identity.run != WORKFLOW_RUN || request.identity.step <= TASK_BASE
+            || request.operation.name != "lookup" || request.cancelling { return .FencedAbsent }
+        if request.identity.step == TASK_BASE + 1 { return .Inconclusive }
+        .Confirmed(request.operation.input.clone())
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_none() && request.identity.run == WORKFLOW_RUN
+            && request.identity.step == TASK_BASE + 1 && request.operation == operation(41)
+            && !request.cancelling { return .Confirmed("41") }
+        .Inconclusive
+    }
+}
+
+priv fn lookup(value: u64) -> plasmaflow.Call<u64> { plasmaflow.operation("lookup", .Reconcile, value) }
+
+priv fn sum(answers: [plasmaflow.Settled<u64>]) -> u64 fails { plasmaflow.Exit } {
+    let total: u64 = 0
+    for answer in answers {
+        let .Value(value) = answer.outcome else { fail plasmaflow.Exit {} }
+        total += value
+    }
+    total
+}
+
+priv fn workflow(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let first = ctx.start("first", lookup(input))?
+    let second = ctx.start("second", lookup(input + 1))?
+    let joined = ctx.join("both", [first, second])?
+    let winner = ctx.race("race", [first.entry("left"), second.entry("right"), second.entry("alias")])?
+    let .Some(earliest) = second.read_winner(winner) else { fail plasmaflow.Exit {} }
+    if winner.key != "right" || earliest.ordinal != 1 || !(earliest.outcome is .Value(42)) {
+        fail plasmaflow.Exit {}
+    }
+    ctx.stop("stop", first)?
+    let batch = ctx.each("batch", 2, [
+        plasmaflow.item("five", lookup(5)), plasmaflow.item("seven", lookup(7)), plasmaflow.item("nine", lookup(9)),
+    ])?
+    sum(joined)? + sum(batch)?
+}
+
+priv fn run_workflow(mut session: plasmaflow.durable.Session) -> plasmaflow.runner.Progress
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    provide { Provider } {
+        plasmaflow.runner.drive<u64, u64>(mut session, binding(), NOW, 64, {
+            mut ctx, input => try workflow(mut ctx, input)
+        }) catch { reason => fail Failure { rule: "workflow drive $reason" } }
+    }
+}
+
+priv fn dispatch_workflow() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = begin(WORKFLOW_RUN)?
+    defer session.close()
+    let progress = run_workflow(mut session)?
+    require(progress.reason == .NeedsEvidence && progress.dispatches == 2 && session.status() == .Waiting
+        && session.outstanding() == [1], "inconclusive task blocked a sibling or lost its claim")?
+    let _ = pending(session, 1, 41)?
+    recorded_pair(session)?
+}
+
+priv fn reconcile_workflow() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(WORKFLOW_RUN))?
+    defer session.close()
+    let base = session.fence()
+    let waiting = run_workflow(mut session)?
+    require(waiting.dispatches == 0 && waiting.reason == .NeedsEvidence && session.fence() == base,
+        "replay repeated the inconclusive send")?
+    provide { Provider } {
+        let sends = plasmaflow.runner.reconcile_task(mut session, binding(), NOW, 1) catch {
+            reason => fail Failure { rule: "task reconciliation $reason" },
+        }
+        require(sends == 0 && session.drive_ready(), "lookup repeated the original operation")?
+    }
+    let progress = run_workflow(mut session)?
+    require(progress.reason == .Terminal && progress.dispatches == 3, "unexpected sends after reconciliation")?
+    workflow_history(session)?
+    terminal(session, .Complete, 6, .Some("104"))?
+    let replayed = run_workflow(mut session)?
+    require(replayed.dispatches == 0 && replayed.activations == 0, "terminal workflow executed twice")?
+}
+
+priv fn workflow_history(session: plasmaflow.durable.Session) fails { Failure } {
+    recorded_pair(session)?
+    recorded(session, 2, "both", .Join([1, 2]), .Joined([
+        .{ ordinal: 2, outcome: .Value("41") }, .{ ordinal: 1, outcome: .Value("42") },
+    ]))?
+    recorded(session, 3, "race", .Race([
+        .{ key: "left", target: .Started(1) }, .{ key: "right", target: .Started(2) },
+        .{ key: "alias", target: .Started(2) },
+    ]), .Won(.{ key: "right", target: .Started(2), completion: .{ ordinal: 1, outcome: .Value("42") } }))?
+    recorded(session, 4, "stop", .Stop(1), .Stopping)?
+    recorded(session, 5, "batch", .Each { width: 2, items: [
+        .{ key: "five", operation: operation(5) },
+        .{ key: "seven", operation: operation(7) },
+        .{ key: "nine", operation: operation(9) },
+    ] }, .Batch([
+        .{ ordinal: 3, outcome: .Value("5") }, .{ ordinal: 4, outcome: .Value("7") },
+        .{ ordinal: 5, outcome: .Value("9") },
+    ]))?
+}

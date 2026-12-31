@@ -1,0 +1,33 @@
+namespace plasmaflow.parallel
+
+/// A replayable workflow instruction. Only the run owner allocates new IDs.
+@derive(Eq, std.Json)
+pub enum Instruction {
+    Start(plasmaflow.definition.Operation),
+    Stop(u64),
+    Join(Vec<u64>),
+    Each { width: u64, items: Vec<Item> },
+    Race(Vec<Entry>),
+}
+
+/// Store a copy only when a result leaves the borrowed board.
+@derive(Eq, std.Json)
+pub struct Winner {
+    pub key: str,
+    pub target: Target,
+    pub completion: Completion,
+}
+
+pub fn WinnerView.owned(winner: WinnerView) -> Winner {
+    Winner { key: winner.key.to_owned(), target: winner.target, completion: winner.completion.to_owned() }
+}
+
+@derive(Eq, std.Json)
+pub enum Answer {
+    Started(u64),
+    Stopping,
+    Joined(Vec<Completion>),
+    Batch(Vec<Completion>),
+    Won(Winner),
+    TooLarge,
+}

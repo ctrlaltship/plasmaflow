@@ -1,0 +1,59 @@
+namespace plasmaflow.runner
+
+priv fn coordination_error(error: plasmaflow.coordination.Error) -> plasmaflow.api.Error {
+    match error {
+        .Gateway(reason) => reason,
+        .Storage(reason) => plasmaflow.durable.public_error(.Storage(reason)),
+        .Corrupt => .Corrupt,
+        .UnsupportedVersion => .WrongVersion,
+        .Stale | .WrongOwner | .Closed => .Stale,
+        .Limit => .Limit,
+        .KeyReuse | .RunInUse | .Deadlock | .Waiting => .Conflict,
+        .Missing => .Missing,
+        .CapacityMismatch | .Invalid | .IncompatiblePolicy | .NotDue | .Trigger(_) => .Invalid,
+    }
+}
+
+priv fn reason_for(end: plasmaflow.engine.Closure) -> plasmaflow.coordination.Closure {
+    match end {
+        .Complete => .Complete,
+        .Cancel => .Cancel,
+        .Revoke => .Revoke,
+    }
+}
+
+priv fn confirm_authority(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64) needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    coordinator.refresh() catch { error => fail coordination_error(error) }
+    coordinator.follow(session.fence(), now_ms) catch { error => fail coordination_error(error) }
+    plasmaflow.bridge.assert_active(coordinator, session.fence(), now_ms) catch {
+        error => fail coordination_error(error),
+    }
+}
+
+priv fn coordinate(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64) -> Option<plasmaflow.engine.Event> needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    coordinator.refresh() catch { error => fail coordination_error(error) }
+    let expected = session.fence()
+    if session.closing() is .Some(end) {
+        let closed = plasmaflow.bridge.close(mut coordinator, expected, reason_for(end), now_ms) catch {
+            error => fail coordination_error(error),
+        }
+        if closed { return .Some(.Closed) }
+        return .None
+    }
+    let .Some(request) = session.obligation() else { fail .Corrupt }
+    let obligation = plasmaflow.bridge.Obligation { expected, step: session.completed_steps(), request: request.to_owned() }
+    let progress = plasmaflow.bridge.advance(mut coordinator, obligation, now_ms) catch {
+        error => fail coordination_error(error),
+    }
+    if move progress is .Ready(result) { return .Some(.Coordinated(move result)) }
+    .None
+}
+
+priv fn requires_authority(event: plasmaflow.engine.Event) -> bool {
+    match event {
+        .Propose(_) | .Wake | .Operation(_) | .Parallel(.Claim(_)) => true,
+        _ => false,
+    }
+}

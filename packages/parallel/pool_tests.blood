@@ -1,0 +1,237 @@
+namespace plasmaflow.parallel
+
+priv fn issue_request(move instruction: Instruction) -> Request {
+    .Issue { name: "work", instruction }
+}
+
+priv fn schedule_read(value: u64) -> Request { issue_request(.Start(read_operation(value))) }
+
+priv fn schedule_batch(count: u64, width: u64) -> Request {
+    let items = Vec.with_capacity<Item>(count)
+    for i in 0..count {
+        items.push(Item { key: "key-$i", operation: read_operation(i) })
+    }
+    issue_request(.Each { width, items })
+}
+
+priv fn schedule_race() -> Request {
+    issue_request(.Race([
+        .{ key: "work", target: .Started(1) },
+        .{ key: "first", target: .Wait(1) },
+        .{ key: "second", target: .Wait(2) },
+        .{ key: "second alias", target: .Wait(2) },
+    ]))
+}
+
+priv fn receipt(id: u64, execution: u64) -> Request {
+    .Finish { id, execution, outcome: .Value(std.json.encode(id)) }
+}
+
+priv fn publish(mut pool: Pool, move request: Request, revision: u64) -> Option<Answer>
+    needs { std.test.Asserts } fails { Error } {
+    let prepared = pool.prepare(move request, revision)?
+    let answer = prepared.answer()
+    let claim = prepared.claim()
+    let waiting = prepared.waiting()
+    let count = prepared.active_count()
+    let drained = prepared.drained()
+    let wake = prepared.wake()
+    pool.apply(move prepared)?
+    assert waiting == pool.waiting() && wake == pool.wake()
+    assert count == pool.active_count() && count == pool.outstanding().len()
+    assert drained == pool.drained()
+    if claim is .Some(id) { assert pool.execution(id) == .Some(revision) }
+    assert pool.wake() == (pool.drive_ready() || pool.next_claim().is_some())
+    move answer
+}
+
+test "claim is conditional, queued stop is conclusive and an aliased join drives once" {
+    let pool = Pool.new(.{ width: 1 })
+    assert publish(mut pool, schedule_read(1), 1)? == .Some(.Started(1))
+    assert publish(mut pool, schedule_read(2), 3)? == .Some(.Started(2))
+    assert pool.queued() == [1u64, 2] && pool.next_claim() == .Some(1)
+    let stale = pool.prepare(.Claim(1), 4)?
+    assert stale.claim() == .Some(1) && pool.execution(1).is_none()
+    assert publish(mut pool, .Claim(2), 4)?.is_none()
+    assert (try pool.apply(move stale)) is .Err(.StaleUpdate)
+    assert (try pool.prepare(.Claim(1), 4)) is .Err(.StaleUpdate)
+    assert (try pool.prepare(.Claim(2), 5)) is .Err(.NotQueued)
+    assert (try pool.prepare(.Claim(1), 5)) is .Err(.Capacity)
+    assert pool.next_claim().is_none() && !pool.wake()
+    assert publish(mut pool, issue_request(.Stop(1)), 5)? == .Some(.Stopping)
+    assert pool.pending(1).is_none() && pool.queued().is_empty()
+    assert (try pool.prepare(.Claim(1), 6)) is .Err(.NotQueued)
+    let _ = publish(mut pool, issue_request(.Join([1, 2, 1])), 6)?
+    assert pool.waiting() && !pool.drive_ready() && !pool.wake()
+    assert (try pool.prepare(.Drive, 7)) is .Err(.NotReady)
+    assert (try pool.prepare(schedule_read(3), 7)) is .Err(.Busy)
+    assert (try pool.prepare(receipt(2, 3), 7)) is .Err(.WrongExecution)
+    let _ = publish(mut pool, receipt(2, 4), 7)?
+    assert pool.drive_ready() && !pool.drained() && pool.execution(2).is_none()
+    assert (try pool.prepare(receipt(2, 4), 8)) is .Err(.WrongExecution)
+    let .Some(.Joined(rows)) = publish(mut pool, .Drive, 8)? else { assert false; return }
+    assert rows.len() == 3 && rows[0] == rows[2]
+    assert rows[0].outcome == .Stopped(.None) && rows[1].outcome == .Value("2")
+    assert pool.drained() && !pool.wake()
+    assert (try pool.prepare(.Drive, 9)) is .Err(.NotReady)
+}
+
+test "a shared width gate stops queued batch work on failure and keeps independent claims live" {
+    let pool = Pool.new(.{ width: 2 })
+    let _ = publish(mut pool, schedule_read(1), 1)?
+    let _ = publish(mut pool, .Claim(1), 2)?
+    let _ = publish(mut pool, schedule_batch(4, 2), 3)?
+    assert pool.parked_id() == .Some(2) && pool.queued() == [3u64, 4]
+    let _ = publish(mut pool, .Claim(3), 4)?
+    assert (try pool.prepare(.Claim(4), 5)) is .Err(.Capacity)
+    assert !pool.wake()
+    let refusal = Request.Finish { id: 3, execution: 4, outcome: .Failed { reason: "refused", partial: .None } }
+    let _ = publish(mut pool, move refusal, 5)?
+    assert pool.queued().is_empty() && pool.drive_ready() && pool.outstanding() == [1u64]
+    let .Some(.Batch(rows)) = publish(mut pool, .Drive, 6)? else { assert false; return }
+    assert rows.len() == 2 && rows[0].outcome is .Failed { .. } && rows[1].outcome == .Stopped(.None)
+    assert publish(mut pool, schedule_read(7), 7)? == .Some(.Started(7))
+    let _ = publish(mut pool, .Claim(7), 8)?
+    let _ = publish(mut pool, .Cancel, 9)?
+    assert pool.cancelled() && !pool.drained() && !pool.waiting() && !pool.wake()
+    assert (try pool.prepare(.Claim(4), 10)) is .Err(.Cancelled)
+    let .Some(task) = pool.pending(7) else { assert false; return }
+    assert task.stopping
+    let _ = publish(mut pool, receipt(1, 2), 10)?
+    let _ = publish(mut pool, .Finish { id: 7, execution: 8, outcome: .Stopped(.Some("77")) }, 11)?
+    assert pool.drained() && pool.outstanding().is_empty()
+}
+
+test "a batch refills only its own slots and parks until all claimed outcomes arrive" {
+    let pool = Pool.new(.{ width: 2 })
+    let _ = publish(mut pool, schedule_batch(3, 2), 1)?
+    assert pool.queued() == [2u64, 3]
+    let _ = publish(mut pool, .Claim(2), 2)?
+    let _ = publish(mut pool, .Claim(3), 3)?
+    let _ = publish(mut pool, receipt(3, 3), 4)?
+    assert !pool.drive_ready() && pool.next_claim() == .Some(4)
+    let _ = publish(mut pool, .Claim(4), 5)?
+    let _ = publish(mut pool, receipt(4, 5), 6)?
+    assert !pool.drive_ready() && !pool.wake()
+    let _ = publish(mut pool, receipt(2, 2), 7)?
+    let .Some(.Batch(rows)) = publish(mut pool, .Drive, 8)? else { assert false; return }
+    assert rows[0].ordinal == 3 && rows[1].ordinal == 1 && rows[2].ordinal == 2
+    assert pool.drained()
+}
+
+test "races resolve held aliases and already completed starts while unrelated live work survives" {
+    let pool = Pool.new(.{})
+    let _ = publish(mut pool, schedule_read(1), 1)?
+    let _ = publish(mut pool, .Claim(1), 2)?
+    let _ = publish(mut pool, schedule_race(), 3)?
+    assert !pool.drive_ready() && !pool.wake() && pool.parked_id() == .Some(2)
+    let offered = Request.Offer { race: 2, wait: 2, delivery: 20, outcome: .Value("20") }
+    let _ = publish(mut pool, move offered, 4)?
+    let _ = publish(mut pool, .Offer { race: 2, wait: 1, delivery: 21, outcome: .Value("21") }, 5)?
+    let .Some(.Won(choice)) = publish(mut pool, .Drive, 6)? else { assert false; return }
+    assert choice.key == "second" && choice.completion.ordinal == 1
+    assert pool.reservation(2, 2)? == .Consume(20) && pool.reservation(2, 1)? == .Release(21)
+    assert pool.execution(1) == .Some(2) && !pool.drained() && !pool.waiting()
+    let _ = publish(mut pool, receipt(1, 2), 7)?
+    let _ = publish(mut pool, schedule_race(), 8)?
+    assert pool.wake() && pool.drive_ready()
+    let .Some(.Won(later)) = publish(mut pool, .Drive, 9)? else { assert false; return }
+    assert later.key == "work" && later.completion.ordinal == 3
+    assert pool.reservation(3, 2)? == .Withdraw && pool.drained()
+}
+
+test "cancelling a parked race retires unsent work and releases its reservations" {
+    let pool = Pool.new(.{})
+    let _ = publish(mut pool, schedule_read(1), 1)?
+    let _ = publish(mut pool, schedule_race(), 2)?
+    let _ = publish(mut pool, .Offer { race: 2, wait: 1, delivery: 44, outcome: .Value("true") }, 3)?
+    let _ = publish(mut pool, .Cancel, 4)?
+    assert pool.cancelled() && pool.drained() && pool.queued().is_empty() && !pool.wake()
+    assert pool.reservation(2, 1)? == .Release(44) && pool.reservation(2, 2)? == .Withdraw
+    let .Some(returned) = pool.wait_result(2, 1)? else { assert false; return }
+    assert returned.outcome == .Value("true")
+    assert (try pool.prepare(.Drive, 5)) is .Err(.NotReady)
+    assert (try pool.prepare(schedule_read(2), 5)) is .Err(.Cancelled)
+}
+
+test "empty groups wake exactly once and width zero refuses work" {
+    let pool = Pool.new(.{})
+    let _ = publish(mut pool, issue_request(.Join([])), 1)?
+    assert pool.drive_ready() && pool.wake()
+    assert publish(mut pool, .Drive, 2)? == .Some(.Joined([]))
+    let _ = publish(mut pool, schedule_batch(0, 1), 3)?
+    assert pool.drive_ready() && pool.wake()
+    assert publish(mut pool, .Drive, 4)? == .Some(.Batch([]))
+    assert !pool.wake() && pool.drained()
+    let disabled = Pool.new(.{ width: 0 })
+    assert (try disabled.prepare(schedule_read(1), 1)) is .Err(.InvalidWidth)
+}
+
+test "lost claim acknowledgments recover only live executions from serialized requests" {
+    let original = Pool.new(.{ width: 1 })
+    let recovered = Pool.new(.{ width: 1 })
+    let log: Vec<Request> = [
+        schedule_read(42), .Claim(1), schedule_race(),
+        .Offer { race: 2, wait: 2, delivery: 11, outcome: .Value("true") }, .Drive,
+        issue_request(.Stop(1)), .Cancel, receipt(1, 2),
+    ]
+    for i in 0..log.len() {
+        let wire = std.json.encode(log[i])
+        let event = plasmaflow.codec.decode<Request>(wire, wire.len())?
+        let revision = i + 1
+        let live = original.prepare(log[i].clone(), revision)?
+        let replay = recovered.prepare(move event, revision)?
+        assert live.answer() == replay.answer()
+        if live.answer() is .Some(answer) {
+            let frame = std.json.encode(answer)
+            assert plasmaflow.codec.decode<Answer>(frame, frame.len())? == answer
+        }
+        original.apply(move live)?
+        recovered.apply(move replay)?
+        assert recovered == original
+        if recovered.execution(1).is_some() && !recovered.cancelled() {
+            assert (try recovered.prepare(.Claim(1), revision + 1)) is .Err(.NotQueued)
+        }
+    }
+    assert recovered.drained() && recovered.cancelled()
+}
+
+test "cancellation at every claim boundary leaves exactly the live executions to drain" {
+    for claimed in 0..=3 {
+        let pool = Pool.new(.{ width: 3 })
+        let _ = publish(mut pool, schedule_read(42), 1)?
+        let _ = publish(mut pool, schedule_batch(6, 3), 2)?
+        for offset in 0..claimed {
+            let _ = publish(mut pool, .Claim(3 + offset), 3 + offset)?
+        }
+        let _ = publish(mut pool, .Cancel, 6)?
+        assert pool.queued().is_empty() && pool.active_count() == claimed
+        assert pool.drained() == (claimed == 0) && !pool.waiting() && !pool.wake()
+        for offset in 0..claimed {
+            let id = 3 + offset
+            let .Some(task) = pool.pending(id) else { assert false; return }
+            assert task.stopping && pool.execution(id) == .Some(id)
+            let _ = publish(mut pool, receipt(id, id), 7 + offset)?
+        }
+        assert pool.drained() && pool.outstanding().is_empty()
+    }
+}
+
+test "batch failure closes just its own queue and waits for every other dispatched member" {
+    let pool = Pool.new(.{ width: 3 })
+    let _ = publish(mut pool, schedule_read(1), 1)?
+    let _ = publish(mut pool, schedule_batch(5, 3), 2)?
+    let _ = publish(mut pool, .Claim(3), 3)?
+    let _ = publish(mut pool, .Claim(4), 4)?
+    let failed = Request.Finish { id: 3, execution: 3, outcome: .Failed { reason: "refused", partial: .None } }
+    let _ = publish(mut pool, move failed, 5)?
+    assert !pool.drive_ready() && pool.queued() == [1u64]
+    assert pool.execution(4) == .Some(4) && pool.pending(5).is_none()
+    assert (try pool.prepare(.Claim(5), 6)) is .Err(.NotQueued)
+    let _ = publish(mut pool, receipt(4, 4), 6)?
+    let .Some(.Batch(rows)) = publish(mut pool, .Drive, 7)? else { assert false; return }
+    assert rows.len() == 3 && rows[0].ordinal == 1 && rows[1].ordinal == 3 && rows[2].ordinal == 2
+    assert rows[2].outcome == .Stopped(.None) && pool.next_claim() == .Some(1)
+    let _ = publish(mut pool, issue_request(.Stop(1)), 8)?
+    assert pool.drained()
+}

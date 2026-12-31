@@ -1,0 +1,55 @@
+namespace fanoutcheck
+
+priv fn operation(value: u64) -> plasmaflow.definition.Operation {
+    .{ name: "lookup", input: std.json.encode(value), recovery: .Reconcile }
+}
+
+priv fn step(name: str, instruction: plasmaflow.parallel.Instruction) -> plasmaflow.definition.Step {
+    .{ name: name.clone(), action: .Parallel(std.json.encode(instruction)) }
+}
+
+priv fn passive(mut session: plasmaflow.durable.Session, move event: plasmaflow.engine.Event)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let applied = session.advance(NOW, move event)?
+    let _ = plasmaflow.durable.Applied.passive(move applied)?
+}
+
+priv fn issue(mut session: plasmaflow.durable.Session, name: str, instruction: plasmaflow.parallel.Instruction)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    passive(mut session, .Propose(.Request(step(name, instruction))))?
+}
+
+priv fn refused(mut session: plasmaflow.durable.Session, move event: plasmaflow.engine.Event,
+    expected: plasmaflow.durable.Error) needs { plasmaflow.store.Journal } fails { Failure } {
+    let previous = session.query()
+    let result = try passive(mut session, move event)
+    let .Err(reason) = result else { fail Failure { rule: "accepted event expecting $expected" } }
+    require(reason == expected && session.query() == previous, "expected $expected, got $reason or changed state")?
+}
+
+priv fn recorded(session: plasmaflow.durable.Session, index: u64, name: str,
+    instruction: plasmaflow.parallel.Instruction, answer: plasmaflow.parallel.Answer) fails { Failure } {
+    let .Some(row) = session.history().at(index) else { fail Failure { rule: "missing step $name" } }
+    require(row.step == step(name, instruction) && row.result == .Value(std.json.encode(answer)),
+        "different request or result for $name")?
+}
+
+priv fn complete(mut session: plasmaflow.durable.Session, steps: u64)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    require(session.status() == .Ready, "workflow did not resume after a parallel reply")?
+    passive(mut session, .Propose(.Complete))?
+    terminal(session, .Complete, steps, .Some("null"))?
+}
+
+priv fn terminal(session: plasmaflow.durable.Session, status: plasmaflow.api.Status, steps: u64, output: Option<str>)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let view = session.query()
+    let run = view.fence.run
+    require(view.status == status && view.steps == steps && view.output == output, "run $run ended incorrectly")?
+    require(session.outstanding().is_empty() && session.next_claim().is_none() && !session.drive_ready()
+        && session.pending().is_none() && session.wake_at().is_none(), "run $run left work after termination")?
+    let restored = plasmaflow.durable.open(handle(run))?
+    defer restored.close()
+    require(restored.query() == view && restored.history() == session.history()
+        && restored.outstanding().is_empty(), "terminal run $run changed on replay")?
+}
