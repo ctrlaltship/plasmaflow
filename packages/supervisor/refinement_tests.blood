@@ -44,14 +44,18 @@ priv fn expected(state: Phase, action: Action) -> Option<u64> {
 }
 
 @derive(Eq)
-priv struct Probe {
+priv struct ProbeState {
     priv schedule: Schedule,
-    priv visited: Option<u64> = .None,
     priv turns: u64 = 0,
+}
+
+priv struct Probe {
+    priv state: ProbeState,
+    priv visited: Option<u64> = .None,
     priv lose_position: bool,
 }
 
-priv fn initial_probe(lose_position: bool) -> Probe { Probe { schedule: schedule(2), lose_position } }
+priv fn initial_probe(lose_position: bool) -> Probe { Probe { state: .{ schedule: schedule(2) }, lose_position } }
 
 priv fn next_row(index: u64, after: Option<plasmaflow.store.Due>) -> Option<plasmaflow.store.Due> {
     let first: u64 = if index == 0 { 10 } else { 20 }
@@ -63,32 +67,35 @@ priv fn next_row(index: u64, after: Option<plasmaflow.store.Due>) -> Option<plas
     .None
 }
 
-priv fn probe(mut state: Probe, index: u64) {
-    let candidate = next_row(index, state.schedule.programs[index].after)
-    let .Some(row) = selected(mut state.schedule.programs[index], candidate) else { return }
-    state.visited = .Some(row.fence.run)
+priv fn probe_next(mut probe: Probe, index: u64) {
+    let candidate = next_row(index, probe.state.schedule.programs[index].after)
+    let .Some(row) = selected(mut probe.state.schedule.programs[index], candidate) else { return }
+    probe.visited = .Some(row.fence.run)
     if row.fence.run == 20 || row.fence.run == 12 {
-        invalidate_all(mut state.schedule)
-        if state.lose_position { state.schedule.programs[0].after = .None }
+        invalidate_all(mut probe.state.schedule)
+        if probe.lose_position { probe.state.schedule.programs[0].after = .None }
     }
 }
 
-impl verify.Snapshot<Probe> for Probe {
-    fn save(sut: Self) -> Probe { sut.clone() }
-    fn restore(mut sut: Self, move saved: Probe) { sut = move saved }
+impl verify.Snapshot<ProbeState> for Probe {
+    fn save(sut: Self) -> ProbeState { sut.state.clone() }
+    fn restore(mut sut: Self, move saved: ProbeState) {
+        sut.state = move saved
+        sut.visited = .None
+    }
 }
 
 impl verify.Sut<Phase, Action> for Probe {
     fn reset(mut sut: Self) { sut = initial_probe(sut.lose_position) }
     fn apply(mut sut: Self, action: Action) fails { verify.Refused } {
         sut.visited = .None
-        if action == .Stop { sut.schedule.next = .Stopped }
-        if !awake(mut sut.schedule, 0) { return }
-        let .Some(index) = rotate(mut sut.schedule) else { fail verify.Refused {} }
-        probe(mut sut, index)
-        sut.turns += 1
+        if action == .Stop { sut.state.schedule.next = .Stopped }
+        if !awake(mut sut.state.schedule, 0) { return }
+        let .Some(index) = rotate(mut sut.state.schedule) else { fail verify.Refused {} }
+        probe_next(mut sut, index)
+        sut.state.turns += 1
     }
-    fn observe(sut: Self) -> Phase { .{ turn: sut.turns, stopped: sut.schedule.next == .Stopped } }
+    fn observe(sut: Self) -> Phase { .{ turn: sut.state.turns, stopped: sut.state.schedule.next == .Stopped } }
 }
 
 priv fn prove(lose_position: bool) -> verify.Proof<Action> needs { std.test.Asserts } {

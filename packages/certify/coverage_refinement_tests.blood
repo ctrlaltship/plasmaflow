@@ -78,9 +78,10 @@ priv struct CoverageSut {
     priv missing: Vec<ExcludedEdge> = [],
 }
 
-impl verify.Snapshot<Vec<ExcludedEdge>> for CoverageSut {
-    fn save(sut: Self) -> Vec<ExcludedEdge> { sut.missing.clone() }
-    fn restore(mut sut: Self, move saved: Vec<ExcludedEdge>) { sut.missing = move saved }
+/// The result belongs to one edge. No state persists across independent trials.
+impl verify.Snapshot<bool> for CoverageSut {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.missing = [] }
 }
 
 impl verify.Sut<bool, Layout> for CoverageSut {

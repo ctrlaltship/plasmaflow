@@ -120,9 +120,10 @@ priv struct MonitorSut {
     priv result: Option<Finding> = .None,
 }
 
-impl verify.Snapshot<Option<Finding>> for MonitorSut {
-    fn save(sut: Self) -> Option<Finding> { sut.result.clone() }
-    fn restore(mut sut: Self, move saved: Option<Finding>) { sut.result = move saved }
+/// The result belongs to one edge. No state persists across independent trials.
+impl verify.Snapshot<bool> for MonitorSut {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.result = .None }
 }
 
 impl verify.Sut<bool, Case> for MonitorSut {

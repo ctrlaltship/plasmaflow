@@ -92,9 +92,10 @@ priv struct ReleaseSut {
     priv result: ComparisonOutcome = .Invalid,
 }
 
-impl verify.Snapshot<ComparisonOutcome> for ReleaseSut {
-    fn save(sut: Self) -> ComparisonOutcome { sut.result }
-    fn restore(mut sut: Self, move saved: ComparisonOutcome) { sut.result = saved }
+/// The result belongs to one edge. No state persists across independent trials.
+impl verify.Snapshot<bool> for ReleaseSut {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.result = .Invalid }
 }
 
 impl verify.Sut<bool, ReleaseTrial> for ReleaseSut {
