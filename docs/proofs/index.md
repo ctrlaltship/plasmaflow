@@ -2,7 +2,7 @@
 
 The verification target is the observable behavior of every admitted workflow and every accepted, refused or interrupted transition of the engine. Proofs live in Blood and use [`verify` from the pinned toolchain](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/verify/README.md).
 
-**Current evidence** covers three finite protocols and one output refinement against a real implementation. No row implies a proof of an entire distributed service. A test of a database, benchmark or diagram adds no formal coverage.
+**Current evidence** includes finite protocol models, resolver refinement and checked reconstruction of a bounded workflow with the real engine. No row implies a proof of an entire distributed service. A test of a database, benchmark or diagram adds no formal coverage.
 
 [Run the suite](../testing.md) · [Execution protocol](../protocol.md) · [Delivery gates](../roadmap.md)
 
@@ -23,9 +23,10 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Interrupted operation](../../verification/effect_tests.blood) | One logical effect, two attempts, sender, packet, provider, cancellation | 42 | 140 | 9 |
 | [Race](../../verification/races_tests.blood) | Two registered entries, each a wait or independent start, worker replacement | 52 | 92 | 4 |
 | [Commit authority](../../verification/authority_tests.blood) | One open revision, two workers and epochs, wrong program, repeated replies | 10 | 70 | 3 |
+| [Engine fold and permissions](../../verification/fold_tests.blood) | One operation, two attempts, an absolute timer, acknowledgment loss, restart and cancellation | 22 | 53 | 7 |
 | [Resolver refinement](../../verification/resolution_tests.blood) | Three evidence classes × two cancellation states × two retry states | 1 | 12 | 0 |
 
-Depth describes the fully explored graph. It is not a trace-length cutoff. The four graphs model different systems. Adding their sizes would convey no joint guarantee.
+Depth describes the fully explored graph. It is not a trace-length cutoff. The graphs model different systems. Adding their sizes would convey no joint guarantee.
 
 ### Interrupted operation
 
@@ -53,6 +54,12 @@ The model begins after registration. Aliases, simultaneous registration and deli
 A worker must present the current epoch, pinned program and base revision. Only a fresh acknowledgment can grant a send right. Repeating an earlier receipt or losing a commit acknowledgment grants nothing. A separate observer predicts the row and grant count independently of the modeled implementation. Five mutations remove one guard or mint permission incorrectly.
 
 This model permits an epoch change without a revision change. It exercises why the epoch comparison matters even if a particular backend also advances the revision. Model actions are abstract transactions. Real isolation, transport and session behavior remain obligations.
+
+### Engine fold and permissions
+
+The [serial engine refinement](../../verification/fold_tests.blood) independently specifies a workflow with a provider request and an absolute timer. The checker drives `Run.prepare`, `Run.accept` and `Run.restore` through the entire model. It rebuilds each accepted prefix under a new owner and compares the run phase, completed step count, attempt and revision. It checks the pending deadline, refusal of early wakes and concurrent proposals, and exactly which transitions issue a permission. A negative control that reports a grant after a lost acknowledgment must produce a violation.
+
+This profile includes one retry, definitive evidence, cancellation before and during the request, crash self-loops and timer delivery. The immutable log provided to the model stores typed actions. Encoding, journal I/O, arbitrary callbacks, corrupted records and concurrent database writers require separate evidence.
 
 ### Resolver refinement
 

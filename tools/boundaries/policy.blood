@@ -111,8 +111,11 @@ priv fn policy() -> Vec<Rule> {
             name: "plasmaflow.proofs",
             path: "verification",
             test_deps: [
+                "plasmaflow.activation",
+                "plasmaflow.api",
                 "plasmaflow.definition",
                 "plasmaflow.effects",
+                "plasmaflow.engine",
                 "plasmaflow.history",
                 "plasmaflow.runtime",
                 "plasmaflow.scheduler",

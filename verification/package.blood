@@ -3,13 +3,16 @@ Package {
     caps: []
     test_caps: []
     test_deps: [
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.definition" }
         Dep { name: "plasmaflow.effects" }
+        Dep { name: "plasmaflow.engine" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.runtime" }
+        Dep { name: "plasmaflow.scheduler" }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.types" }
-        Dep { name: "plasmaflow.runtime" }
-        Dep { name: "plasmaflow.definition" }
-        Dep { name: "plasmaflow.history" }
-        Dep { name: "plasmaflow.scheduler" }
         Dep { name: "verify", source: .Blood }
     ]
 }

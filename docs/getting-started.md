@@ -53,7 +53,7 @@ Use `plasmaflow.operation` for a typed result and `plasmaflow.command` for a suc
 | Local execution | Serial steps, typed JSON results, waits for registered signals, absolute timers, replay checks, cancellation and scoped operation recovery |
 | Storage | SQLite and PostgreSQL use the same event journal and receipt rules. Both have live [contract checks](storage.md#run-the-contracts). |
 | Remote control | Bounded control frames for cancellation and signals, dispatched in-process |
-| Formal checks | [Three protocol models and one implementation refinement](proofs/index.md), with explicit limits |
+| Formal checks | [Protocol models and implementation refinements](proofs/index.md), with explicit limits |
 
 The executable example keeps the run in memory. Remote worker transport, concurrent workflow primitives and admission proofs are [delivery milestones](roadmap.md). The [recovery test](../integration/recovery) resumes a workflow through a pending operation, a timer and a signal on both databases. Use the current code for development and evaluation.
 

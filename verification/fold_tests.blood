@@ -1,0 +1,224 @@
+namespace plasmaflow.proofs.fold
+
+/// One operation followed by a timer. The specification uses no engine transitions.
+@derive(Copy, Eq, Hash)
+priv enum Phase { Ready, Running, Closing, Uploaded, Sleeping, Awake, Done, Failed, Cancelled, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv phase: Phase = .Ready,
+    priv steps: u64 = 0,
+    priv attempt: u32 = 0,
+    priv revision: u64 = 1,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Input {
+    Send, LoseReply, Confirm, Negative, Cancel, Sleep, Early, Due, Finish, Crash, Duplicate,
+}
+
+@derive(Copy)
+priv struct Protocol {}
+
+impl verify.Named<Input> for Protocol {
+    fn action_name(_m: Self, event: Input) -> str { event.name().clone() }
+}
+
+impl verify.Model<State, Input> for Protocol {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_m: Self, state: State, mut out: Vec<Input>) {
+        out.push(.Crash)
+        match state.phase {
+            .Ready => { out.push(.Send); out.push(.LoseReply) },
+            .Running | .Closing => { out.push(.Confirm); out.push(.Negative); out.push(.Duplicate) },
+            .Uploaded => out.push(.Sleep),
+            .Sleeping => { out.push(.Early); out.push(.Due) },
+            .Awake => out.push(.Finish),
+            _ => (),
+        }
+        match state.phase {
+            .Ready | .Running | .Uploaded | .Sleeping | .Awake => out.push(.Cancel),
+            _ => (),
+        }
+    }
+
+    fn step(_m: Self, state: State, event: Input) -> Option<State> {
+        .Some(successor(state, event))
+    }
+
+    fn check(_m: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        if state.attempt > 2 || state.steps > 2 || state.phase == .Invalid {
+            broken.push(verify.FailureId.invariant("fold", .Custom("bounds")))
+        }
+    }
+}
+
+priv fn successor(state: State, event: Input) -> State {
+    let next = State { steps: state.steps, revision: state.revision + 1 }
+    match event {
+        .Crash | .Early | .Duplicate => return state,
+        .Send | .LoseReply => { next.phase = .Running; next.attempt = 1 },
+        .Confirm => {
+            next.phase = if state.phase == .Closing { .Cancelled } else { .Uploaded }
+            next.steps += 1
+        },
+        .Negative => {
+            if state.phase == .Closing { next.phase = .Cancelled }
+            else if state.attempt == 2 { next.phase = .Failed }
+            else { next.phase = .Running; next.attempt = 2 }
+        },
+        .Cancel => {
+            if state.phase == .Running {
+                next.phase = .Closing
+                next.attempt = state.attempt
+            } else { next.phase = .Cancelled }
+        },
+        .Sleep => next.phase = .Sleeping,
+        .Due => { next.phase = .Awake; next.steps += 1 },
+        .Finish => next.phase = .Done,
+    }
+    next
+}
+
+priv const DEADLINE: u64 = 100
+
+priv fn phase(status: plasmaflow.api.Status, completed: u64) -> Phase {
+    match status {
+        .Ready => match completed { 0 => .Ready, 1 => .Uploaded, 2 => .Awake, _ => .Invalid },
+        .Executing => .Running,
+        .Cancelling => .Closing,
+        .Cancelled => .Cancelled,
+        .Sleeping => .Sleeping,
+        .Complete => .Done,
+        .Failed => .Failed,
+        _ => .Invalid,
+    }
+}
+
+priv fn project(run: plasmaflow.engine.Run) -> State {
+    let steps = run.completed_steps()
+    let attempt: u32 = if run.pending() is .Some(active) { active.identity.attempt } else { 0 }
+    let status = phase(run.status(), steps)
+    if status == .Sleeping && run.deadline() != .Some(DEADLINE) { return State { phase: .Invalid } }
+    State { steps, attempt, phase: status, revision: run.fence().revision }
+}
+
+priv fn call() -> plasmaflow.engine.Event {
+    let operation = plasmaflow.definition.Operation { name: "upload", input: "1", recovery: .Reconcile }
+    .Propose(.Request(.{ name: "document", action: .Call(move operation) }))
+}
+
+priv fn event(run: plasmaflow.engine.Run, input: Input) -> plasmaflow.engine.Event fails { verify.Refused } {
+    match input {
+        .Send | .LoseReply | .Duplicate => call(),
+        .Confirm | .Negative => {
+            let .Some(work) = run.pending() else { fail verify.Refused {} }
+            let outcome: plasmaflow.activation.Outcome = if input == .Confirm { .Confirmed("42") } else { .FencedAbsent }
+            .Observe { identity: work.identity, outcome }
+        },
+        .Cancel => .Control(.Cancel),
+        .Sleep => .Propose(.Request(.{ name: "wait", action: .SleepUntil(DEADLINE) })),
+        .Early | .Due => .Wake,
+        .Finish => .Propose(.Complete),
+        .Crash => fail verify.Refused {},
+    }
+}
+
+priv fn apply(mut run: plasmaflow.engine.Run, input: Input, restoring: bool) -> bool fails { verify.Refused } {
+    let timestamp = if input == .Due { DEADLINE } else { DEADLINE - 1 }
+    let next = event(run, input)?
+    let update = run.prepare(run.fence(), timestamp, move next) catch { _ => fail verify.Refused {} }
+    let target = update.target()
+    if restoring || input == .LoseReply {
+        run.restore(move update, target) catch { _ => fail verify.Refused {} }
+        return false
+    }
+    let permit = run.accept(move update, .Fresh(target)) catch { _ => fail verify.Refused {} }
+    if move permit is .Some(work) {
+        let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+        return true
+    }
+    false
+}
+
+priv fn rebuild(log: Vec<Input>) -> plasmaflow.engine.Run fails { verify.Refused } {
+    let run = plasmaflow.engine.Run.admitted(2, 8, .{})
+    errdefer run.close()
+    for input in log {
+        if apply(mut run, input, true)? { fail verify.Refused {} }
+    }
+    move run
+}
+
+@derive(Eq)
+priv struct Snapshot {
+    priv log: Vec<Input> = [],
+    priv state: State = .{},
+}
+
+priv struct Machine {
+    priv snapshot: Snapshot = .{},
+    priv permission: bool = false,
+    priv mutate: bool,
+}
+
+impl verify.Snapshot<Snapshot> for Machine {
+    fn save(sut: Self) -> Snapshot { sut.snapshot.clone() }
+    fn restore(mut sut: Self, move saved: Snapshot) { sut.snapshot = move saved; sut.permission = false }
+}
+
+impl verify.Sut<State, Input> for Machine {
+    fn reset(mut sut: Self) { sut.snapshot = Snapshot {}; sut.permission = false }
+
+    fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
+        let run = rebuild(sut.snapshot.log)?
+        defer run.close()
+        if project(run) != sut.snapshot.state { fail verify.Refused {} }
+        sut.permission = false
+        if input == .Crash { return }
+        if input == .Duplicate || input == .Early {
+            let request = event(run, input)?
+            let result = try run.prepare(run.fence(), DEADLINE - 1, move request)
+            let expected: plasmaflow.engine.Error = if input == .Early { .NotDue } else { .WrongState }
+            let .Err(reason) = result else { fail verify.Refused {} }
+            if reason != expected { fail verify.Refused {} }
+            return
+        }
+        sut.permission = apply(mut run, input, false)?
+        if sut.mutate && input == .LoseReply { sut.permission = true }
+        sut.snapshot.log.push(input)
+        sut.snapshot.state = project(run)
+        let reopened = rebuild(sut.snapshot.log)?
+        defer reopened.close()
+        if project(reopened) != sut.snapshot.state { fail verify.Refused {} }
+    }
+
+    fn observe(sut: Self) -> State { sut.snapshot.state }
+}
+
+priv fn prove(mutate: bool) -> verify.Proof<Input> needs { std.test.Asserts } {
+    let spec = verify.spec<Protocol, State, Input>(Protocol {})
+    let found = spec.try_explore(.{ name: "fold" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 22, edges: 53, depth: 7, .. } }
+
+    let worker = Machine { mutate }
+    spec.try_refine_out(
+        found.space, mut worker, .{ name: "engine" },
+        { state => state },
+        { state, input, sut =>
+            let fresh_retry = input == .Negative && state.phase == .Running && state.attempt == 1
+            sut.permission == (input == .Send || fresh_retry)
+        },
+    )
+}
+
+test "every fresh transition and reconstructed prefix refine the serial protocol" {
+    prove(false).assert_proved()
+}
+
+test "recreating an execution right after an uncertain commit violates output refinement" {
+    assert prove(true) is .Violated { .. }
+}
