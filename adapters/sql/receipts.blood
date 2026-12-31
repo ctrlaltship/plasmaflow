@@ -44,8 +44,12 @@ priv fn entries(run: u64) -> sql.Query fails { sql.Error } {
 
 pub fn read_after(run: u64, revision: u64, limit: u32) -> Vec<Entry> needs { sql.Db } fails { sql.Error } {
     check_integer(revision)?
+    // Revisions are contiguous. Bound the indexed range before the join and
+    // byte check so a page never materializes the entire remaining history.
+    let through = std.num.min(revision + limit.to_u64(), std.i64.MAX.to_u64())
     let base = entries(run)?
-    let rows = sql"$base AND e.revision > $revision ORDER BY e.revision LIMIT $limit".query_as<Entry>()?
+    let rows = sql"$base AND e.revision > $revision AND e.revision <= $through
+        ORDER BY e.revision LIMIT $limit".query_as<Entry>()?
     for entry in rows { validate_entry(entry)? }
     move rows
 }

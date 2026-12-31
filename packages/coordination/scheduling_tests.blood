@@ -1,0 +1,89 @@
+namespace plasmaflow.coordination
+
+/// Check the cursor against an independent ordered list without allocating
+/// a temporary range or copying the pending queue during a scheduling slice.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn cursor_agrees(session: Session, expected: Vec<Intent>) -> bool {
+    let after = STREAM
+    for task in expected {
+        let id = match task { .Launch(handle) | .Cancel(handle) | .Observe(handle) => handle.run }
+        if after >= id || session.next_intent(after) != .Some(task) { return false }
+        if session.next_intent(id - 1) != .Some(task) { return false }
+        after = id
+    }
+    session.next_intent(after).is_none() && session.next_intent(std.u64.MAX).is_none()
+}
+
+test "exclusive cursor seeks across sparse keys, removed leaves and the maximum run" {
+    let session = empty()
+    assert cursor_agrees(session, [])
+    let largest = std.i64.MAX.to_u64()
+    let _ = apply(mut session, command(1, .Spawn(child_of(1, largest, .Detached))))?
+    for i in 1..97 {
+        let id = (97 - i) * 3
+        let _ = apply(mut session, command(i + 1, .Spawn(child_of(1, id, .Owned))))?
+    }
+    let complete = session.pending()
+    assert complete.len() == 97 && cursor_agrees(session, complete)
+    for i in 1..97 {
+        if i % 3 == 0 { continue }
+        let _ = apply(mut session, command(100 + i, .Cancel(owner(i * 3).handle)))?
+    }
+    let revision = session.revision()
+    let expected: Vec<Intent> = []
+    for i in 1..33 { expected.push(.Launch(owner(i * 9).handle)) }
+    expected.push(.Launch(owner(largest).handle))
+    assert cursor_agrees(session, expected) && session.pending() == expected
+    assert session.next_intent(largest).is_none()
+    assert session.next_intent(0) == .Some(.Launch(owner(9).handle))
+    assert session.revision() == revision && session.now() == 1
+}
+
+test "latest-only promotion can move behind the caller's cursor without implicit wrap" {
+    let session = empty()
+    let _ = apply(mut session, command(1, .Admit { subject: "one", start: start(80) }))?
+    let _ = apply(mut session, command(2, .Admit { subject: "two", start: start(30) }))?
+    let _ = apply(mut session, command(3, .Admit { subject: "one", start: start(10) }))?
+    let _ = apply(mut session, command(4, .Admit { subject: "one", start: start(20) }))?
+    assert cursor_agrees(session, [.Launch(owner(30).handle), .Launch(owner(80).handle)])
+    launch_child(mut session, 80)?
+    let _ = apply(mut session, command(5, .Cancel(owner(80).handle)))?
+    assert cursor_agrees(session, [.Launch(owner(30).handle), .Cancel(owner(80).handle)])
+    observed(mut session, .Stopping(.{ run: 80, program: 8, revision: 2 }))?
+    assert cursor_agrees(session, [.Launch(owner(30).handle), .Observe(owner(80).handle)])
+    observed(mut session, .Observed(outcome(80, .Cancelled)))?
+    assert session.next_intent(80).is_none()
+    assert cursor_agrees(session, [.Launch(owner(20).handle), .Launch(owner(30).handle)])
+}
+
+priv fn expiration(session: Session, at_ms: u64) -> Entry {
+    Entry {
+        prior: session.revision(), key: plasmaflow.api.RUNNER_KEY_BASE + session.revision(),
+        at_ms, fact: .Expire,
+    }
+}
+
+test "expiry uses a reserved key and honors renewal, equal deadlines and replay validation" {
+    let session = empty()
+    assert (try prepare(session, expiration(session, 100))) is .Err(.NotDue)
+    let original = take(mut session, 1, claim(1))?
+    let waiting = take(mut session, 2, claim(2))?
+    let successor = take(mut session, 3, claim(3))?
+    let _ = apply(mut session, command(4, .Renew { token: successor, expires_ms: 150 }))?
+    let forged = expiration(session, 100)
+    forged.key = 5
+    assert (try prepare(session, forged)) is .Err(.Invalid)
+    assert (try restore(mut session, row(forged)?)) is .Err(.Corrupt)
+    assert (try prepare(session, expiration(session, 99))) is .Err(.NotDue)
+    assert session.revision() == 4 && session.position(original) == .Some(.Held)
+    let due_entry = expiration(session, 100)
+    restore(mut session, row(due_entry)?)?
+    assert session.revision() == 5 && session.now() == 100
+    assert session.position(original).is_none() && session.position(waiting).is_none()
+    assert session.position(successor) == .Some(.Held) && session.deadline() == .Some(150)
+    assert (try restore(mut session, row(due_entry)?)) is .Err(.Corrupt)
+    assert (try prepare(session, expiration(session, 100))) is .Err(.NotDue)
+    let late = expiration(session, std.u64.MAX)
+    restore(mut session, row(late)?)?
+    assert session.deadline().is_none() && session.position(successor).is_none()
+}

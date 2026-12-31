@@ -53,6 +53,7 @@ priv fn resume() needs { plasmaflow.store.Journal }
     require(recovered.deadline().is_none(), "coordinator retained an expired pool claim")?
     commit_cuts(mut recovered)?
     replacement_cuts(mut recovered)?
+    scheduling_cuts(mut recovered)?
 }
 
 priv fn event(id: u64) -> plasmaflow.triggers.Delivery {

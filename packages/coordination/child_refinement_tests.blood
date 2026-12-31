@@ -129,6 +129,7 @@ priv struct ChildMachine {
     priv closed_early: bool,
     priv held: bool = false,
     priv pending: Vec<Intent> = [],
+    priv ordered: bool = true,
 }
 
 impl verify.Snapshot<Trace> for ChildMachine {
@@ -137,7 +138,12 @@ impl verify.Snapshot<Trace> for ChildMachine {
 }
 
 impl verify.Sut<Lineage, ChildEvent> for ChildMachine {
-    fn reset(mut sut: Self) { sut.trace = Trace {}; sut.held = false; sut.pending.clear() }
+    fn reset(mut sut: Self) {
+        sut.trace = Trace {}
+        sut.held = false
+        sut.pending.clear()
+        sut.ordered = true
+    }
 
     fn apply(mut sut: Self, event: ChildEvent) fails { verify.Refused } {
         let session = empty()
@@ -148,6 +154,7 @@ impl verify.Sut<Lineage, ChildEvent> for ChildMachine {
         let state = child_lineage(session)?
         sut.trace.state = state
         sut.pending = session.pending()
+        sut.ordered = cursor_agrees(session, sut.pending)
         sut.held = state.stage != .Empty && !session.drained(owner(1).handle)
         if sut.closed_early && state.stage == .Authorized && state.parent_closed { sut.held = false }
     }
@@ -166,7 +173,8 @@ priv fn child_proof(closed_early: bool) -> verify.Proof<ChildEvent> needs { std.
         found.space, mut machine, .{ name: "outbox and parent gate" },
         { state => state },
         { _state, _event, sut =>
-            sut.held == attached(sut.trace.state.stage) && sut.pending == expected_work(sut.trace.state)
+            sut.ordered && sut.held == attached(sut.trace.state.stage)
+                && sut.pending == expected_work(sut.trace.state)
         },
     )
 }

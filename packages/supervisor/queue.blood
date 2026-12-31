@@ -1,0 +1,71 @@
+namespace plasmaflow.supervisor
+
+priv fn ordered(after: Option<plasmaflow.store.Due>, row: plasmaflow.store.Due) -> bool {
+    let .Some(prior) = after else { return true }
+    row.at_ms > prior.at_ms || (row.at_ms == prior.at_ms && row.fence.run > prior.fence.run)
+}
+
+/// Look through the entire signed clock domain to retain the first future
+/// deadline. An earlier due row must never hide an eligible later run.
+priv fn seek(program: u64, after: Option<plasmaflow.store.Due>) -> Option<plasmaflow.store.Due>
+    needs { plasmaflow.store.Queue } fails { Error } {
+    let high = std.i64.MAX.to_u64()
+    let page = plasmaflow.store.Queue.after(program, high, after, 1) catch { reason => fail .Storage(reason) }
+    if page.is_empty() { return .None }
+    let row = page[0]
+    if page.len() != 1 || row.at_ms > high || row.fence.program != program
+        || row.fence.run == 0 || row.fence.run > high || row.fence.revision == 0 || row.fence.revision > high
+        || row.fence.epoch > row.fence.revision || !ordered(after, row) {
+        fail .Storage(.InvalidData)
+    }
+    .Some(row)
+}
+
+/// An uncertain launch may already have reached the run journal. Wait for
+/// the coordinator's durable acknowledgment before activating that child.
+priv fn ready(coordinator: plasmaflow.coordination.Session, session: plasmaflow.durable.Session) -> bool {
+    let .Some(state) = coordinator.state(session.start_request().handle) else { return true }
+    if !(state.phase is .Running | .External) { return false }
+    state.cancellation_ms.is_none() || session.status() == .Cancelling
+}
+
+priv fn attempt(mut host: Host, index: u64, row: plasmaflow.store.Due, placement: Option<Placement>)
+    -> Option<Activity> needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { Error } {
+    let handle = plasmaflow.api.Handle { run: row.fence.run, program: row.fence.program }
+    let session = plasmaflow.durable.open(handle) catch {
+        plasmaflow.durable.Error.UnknownRun | plasmaflow.durable.Error.WrongProgram => return .None,
+        error => fail .Run(plasmaflow.durable.public_error(error)),
+    }
+    defer session.close()
+    if session.fence() != row.fence {
+        // A fresh revision may have moved before this cursor while the run
+        // was being opened. Complete a new pass before parking.
+        host.notify()
+        return .None
+    }
+    if session.wake_at() != .Some(row.at_ms) { fail .Storage(.InvalidData) }
+    if session.lease().is_some() { return .None }
+    let program = host.programs[index]
+    let .Some(entry) = resolve(program, session.start_request(), placement) else { return .None }
+    if row.at_ms > host.now_ms {
+        earliest(mut host.schedule, row.at_ms)
+        finish(mut host.schedule.programs[index])
+        return .None
+    }
+    if !ready(host.coordinator, session) { return .None }
+    let progress = execute(entry, program.binding, mut session, mut host.coordinator,
+        host.now_ms, host.policy.activations) catch {
+        plasmaflow.api.Error.Stale | plasmaflow.api.Error.Denied => return .None,
+        error => fail .Run(error),
+    }
+    .Some(.{ handle, progress })
+}
+
+priv fn service_queue(mut host: Host, placement: Option<Placement>) -> Option<Activity>
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.worker.Operations } fails { Error } {
+    let .Some(index) = rotate(mut host.schedule) else { return .None }
+    let program = host.programs[index].binding.program
+    let candidate = seek(program, host.schedule.programs[index].after)?
+    let .Some(row) = selected(mut host.schedule.programs[index], candidate) else { return .None }
+    attempt(mut host, index, row, placement)?
+}

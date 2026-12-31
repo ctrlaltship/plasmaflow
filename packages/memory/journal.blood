@@ -15,9 +15,10 @@ priv struct Database {
 pub layer Journal: plasmaflow.store.Journal, plasmaflow.store.Queue {
     let db: std.sync.Mutex<Database> = std.sync.Mutex.new(Database { streams: Map.new() })
 
-    fn due(program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.validate_due(program, now_ms, limit)?
-        db.with({ mut state => eligible(state.schedule, program, now_ms, limit) })
+    fn after(program: u64, now_ms: u64, cursor: Option<plasmaflow.store.Due>, limit: u32)
+        -> Vec<plasmaflow.store.Due> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate_due(program, now_ms, limit, cursor)?
+        db.with({ mut state => eligible(state.schedule, program, now_ms, cursor, limit) })
     }
 
     fn head(run: u64) -> Option<plasmaflow.types.Fence> {

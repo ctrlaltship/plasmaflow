@@ -1,0 +1,799 @@
+{
+  "sqlite full": [
+    {
+      "backend": "memory",
+      "steps": 32,
+      "frames": 50,
+      "frame_bytes": 13663,
+      "history_bytes": 5296,
+      "storage_bytes": null,
+      "appends_per_second": 81682,
+      "runner_steps_per_second": 9773,
+      "append": {
+        "samples": 50,
+        "iterations": 50,
+        "total_ns": 612124,
+        "median_ns": 145.5,
+        "p95_ns": 2542.0,
+        "allocations_per_iteration": 1.78,
+        "heap_bytes_per_iteration": 821.76
+      },
+      "drive": {
+        "samples": 17,
+        "iterations": 17,
+        "total_ns": 3274210,
+        "median_ns": 9625.0,
+        "p95_ns": 2505542.0,
+        "allocations_per_iteration": 48.05882352941177,
+        "heap_bytes_per_iteration": 9177.588235294117
+      },
+      "refresh_three": {
+        "samples": 16,
+        "iterations": 16,
+        "total_ns": 483084,
+        "median_ns": 6125.0,
+        "p95_ns": 352250.0,
+        "allocations_per_iteration": 23.0,
+        "heap_bytes_per_iteration": 8630.1875
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 589669,
+        "median_ns": 79000.0,
+        "p95_ns": 107334.0,
+        "allocations_per_iteration": 364.0,
+        "heap_bytes_per_iteration": 141571.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 132539,
+        "median_ns": 17.740234375,
+        "p95_ns": 18.392578125,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "sqlite",
+      "steps": 32,
+      "frames": 50,
+      "frame_bytes": 13663,
+      "history_bytes": 5296,
+      "storage_bytes": {
+        "before": 45056,
+        "after": 65536
+      },
+      "appends_per_second": 197,
+      "runner_steps_per_second": 128,
+      "append": {
+        "samples": 50,
+        "iterations": 50,
+        "total_ns": 253541998,
+        "median_ns": 4940000.0,
+        "p95_ns": 6878208.0,
+        "allocations_per_iteration": 188.08,
+        "heap_bytes_per_iteration": 54838.0
+      },
+      "drive": {
+        "samples": 17,
+        "iterations": 17,
+        "total_ns": 248570958,
+        "median_ns": 15111750.0,
+        "p95_ns": 17632125.0,
+        "allocations_per_iteration": 574.5294117647059,
+        "heap_bytes_per_iteration": 130362.64705882352
+      },
+      "refresh_three": {
+        "samples": 16,
+        "iterations": 16,
+        "total_ns": 3103878,
+        "median_ns": 177146.0,
+        "p95_ns": 397583.0,
+        "allocations_per_iteration": 121.125,
+        "heap_bytes_per_iteration": 30979.6875
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 3085084,
+        "median_ns": 334625.0,
+        "p95_ns": 923833.0,
+        "allocations_per_iteration": 888.0,
+        "heap_bytes_per_iteration": 490362.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 85877,
+        "median_ns": 10.4580078125,
+        "p95_ns": 10.986328125,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "memory",
+      "steps": 256,
+      "frames": 386,
+      "frame_bytes": 107567,
+      "history_bytes": 42857,
+      "storage_bytes": null,
+      "appends_per_second": 6200504,
+      "runner_steps_per_second": 87756,
+      "append": {
+        "samples": 386,
+        "iterations": 386,
+        "total_ns": 62253,
+        "median_ns": 125.0,
+        "p95_ns": 250.0,
+        "allocations_per_iteration": 1.2797927461139897,
+        "heap_bytes_per_iteration": 830.1658031088083
+      },
+      "drive": {
+        "samples": 129,
+        "iterations": 129,
+        "total_ns": 2917167,
+        "median_ns": 18500.0,
+        "p95_ns": 51459.0,
+        "allocations_per_iteration": 159.7674418604651,
+        "heap_bytes_per_iteration": 17755.48062015504
+      },
+      "refresh_three": {
+        "samples": 128,
+        "iterations": 128,
+        "total_ns": 699336,
+        "median_ns": 5208.0,
+        "p95_ns": 7625.0,
+        "allocations_per_iteration": 22.609375,
+        "heap_bytes_per_iteration": 8707.2890625
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 6184752,
+        "median_ns": 630042.0,
+        "p95_ns": 1559792.0,
+        "allocations_per_iteration": 2789.0,
+        "heap_bytes_per_iteration": 1117469.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 77999,
+        "median_ns": 9.1953125,
+        "p95_ns": 10.82421875,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "sqlite",
+      "steps": 256,
+      "frames": 386,
+      "frame_bytes": 107567,
+      "history_bytes": 42857,
+      "storage_bytes": {
+        "before": 65536,
+        "after": 212992
+      },
+      "appends_per_second": 162,
+      "runner_steps_per_second": 106,
+      "append": {
+        "samples": 386,
+        "iterations": 386,
+        "total_ns": 2382208887,
+        "median_ns": 5698250.0,
+        "p95_ns": 9510583.0,
+        "allocations_per_iteration": 185.81088082901553,
+        "heap_bytes_per_iteration": 45342.59585492228
+      },
+      "drive": {
+        "samples": 129,
+        "iterations": 129,
+        "total_ns": 2398239034,
+        "median_ns": 18088916.0,
+        "p95_ns": 26404917.0,
+        "allocations_per_iteration": 710.6821705426356,
+        "heap_bytes_per_iteration": 145152.8914728682
+      },
+      "refresh_three": {
+        "samples": 128,
+        "iterations": 128,
+        "total_ns": 27652788,
+        "median_ns": 176125.0,
+        "p95_ns": 474792.0,
+        "allocations_per_iteration": 121.609375,
+        "heap_bytes_per_iteration": 31208.8515625
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 17583666,
+        "median_ns": 2345250.0,
+        "p95_ns": 4191750.0,
+        "allocations_per_iteration": 5658.0,
+        "heap_bytes_per_iteration": 2571121.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 114375,
+        "median_ns": 10.0498046875,
+        "p95_ns": 72.509765625,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "memory",
+      "steps": 1024,
+      "frames": 1538,
+      "frame_bytes": 433478,
+      "history_bytes": 173096,
+      "storage_bytes": null,
+      "appends_per_second": 4726243,
+      "runner_steps_per_second": 24925,
+      "append": {
+        "samples": 1538,
+        "iterations": 1538,
+        "total_ns": 325417,
+        "median_ns": 166.0,
+        "p95_ns": 375.0,
+        "allocations_per_iteration": 1.1996098829648896,
+        "heap_bytes_per_iteration": 830.8816644993498
+      },
+      "drive": {
+        "samples": 513,
+        "iterations": 513,
+        "total_ns": 41083001,
+        "median_ns": 56625.0,
+        "p95_ns": 187584.0,
+        "allocations_per_iteration": 543.5964912280701,
+        "heap_bytes_per_iteration": 45504.98050682261
+      },
+      "refresh_three": {
+        "samples": 512,
+        "iterations": 512,
+        "total_ns": 4729789,
+        "median_ns": 5167.0,
+        "p95_ns": 10917.0,
+        "allocations_per_iteration": 22.53515625,
+        "heap_bytes_per_iteration": 8759.919921875
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 16204292,
+        "median_ns": 2312959.0,
+        "p95_ns": 2336625.0,
+        "allocations_per_iteration": 11085.0,
+        "heap_bytes_per_iteration": 4485295.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 71000,
+        "median_ns": 8.666015625,
+        "p95_ns": 9.033203125,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "sqlite",
+      "steps": 1024,
+      "frames": 1538,
+      "frame_bytes": 433478,
+      "history_bytes": 173096,
+      "storage_bytes": {
+        "before": 212992,
+        "after": 782336
+      },
+      "appends_per_second": 185,
+      "runner_steps_per_second": 121,
+      "append": {
+        "samples": 1538,
+        "iterations": 1538,
+        "total_ns": 8296464537,
+        "median_ns": 4917437.5,
+        "p95_ns": 7854834.0,
+        "allocations_per_iteration": 188.08257477243174,
+        "heap_bytes_per_iteration": 44139.91287386216
+      },
+      "drive": {
+        "samples": 513,
+        "iterations": 513,
+        "total_ns": 8400638994,
+        "median_ns": 15011084.0,
+        "p95_ns": 23777584.0,
+        "allocations_per_iteration": 1103.1423001949317,
+        "heap_bytes_per_iteration": 172999.69005847952
+      },
+      "refresh_three": {
+        "samples": 512,
+        "iterations": 512,
+        "total_ns": 111903405,
+        "median_ns": 190375.0,
+        "p95_ns": 401750.0,
+        "allocations_per_iteration": 122.505859375,
+        "heap_bytes_per_iteration": 31430.623046875
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 45009541,
+        "median_ns": 5216708.0,
+        "p95_ns": 11996208.0,
+        "allocations_per_iteration": 21738.0,
+        "heap_bytes_per_iteration": 9017835.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 79835,
+        "median_ns": 9.765625,
+        "p95_ns": 10.091796875,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    }
+  ],
+  "sqlite large": [
+    {
+      "backend": "memory",
+      "steps": 4096,
+      "frames": 6146,
+      "frame_bytes": 1740398,
+      "history_bytes": 695555,
+      "storage_bytes": null,
+      "appends_per_second": 2365317,
+      "runner_steps_per_second": 6165,
+      "append": {
+        "samples": 6146,
+        "iterations": 6146,
+        "total_ns": 2598383,
+        "median_ns": 250.0,
+        "p95_ns": 459.0,
+        "allocations_per_iteration": 1.1760494630654084,
+        "heap_bytes_per_iteration": 833.6902050113895
+      },
+      "drive": {
+        "samples": 2049,
+        "iterations": 2049,
+        "total_ns": 664289379,
+        "median_ns": 218125.0,
+        "p95_ns": 793125.0,
+        "allocations_per_iteration": 2079.531478770132,
+        "heap_bytes_per_iteration": 156139.18838457784
+      },
+      "refresh_three": {
+        "samples": 2048,
+        "iterations": 2048,
+        "total_ns": 14528927,
+        "median_ns": 5667.0,
+        "p95_ns": 12875.0,
+        "allocations_per_iteration": 22.5107421875,
+        "heap_bytes_per_iteration": 8781.95361328125
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 99274667,
+        "median_ns": 9812250.0,
+        "p95_ns": 23609042.0,
+        "allocations_per_iteration": 44257.0,
+        "heap_bytes_per_iteration": 17974649.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 135001,
+        "median_ns": 16.3583984375,
+        "p95_ns": 17.49609375,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "sqlite",
+      "steps": 4096,
+      "frames": 6146,
+      "frame_bytes": 1740398,
+      "history_bytes": 695555,
+      "storage_bytes": {
+        "before": 45056,
+        "after": 2351104
+      },
+      "appends_per_second": 170,
+      "runner_steps_per_second": 110,
+      "append": {
+        "samples": 6146,
+        "iterations": 6146,
+        "total_ns": 36092456620,
+        "median_ns": 5128167.0,
+        "p95_ns": 9735250.0,
+        "allocations_per_iteration": 184.06557110315651,
+        "heap_bytes_per_iteration": 43159.027009437035
+      },
+      "drive": {
+        "samples": 2049,
+        "iterations": 2049,
+        "total_ns": 37221779127,
+        "median_ns": 16594542.0,
+        "p95_ns": 28851875.0,
+        "allocations_per_iteration": 2633.3840897999025,
+        "heap_bytes_per_iteration": 283336.80575890676
+      },
+      "refresh_three": {
+        "samples": 2048,
+        "iterations": 2048,
+        "total_ns": 504331996,
+        "median_ns": 190708.5,
+        "p95_ns": 532208.0,
+        "allocations_per_iteration": 120.47705078125,
+        "heap_bytes_per_iteration": 31322.53955078125
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 138097208,
+        "median_ns": 19500208.0,
+        "p95_ns": 20960375.0,
+        "allocations_per_iteration": 85795.0,
+        "heap_bytes_per_iteration": 35705077.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 79624,
+        "median_ns": 9.6845703125,
+        "p95_ns": 9.84765625,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    }
+  ],
+  "postgres full": [
+    {
+      "backend": "memory",
+      "steps": 32,
+      "frames": 50,
+      "frame_bytes": 13663,
+      "history_bytes": 5296,
+      "storage_bytes": null,
+      "appends_per_second": 169419,
+      "runner_steps_per_second": 66384,
+      "append": {
+        "samples": 50,
+        "iterations": 50,
+        "total_ns": 295125,
+        "median_ns": 125.0,
+        "p95_ns": 1292.0,
+        "allocations_per_iteration": 1.78,
+        "heap_bytes_per_iteration": 821.76
+      },
+      "drive": {
+        "samples": 17,
+        "iterations": 17,
+        "total_ns": 482041,
+        "median_ns": 8458.0,
+        "p95_ns": 259208.0,
+        "allocations_per_iteration": 48.05882352941177,
+        "heap_bytes_per_iteration": 9177.588235294117
+      },
+      "refresh_three": {
+        "samples": 16,
+        "iterations": 16,
+        "total_ns": 215916,
+        "median_ns": 5187.5,
+        "p95_ns": 95709.0,
+        "allocations_per_iteration": 23.0,
+        "heap_bytes_per_iteration": 8630.1875
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 514501,
+        "median_ns": 71584.0,
+        "p95_ns": 81458.0,
+        "allocations_per_iteration": 364.0,
+        "heap_bytes_per_iteration": 141571.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 114249,
+        "median_ns": 13.9560546875,
+        "p95_ns": 14.16015625,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "postgres",
+      "steps": 32,
+      "frames": 50,
+      "frame_bytes": 13663,
+      "history_bytes": 5296,
+      "storage_bytes": {
+        "before": 73728,
+        "after": 180224
+      },
+      "appends_per_second": 232,
+      "runner_steps_per_second": 151,
+      "append": {
+        "samples": 50,
+        "iterations": 50,
+        "total_ns": 214836462,
+        "median_ns": 3551667.0,
+        "p95_ns": 8634083.0,
+        "allocations_per_iteration": 131.9,
+        "heap_bytes_per_iteration": 30748.64
+      },
+      "drive": {
+        "samples": 17,
+        "iterations": 17,
+        "total_ns": 211780419,
+        "median_ns": 12192834.0,
+        "p95_ns": 25561042.0,
+        "allocations_per_iteration": 458.5882352941176,
+        "heap_bytes_per_iteration": 104600.17647058824
+      },
+      "refresh_three": {
+        "samples": 16,
+        "iterations": 16,
+        "total_ns": 31128253,
+        "median_ns": 635854.5,
+        "p95_ns": 16432667.0,
+        "allocations_per_iteration": 203.0,
+        "heap_bytes_per_iteration": 54605.1875
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 18464416,
+        "median_ns": 2496291.0,
+        "p95_ns": 3781042.0,
+        "allocations_per_iteration": 1009.0,
+        "heap_bytes_per_iteration": 278667.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 93038,
+        "median_ns": 11.3525390625,
+        "p95_ns": 12.20703125,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "memory",
+      "steps": 256,
+      "frames": 386,
+      "frame_bytes": 107567,
+      "history_bytes": 42857,
+      "storage_bytes": null,
+      "appends_per_second": 5245563,
+      "runner_steps_per_second": 87637,
+      "append": {
+        "samples": 386,
+        "iterations": 386,
+        "total_ns": 73586,
+        "median_ns": 84.0,
+        "p95_ns": 209.0,
+        "allocations_per_iteration": 1.2797927461139897,
+        "heap_bytes_per_iteration": 830.1658031088083
+      },
+      "drive": {
+        "samples": 129,
+        "iterations": 129,
+        "total_ns": 2921130,
+        "median_ns": 17959.0,
+        "p95_ns": 50500.0,
+        "allocations_per_iteration": 159.7674418604651,
+        "heap_bytes_per_iteration": 17755.48062015504
+      },
+      "refresh_three": {
+        "samples": 128,
+        "iterations": 128,
+        "total_ns": 695544,
+        "median_ns": 4917.0,
+        "p95_ns": 7875.0,
+        "allocations_per_iteration": 22.609375,
+        "heap_bytes_per_iteration": 8707.2890625
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 3993916,
+        "median_ns": 566792.0,
+        "p95_ns": 589625.0,
+        "allocations_per_iteration": 2789.0,
+        "heap_bytes_per_iteration": 1117469.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 75584,
+        "median_ns": 9.27734375,
+        "p95_ns": 9.439453125,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "postgres",
+      "steps": 256,
+      "frames": 386,
+      "frame_bytes": 107567,
+      "history_bytes": 42857,
+      "storage_bytes": {
+        "before": 180224,
+        "after": 352256
+      },
+      "appends_per_second": 261,
+      "runner_steps_per_second": 170,
+      "append": {
+        "samples": 386,
+        "iterations": 386,
+        "total_ns": 1478499532,
+        "median_ns": 2804771.0,
+        "p95_ns": 11025000.0,
+        "allocations_per_iteration": 124.26165803108809,
+        "heap_bytes_per_iteration": 28312.165803108808
+      },
+      "drive": {
+        "samples": 129,
+        "iterations": 129,
+        "total_ns": 1498734372,
+        "median_ns": 9145167.0,
+        "p95_ns": 23890375.0,
+        "allocations_per_iteration": 559.6589147286821,
+        "heap_bytes_per_iteration": 108299.4496124031
+      },
+      "refresh_three": {
+        "samples": 128,
+        "iterations": 128,
+        "total_ns": 73524290,
+        "median_ns": 498666.5,
+        "p95_ns": 933333.0,
+        "allocations_per_iteration": 187.046875,
+        "heap_bytes_per_iteration": 49741.1640625
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 106034086,
+        "median_ns": 9703334.0,
+        "p95_ns": 41877917.0,
+        "allocations_per_iteration": 7329.0,
+        "heap_bytes_per_iteration": 1959269.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 85001,
+        "median_ns": 9.359375,
+        "p95_ns": 25.30859375,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "memory",
+      "steps": 1024,
+      "frames": 1538,
+      "frame_bytes": 433478,
+      "history_bytes": 173096,
+      "storage_bytes": null,
+      "appends_per_second": 4058347,
+      "runner_steps_per_second": 23673,
+      "append": {
+        "samples": 1538,
+        "iterations": 1538,
+        "total_ns": 378972,
+        "median_ns": 167.0,
+        "p95_ns": 375.0,
+        "allocations_per_iteration": 1.1996098829648896,
+        "heap_bytes_per_iteration": 830.8816644993498
+      },
+      "drive": {
+        "samples": 513,
+        "iterations": 513,
+        "total_ns": 43255788,
+        "median_ns": 60625.0,
+        "p95_ns": 193041.0,
+        "allocations_per_iteration": 543.5964912280701,
+        "heap_bytes_per_iteration": 45504.98050682261
+      },
+      "refresh_three": {
+        "samples": 512,
+        "iterations": 512,
+        "total_ns": 3579803,
+        "median_ns": 5250.0,
+        "p95_ns": 12750.0,
+        "allocations_per_iteration": 22.53515625,
+        "heap_bytes_per_iteration": 8759.919921875
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 16532002,
+        "median_ns": 2297750.0,
+        "p95_ns": 2749042.0,
+        "allocations_per_iteration": 11085.0,
+        "heap_bytes_per_iteration": 4485295.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 70749,
+        "median_ns": 8.626953125,
+        "p95_ns": 8.951171875,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    },
+    {
+      "backend": "postgres",
+      "steps": 1024,
+      "frames": 1538,
+      "frame_bytes": 433478,
+      "history_bytes": 173096,
+      "storage_bytes": {
+        "before": 352256,
+        "after": 1097728
+      },
+      "appends_per_second": 471,
+      "runner_steps_per_second": 306,
+      "append": {
+        "samples": 1538,
+        "iterations": 1538,
+        "total_ns": 3260910701,
+        "median_ns": 1646604.0,
+        "p95_ns": 4365291.0,
+        "allocations_per_iteration": 124.32249674902471,
+        "heap_bytes_per_iteration": 28365.4044213264
+      },
+      "drive": {
+        "samples": 513,
+        "iterations": 513,
+        "total_ns": 3338878584,
+        "median_ns": 5358000.0,
+        "p95_ns": 11797500.0,
+        "allocations_per_iteration": 945.448343079922,
+        "heap_bytes_per_iteration": 136579.2105263158
+      },
+      "refresh_three": {
+        "samples": 512,
+        "iterations": 512,
+        "total_ns": 162947707,
+        "median_ns": 269416.5,
+        "p95_ns": 494625.0,
+        "allocations_per_iteration": 187.01953125,
+        "heap_bytes_per_iteration": 49851.138671875
+      },
+      "full_open": {
+        "samples": 7,
+        "iterations": 7,
+        "total_ns": 108505333,
+        "median_ns": 15029125.0,
+        "p95_ns": 18340666.0,
+        "allocations_per_iteration": 28897.0,
+        "heap_bytes_per_iteration": 7726135.0
+      },
+      "local_query_check": {
+        "samples": 16,
+        "iterations": 8192,
+        "total_ns": 74750,
+        "median_ns": 9.27734375,
+        "p95_ns": 9.765625,
+        "allocations_per_iteration": 0.0,
+        "heap_bytes_per_iteration": 0.0
+      }
+    }
+  ]
+}

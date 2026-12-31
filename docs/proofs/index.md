@@ -27,6 +27,9 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [SDK failure propagation](../../packages/sdk/settlement_refinement_tests.blood) | Recorded response, changed call site, callback exit and unread suffix | 33 | 329 | 3 |
 | [Unhandled operation failure](../../verification/settlement_tests.blood) | Two attempts, delayed retry, cancellation, typed failure and propagation | 19 | 65 | 6 |
 | [Settled operation failure](../../verification/settlement_tests.blood) | Same evidence with an explicit handling branch | 20 | 62 | 6 |
+| [Parallel claims and replay](../../verification/fanout_tests.blood) | Claim order, cancellation and pending execution ownership across restores | 31 | 82 | 8 |
+| [Cross-run lock ownership](../../verification/relations_tests.blood) | Two workers, revocation, queued acquisition and restart at journal boundaries | 47 | 97 | 12 |
+| [Child ownership](../../integration/relationsproof) | Parent, child and coordinator on native memory storage | 35 | 60 | 7 |
 | [Resolver refinement](../../verification/resolution_tests.blood) | Three evidence classes × two cancellation states × two retry states | 1 | 12 | 0 |
 
 Depth describes the fully explored graph. It is not a trace-length cutoff. The graphs model different systems. Adding their sizes would convey no joint guarantee.
@@ -69,6 +72,10 @@ This profile includes one retry, definitive evidence, cancellation before and du
 The [SDK refinement](../../packages/sdk/settlement_refinement_tests.blood) checks the real replay cursor, typed settlement and exit rules. Its three negative controls invent a failure, drop its partial output or accept an unread suffix. The [engine refinement](../../verification/settlement_tests.blood) runs every admitted transition against the owner and reconstructs its history. Six mutations grant a retry too early, discard a cause, accept a forged failure, retry during cancellation, alter an error code or forget a replay refusal.
 
 The [reopen contract](../../integration/settlement) exercises the runner and all three stores, including receipt conflicts, the smaller of two attempt limits and deadline overflow. The model assumes correct classification of external evidence. It does not prove that a provider actually excluded every delayed send.
+
+### Ownership across journals
+
+The pure [lock refinement](../../verification/relations_tests.blood) checks one activation per journal boundary. The native [child refinement](../../integration/relationsproof) reopens all three streams over the real memory adapter. The tests must catch four broken lock transitions and three broken child transitions. Run the latter with `blood run relationsproof.main --release --frozen`. The [live contracts](../../integration/relations) separately exercise both SQL adapters. Interleaving and abrupt process termination have distinct coverage.
 
 ### Resolver refinement
 

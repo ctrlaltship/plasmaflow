@@ -49,13 +49,43 @@ priv struct Scheduled {
     priv wake_at: u64,
 }
 
-priv fn read_due(program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due>
+priv fn first_page(program: u64, now_ms: u64, limit: u32) -> Vec<Scheduled>
     needs { sql.Db } fails { sql.Error } {
     // The writer and backfill exclude run zero. A residual run_id predicate after
     // the deadline range would prevent SQLite from stopping at the indexed LIMIT.
-    let rows = sql"SELECT run_id, program, revision, epoch, wake_at FROM pf_due
+    sql"SELECT run_id, program, revision, epoch, wake_at FROM pf_due
         WHERE program = $program AND wake_at <= $now_ms
         ORDER BY wake_at, run_id LIMIT $limit".query_as<Scheduled>()?
+}
+
+/// Two ordered index seeks share a single statement snapshot. The first
+/// finishes a deadline tie. The second covers later deadlines. Each seek
+/// stops after at most one page, so the final merge sees at most two pages.
+priv fn next_page(program: u64, now_ms: u64, cursor: plasmaflow.store.Due, limit: u32) -> Vec<Scheduled>
+    needs { sql.Db } fails { sql.Error } {
+    let at = cursor.at_ms
+    if at > now_ms { return [] }
+    let run = cursor.fence.run
+    sql"SELECT * FROM (
+            SELECT run_id, program, revision, epoch, wake_at FROM pf_due
+            WHERE program = $program AND wake_at = $at AND run_id > $run
+            ORDER BY run_id LIMIT $limit
+        ) AS ties
+        UNION ALL
+        SELECT * FROM (
+            SELECT run_id, program, revision, epoch, wake_at FROM pf_due
+            WHERE program = $program AND wake_at > $at AND wake_at <= $now_ms
+            ORDER BY wake_at, run_id LIMIT $limit
+        ) AS later
+        ORDER BY wake_at, run_id LIMIT $limit".query_as<Scheduled>()?
+}
+
+priv fn read_due(program: u64, now_ms: u64, cursor: Option<plasmaflow.store.Due>, limit: u32)
+    -> Vec<plasmaflow.store.Due> needs { sql.Db } fails { sql.Error } {
+    let rows = match cursor {
+        .None => first_page(program, now_ms, limit)?,
+        .Some(row) => next_page(program, now_ms, row, limit)?,
+    }
     let due: Vec<plasmaflow.store.Due> = Vec.with_capacity(rows.len())
     for row in rows {
         if row.run_id == 0 || row.revision == 0 || row.epoch > row.revision { fail .Decode }

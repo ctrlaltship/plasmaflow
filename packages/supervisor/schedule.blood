@@ -1,0 +1,95 @@
+namespace plasmaflow.supervisor
+
+/// Now requests another bounded decision. Idle waits for an explicit notification.
+@derive(Copy, Eq, Show)
+pub enum Next { Now, At(u64), Idle, Stopped }
+
+/// Keep the seek key through changes. Resetting it on every unrelated write
+/// would permanently hide work behind an earlier parked registration.
+@derive(Copy, Eq)
+priv struct Scan<T> {
+    priv after: Option<T> = .None,
+    priv changed: bool = false,
+    priv done: bool = false,
+}
+
+priv fn invalidate<T>(mut scan: Scan<T>) {
+    scan.done = false
+    scan.changed = scan.after.is_some()
+}
+
+/// The next probe starts after the selected key, even when the owner cannot
+/// run this row. Only a completed suffix resets the seek position.
+priv fn selected(mut scan: Scan<plasmaflow.store.Due>, candidate: Option<plasmaflow.store.Due>)
+    -> Option<plasmaflow.store.Due> {
+    if candidate.is_none() { finish(mut scan) }
+    else { scan.after = candidate }
+    candidate
+}
+
+/// An interrupted suffix is followed by a full pass before declaring quiet.
+priv fn finish<T>(mut scan: Scan<T>) {
+    scan.after = .None
+    scan.done = !scan.changed
+    scan.changed = false
+}
+
+@derive(Eq)
+priv struct Schedule {
+    priv programs: Vec<Scan<plasmaflow.store.Due>>,
+    priv intent: Scan<u64>,
+    priv cursor: u64 = 0,
+    priv deadline: Option<u64> = .None,
+    priv next: Next = .Now,
+}
+
+priv fn schedule(count: u64) -> Schedule {
+    Schedule { programs: Vec.filled<Scan<plasmaflow.store.Due>>(count, .{}), intent: .{} }
+}
+
+priv fn invalidate_all(mut state: Schedule) {
+    if state.next == .Stopped { return }
+    state.next = .Now
+    state.deadline = .None
+    invalidate(mut state.intent)
+    for index in 0..state.programs.len() { invalidate(mut state.programs[index]) }
+}
+
+priv fn awake(mut state: Schedule, now_ms: u64) -> bool {
+    if state.next is .At(at) && now_ms >= at { invalidate_all(mut state) }
+    state.next == .Now
+}
+
+priv fn rotate(mut state: Schedule) -> Option<u64> {
+    for _ in 0..state.programs.len() {
+        let index = state.cursor
+        state.cursor = (index + 1) % state.programs.len()
+        if !state.programs[index].done { return .Some(index) }
+    }
+    .None
+}
+
+priv fn earliest(mut state: Schedule, at_ms: u64) {
+    if state.deadline is .Some(at) && at <= at_ms { return }
+    state.deadline = .Some(at_ms)
+}
+
+priv fn quiet(state: Schedule) -> bool {
+    if !state.intent.done { return false }
+    for scan in state.programs {
+        if !scan.done { return false }
+    }
+    true
+}
+
+priv fn rest(mut state: Schedule, now_ms: u64, poll_ms: Option<u64>, lock_deadline: Option<u64>) {
+    if !quiet(state) { return }
+    if lock_deadline is .Some(at) { earliest(mut state, at) }
+    if state.deadline is .Some(at) && at <= now_ms {
+        invalidate_all(mut state)
+        return
+    }
+    let high = std.i64.MAX.to_u64()
+    if poll_ms is .Some(delay) && now_ms < high { earliest(mut state, std.num.min(high, now_ms + delay)) }
+    state.next = if state.deadline is .Some(at) { .At(at) } else { .Idle }
+}

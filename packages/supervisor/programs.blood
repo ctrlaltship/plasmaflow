@@ -1,0 +1,61 @@
+namespace plasmaflow.supervisor
+
+pub const MAX_PROGRAMS: u64 = 256
+pub const MAX_ACTIVATIONS: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidPolicy, InvalidBinding, Duplicate, Clock,
+    Storage(plasmaflow.store.Fault), Coordinator(plasmaflow.coordination.Error), Run(plasmaflow.api.Error),
+}
+
+@derive(Copy, Eq)
+pub struct Policy {
+    pub activations: u64 = 8,
+    pub poll_ms: Option<u64> = .Some(1000),
+}
+
+/// Callbacks receive only replay context and JSON data. Checked registrations
+/// always restore a registered start and authorize the current worker.
+@derive(Copy)
+pub enum Entry {
+    Callback(fn(mut plasmaflow.Context, std.json.Value) -> Result<std.json.Value, plasmaflow.Exit>),
+    Checked,
+}
+
+pub struct Program { pub binding: plasmaflow.runner.Binding, pub entry: Entry }
+
+/// The host refreshes this snapshot between turns. It is never retained.
+@derive(Copy)
+pub struct Placement {
+    pub registry: view plasmaflow.catalog.Registry,
+    pub worker: u64,
+    pub members: view Vec<plasmaflow.placement.Member>,
+}
+
+priv fn validate(programs: Vec<Program>, policy: Policy) fails { Error } {
+    if programs.is_empty() || programs.len() > MAX_PROGRAMS || policy.activations == 0
+        || policy.activations > MAX_ACTIVATIONS { fail .InvalidPolicy }
+    if policy.poll_ms is .Some(delay) && (delay == 0 || delay > std.i64.MAX.to_u64()) { fail .InvalidPolicy }
+    let ids: Set<u64> = Set.new()
+    for program in programs {
+        let binding = program.binding
+        if binding.program > std.i64.MAX.to_u64() || !plasmaflow.api.valid_pin(binding.workflow)
+            || !plasmaflow.api.valid_pin(binding.version) { fail .InvalidBinding }
+        if !ids.insert(binding.program) { fail .Duplicate }
+    }
+}
+
+/// Adapt a typed callback while preserving the original wire value. Returning
+/// an exit without a matching context yield rejects a malformed invocation.
+pub fn invoke<I: std.Json + std.Storable, O: std.Json + std.Storable>(mut ctx: plasmaflow.Context, input: std.json.Value,
+    workflow: (mut plasmaflow.Context, move I) -> Result<O, plasmaflow.Exit>) -> Result<std.json.Value, plasmaflow.Exit> {
+    let value = plasmaflow.codec.decode<I>(std.json.encode(input), plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
+        _ => return .Err(plasmaflow.Exit {}),
+    }
+    let result = workflow(mut ctx, move value)?
+    let encoded = plasmaflow.codec.decode<std.json.Value>(std.json.encode(result), plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
+        _ => return .Err(plasmaflow.Exit {}),
+    }
+    .Ok(move encoded)
+}

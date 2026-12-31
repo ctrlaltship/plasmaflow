@@ -82,6 +82,7 @@ jobs:
           awk '/^```blood$/{printing=1; next} /^```$/{if(printing) exit} printing' README.md > "$RUNNER_TEMP/readme.blood"
           sed -n '/^pub fn onboard/,$p' examples/onboarding/workflow.blood | diff -u "$RUNNER_TEMP/readme.blood" -
           blood run onboarding.main --frozen
+          blood run supervisiondemo.main --frozen
 
       - name: Check the in-memory journal across owner replacement
         run: |

@@ -9,6 +9,8 @@ The first target is a durable executor that can stop after **any** committed tra
 - A [Blood workflow](../examples/onboarding) runs in a local rehearsal with named steps, recorded results, virtual time and a data-dependent branch.
 - The engine recovers [operations](operations.md), [signals and approvals](inbox.md), [parallel claims](parallel.md) and [child runs and locks](coordination.md) through the same [journal](storage.md). The [reopen contracts](../integration/profiles) run on memory, SQLite and PostgreSQL.
 - The [finite profile](admission.md) checks normalized inputs and typed decisions. Its [author tools](checks.md) can explain a failed property and replay the path with the worker.
+- The [local supervisor](supervision.md) selects due work, expires leases, resumes child and lock intents and can drive both checked and callback workflows. A [typed operation failure](operations.md#failure-handling) can be propagated, handled or retried with recorded backoff.
+- [Scenarios and extension ports](authoring.md) support rehearsal and injected services. [Read-only audit checkpoints](audit.md) verify a frozen journal and subsequent suffixes.
 - [Remote agents](agent.md) can claim serial work, renew leases and reconcile pending operations over the [authenticated transport](transport.md).
 - [Protocol models](proofs/index.md), [package checks](packages.md#enforcement), [power-loss simulation](powercut.md) and [performance measurements](performance.md) cover distinct parts of the implementation.
 

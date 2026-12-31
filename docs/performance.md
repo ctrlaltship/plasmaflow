@@ -37,6 +37,24 @@ Each [storage run](../integration/conformance/measure.blood) first passes the [l
 
 SQLite uses a local temporary file, WAL and `synchronous = FULL`. PostgreSQL 16.14 runs in Docker over loopback. The latter timings include the driver, virtualization and network path. The workloads cover one writer and one event per transaction. They establish neither peak throughput nor a relative ranking of the two databases.
 
+## Recovery as a history grows
+
+The [history workload](../integration/historybench) records workflow time, parks timers and calls a typed operation. It compares every journal record and final result with memory. Each size includes seven full reopens and multiple three-record refreshes of an existing session. [Raw measurements](results/history.json) include allocations and file or relation sizes.
+
+| Backend | Workflow steps | Journal records | Encoded event bytes | Median full reopen | Median refresh |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 32 | 50 | 13,663 | 0.335 ms | 177 µs |
+| SQLite | 256 | 386 | 107,567 | 2.345 ms | 176 µs |
+| SQLite | 1,024 | 1,538 | 433,478 | 5.217 ms | 190 µs |
+| SQLite | 4,096 | 6,146 | 1,740,398 | 19.500 ms | 191 µs |
+| PostgreSQL | 32 | 50 | 13,663 | 2.496 ms | 636 µs |
+| PostgreSQL | 256 | 386 | 107,567 | 9.703 ms | 499 µs |
+| PostgreSQL | 1,024 | 1,538 | 433,478 | 15.029 ms | 269 µs |
+
+A full open reads every revision captured at the start. The SQL reader uses the contiguous revision range of each requested page to bound the join and length checks. A short or missing suffix cannot satisfy recovery before the captured head. A refresh starts from a known revision. The in-memory query of these completed runs made no measured heap allocations.
+
+The PostgreSQL run used a disposable local database. SQLite used a temporary file. Host contention varied between samples. These measurements describe the recorded workload, including scheduler noise. Use the same command, machine and database settings to evaluate a change. See also [worker session caching](dispatch-cache.md) and [concurrent writer methodology](../integration/contention).
+
 ## Development checks
 
 ```sh

@@ -1,0 +1,40 @@
+namespace supervisiondemo
+
+/// Workflow code sees a replay cursor and its typed input only.
+priv fn remind(mut ctx: plasmaflow.Context, due_ms: u64) -> u64 fails { plasmaflow.Exit } {
+    ctx.sleep_until("reminder", due_ms)?
+    ctx.now()?
+}
+
+priv fn callback(mut ctx: plasmaflow.Context, input: std.json.Value) -> Result<std.json.Value, plasmaflow.Exit> {
+    plasmaflow.supervisor.invoke<u64, u64>(mut ctx, input, { mut inner, move due => try remind(mut inner, due) })
+}
+
+priv layer NoEffects: plasmaflow.worker.Operations {
+    fn execute(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+}
+
+pub fn main() fails {
+    plasmaflow.supervisor.Error, plasmaflow.api.Error, plasmaflow.client.ResultError, std.sys.IoError,
+} {
+    provide { std.sys.Host, plasmaflow.memory.Journal, plasmaflow.durable.Gateway, NoEffects } {
+        let host = plasmaflow.supervisor.Host.new([.{
+            binding: .{ program: 8, workflow: "remind", version: "1" }, entry: .Callback(callback),
+        }], .{ poll_ms: .None })?
+        defer host.stop()
+        let input = plasmaflow.client.start(.{ run: 1, program: 8 }, "remind", "1", 120u64)
+        let handle = plasmaflow.client.launch(input)?
+        let now_ms: u64 = 100
+        // A live caller schedules a wake. This example advances a virtual clock.
+        for _ in 0..16 {
+            match host.turn(now_ms)?.next {
+                .Now => continue,
+                .At(at) => now_ms = at,
+                .Idle | .Stopped => break,
+            }
+        }
+        let result = plasmaflow.client.result<u64>(handle, plasmaflow.client.inspect(handle)?)?
+        std.sys.Stdio.write_out("Reminder completed at $result ms\n")?
+    }
+}

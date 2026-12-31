@@ -11,10 +11,21 @@ pub struct Due {
 
 /// Return one program's eligible nonzero runs ordered by deadline, then run ID.
 pub service Queue {
-    fn due(program: u64, now_ms: u64, limit: u32) -> Vec<Due> fails { Fault }
+    /// Resume strictly after the cursor's deadline and run ID. A removed row
+    /// remains a valid position. Each page observes the current registrations.
+    fn after(program: u64, now_ms: u64, cursor: Option<Due>, limit: u32) -> Vec<Due> fails { Fault }
+
+    fn due(program: u64, now_ms: u64, limit: u32) -> Vec<Due> fails { Fault } {
+        Queue.after(program, now_ms, .None, limit)?
+    }
 }
 
-pub fn validate_due(program: u64, now_ms: u64, limit: u32) fails { Fault } {
+pub fn validate_due(program: u64, now_ms: u64, limit: u32, cursor: Option<Due> = .None) fails { Fault } {
     let max = std.i64.MAX.to_u64()
     if program > max || now_ms > max || limit == 0 || limit > MAX_DUE { fail .OutOfRange }
+    if cursor is .Some(row) {
+        if row.fence.program != program || row.at_ms > max || row.fence.run == 0 || row.fence.run > max {
+            fail .OutOfRange
+        }
+    }
 }

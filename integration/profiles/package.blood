@@ -14,5 +14,6 @@ Package {
         Dep { name: "recovery" }
         Dep { name: "relationscheck" }
         Dep { name: "settlementcheck" }
+        Dep { name: "supervisioncheck" }
     ]
 }

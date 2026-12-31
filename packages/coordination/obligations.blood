@@ -109,7 +109,7 @@ pub fn Session.invoke(mut session: Session, call: Invocation, at_ms: u64)
     check_prefix(session, at_ms)?
     check_owner(session, call.owner)?
     if prior_call(session, call)? is .Some(saved) {
-        if due(session, at_ms) { record(mut session, at_ms, .Expire)? }
+        let _ = expire_due(mut session, at_ms)?
         return saved
     }
     record(mut session, at_ms, .Invoke(call.clone()))?

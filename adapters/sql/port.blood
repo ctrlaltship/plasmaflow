@@ -2,9 +2,10 @@ namespace plasmaflow.sql
 
 /// Bind to the host's outer database layer so a successful append is durable at return.
 pub layer Journal: plasmaflow.store.Journal, plasmaflow.store.Queue needs { sql.Db } {
-    fn due(program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.validate_due(program, now_ms, limit)?
-        read_due(program, now_ms, limit) catch { error => fail read_fault(error) }
+    fn after(program: u64, now_ms: u64, cursor: Option<plasmaflow.store.Due>, limit: u32)
+        -> Vec<plasmaflow.store.Due> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate_due(program, now_ms, limit, cursor)?
+        read_due(program, now_ms, cursor, limit) catch { error => fail read_fault(error) }
     }
 
     fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {

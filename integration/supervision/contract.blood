@@ -1,0 +1,149 @@
+namespace supervisioncheck
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn launch(request: plasmaflow.api.Start) needs { plasmaflow.api.Gateway } fails { Failure } {
+    let _ = plasmaflow.client.launch(request) catch { error => fail Failure { rule: "launch $error" } }
+}
+
+priv fn read(run: u64, program: u64) -> plasmaflow.api.View needs { plasmaflow.api.Gateway } fails { Failure } {
+    plasmaflow.client.inspect(.{ run, program }) catch { error => fail Failure { rule: "read $run $error" } }
+}
+
+priv fn cancel(run: u64, program: u64, at_ms: u64) needs { plasmaflow.api.Gateway } fails { Failure } {
+    let target = read(run, program)?
+    let _ = plasmaflow.client.send(3, at_ms, plasmaflow.client.cancel(target.fence)) catch {
+        error => fail Failure { rule: "cancel $run $error" },
+    }
+}
+
+priv fn registered(handle: plasmaflow.api.Handle, permitted: bool) -> bool {
+    let run = handle.run
+    if handle.program == VERIFIED { return permitted && run == CHECKED }
+    if handle.program == DELAY { return run == CHILD || run == CANCEL_CHILD }
+    handle.program == BATCH && (run == PARENT || run == CANCEL_PARENT || run == SIBLING || run == LATE)
+}
+
+priv fn settle(mut host: plasmaflow.supervisor.Host, registry: plasmaflow.catalog.Registry,
+    now_ms: u64, permitted: bool) -> plasmaflow.supervisor.Next
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.worker.Operations } fails { Failure } {
+    let live = members(permitted)
+    let placement = plasmaflow.supervisor.Placement { registry, worker: WORKER, members: live }
+    for _ in 0..192 {
+        let turn = host.turn(now_ms, .Some(placement)) catch { error => fail Failure { rule: "turn $error" } }
+        if turn.run is .Some(work) {
+            require(registered(work.handle, permitted), "disclosed a foreign registration")?
+            require(work.progress.activations <= 1, "runner exceeded its activation budget")?
+        }
+        if turn.next != .Now { return turn.next }
+    }
+    fail Failure { rule: "host kept polling after a bounded amount of work" }
+}
+
+priv fn park_intent() needs { plasmaflow.store.Journal } fails { Failure } {
+    let coordinator = plasmaflow.coordination.open() catch { error => fail Failure { rule: "open $error" } }
+    let start = plasmaflow.client.start(.{ run: HELD, program: FOREIGN }, "other", "1", true)
+    let _ = coordinator.submit(.{ key: 1, at_ms: 100, action: .Admit { subject: "other", start } }) catch {
+        error => fail Failure { rule: "queue $error" },
+    }
+    let _ = coordinator.submit(.{
+        key: 2, at_ms: 100, action: .Acquire(.{
+            owner: .{ handle: .{ run: RESERVATION, program: FOREIGN }, epoch: 0 },
+            name: "printer", scope: .Shared, expires_ms: 150,
+        }),
+    }) catch { error => fail Failure { rule: "reserve $error" } }
+}
+
+priv fn register_runs(registry: plasmaflow.catalog.Registry) needs { plasmaflow.api.Gateway } fails { Failure } {
+    launch(batch_start(PARENT, .Join { child: CHILD, deadline: 300 }))?
+    launch(batch_start(SIBLING, .Immediate(42)))?
+    launch(batch_start(CANCEL_PARENT, .Join { child: CANCEL_CHILD, deadline: 400 }))?
+    let old = batch_start(OLD, .Immediate(100))
+    old.version = "old"
+    launch(old)?
+    let bypass = batch_start(BYPASS, .Immediate(101))
+    bypass.profile = .Finite
+    launch(bypass)?
+    let admission = registry.admit(.{ project: release() }, .{}, CHECKED, .Checked) catch {
+        error => fail Failure { rule: "admit $error" },
+    }
+    launch(admission.start_request())?
+    let forged = admission.start_request().to_owned()
+    forged.handle.run = FORGED
+    launch(forged)?
+}
+
+priv fn closed(mut host: plasmaflow.supervisor.Host)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.worker.Operations } fails { Failure } {
+    let early = host.turn(199) catch { error => fail Failure { rule: "early $error" } }
+    require(early.next == .At(200) && early.run.is_none(), "early turn consumed a deadline")?
+    require((try host.turn(198)) is .Err(.Clock), "clock rollback accepted")?
+    host.stop()
+    host.notify()
+    let last = host.turn(200) catch { error => fail Failure { rule: "stop $error" } }
+    require(last.next == .Stopped && last.run.is_none(), "shutdown scheduled new work")?
+}
+
+pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    provide { ScopedQueue(base), plasmaflow.durable.Gateway, Operations } {
+        let registry = registry()?
+        park_intent()?
+        register_runs(registry)?
+        let host = supervisor()?
+        require(settle(mut host, registry, 100, true)? == .At(150), "missed lock deadline")?
+        require(read(SIBLING, BATCH)?.output == .Some("42"), "a parked parent starved a sibling")?
+        require(read(PARENT, BATCH)?.status == .Waiting, "parent skipped the join")?
+        require(read(CHILD, DELAY)?.deadline_ms == .Some(300), "owned child did not reach timer")?
+        require(read(CANCEL_CHILD, DELAY)?.deadline_ms == .Some(400), "second child did not launch")?
+        require(read(CHECKED, VERIFIED)?.deadline_ms == .Some(200), "checked timer missing")?
+        require(settle(mut host, registry, 150, true)? == .At(200), "lock expiry hid an earlier timer")?
+        closed(mut host)?
+    }
+}
+
+priv fn untouched() needs { plasmaflow.api.Gateway, plasmaflow.store.Journal } fails { Failure } {
+    require(read(OLD, BATCH)?.fence.revision == 1, "wrong binding executed")?
+    require(read(FORGED, VERIFIED)?.fence.revision == 1, "substituted pin executed")?
+    require(read(BYPASS, BATCH)?.fence.revision == 1, "general callback accepted finite profile")?
+    let head = plasmaflow.store.Journal.head(HELD) catch { error => fail Failure { rule: "head $error" } }
+    require(head.is_none(), "unregistered child launched")?
+    let coordinator = plasmaflow.coordination.open() catch { error => fail Failure { rule: "open $error" } }
+    require(coordinator.deadline().is_none(), "expired reservation not released")?
+    let _ = coordinator.submit(.{ key: 3, at_ms: 311, action: .Cancel(.{ run: HELD, program: FOREIGN }) }) catch {
+        error => fail Failure { rule: "withdraw $error" },
+    }
+    cancel(OLD, BATCH, 311)?
+    cancel(FORGED, VERIFIED, 311)?
+    cancel(BYPASS, BATCH, 311)?
+}
+
+pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    provide { ScopedQueue(base), plasmaflow.durable.Gateway, Operations } {
+        let registry = registry()?
+        let host = supervisor()?
+        defer host.stop()
+        cancel(CANCEL_PARENT, BATCH, 200)?
+        require(settle(mut host, registry, 200, false)? == .At(300), "revoked placement stalled another program")?
+        require(read(CANCEL_PARENT, BATCH)?.status == .Cancelled, "owner did not drain")?
+        require(read(CANCEL_CHILD, DELAY)?.status == .Cancelled, "owned child escaped cancellation")?
+        require(read(CHECKED, VERIFIED)?.status == .Sleeping, "revoked worker advanced a timer")?
+        host.notify()
+        require(settle(mut host, registry, 200, true)? == .At(300), "approved work did not settle")?
+        require(read(CHECKED, VERIFIED)?.output == .Some("true"), "authorized operation did not complete")?
+        require(settle(mut host, registry, 300, true)? == .Idle, "host did not stop polling")?
+        require(read(CHILD, DELAY)?.output == .Some("300"), "child resumed at wrong time")?
+        require(read(PARENT, BATCH)?.output == .Some("300"), "reopened join lost the child result")?
+        launch(batch_start(LATE, .Immediate(88)))?
+        require(settle(mut host, registry, 310, true)? == .Idle, "idle turn should remain idle")?
+        require(read(LATE, BATCH)?.status == .Ready, "idle host polled without notification")?
+        host.notify()
+        require(settle(mut host, registry, 310, true)? == .Idle, "notification never settled")?
+        require(read(LATE, BATCH)?.output == .Some("88"), "notification lost a fresh registration")?
+        untouched()?
+    }
+}

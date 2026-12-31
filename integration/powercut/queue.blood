@@ -38,12 +38,33 @@ priv fn expect_order() needs { plasmaflow.store.Queue } fails { Failure, plasmaf
     require(other.len() == 1 && other[0].fence.run == 9, "queue crossed programs")?
 }
 
+priv fn check_cursor() needs { plasmaflow.store.Queue } fails { Failure, plasmaflow.store.Fault } {
+    let rows = plasmaflow.store.Queue.after(PROGRAM, 16, .None, 4)?
+    require(rows.len() == 4 && rows[3].fence.run == 6, "missing final deadline")?
+    for index in 0..rows.len() {
+        let start = index + 1
+        let end = std.num.min(start + 2, rows.len())
+        let after = plasmaflow.store.Queue.after(PROGRAM, 16, .Some(rows[index]), 2)?
+        require(after == rows.slice(start, end), "cursor crossed a tie or missed the next deadline")?
+    }
+    let before = plasmaflow.store.Due { fence: .{ program: PROGRAM, run: 7, revision: 1 }, at_ms: 3 }
+    let resumed = plasmaflow.store.Queue.after(PROGRAM, 15, .Some(before), 2)?
+    require(resumed == rows.slice(1, 3), "rescheduled cursor changed position")?
+    let expired = plasmaflow.store.Queue.after(PROGRAM, 14, .Some(rows[1]), 1)?
+    require(expired.is_empty(), "cursor returned a future deadline")?
+}
+
 priv fn check_arguments() needs { plasmaflow.store.Queue } fails { Failure } {
     let overflow = std.i64.MAX.to_u64() + 1
     require((try plasmaflow.store.Queue.due(PROGRAM, 0, 0)) is .Err(.OutOfRange), "empty limit")?
     require((try plasmaflow.store.Queue.due(PROGRAM, 0, 257)) is .Err(.OutOfRange), "oversized limit")?
     require((try plasmaflow.store.Queue.due(overflow, 0, 1)) is .Err(.OutOfRange), "program overflow")?
     require((try plasmaflow.store.Queue.due(PROGRAM, overflow, 1)) is .Err(.OutOfRange), "clock overflow")?
+    let invalid = plasmaflow.store.Due { fence: .{ program: PROGRAM, run: 0 }, at_ms: 0 }
+    require((try plasmaflow.store.Queue.after(PROGRAM, 1, .Some(invalid), 1)) is .Err(.OutOfRange), "run zero")?
+    invalid.fence.run = 1
+    let wrong = try plasmaflow.store.Queue.after(PROGRAM + 1, 1, .Some(invalid), 1)
+    require(wrong is .Err(.OutOfRange), "cursor crossed programs")?
 }
 
 priv fn populate() -> plasmaflow.types.Fence
@@ -79,6 +100,7 @@ priv fn queue_contract()
         require(zero is .Err(.Constraint), "run zero admitted to queue")?
         check_arguments()?
         expect_order()?
+        check_cursor()?
         // The missing projection must abort the event and head changes too.
         let _ = sql.exec("DROP TABLE pf_due", [])?
         let transition = plasmaflow.store.Change { expected: current, command: 1, event: "stop" }
@@ -90,5 +112,6 @@ priv fn queue_contract()
         plasmaflow.sql.initialize()?
         plasmaflow.sql.initialize()?
         expect_order()?
+        check_cursor()?
     }
 }

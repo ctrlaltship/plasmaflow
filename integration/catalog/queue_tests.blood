@@ -1,0 +1,54 @@
+namespace catalogcheck
+
+/// A read-only journal exposes exactly one committed head and its last row.
+priv layer HostedHead(fence: plasmaflow.types.Fence, at: Option<u64>): plasmaflow.store.Journal {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> {
+        if run == HOSTED { .Some(fence) } else { .None }
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if run != HOSTED || after + 1 != fence.revision { fail .InvalidData }
+        [.{ prior: .{ revision: after, ..fence }, committed: fence, command: 1, event: "sample", wake_at: at }]
+    }
+
+    fn lookup(_run: u64, _command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        fail .Unavailable
+    }
+
+    fn append(_change: plasmaflow.store.Change, _create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        fail .Unavailable
+    }
+}
+
+test "hosted scans respect the horizon, program and strict deadline ties" {
+    let fence = plasmaflow.types.Fence { run: HOSTED, program: REMOTE, revision: 3 }
+    let item = plasmaflow.store.Due { fence, at_ms: 10 }
+    provide { HostedHead(fence, .Some(10)), HostedQueue } {
+        assert plasmaflow.store.Queue.due(REMOTE, 9, 1)?.is_empty()
+        assert plasmaflow.store.Queue.due(PROGRAM, 10, 1)?.is_empty()
+        assert plasmaflow.store.Queue.due(REMOTE, 10, 1)? == [item]
+        let cursor = item
+        cursor.fence.revision = 1
+        assert plasmaflow.store.Queue.after(REMOTE, 10, .Some(cursor), 1)?.is_empty()
+        cursor.fence.run = HOSTED - 1
+        assert plasmaflow.store.Queue.after(REMOTE, 10, .Some(cursor), 1)? == [item]
+        cursor.at_ms = 11
+        assert plasmaflow.store.Queue.after(REMOTE, 12, .Some(cursor), 1)?.is_empty()
+        cursor.at_ms = 9
+        cursor.fence.run = HOSTED + 1
+        assert plasmaflow.store.Queue.after(REMOTE, 10, .Some(cursor), 1)? == [item]
+        assert (try plasmaflow.store.Queue.after(PROGRAM, 10, .Some(cursor), 1)) is .Err(.OutOfRange)
+    }
+}
+
+test "hosted scans skip an inactive run and reject a mismatched journal head" {
+    let fence = plasmaflow.types.Fence { run: HOSTED, program: REMOTE, revision: 2 }
+    provide { HostedHead(fence, .None), HostedQueue } {
+        assert plasmaflow.store.Queue.due(REMOTE, 10, 1)?.is_empty()
+    }
+    fence.run += 1
+    provide { HostedHead(fence, .Some(0)), HostedQueue } {
+        assert (try plasmaflow.store.Queue.due(REMOTE, 10, 1)) is .Err(.InvalidData)
+    }
+}

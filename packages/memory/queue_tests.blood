@@ -2,10 +2,13 @@ namespace plasmaflow.memory
 
 /// Enumerate a tiny time domain independently of the active queue's ordering code.
 priv fn expected(latest: Vec<Option<plasmaflow.store.Due>>, program: u64,
-    now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due> {
+    now_ms: u64, limit: u32, cursor: Option<plasmaflow.store.Due> = .None) -> Vec<plasmaflow.store.Due> {
     let rows: Vec<plasmaflow.store.Due> = []
     for at in 0..now_ms + 1 {
         for run in 1..latest.len() {
+            if cursor is .Some(last) {
+                if at < last.at_ms || (at == last.at_ms && run <= last.fence.run) { continue }
+            }
             if latest[run] is .Some(row) && row.fence.program == program && row.at_ms == at {
                 rows.push(row)
                 if rows.len() == limit.to_u64() { return move rows }
@@ -39,6 +42,9 @@ test "active queue matches the latest visible wake of each nonzero run" (seed: u
             let limit = (1 + tape.pick(6)).to_u32()
             let actual = plasmaflow.store.Queue.due(program, now_ms, limit)?
             assert actual == expected(latest, program, now_ms, limit)
+            let cursor = plasmaflow.store.Due { at_ms: tape.pick(4), fence: .{ program, run: 1 + tape.pick(11) } }
+            let suffix = plasmaflow.store.Queue.after(program, now_ms, .Some(cursor), limit)?
+            assert suffix == expected(latest, program, now_ms, limit, .Some(cursor))
         }
     }
 }
@@ -54,5 +60,80 @@ test "due scans reject invalid bounds on an empty journal" (seed: u64, mut tape:
         assert (try plasmaflow.store.Queue.due(overflow, now, 1)) is .Err(.OutOfRange)
         assert (try plasmaflow.store.Queue.due(program, overflow, 1)) is .Err(.OutOfRange)
         assert plasmaflow.store.Queue.due(program, now, plasmaflow.store.MAX_DUE)?.is_empty()
+        let invalid = plasmaflow.store.Due { fence: .{ program, run: 0 }, at_ms: now }
+        assert (try plasmaflow.store.Queue.after(program, now, .Some(invalid), 1)) is .Err(.OutOfRange)
+        invalid.fence.run = overflow
+        assert (try plasmaflow.store.Queue.after(program, now, .Some(invalid), 1)) is .Err(.OutOfRange)
+        invalid.fence.run = 1
+        assert (try plasmaflow.store.Queue.after(program + 1, now, .Some(invalid), 1)) is .Err(.OutOfRange)
+        invalid.at_ms = overflow
+        assert (try plasmaflow.store.Queue.after(program, now, .Some(invalid), 1)) is .Err(.OutOfRange)
     }
+}
+
+
+/// Each of four runs is absent, belongs to another program, or has one of
+/// three deadlines. Reverse insertion challenges both sorting and ties.
+priv fn modeled_schedule(code: u64) -> (Schedule, Vec<Option<plasmaflow.store.Due>>)
+    fails { plasmaflow.store.Fault } {
+    let queue = Schedule {}
+    let latest = Vec.filled<Option<plasmaflow.store.Due>>(5, .None)
+    let choices = code
+    for offset in 0..4u64 {
+        let run = 4 - offset
+        let option = choices % 5
+        choices /= 5
+        if option == 0 { continue }
+        let program = if option == 4 { 1u64 } else { 0u64 }
+        let at_ms = (option - 1) % 3
+        let fence = plasmaflow.types.Fence { run, program, revision: 1 }
+        reschedule(mut queue, .None, fence, .Some(at_ms))?
+        latest[run] = .Some(.{ fence, at_ms })
+    }
+    (move queue, move latest)
+}
+
+test "all bounded pages agree with the independent deadline model" {
+    let pages: u64 = 0
+    for code in 0..625u64 {
+        let (queue, latest) = modeled_schedule(code)?
+        for program in 0..2u64 {
+            for now in 0..3u64 {
+                for limit in [1u32, 2u32, 4u32] {
+                    let first = eligible(queue, program, now, .None, limit)
+                    assert first == expected(latest, program, now, limit)
+                    pages += 1
+                    for key in 0..12u64 {
+                        let after = plasmaflow.store.Due {
+                            at_ms: key / 4, fence: .{ program, run: 1 + key % 4, revision: 2, epoch: 1 },
+                        }
+                        let actual = eligible(queue, program, now, .Some(after), limit)
+                        assert actual == expected(latest, program, now, limit, .Some(after))
+                        pages += 1
+                    }
+                }
+            }
+        }
+    }
+    assert pages == 146250
+}
+
+test "maximum pages reach parked work at the upper signed deadline and run ID" {
+    let queue = Schedule {}
+    let max = std.i64.MAX.to_u64()
+    let width = plasmaflow.store.MAX_DUE.to_u64()
+    for run in 1..(2 * width + 1) {
+        reschedule(mut queue, .None, .{ run, program: max, revision: 1 }, .Some(max))?
+    }
+    reschedule(mut queue, .None, .{ run: max, program: max, revision: 1 }, .Some(max))?
+    let cursor: Option<plasmaflow.store.Due> = .None
+    for page in 0..2u64 {
+        let batch = eligible(queue, max, max, cursor, plasmaflow.store.MAX_DUE)
+        assert batch.len() == width
+        for offset in 0..width { assert batch[offset].fence.run == page * width + offset + 1 }
+        cursor = .Some(batch[width - 1])
+    }
+    let last = eligible(queue, max, max, cursor, plasmaflow.store.MAX_DUE)
+    assert last.len() == 1 && last[0].fence.run == max
+    assert eligible(queue, max, max, .Some(last[0]), 1).is_empty()
 }

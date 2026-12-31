@@ -1,0 +1,113 @@
+namespace plasmaflow.supervisor
+
+/// One program has two parked rows before a runnable third. A second program
+/// reports progress at its first probe. Shutdown can arrive at any boundary.
+@derive(Copy, Eq, Hash)
+priv struct Phase { priv turn: u64 = 0, priv stopped: bool = false }
+
+@derive(Copy, Eq, std.Name)
+priv enum Action { Probe, Stop }
+
+@derive(Copy)
+priv struct Fairness {}
+
+impl verify.Named<Action> for Fairness {
+    fn action_name(_model: Self, action: Action) -> str { action.name().clone() }
+}
+
+impl verify.Model<Phase, Action> for Fairness {
+    fn init(_model: Self, mut out: Vec<Phase>) { out.push(Phase {}) }
+    fn actions(_model: Self, state: Phase, mut out: Vec<Action>) {
+        if !state.stopped { out.push(.Stop) }
+        if state.stopped || state.turn < 5 { out.push(.Probe) }
+    }
+    fn step(_model: Self, state: Phase, action: Action) -> Option<Phase> {
+        if action == .Stop { return .Some(.{ stopped: true, ..state }) }
+        if state.stopped { return .Some(state) }
+        .Some(.{ turn: state.turn + 1 })
+    }
+    fn check(_model: Self, state: Phase, mut broken: Vec<verify.FailureId>) {
+        if state.turn > 5 { broken.push(verify.FailureId.invariant("host", .Custom("probe bound"))) }
+    }
+}
+
+priv fn expected(state: Phase, action: Action) -> Option<u64> {
+    if state.stopped || action == .Stop { return .None }
+    match state.turn {
+        0 => .Some(10),
+        1 => .Some(20),
+        2 => .Some(11),
+        3 => .None,
+        4 => .Some(12),
+        _ => .None,
+    }
+}
+
+@derive(Eq)
+priv struct Probe {
+    priv schedule: Schedule,
+    priv visited: Option<u64> = .None,
+    priv turns: u64 = 0,
+    priv lose_position: bool,
+}
+
+priv fn initial_probe(lose_position: bool) -> Probe { Probe { schedule: schedule(2), lose_position } }
+
+priv fn next_row(index: u64, after: Option<plasmaflow.store.Due>) -> Option<plasmaflow.store.Due> {
+    let first: u64 = if index == 0 { 10 } else { 20 }
+    let count: u64 = if index == 0 { 3 } else { 1 }
+    for run in first..(first + count) {
+        let row = plasmaflow.store.Due { at_ms: 0, fence: .{ run, program: index + 1, revision: 1 } }
+        if ordered(after, row) { return .Some(row) }
+    }
+    .None
+}
+
+priv fn probe(mut state: Probe, index: u64) {
+    let candidate = next_row(index, state.schedule.programs[index].after)
+    let .Some(row) = selected(mut state.schedule.programs[index], candidate) else { return }
+    state.visited = .Some(row.fence.run)
+    if row.fence.run == 20 || row.fence.run == 12 {
+        invalidate_all(mut state.schedule)
+        if state.lose_position { state.schedule.programs[0].after = .None }
+    }
+}
+
+impl verify.Snapshot<Probe> for Probe {
+    fn save(sut: Self) -> Probe { sut.clone() }
+    fn restore(mut sut: Self, move saved: Probe) { sut = move saved }
+}
+
+impl verify.Sut<Phase, Action> for Probe {
+    fn reset(mut sut: Self) { sut = initial_probe(sut.lose_position) }
+    fn apply(mut sut: Self, action: Action) fails { verify.Refused } {
+        sut.visited = .None
+        if action == .Stop { sut.schedule.next = .Stopped }
+        if !awake(mut sut.schedule, 0) { return }
+        let .Some(index) = rotate(mut sut.schedule) else { fail verify.Refused {} }
+        probe(mut sut, index)
+        sut.turns += 1
+    }
+    fn observe(sut: Self) -> Phase { .{ turn: sut.turns, stopped: sut.schedule.next == .Stopped } }
+}
+
+priv fn prove(lose_position: bool) -> verify.Proof<Action> needs { std.test.Asserts } {
+    let spec = verify.spec<Fairness, Phase, Action>(Fairness {})
+    let found = spec.try_explore(.{ name: "host-turns" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 12, edges: 17, depth: 7, .. } }
+    let subject = initial_probe(lose_position)
+    spec.try_refine_out(
+        found.space, mut subject, .{ name: "host-cursors" }, { state => state },
+        { state, action, sut => sut.visited == expected(state, action) },
+    )
+}
+
+test "the fifth probe reaches later work despite parked rows unless shutdown intervenes" {
+    prove(false).assert_proved()
+}
+
+test "discarding cursor progress when another registration advances causes starvation" {
+    verify.breaks("lost-position", prove(true), kind: .Some(.ConformOutput)).assert_caught()
+}

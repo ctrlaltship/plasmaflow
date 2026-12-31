@@ -70,6 +70,17 @@ priv fn check_event_bounds()
     corrupt("short\0tail")?
 }
 
+/// The second event is corrupt. A one-row prefix must still decode independently.
+priv fn check_page_window() needs { sql.Db } fails { Failure, sql.Error } {
+    let first = plasmaflow.sql.read_after(RUN, 0, 1)?
+    require(first.len() == 1 && first[0].revision == 1, "prefix crossed its upper bound")?
+    require(plasmaflow.sql.read_after(RUN, 0, 0)?.is_empty(), "zero limit returned events")?
+    let end = std.i64.MAX.to_u64()
+    require(plasmaflow.sql.read_after(RUN, end - 1, 2)?.is_empty(), "revision range overflow")?
+    require(plasmaflow.sql.read_after(RUN, end, 1)?.is_empty(), "end of revision range")?
+    require((try plasmaflow.sql.read_after(RUN, end + 1, 1)) is .Err(.Usage), "invalid cursor accepted")?
+}
+
 priv fn adapter_contract()
     needs { std.sim.Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
     fails { Failure, std.sys.IoError, sql.Error, plasmaflow.store.Fault } {
@@ -77,9 +88,9 @@ priv fn adapter_contract()
     provide { sql.sqlite.Open(DATABASE, busy_ms: 0), plasmaflow.sql.Journal } {
         check_replacement()?
         check_event_bounds()?
+        check_page_window()?
     }
 }
-
 
 /// Negative control. A raw writer requests an ordered, potentially volatile
 /// drain. Its acknowledged row must disappear under at least one crash seed.

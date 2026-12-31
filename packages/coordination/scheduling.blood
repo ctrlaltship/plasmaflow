@@ -1,0 +1,35 @@
+namespace plasmaflow.coordination
+
+priv fn active_intent(session: Session, id: u64) -> Option<Intent> {
+    let .Some(run) = session.runs.get_view(id) else { return .None }
+    intent(run)
+}
+
+@derive(Copy)
+priv struct FirstActive { priv id: u64 }
+
+priv fn choose_first(id: u64, _active: bool) fails { FirstActive } { fail FirstActive { id } }
+
+/// The B-tree seeks directly past the cursor. Stop the range callback on
+/// its first key. A caller that wants to wrap can start again after zero.
+pub fn Session.next_intent(session: Session, after_run: u64) -> Option<Intent> {
+    session.active.for_each_range(.Excluded { value: after_run }, .Unbounded, choose_first) catch {
+        FirstActive { id } => return active_intent(session, id),
+    }
+    .None
+}
+
+/// The caller has compared its prefix with the journal head. One durable
+/// transition removes every lease due at this time, including queued claims.
+priv fn expire_due(mut session: Session, at_ms: u64) -> bool
+    needs { plasmaflow.store.Journal } fails { Error } {
+    if !due(session, at_ms) { return false }
+    record(mut session, at_ms, .Expire)?
+    true
+}
+
+pub fn Session.expire(mut session: Session, at_ms: u64) -> bool
+    needs { plasmaflow.store.Journal } fails { Error } {
+    check_prefix(session, at_ms)?
+    expire_due(mut session, at_ms)?
+}

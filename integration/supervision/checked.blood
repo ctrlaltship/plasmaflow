@@ -1,0 +1,48 @@
+namespace supervisioncheck
+
+priv const WORKER: u64 = 13
+
+priv fn release() -> plasmaflow.catalog.Release { .{ id: "review", version: "1" } }
+
+priv fn contract() -> plasmaflow.certify.Operation {
+    .{ name: "approve", version: "2", input: .Unsigned, output: .Boolean, recovery: .Reconcile }
+}
+
+priv fn registry() -> plasmaflow.catalog.Registry fails { Failure } {
+    let registry = plasmaflow.catalog.Registry.new()
+    registry.publish(.{
+        release: release(), default_workflow: "review",
+        operations: [.{ contract: contract(), needs: [.{ demand: .Access(.Service("records")) }] }],
+        workflows: [.{
+            id: "review", version: "1", program: VERIFIED, operations: ["approve"],
+            invariants: [.{ name: "positive", when: .Success, rule: .Require(.{ step: "ask", branch: .Some(true) }) }],
+            entry: .Finite([
+                .Until { name: "scheduled", at: .Literal(.Unsigned(200)), next: 1 },
+                .Call {
+                    name: "ask", operation: "approve", input: .Literal(.Unsigned(7)),
+                    resume: .Boolean(.{ yes: 2, no: 3 }),
+                },
+                .Return(true), .Return(false),
+            ]),
+        }],
+    }) catch { error => fail Failure { rule: "publish $error" } }
+    move registry
+}
+
+priv fn members(permitted: bool) -> Vec<plasmaflow.placement.Member> {
+    let authority = plasmaflow.catalog.Authority {
+        binding: .{ program: VERIFIED, workflow: "review", version: "1" },
+        environment: "local", pool: "default", operations: [contract()],
+    }
+    if permitted { authority.capabilities.push(.Service("records")) }
+    [plasmaflow.placement.Member { worker: WORKER, authority }]
+}
+
+priv layer Operations: plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.identity.run != CHECKED || request.operation.name != "approve"
+            || request.operation.input != "7" || request.dispatch.is_none() { return .Inconclusive }
+        .Confirmed("true")
+    }
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+}

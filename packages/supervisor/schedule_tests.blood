@@ -1,0 +1,104 @@
+namespace plasmaflow.supervisor
+
+priv fn registered(program: u64) -> Program {
+    .{ binding: .{ program, workflow: "report", version: "1" }, entry: .Checked }
+}
+
+test "program registrations have a unique execution owner and positive bounded policies" {
+    assert (try Host.new([])) is .Err(.InvalidPolicy)
+    assert (try Host.new([registered(7), registered(7)])) is .Err(.Duplicate)
+    assert (try Host.new([registered(7)], .{ activations: 0 })) is .Err(.InvalidPolicy)
+    assert (try Host.new([registered(7)], .{ activations: MAX_ACTIVATIONS + 1 })) is .Err(.InvalidPolicy)
+    assert (try Host.new([registered(7)], .{ poll_ms: .Some(0) })) is .Err(.InvalidPolicy)
+    let empty = registered(1)
+    empty.binding.version = ""
+    assert (try Host.new([empty])) is .Err(.InvalidBinding)
+    let host = Host.new([registered(7), registered(8)])?
+    assert host.next() == .Now
+    host.stop()
+    host.notify()
+    host.stop()
+    assert host.next() == .Stopped
+}
+
+test "quiet scans choose the earliest timer, lock expiry and polling limit" {
+    let state = schedule(1)
+    finish(mut state.programs[0])
+    earliest(mut state, 90)
+    earliest(mut state, 100)
+    rest(mut state, 50, .Some(200), .Some(70))
+    assert state.next == .Now
+    finish(mut state.intent)
+    rest(mut state, 50, .Some(200), .Some(70))
+    assert state.next == .At(70) && !awake(mut state, 69)
+    assert awake(mut state, 70) && !quiet(state)
+    finish(mut state.programs[0])
+    finish(mut state.intent)
+    rest(mut state, 70, .Some(10), .Some(95))
+    assert state.next == .At(80)
+}
+
+test "idle hosts need a notification and a late timer never requests a zero-length sleep" {
+    let state = schedule(1)
+    finish(mut state.intent)
+    finish(mut state.programs[0])
+    rest(mut state, 0, .None, .None)
+    assert state.next == .Idle && !awake(mut state, 99)
+    invalidate_all(mut state)
+    earliest(mut state, 10)
+    finish(mut state.intent)
+    finish(mut state.programs[0])
+    rest(mut state, 15, .None, .None)
+    assert state.next == .Now && !quiet(state)
+    finish(mut state.intent)
+    finish(mut state.programs[0])
+    let high = std.i64.MAX.to_u64()
+    rest(mut state, high - 3, .Some(1000), .None)
+    assert state.next == .At(high)
+    assert awake(mut state, high)
+    finish(mut state.intent)
+    finish(mut state.programs[0])
+    rest(mut state, high, .Some(1000), .None)
+    assert state.next == .Idle
+}
+
+test "an interrupted scan wraps and checks its skipped prefix before parking" {
+    let state = schedule(1)
+    state.intent.after = .Some(9)
+    state.programs[0].after = .Some(.{ at_ms: 0, fence: .{ run: 3, program: 8, revision: 1 } })
+    invalidate_all(mut state)
+    assert state.intent.after == .Some(9) && state.programs[0].after.is_some()
+    finish(mut state.intent)
+    finish(mut state.programs[0])
+    assert !quiet(state) && state.intent.after.is_none() && state.programs[0].after.is_none()
+    finish(mut state.intent)
+    finish(mut state.programs[0])
+    assert quiet(state) && rotate(mut state).is_none()
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn select_program(mut state: Schedule) -> Option<u64> {
+    invalidate_all(mut state)
+    rotate(mut state)
+}
+
+test "a prepared notification and selection need no new allocation" {
+    let state = schedule(MAX_PROGRAMS)
+    for i in 0..MAX_PROGRAMS { assert select_program(mut state) == .Some(i) }
+    assert select_program(mut state) == .Some(0)
+}
+
+test "the exclusive seek key compares deadlines then run identifiers" {
+    let row = plasmaflow.store.Due { at_ms: 2, fence: .{ run: 8, program: 3, revision: 1 } }
+    let prior = row
+    assert !ordered(.Some(prior), row)
+    row.fence.revision += 1
+    assert !ordered(.Some(prior), row)
+    row.fence.run += 1
+    assert ordered(.Some(prior), row)
+    row.at_ms = 1
+    assert !ordered(.Some(prior), row)
+    row.fence.run = 1
+    row.at_ms = 3
+    assert ordered(.Some(prior), row)
+}

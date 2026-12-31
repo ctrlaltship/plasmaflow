@@ -1,0 +1,59 @@
+namespace supervisioncheck
+
+priv const BATCH: u64 = 671
+priv const DELAY: u64 = 672
+priv const VERIFIED: u64 = 673
+priv const FOREIGN: u64 = 674
+
+priv const HELD: u64 = 6701
+priv const PARENT: u64 = 6702
+priv const SIBLING: u64 = 6703
+priv const CHILD: u64 = 6704
+priv const CANCEL_PARENT: u64 = 6705
+priv const CANCEL_CHILD: u64 = 6706
+priv const OLD: u64 = 6707
+priv const CHECKED: u64 = 6708
+priv const FORGED: u64 = 6709
+priv const BYPASS: u64 = 6710
+priv const RESERVATION: u64 = 6711
+priv const LATE: u64 = 6712
+
+@derive(Copy, std.Json)
+priv enum Job { Join { child: u64, deadline: u64 }, Immediate(u64) }
+
+priv fn batch(mut ctx: plasmaflow.Context, job: Job) -> u64 fails { plasmaflow.Exit } {
+    match job {
+        .Immediate(value) => value,
+        .Join { child, deadline } => {
+            let start = plasmaflow.client.start(.{ run: child, program: DELAY }, "delay", "1", deadline)
+            let ticket = ctx.start_child("index", move start, .Owned)?
+            let .Ended(view) = ctx.join_child("indexed", ticket)? else { fail plasmaflow.Exit {} }
+            plasmaflow.client.result<u64>(ticket.handle, view) catch { _ => fail plasmaflow.Exit {} }
+        },
+    }
+}
+
+priv fn batch_callback(mut ctx: plasmaflow.Context, value: std.json.Value) -> Result<std.json.Value, plasmaflow.Exit> {
+    plasmaflow.supervisor.invoke<Job, u64>(mut ctx, value, { mut inner, move job => try batch(mut inner, job) })
+}
+
+priv fn delay(mut ctx: plasmaflow.Context, due: u64) -> u64 fails { plasmaflow.Exit } {
+    ctx.sleep_until("deadline", due)?
+    ctx.now()?
+}
+
+priv fn delay_callback(mut ctx: plasmaflow.Context, value: std.json.Value) -> Result<std.json.Value, plasmaflow.Exit> {
+    plasmaflow.supervisor.invoke<u64, u64>(mut ctx, value, { mut inner, move due => try delay(mut inner, due) })
+}
+
+priv fn supervisor() -> plasmaflow.supervisor.Host fails { Failure } {
+    plasmaflow.supervisor.Host.new([
+        .{ binding: .{ program: BATCH, workflow: "batch", version: "1" }, entry: .Callback(batch_callback) },
+        .{ binding: .{ program: DELAY, workflow: "delay", version: "1" }, entry: .Callback(delay_callback) },
+        .{ binding: .{ program: VERIFIED, workflow: "review", version: "1" }, entry: .Checked },
+    ], .{ activations: 1, poll_ms: .None }) catch { error => fail Failure { rule: "registration $error" } }
+}
+
+priv fn batch_start(run: u64, job: Job) -> plasmaflow.api.Start {
+    plasmaflow.client.start(.{ run, program: BATCH }, "batch", "1", job)
+}

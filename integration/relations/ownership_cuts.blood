@@ -1,0 +1,73 @@
+namespace relationscheck
+
+priv const CLOSING_HOLDER: u64 = 8336
+priv const UNCERTAIN_PARENT: u64 = 8337
+priv const UNCERTAIN_CHILD: u64 = 8338
+
+/// Losing the child's start receipt leaves an authorized launch in the coordinator.
+/// The parent's cancellation must wait for that launch to be reconciled.
+priv fn interrupt_launch() needs { plasmaflow.store.Journal } fails { Failure } {
+    let parent = fresh(UNCERTAIN_PARENT, .Join(calculation(UNCERTAIN_CHILD, 11)))?
+    defer parent.close()
+    require(blocked(drive(mut parent, START_MS)?), "join did not await launch authorization")?
+    let log = coordinator()?
+    let child = handle(UNCERTAIN_CHILD)
+    provide { Interrupted(UNCERTAIN_CHILD, .After), plasmaflow.durable.Gateway } {
+        let launched = try log.dispatch(child, START_MS)
+        require(launched is .Err(.Gateway(.UnknownCommit)), "lost launch receipt appeared definitive")?
+    }
+    cancel(mut parent, START_MS)?
+    require(blocked(drive(mut parent, START_MS)?) && parent.closing() == .Some(.Cancel),
+        "parent cancellation forgot an authorized launch")?
+    let restored = coordinator()?
+    let target = restored.state(child)
+    require(target is .Some(run) && run.phase == .Sending && run.cancellation_ms == .Some(START_MS),
+        "authorization and cancellation did not coexist")?
+    require(restored.pending().contains(.Launch(child)), "uncertain launch was withdrawn without evidence")?
+}
+
+priv fn reconcile_launch() needs { plasmaflow.store.Journal } fails { Failure } {
+    let parent = restored(UNCERTAIN_PARENT)?
+    defer parent.close()
+    let child = handle(UNCERTAIN_CHILD)
+    let before = try plasmaflow.store.Journal.head(UNCERTAIN_CHILD)
+    require(before is .Ok(.Some(start)) && start.revision == 1, "interrupted launch did not reach storage")?
+    require(dispatch(UNCERTAIN_CHILD, RESUME_MS)? == .Some(.Cancel(child)),
+        "recovered launch did not inherit cancellation")?
+    require((try plasmaflow.store.Journal.head(UNCERTAIN_CHILD)) == before, "retry duplicated the start")?
+    require(dispatch(UNCERTAIN_CHILD, RESUME_MS)? == .Some(.Observe(child)), "child stop did not require evidence")?
+    let stopped = restored(UNCERTAIN_CHILD)?
+    defer stopped.close()
+    require(stopped.status() == .Cancelled && stopped.completed_steps() == 0, "uncertain child executed")?
+    waiting_for_observation(mut parent)?
+    publish(stopped.query())?
+    require(drive(mut parent, RESUME_MS)?.reason == .Terminal && parent.status() == .Cancelled,
+        "parent did not settle once the authorized child stopped")?
+    check_replay(stopped.query(), RESUME_MS)?
+    check_replay(parent.query(), RESUME_MS)?
+}
+
+/// A result already awaiting cleanup must be releasable after the lease expires.
+priv fn park_completion() needs { plasmaflow.store.Journal } fails { Failure } {
+    let session = fresh(CLOSING_HOLDER, .Reserve(.{
+        name: resource(CLOSING_HOLDER), units: 8, expires_ms: LEASE_MS, release: false,
+    }))?
+    defer session.close()
+    reach(mut session, .Close)?
+    require(!coordinator()?.drained(handle(CLOSING_HOLDER)), "held grant disappeared before cleanup")?
+}
+
+priv fn settle_expired_completion() needs { plasmaflow.store.Journal } fails { Failure } {
+    let session = restored(CLOSING_HOLDER)?
+    defer session.close()
+    let log = coordinator()?
+    require(session.closing() == .Some(.Complete) && session.query().output.is_none(), "completion escaped early")?
+    require((try plasmaflow.bridge.assert_active(log, session.fence(), LEASE_MS)) is .Err(.WrongOwner),
+        "completed body retained write authority after expiry")?
+    let progress = drive(mut session, LEASE_MS)?
+    require(progress.reason == .Terminal && progress.activations == 1 && progress.dispatches == 0,
+        "expired grant blocked cleanup or ran the body again")?
+    expect_output(session, .Reserved { grant: grant(session.history())?, quantity: 16 })?
+    require(coordinator()?.drained(handle(CLOSING_HOLDER)), "successful return retained its lease")?
+    check_replay(session.query(), LEASE_MS)?
+}

@@ -1,26 +1,32 @@
 namespace plasmaflow.memory
 
 /// Each vector contains only active wake registrations, in dispatch order.
-/// Reads touch at most the requested prefix, independent of history length.
+/// A binary seek locates the first registration in a bounded page.
 priv struct Schedule {
     priv programs: Map<u64, Vec<plasmaflow.store.Due>> = Map.new(),
 }
 
-priv fn eligible(schedule: Schedule, program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due> {
+@derive(Copy, Eq)
+priv enum Seek { AtOrAfter, After }
+
+priv fn eligible(schedule: Schedule, program: u64, now_ms: u64, cursor: Option<plasmaflow.store.Due>,
+    limit: u32) -> Vec<plasmaflow.store.Due> {
     let .Some(rows) = schedule.programs.get_view(program) else { return [] }
-    let count: u64 = 0
-    let end = std.num.min(limit.to_u64(), rows.len())
-    while count < end && rows[count].at_ms <= now_ms { count += 1 }
-    rows.slice(0, count)
+    let start = if cursor is .Some(row) { position(rows, row.at_ms, row.fence.run, .After) } else { 0u64 }
+    let stop = start + std.num.min(limit.to_u64(), rows.len() - start)
+    let end = start
+    while end < stop && rows[end].at_ms <= now_ms { end += 1 }
+    rows.slice(start, end)
 }
 
-priv fn position(rows: Vec<plasmaflow.store.Due>, at_ms: u64, run: u64) -> u64 {
+priv fn position(rows: Vec<plasmaflow.store.Due>, at_ms: u64, run: u64, seek: Seek = .AtOrAfter) -> u64 {
     let low: u64 = 0
     let high = rows.len()
     while low < high {
         let middle = low + (high - low) / 2
         let row = rows[middle]
-        if row.at_ms < at_ms || (row.at_ms == at_ms && row.fence.run < run) {
+        let precedes = row.fence.run < run || (seek == .After && row.fence.run == run)
+        if row.at_ms < at_ms || (row.at_ms == at_ms && precedes) {
             low = middle + 1
         } else { high = middle }
     }

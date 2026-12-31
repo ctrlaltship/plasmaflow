@@ -1,0 +1,48 @@
+namespace plasmaflow.supervisor
+
+/// A grant lives for one selection only. Never cache an admission, authority
+/// or decoded start in a cursor.
+priv enum Execution {
+    Callback(fn(mut plasmaflow.Context, std.json.Value) -> Result<std.json.Value, plasmaflow.Exit>),
+    Checked { admission: plasmaflow.catalog.Admission, authority: plasmaflow.catalog.Authority },
+}
+
+priv fn checked(binding: plasmaflow.runner.Binding, start: plasmaflow.api.Start, snapshot: Placement)
+    -> Option<Execution> {
+    if start.profile != .Finite || snapshot.worker == 0 || snapshot.worker > std.i64.MAX.to_u64()
+        || !snapshot.registry.contains_checked(binding) { return .None }
+    provide { plasmaflow.placement.Fixed(snapshot.members) } {
+        let .Ok(authority) = try plasmaflow.placement.Inventory.lookup(snapshot.worker, binding.program) else {
+            return .None
+        }
+        if authority.binding != binding || authority.slots == 0 { return .None }
+        let .Ok(admission) = try snapshot.registry.restore(start) else { return .None }
+        if !admission.permits(authority) { return .None }
+        .Some(.Checked { admission, authority })
+    }
+}
+
+priv fn resolve(program: Program, start: plasmaflow.api.Start, placement: Option<Placement>)
+    -> Option<Execution> {
+    if !program.binding.matches(start) { return .None }
+    match program.entry {
+        .Callback(run) => if start.profile == .General { .Some(.Callback(run)) } else { .None },
+        .Checked => {
+            let .Some(snapshot) = placement else { return .None }
+            checked(program.binding, start, snapshot)
+        },
+    }
+}
+
+priv fn execute(entry: Execution, binding: plasmaflow.runner.Binding, mut session: plasmaflow.durable.Session,
+    mut coordinator: plasmaflow.coordination.Session, now_ms: u64, budget: u64) -> plasmaflow.runner.Progress
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    match entry {
+        // A stored callback may borrow the disposable context. Detach
+        // the recursive JSON value before the worker seals that context.
+        .Callback(run) => plasmaflow.runner.drive_with<std.json.Value, std.json.Value>(
+            mut session, mut coordinator, binding, now_ms, budget, { mut ctx, input => run(mut ctx, input).clone() },
+        )?,
+        .Checked { admission, authority } => admission.drive(mut session, authority, now_ms, budget)?,
+    }
+}

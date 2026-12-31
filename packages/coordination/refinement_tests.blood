@@ -138,6 +138,25 @@ priv fn project(locks: Locks, state: Allocation) -> Allocation {
     next
 }
 
+/// Exercise the same due guard, reserved key, validation and installation as
+/// the journal-backed scheduler. Model time advances even on an idle poll.
+priv fn poll_deadline(move locks: Locks, state: Allocation) -> Locks fails { verify.Refused } {
+    let session = empty()
+    session.locks = move locks
+    session.revision = state.issued
+    session.clock = state.clock
+    let at_ms = state.clock + 1
+    let entry = expiration(session, at_ms)
+    if due(session, at_ms) {
+        let decision = prepare(session, entry) catch { _ => fail verify.Refused {} }
+        install(mut session, entry, decision)
+        if session.now() != at_ms || session.revision() != state.issued + 1 { fail verify.Refused {} }
+    } else {
+        let .Err(.NotDue) = try prepare(session, entry) else { fail verify.Refused {} }
+    }
+    move session.locks
+}
+
 priv fn writers(locks: Locks, state: Allocation, broken: bool) -> u64 {
     let mask: u64 = 0
     for actor in 1..(state.issued + 1) {
@@ -168,7 +187,10 @@ impl verify.Sut<Allocation, Move> for Machine {
             },
             .Release(actor) => release(mut locks, actor),
             .Revoke(actor) | .Cancel(actor) => release_run(mut locks, actor),
-            .Tick => { state.clock += 1; expire(mut locks, state.clock) },
+            .Tick => {
+                locks = poll_deadline(move locks, state)?
+                state.clock += 1
+            },
             .Recover => (),
         }
         let after = project(locks, state)

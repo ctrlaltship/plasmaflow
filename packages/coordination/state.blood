@@ -167,7 +167,7 @@ priv fn intent(run: Run) -> Option<Intent> {
 pub fn Session.pending(session: Session) -> Vec<Intent> {
     let work: Vec<Intent> = []
     session.active.for_each({ id, _ =>
-        if session.runs.get_view(id) is .Some(run) && intent(run) is .Some(task) { work.push(task) }
+        if active_intent(session, id) is .Some(task) { work.push(task) }
     })
     move work
 }

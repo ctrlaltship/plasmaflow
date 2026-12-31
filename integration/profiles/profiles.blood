@@ -6,12 +6,19 @@ pub struct Failure { pub rule: str }
 priv const RECOVERY_RUN: u64 = 6001
 priv const DISPATCH_OFFSET: u64 = 8001
 
-priv fn relation_base(base: u64) -> u64 fails { Failure } {
-    if base > std.i64.MAX.to_u64() - 2 * RANGE_SIZE { fail Failure { rule: "invalid profile namespace" } }
-    base + RANGE_SIZE
+@derive(Copy)
+priv struct Namespaces {
+    priv relations: u64,
+    priv supervision: u64,
+}
+
+priv fn namespaces(base: u64) -> Namespaces fails { Failure } {
+    if base > std.i64.MAX.to_u64() - 3 * RANGE_SIZE { fail Failure { rule: "invalid profile namespace" } }
+    .{ relations: base + RANGE_SIZE, supervision: base + 2 * RANGE_SIZE }
 }
 
 pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let scope = namespaces(base)?
     dispatchcheck.before_reopen(base + DISPATCH_OFFSET) catch { dispatchcheck.Failure { rule } => fail Failure { rule } }
     provide { Range(base) } {
         recovery.before_reopen(RECOVERY_RUN) catch { recovery.Failure { rule } => fail Failure { rule } }
@@ -22,13 +29,16 @@ pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.sto
         auditcheck.before_reopen() catch { auditcheck.Failure { rule } => fail Failure { rule } }
         settlementcheck.before_reopen() catch { settlementcheck.Failure { rule } => fail Failure { rule } }
     }
-    let relations = relation_base(base)?
-    provide { Range(relations) } {
+    provide { Range(scope.relations) } {
         relationscheck.before_reopen() catch { relationscheck.Failure { rule } => fail Failure { rule } }
+    }
+    provide { Range(scope.supervision) } {
+        supervisioncheck.before_reopen(scope.supervision) catch { supervisioncheck.Failure { rule } => fail Failure { rule } }
     }
 }
 
 pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let scope = namespaces(base)?
     dispatchcheck.after_reopen(base + DISPATCH_OFFSET) catch { dispatchcheck.Failure { rule } => fail Failure { rule } }
     provide { Range(base) } {
         recovery.after_reopen(RECOVERY_RUN) catch { recovery.Failure { rule } => fail Failure { rule } }
@@ -39,8 +49,10 @@ pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.stor
         auditcheck.after_reopen() catch { auditcheck.Failure { rule } => fail Failure { rule } }
         settlementcheck.after_reopen() catch { settlementcheck.Failure { rule } => fail Failure { rule } }
     }
-    let relations = relation_base(base)?
-    provide { Range(relations) } {
+    provide { Range(scope.relations) } {
         relationscheck.after_reopen() catch { relationscheck.Failure { rule } => fail Failure { rule } }
+    }
+    provide { Range(scope.supervision) } {
+        supervisioncheck.after_reopen(scope.supervision) catch { supervisioncheck.Failure { rule } => fail Failure { rule } }
     }
 }

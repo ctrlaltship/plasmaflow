@@ -26,6 +26,7 @@ The first 16 timer transitions warm up the connections and the final authorizati
 - `simultaneous` counts rounds in which the four mutation intervals share a positive overlap on the machine's monotonic clock. Zero such rounds fails the workload.
 - Wall throughput includes barriers, observer polling and reloading the next prefix from storage. This measures a synchronized same-run race with a growing history.
 - After verification, the same parent database connection admits 1,024 independent runs. At populations of 64 and 1,024 the test reads 64 ordered rows per batch, checks every fence and measures 256 warm scans after 16 warmup queries. Scan throughput uses the sum of query durations. Admission throughput excludes scan time.
+- A separate `cursor_scan` series traverses all 1,024 registrations without changing them. After one warm traversal it checks 16 full passes, including every tied run and each empty tail. Timing covers the 256 nonempty page reads.
 - The drain repeatedly scans the first page, opens each run and commits completion. It must process every expected run in order exactly once and finish with an empty queue. Drain throughput includes scanning, verification, replay and commits.
 
 The workload measures one host and one specific schedule family. It does not establish a general throughput ceiling or a latency service level.

@@ -1,0 +1,80 @@
+namespace coordinationcheck
+
+priv fn scheduling_claim(mut session: plasmaflow.coordination.Session, id: u64, expires_ms: u64)
+    -> plasmaflow.coordination.Token needs { plasmaflow.store.Journal }
+    fails { plasmaflow.coordination.Error } {
+    let claim = plasmaflow.coordination.Claim {
+        owner: owner(id), scope: .Shared, name: "table", expires_ms,
+    }
+    let ack = session.submit(.{ key: id, at_ms: session.now(), action: .Acquire(move claim) })?
+    .{ owner: owner(id), ticket: ack.revision }
+}
+
+priv fn interrupt_expiry(mut session: plasmaflow.coordination.Session, at_ms: u64)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    let prior = session.revision()
+    provide { Interrupted(.Before) } {
+        require((try session.expire(at_ms)) is .Err(.Storage(.Unavailable)), "expiry ignored failed append")?
+    }
+    require(session.revision() == prior && session.deadline() == .Some(at_ms), "early expiry escaped")?
+    provide { Interrupted(.After) } {
+        require((try session.expire(at_ms)) is .Err(.Storage(.AmbiguousCommit)), "lost expiry appeared fresh")?
+    }
+    require(session.revision() == prior && session.deadline() == .Some(at_ms), "uncertain expiry escaped")?
+    require((try session.expire(at_ms)) is .Err(.Stale), "stale scheduler advanced a lost commit")?
+    session.refresh()?
+    let key = plasmaflow.api.RUNNER_KEY_BASE + prior
+    let row = plasmaflow.store.Journal.lookup(plasmaflow.coordination.STREAM, key) catch {
+        reason => fail .Storage(reason),
+    }
+    require(row is .Some(saved) && saved.command == key && saved.committed.revision == prior + 1,
+        "expiry was not committed under its internal key")?
+    require(session.revision() == prior + 1 && session.now() == at_ms, "expiry changed more than one revision")?
+}
+
+priv fn scheduling_cuts(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    let start = session.now()
+    let prior = session.revision()
+    require(!session.expire(std.u64.MAX)?, "a replaced owner retained a deadline")?
+    require(session.now() == start && session.revision() == prior, "empty sweep advanced the journal")?
+    let stale = plasmaflow.coordination.open()?
+    let first = scheduling_claim(mut session, 701, start + 10)?
+    let queued = scheduling_claim(mut session, 702, start + 10)?
+    let next = scheduling_claim(mut session, 703, start + 20)?
+    require((try stale.expire(start + 10)) is .Err(.Stale), "stale empty prefix missed a due deadline")?
+    require(!session.expire(start + 9)? && session.now() == start && session.revision() == prior + 3,
+        "early sweep advanced the clock")?
+    require(session.current(first, start)? && session.position(queued) == .Some(.Waiting),
+        "replacement left the old owner in the pool")?
+    interrupt_expiry(mut session, start + 10)?
+    require(session.position(first).is_none() && session.position(queued).is_none(),
+        "equal deadline retained an expired holder or waiter")?
+    require(session.current(next, start + 10)? && session.deadline() == .Some(start + 20),
+        "expiry did not promote the first live waiter")?
+    require((try session.expire(start + 9)) is .Err(.Stale), "expiry allowed clock regression")?
+    require(!session.expire(start + 10)? && session.expire(start + 20)?, "next deadline was lost")?
+    require(!session.expire(start + 20)? && session.deadline().is_none(), "expiry was repeated")?
+    provide { plasmaflow.durable.Gateway } { dispatch_cursor(mut session)? }
+}
+
+priv fn dispatch_cursor(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Failure, plasmaflow.coordination.Error } {
+    let now = session.now()
+    let _ = session.submit(.{ key: 704, at_ms: now, action: .Admit { subject: "jobs", start: root(710) } })?
+    let _ = session.submit(.{ key: 705, at_ms: now, action: .Admit { subject: "jobs", start: root(708) } })?
+    require(session.next_intent(0) == .Some(.Launch(handle(710))) && session.next_intent(710).is_none(),
+        "queued work escaped into the active cursor")?
+    let _ = session.dispatch(handle(710), now)?
+    let _ = session.submit(.{ key: 706, at_ms: now, action: .Cancel(handle(710)) })?
+    require(session.next_intent(709) == .Some(.Cancel(handle(710))), "cursor missed cancellation")?
+    let _ = session.dispatch(handle(710), now)?
+    require(session.next_intent(709) == .Some(.Observe(handle(710))), "cursor repeated cancellation")?
+    let _ = session.dispatch(handle(710), now)?
+    require(session.next_intent(710).is_none() && session.next_intent(0) == .Some(.Launch(handle(708))),
+        "promotion across cursor wrap was lost")?
+    let _ = session.submit(.{ key: 707, at_ms: now, action: .Cancel(handle(708)) })?
+    let restored = plasmaflow.coordination.open()?
+    require(restored.next_intent(0).is_none() && restored.deadline().is_none(),
+        "recovery resurrected scheduled work")?
+}

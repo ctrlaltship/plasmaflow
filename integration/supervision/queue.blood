@@ -1,0 +1,36 @@
+namespace supervisioncheck
+
+/// The profiles adapter rebases only journal run IDs. Filter the shared
+/// physical queue by the same run interval, preserving deadline order.
+priv const RANGE_SIZE: u64 = 10000
+
+priv layer ScopedQueue(base: u64): plasmaflow.store.Queue needs { plasmaflow.store.Queue } {
+    fn after(program: u64, now_ms: u64, cursor: Option<plasmaflow.store.Due>, limit: u32)
+        -> Vec<plasmaflow.store.Due> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate_due(program, now_ms, limit, cursor)?
+        if base > std.i64.MAX.to_u64() - RANGE_SIZE { fail .OutOfRange }
+        let seek = cursor
+        if seek is .Some(row) {
+            if row.fence.run >= RANGE_SIZE { fail .OutOfRange }
+            let physical = row
+            physical.fence.run += base
+            seek = .Some(physical)
+        }
+        let selected: Vec<plasmaflow.store.Due> = []
+        while selected.len() < limit.to_u64() {
+            let page = plasmaflow.store.Queue.after(program, now_ms, seek, plasmaflow.store.MAX_DUE)?
+            for row in page {
+                if seek is .Some(prior) && (row.at_ms < prior.at_ms
+                    || (row.at_ms == prior.at_ms && row.fence.run <= prior.fence.run)) { fail .InvalidData }
+                seek = .Some(row)
+                if row.fence.run <= base || row.fence.run >= base + RANGE_SIZE { continue }
+                let local = row
+                local.fence.run -= base
+                selected.push(local)
+                if selected.len() == limit.to_u64() { break }
+            }
+            if page.len() < plasmaflow.store.MAX_DUE.to_u64() { break }
+        }
+        move selected
+    }
+}

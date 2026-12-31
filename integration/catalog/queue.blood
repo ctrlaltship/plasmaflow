@@ -3,15 +3,20 @@ namespace catalogcheck
 /// The contract owns one program with one queued run. Read eligibility from
 /// that journal's committed head so the same test works in any run namespace.
 priv layer HostedQueue: plasmaflow.store.Queue needs { plasmaflow.store.Journal } {
-    fn due(program: u64, now_ms: u64, limit: u32) -> Vec<plasmaflow.store.Due> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.validate_due(program, now_ms, limit)?
+    fn after(program: u64, now_ms: u64, cursor: Option<plasmaflow.store.Due>, limit: u32)
+        -> Vec<plasmaflow.store.Due> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate_due(program, now_ms, limit, cursor)?
         let .Some(fence) = plasmaflow.store.Journal.head(HOSTED)? else { return [] }
+        if fence.run != HOSTED { fail .InvalidData }
         if fence.program != program || fence.revision == 0 { return [] }
         let rows = plasmaflow.store.Journal.page(HOSTED, fence.revision - 1)?
         let .Some(head) = rows.get_view(0) else { fail .InvalidData }
         if head.committed != fence { fail .InvalidData }
         let .Some(due) = head.wake_at else { return [] }
         if due > now_ms { return [] }
+        if cursor is .Some(last) {
+            if due < last.at_ms || (due == last.at_ms && fence.run <= last.fence.run) { return [] }
+        }
         [.{ fence, at_ms: due }]
     }
 }

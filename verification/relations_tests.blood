@@ -1,0 +1,372 @@
+namespace plasmaflow.proofs.relations
+
+/// The model names the position of one authored critical section, its two
+/// revisions and the effects that can already be observed by another actor.
+@derive(Copy, Eq, Hash)
+priv enum Stage {
+    Start, Claiming, Acquired, Sleeping, Awake, Writing, Written, Releasing, Released,
+    Returning, Stopping, Complete, Cancelled,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv stage: Stage = .Start,
+    priv revision: u64 = 1,
+    priv authority: u64 = 0,
+    priv steps: u64 = 0,
+    priv held: bool = false,
+    priv written: bool = false,
+    priv expired: bool = false,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Action { Next, Early, Expire, Cancel, OldFence, Unavailable }
+
+@derive(Copy, Eq)
+priv enum Reply { Advanced, Idle, Stale, Unavailable }
+
+priv fn terminal(stage: Stage) -> bool { stage == .Complete || stage == .Cancelled }
+
+priv fn coordinator_write(stage: Stage) -> bool {
+    stage == .Claiming || stage == .Writing || stage == .Releasing || stage == .Returning || stage == .Stopping
+}
+
+priv fn reply(state: State, action: Action) -> Reply {
+    match action {
+        .Early => .Idle,
+        .Expire | .OldFence => .Stale,
+        .Unavailable => .Unavailable,
+        .Cancel => .Advanced,
+        .Next => {
+            if terminal(state.stage) { return .Idle }
+            if state.expired && state.stage != .Stopping { return .Stale }
+            .Advanced
+        },
+    }
+}
+
+priv fn successor(state: State, action: Action) -> State {
+    let next = state
+    if action == .Expire { next.expired = true }
+    if reply(state, action) != .Advanced { return next }
+    next.revision += 1
+    if action == .Cancel {
+        next.stage = .Stopping
+        return next
+    }
+    if coordinator_write(state.stage) { next.authority += 1 }
+    match state.stage {
+        .Start => next.stage = .Claiming,
+        .Claiming => { next.stage = .Acquired; next.held = true; next.steps += 1 },
+        .Acquired => next.stage = .Sleeping,
+        .Sleeping => { next.stage = .Awake; next.steps += 1 },
+        .Awake => next.stage = .Writing,
+        .Writing => { next.stage = .Written; next.written = true; next.steps += 1 },
+        .Written => next.stage = .Releasing,
+        .Releasing => { next.stage = .Released; next.held = false; next.steps += 1 },
+        .Released => next.stage = .Returning,
+        .Returning => next.stage = .Complete,
+        .Stopping => { next.stage = .Cancelled; next.held = false },
+        .Complete | .Cancelled => (),
+    }
+    next
+}
+
+@derive(Copy)
+priv struct Contract {}
+
+impl verify.Named<Action> for Contract {
+    fn action_name(_model: Self, action: Action) -> str { action.name().clone() }
+}
+
+impl verify.Model<State, Action> for Contract {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Action>) {
+        out.push(.Next)
+        if terminal(state.stage) || state.stage == .Start { return }
+        if state.stage != .Stopping { out.push(.Cancel) }
+        if state.expired && state.stage != .Stopping { return }
+        if state.held && !state.expired && state.stage != .Stopping { out.push(.Expire) }
+        if state.stage == .Sleeping { out.push(.Early) }
+        if coordinator_write(state.stage) { out.push(.Unavailable) }
+        if state.stage != .Stopping { out.push(.OldFence) }
+    }
+
+    fn step(_model: Self, state: State, action: Action) -> Option<State> { .Some(successor(state, action)) }
+
+    fn check(_model: Self, state: State, mut violations: Vec<verify.FailureId>) {
+        if (terminal(state.stage) && state.held) || (state.written && state.steps < 3)
+            || (state.stage == .Complete && (!state.written || state.steps != 4))
+            || state.authority > state.revision {
+            violations.push(verify.FailureId.invariant("reserved write", .Custom("receipt order")))
+        }
+    }
+}
+
+priv const WORKFLOW: u64 = 8350
+priv const COORDINATOR_PROGRAM: u64 = 1
+priv const START_MS: u64 = 10
+priv const WAKE_MS: u64 = 20
+priv const EXPIRES_MS: u64 = 30
+priv const STOCK: str = "stock"
+
+priv fn binding() -> plasmaflow.runner.Binding { .{ program: 83, workflow: "reserve", version: "reserve/v1" } }
+
+priv fn admission() -> plasmaflow.durable.Session fails { plasmaflow.durable.Error } {
+    let entry = binding()
+    let handle = plasmaflow.api.Handle { run: WORKFLOW, program: entry.program }
+    let request = plasmaflow.api.Start {
+        handle, workflow: move entry.workflow, version: move entry.version, input: "42",
+    }
+    let prior = plasmaflow.types.Fence { run: handle.run, program: handle.program }
+    let committed = plasmaflow.types.Fence { revision: 1, ..prior }
+    plasmaflow.durable.restore_start(handle, .{
+        prior, committed, command: 0, event: plasmaflow.durable.encode(request)?, wake_at: .Some(0),
+    })?
+}
+
+/// The proof explores one activation at a time. Each step may append at most
+/// one entry per stream. The next cut gets the actual fences of both sessions.
+/// A history fetch here would cross that boundary and must fail the proof.
+priv layer Cut(parent: plasmaflow.types.Fence, coordinator: plasmaflow.types.Fence, unavailable: bool):
+    plasmaflow.store.Journal {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> {
+        if run == parent.run { return .Some(parent) }
+        if run == coordinator.run && coordinator.revision > 0 { return .Some(coordinator) }
+        .None
+    }
+
+    fn lookup(_run: u64, _command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+
+    fn page(_run: u64, _after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate(change, create)?
+        let prior = if change.expected.run == parent.run { parent } else { coordinator }
+        if create != (prior.revision == 0) || change.command != plasmaflow.api.RUNNER_KEY_BASE + prior.revision {
+            fail .InvalidData
+        }
+        let target = plasmaflow.store.next(prior, change) catch { reason => return .Refused(reason) }
+        if unavailable && prior.run == coordinator.run { fail .Unavailable }
+        .Fresh(target)
+    }
+}
+
+/// No external call is authorized by this workflow. The driver must report zero dispatches.
+priv layer DenyOperations: plasmaflow.worker.Operations {
+    fn execute(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .FencedAbsent }
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .FencedAbsent }
+}
+
+@derive(Copy, Eq)
+priv enum Fault { None, ExtendLease, AlterValue, SkipCleanup, AcceptOldFence }
+
+priv fn reserve(mut ctx: plasmaflow.Context, value: u64, fault: Fault) -> u64 fails { plasmaflow.Exit } {
+    let expires_ms = if fault == .ExtendLease { EXPIRES_MS + 1 } else { EXPIRES_MS }
+    let grant = ctx.acquire("claim", .{ name: STOCK, expires_ms })?
+    ctx.sleep_until("wait", WAKE_MS)?
+    let stored = if fault == .AlterValue { value + 1 } else { value }
+    ctx.write_locked("write", grant, stored)?
+    ctx.release("release", grant)?
+    value
+}
+
+priv fn authority(log: plasmaflow.coordination.Session) -> plasmaflow.types.Fence {
+    .{ run: plasmaflow.coordination.STREAM, program: COORDINATOR_PROGRAM, revision: log.revision() }
+}
+
+priv fn commit(mut session: plasmaflow.durable.Session, now: u64, move event: plasmaflow.engine.Event)
+    -> Reply needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error, verify.Refused } {
+    let result = session.advance(now, move event)?
+    if !(plasmaflow.durable.Applied.passive(move result)? is .Fresh(_)) { fail verify.Refused {} }
+    .Advanced
+}
+
+priv fn challenge(log: plasmaflow.coordination.Session, parent: plasmaflow.types.Fence, now: u64, fault: Fault)
+    -> Reply needs { plasmaflow.store.Journal } fails { verify.Refused } {
+    let expected = parent
+    if fault != .AcceptOldFence { expected.revision -= 1 }
+    let answer = try plasmaflow.bridge.assert_active(log, expected, now)
+    if answer is .Err(.Stale) { return .Stale }
+    if answer is .Ok(_) { return .Idle }
+    fail verify.Refused {}
+}
+
+priv fn drive(mut run: plasmaflow.durable.Session, mut log: plasmaflow.coordination.Session, now: u64,
+    action: Action, fault: Fault) -> Reply fails { plasmaflow.durable.Error, verify.Refused } {
+    provide { Cut(run.fence(), authority(log), action == .Unavailable), DenyOperations } {
+        if action == .Cancel { return commit(mut run, now, .Control(.Cancel))? }
+        if action == .OldFence { return challenge(log, run.fence(), now, fault)? }
+        if fault == .SkipCleanup && run.closing().is_some() { return commit(mut run, now, .Closed)? }
+        let progress = plasmaflow.runner.drive_with<u64, u64>(mut run, mut log, binding(), now, 1,
+            { mut ctx, value => try reserve(mut ctx, value, fault) }) catch {
+            plasmaflow.api.Error.Stale => return .Stale,
+            plasmaflow.api.Error.Unavailable => return .Unavailable,
+            _ => fail verify.Refused {},
+        }
+        if progress.dispatches != 0 || progress.activations > 1 { fail verify.Refused {} }
+        if progress.activations == 0 { .Idle } else { .Advanced }
+    }
+}
+
+priv fn pending(bytes: str) -> Stage fails { verify.Refused } {
+    let .Ok(request) = try std.json.decode<plasmaflow.interrun.Request>(bytes) else { fail verify.Refused {} }
+    match request {
+        .Acquire(_) => .Claiming,
+        .Write { .. } => .Writing,
+        .Release(_) => .Releasing,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn stage(run: plasmaflow.durable.Session) -> Stage fails { verify.Refused } {
+    if run.obligation() is .Some(request) { return pending(request)? }
+    if run.closing() == .Some(.Complete) { return .Returning }
+    if run.closing() == .Some(.Cancel) { return .Stopping }
+    match run.status() {
+        .Ready => match run.completed_steps() {
+            0 => .Start,
+            1 => .Acquired,
+            2 => .Awake,
+            3 => .Written,
+            4 => .Released,
+            _ => fail verify.Refused {},
+        },
+        .Sleeping => .Sleeping,
+        .Complete => .Complete,
+        .Cancelled => .Cancelled,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn project(run: plasmaflow.durable.Session, log: plasmaflow.coordination.Session, now: u64)
+    -> State fails { verify.Refused } {
+    let owner = plasmaflow.coordination.Owner { handle: run.start_request().handle, epoch: run.fence().epoch }
+    let pool = log.pool(owner, .Shared, STOCK)
+    if pool is .Some(p) && (p.capacity != 1 || p.held > 1 || p.waiting != 0) { fail verify.Refused {} }
+    .{
+        stage: stage(run)?, steps: run.completed_steps(), revision: run.fence().revision,
+        authority: log.revision(), held: pool is .Some(p) && p.held == 1,
+        written: log.read(owner, .Shared, STOCK).is_some(), expired: now >= EXPIRES_MS,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Permission { Active, Expired, Closed }
+
+priv fn permission(run: plasmaflow.durable.Session, log: plasmaflow.coordination.Session, now: u64)
+    -> Permission fails { verify.Refused } {
+    provide { Cut(run.fence(), authority(log), false) } {
+        match try plasmaflow.bridge.assert_active(log, run.fence(), now) {
+            .Ok(_) => .Active,
+            .Err(.WrongOwner) => .Expired,
+            .Err(.Closed) => .Closed,
+            _ => fail verify.Refused {},
+        }
+    }
+}
+
+@derive(Eq)
+priv struct Prefix {
+    priv trace: Vec<Action> = [],
+    priv state: State = .{},
+}
+
+priv struct Machine {
+    priv fault: Fault,
+    priv prefix: Prefix = .{},
+    priv permission: Permission = .Active,
+    priv result: Reply = .Idle,
+    priv output: Option<str> = .None,
+    priv stock: Option<str> = .None,
+    priv wake: Option<u64> = .None,
+}
+
+impl verify.Snapshot<Prefix> for Machine {
+    fn save(sut: Self) -> Prefix { sut.prefix.clone() }
+    fn restore(mut sut: Self, move saved: Prefix) { sut.prefix = move saved }
+}
+
+priv fn timestamp(run: plasmaflow.durable.Session, prior: u64, action: Action) -> u64 {
+    if action == .Expire { return EXPIRES_MS }
+    if action == .Next && run.status() == .Sleeping { return std.num.max(prior, WAKE_MS) }
+    prior
+}
+
+impl verify.Sut<State, Action> for Machine {
+    fn reset(mut sut: Self) { sut.prefix = Prefix {} }
+
+    fn apply(mut sut: Self, action: Action) fails { verify.Refused } {
+        let run = admission() catch { _ => fail verify.Refused {} }
+        defer run.close()
+        let log = plasmaflow.coordination.Session.new()
+        let now = START_MS
+        for prior in sut.prefix.trace {
+            now = timestamp(run, now, prior)
+            let _ = drive(mut run, mut log, now, prior, sut.fault) catch { _ => fail verify.Refused {} }
+        }
+        if project(run, log, now)? != sut.prefix.state { fail verify.Refused {} }
+        now = timestamp(run, now, action)
+        let before = run.query()
+        let revision = log.revision()
+        let result = drive(mut run, mut log, now, action, sut.fault) catch { _ => fail verify.Refused {} }
+        if result != .Advanced && (run.query() != before || log.revision() != revision) { fail verify.Refused {} }
+        // Uncommitted probes are self-loops. Only an expiry changes the caller's clock.
+        if result == .Advanced || action == .Expire { sut.prefix.trace.push(action) }
+        sut.prefix.state = project(run, log, now)?
+        sut.result = result
+        sut.permission = permission(run, log, now)?
+        sut.output = run.query().output
+        sut.wake = run.deadline()
+        let owner = plasmaflow.coordination.Owner { handle: run.start_request().handle, epoch: run.fence().epoch }
+        sut.stock = log.read(owner, .Shared, STOCK)
+    }
+
+    fn observe(sut: Self) -> State { sut.prefix.state }
+}
+
+priv fn expected_permission(state: State) -> Permission {
+    if terminal(state.stage) { return .Closed }
+    if state.held && state.expired { return .Expired }
+    .Active
+}
+
+priv fn justified(before: State, action: Action, sut: Machine) -> bool {
+    let next = successor(before, action)
+    let wake: Option<u64> = if next.stage == .Sleeping { .Some(WAKE_MS) } else { .None }
+    let output: Option<str> = if next.stage == .Complete { .Some("42") } else { .None }
+    let value: Option<str> = if next.written { .Some("42") } else { .None }
+    sut.result == reply(before, action) && sut.permission == expected_permission(next)
+        && sut.wake == wake && sut.output == output && sut.stock == value
+}
+
+priv fn prove(fault: Fault) -> verify.Proof<Action> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, State, Action>(Contract {})
+    let found = spec.try_explore(.{ name: "protected workflow" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 47, edges: 97, depth: 12, .. } }
+    let sut = Machine { fault }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "runner and coordinator" },
+        { state => state },
+        { state, action, machine => justified(state, action, machine) },
+    )
+}
+
+test "runner and bridge preserve live grants, stale refusal, write order and cancellation cleanup" {
+    prove(.None).assert_proved()
+}
+
+test "reservation refinement catches a longer lease, altered write, bypassed cleanup and reused fence" {
+    assert prove(.ExtendLease) is .Violated { .. }
+    assert prove(.AlterValue) is .Violated { .. }
+    assert prove(.SkipCleanup) is .Violated { .. }
+    assert prove(.AcceptOldFence) is .Violated { .. }
+}

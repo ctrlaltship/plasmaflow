@@ -1,0 +1,68 @@
+namespace plasmaflow.supervisor
+
+@derive(Copy, Eq)
+pub struct Activity {
+    pub handle: plasmaflow.api.Handle,
+    pub progress: plasmaflow.runner.Progress,
+}
+
+@derive(Copy, Eq)
+pub struct Turn {
+    pub next: Next,
+    pub run: Option<Activity> = .None,
+}
+
+/// The host owns no thread, clock, journal connection, run session or permit.
+/// Its cursors and coordinator projection are disposable after a crash.
+pub struct Host {
+    priv programs: Vec<Program>,
+    priv policy: Policy,
+    priv coordinator: plasmaflow.coordination.Session,
+    priv schedule: Schedule,
+    priv now_ms: u64 = 0,
+}
+
+pub fn Host.new(move programs: Vec<Program>, policy: Policy = .{}) -> Host fails { Error } {
+    validate(programs, policy)?
+    let scans = schedule(programs.len())
+    Host { programs, policy, coordinator: plasmaflow.coordination.Session.new(), schedule: scans }
+}
+
+/// Notify after external starts, control changes, reconciliation or new grants.
+pub fn Host.notify(mut host: Host) { invalidate_all(mut host.schedule) }
+
+/// Stop accepting turns. Durable cancellation remains an explicit control.
+pub fn Host.stop(mut host: Host) { host.schedule.next = .Stopped }
+
+pub fn Host.next(host: Host) -> Next { host.schedule.next }
+
+priv fn refresh(mut coordinator: plasmaflow.coordination.Session, now_ms: u64)
+    needs { plasmaflow.store.Journal } fails { Error } {
+    coordinator.refresh() catch { reason => fail .Coordinator(reason) }
+    if coordinator.now() > now_ms { fail .Clock }
+    if coordinator.deadline() is .Some(due) && due <= now_ms {
+        let _ = coordinator.expire(now_ms) catch { reason => fail .Coordinator(reason) }
+    }
+}
+
+/// At most one expiry transition, one coordinator intent, one queue seek
+/// and one bounded runner invocation. The caller supplies authoritative time.
+pub fn Host.turn(mut host: Host, now_ms: u64, placement: Option<Placement> = .None) -> Turn
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.worker.Operations } fails { Error } {
+    if host.next() == .Stopped { return .{ next: .Stopped } }
+    if now_ms < host.now_ms || now_ms > std.i64.MAX.to_u64() { fail .Clock }
+    host.now_ms = now_ms
+    if !awake(mut host.schedule, now_ms) { return .{ next: host.next() } }
+    errdefer host.notify()
+    let revision = host.coordinator.revision()
+    refresh(mut host.coordinator, now_ms)?
+    service_intent(mut host, placement)?
+    let run = service_queue(mut host, placement)?
+    let advanced = run is .Some(activity) && activity.progress.activations > 0
+    if advanced || revision != host.coordinator.revision() {
+        host.notify()
+    } else {
+        rest(mut host.schedule, now_ms, host.policy.poll_ms, host.coordinator.deadline())
+    }
+    Turn { next: host.next(), run }
+}

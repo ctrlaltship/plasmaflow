@@ -23,13 +23,17 @@ pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
     start_families()?
     schedule_latest()?
     interrupt_commits()?
+    interrupt_launch()?
+    park_completion()?
 }
 
 pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
     recover_commits()?
     recover_families()?
     recover_latest()?
+    reconcile_launch()?
     finish_contenders()?
+    settle_expired_completion()?
     let restored = coordinator()?
     require(restored.pending().is_empty(), "a settled child still needs dispatch")?
     require(restored.deadline().is_none(), "a completed workflow retained a lease")?
