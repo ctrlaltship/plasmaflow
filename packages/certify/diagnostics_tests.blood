@@ -1,0 +1,46 @@
+namespace plasmaflow.certify
+
+/// The history and worker counters are warm. Every hop still runs the
+/// worker from the beginning under the fixed, inline Boolean fixture.
+@budget(max_heap_allocs: 0)
+priv fn recheck(mut scratch: Playback, player: Replayer, policy: Invariant, finding: Finding) -> bool {
+    witnessed(mut scratch, player, policy, finding)
+}
+
+test "a failed second hop cannot leak history into the next diagnostic" {
+    let code = gates(2)
+    let policies: Vec<Invariant> = [
+        .{ name: "exit", when: .Success, rule: .Require(.{ step: "gate-0", branch: .Some(true) }) },
+        .{ name: "early", when: .Before("gate-1"), rule: .Forbid(.{ step: "gate-0", branch: .Some(true) }) },
+    ]
+    let report = inspect(code, .{}, [], local_limits(), policies)
+    assert report.findings.len() == 2 && report.error.is_none()
+    let position = SearchPosition {}
+    let plan = prepare(code, .{}, [], local_limits(), mut position)?
+    let scratch = playback(2)
+    assert witnessed(mut scratch, plan.player, policies[0], report.findings[0])
+    let malformed = Finding {
+        name: "exit", verdict: .Violated, checks: 4,
+        witness: .Some(.{ steps: [
+            .{ name: "gate-0", branch: .Some(false) },
+            .{ name: "renamed", branch: .Some(true) },
+        ] }),
+    }
+    assert !recheck(mut scratch, plan.player, policies[0], malformed)
+    assert recheck(mut scratch, plan.player, policies[1], report.findings[1])
+    assert recheck(mut scratch, plan.player, policies[0], report.findings[0])
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn transfer_wait(mut waits: Waits) -> Option<Trace> {
+    take_prefix(mut waits, .Signal)
+}
+
+test "progress takes ownership of a wait prefix once and leaves the other dependencies intact" {
+    let path = Trace { steps: [.{ name: "eligibility", branch: .Some(true) }] }
+    let waits = Waits { timer: .Some(Trace {}), signal: .Some(path.clone()) }
+    assert transfer_wait(mut waits) == .Some(path)
+    assert transfer_wait(mut waits).is_none()
+    assert take_prefix(mut waits, .Timer) == .Some(Trace {})
+    assert take_prefix(mut waits, .Operation).is_none()
+}

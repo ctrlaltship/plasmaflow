@@ -190,7 +190,8 @@ test "replaying a trace at the correct endpoint cannot hide a different prior fa
     let trace = Trace { steps: [Hop { name: "approval", branch: .Some(true) }] }
     assert replay_trace(plan.player, trace)? == .Before("ship")
     let wrong = Finding { name: policy.name.clone(), checks: 2, verdict: .Violated, witness: .Some(trace) }
-    assert !witnessed(plan, policy, wrong)
+    let scratch = playback(1)
+    assert !witnessed(mut scratch, plan.player, policy, wrong)
     plan.player.nodes[1] = .Return(true)
     let denied = Trace { steps: [Hop { name: "approval", branch: .Some(false) }] }
     assert (try replay_trace(plan.player, denied)) is .Err(.Divergence)

@@ -30,10 +30,23 @@ priv fn violates(rule: Rule, trace: Trace) -> bool {
     occurred == (rule is .Forbid(_))
 }
 
-priv fn witnessed(plan: Plan, policy: Invariant, finding: Finding) -> bool {
+priv fn trace_length(trace: Option<Trace>) -> u64 {
+    match trace { .Some(path) => path.steps.len(), .None => 0 }
+}
+
+/// Allocate only for the longest retained diagnostic. Ordinary inspections
+/// with no nonempty witness need no history capacity.
+priv fn diagnostic_depth(review: Review) -> u64 {
+    let waits = std.num.max(trace_length(review.waits.timer), trace_length(review.waits.operation))
+    let depth = std.num.max(waits, trace_length(review.waits.signal))
+    for finding in review.findings { depth = std.num.max(depth, trace_length(finding.witness)) }
+    depth
+}
+
+priv fn witnessed(mut scratch: Playback, player: Replayer, policy: Invariant, finding: Finding) -> bool {
     let .Some(trace) = finding.witness else { return finding.verdict != .Violated }
     if finding.verdict != .Violated || !violates(policy.rule, trace) { return false }
-    let .Ok(reached) = try replay_trace(plan.player, trace) else { return false }
+    let .Ok(reached) = try play(mut scratch, player, trace) else { return false }
     match policy.when {
         .Before(name) => reached is .Before(step) && step == name,
         .Success => reached == .Return(true),
@@ -81,15 +94,16 @@ pub fn inspect_with_replay(code: Vec<Instruction>, signature: Signature, inputs:
     let result = analyze(code, signature, inputs, limits, invariants, true, mut position) catch {
         error => return Inspection.stopped(invariants, error, position),
     }
+    let scratch = playback(diagnostic_depth(result.review))
     for i in 0..invariants.len() {
-        if !witnessed(result.plan, invariants[i], result.review.findings[i]) {
+        if !witnessed(mut scratch, result.plan.player, invariants[i], result.review.findings[i]) {
             return Inspection.stopped(invariants, .Divergence, position)
         }
     }
     let coverage = partition(code, inputs, result.plan.evidence, move result.review.paths) catch {
         error => return Inspection.stopped(invariants, error, position),
     }
-    let progress = progress_evidence(result.plan, result.review.waits) catch {
+    let progress = progress_evidence(mut scratch, result.plan, move result.review.waits) catch {
         error => return Inspection.stopped(invariants, error, position),
     }
     let report = Report {
