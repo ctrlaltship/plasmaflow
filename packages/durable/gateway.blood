@@ -11,9 +11,22 @@ pub layer Gateway: plasmaflow.api.Gateway needs { plasmaflow.store.Journal } {
     }
 
     fn send(control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        if control.key >= OWNED_CANCEL_KEY { fail .Invalid }
         let result = deliver(control) catch { reason => fail public_error(reason) }
         acknowledge(result)?
     }
+}
+
+priv const OWNED_CANCEL_KEY: u64 = plasmaflow.api.RUNNER_KEY_BASE - 1
+
+/// Only a trusted coordinator can occupy the reserved child cancellation key.
+pub fn cancel_owned(expected: plasmaflow.types.Fence, at_ms: u64) -> plasmaflow.api.Ack
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let control = plasmaflow.api.Control {
+        key: OWNED_CANCEL_KEY, at_ms, request: .{ expected, command: .Cancel },
+    }
+    let result = deliver(control) catch { reason => fail public_error(reason) }
+    acknowledge(result)?
 }
 
 priv fn deliver(control: plasmaflow.api.Control) -> plasmaflow.store.Commit
