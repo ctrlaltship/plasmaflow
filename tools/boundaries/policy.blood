@@ -450,6 +450,7 @@ priv fn policy() -> Vec<Rule> {
             name: "catalogcheck",
             path: "integration/catalog",
             deps: [
+                "journalfaults",
                 "plasmaflow",
                 "plasmaflow.activation",
                 "plasmaflow.api",

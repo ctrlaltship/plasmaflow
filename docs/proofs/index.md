@@ -85,7 +85,7 @@ The [refinement](../../verification/approval_tests.blood) checks each reachable 
 
 Only a fresh publication and a fresh retry after fenced absence can grant a send. The check compares the exact operation, input, run, step, attempt and dispatch revision. A forged proposal, invalid vote or wrong reply type is refused. Inconclusive reconciliation leaves the attempt pending. Three negative controls report a grant after a forged proposal, an uncertain commit or a duplicate command. Each must fail output refinement.
 
-This safety check covers one local submission and one retry. It assumes an atomic journal and truthful provider evidence. Actual database faults, external publication and eventual delivery remain separate obligations.
+This safety check covers one local submission and one retry. It assumes an atomic journal and truthful provider evidence. A separate [live contract](../../integration/catalog/review_recovery.blood) exercises a task-supplied request, a Boolean operation reply and owner replacement on memory, SQLite and PostgreSQL. That test withholds a real commit acknowledgment. Database internals, external publication and eventual delivery remain separate obligations.
 
 ### Operation failures and retry authority
 

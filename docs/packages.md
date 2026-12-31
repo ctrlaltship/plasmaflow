@@ -108,7 +108,7 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`profiles`](../integration/profiles/package.blood) | Run the shared behavior suite with disjoint journal namespaces | None |
 | [`recovery`](../integration/recovery/package.blood) | Replace an owner during a call, timer and signal | None |
 | [`journalfaults`](../integration/journalfaults/package.blood) | Interrupt a real journal before or after a write, or race a competing writer | None |
-| [`catalogcheck`](../integration/catalog/package.blood) | Restore admission pins and enforce hosted grants | None |
+| [`catalogcheck`](../integration/catalog/package.blood) | Restore admission pins, recover approved requests and enforce hosted grants | None |
 | [`operationcheck`](../integration/operationcheck/package.blood) | Resume durable operations, receipts and deferrals | None |
 | [`settlementcheck`](../integration/settlement/package.blood) | Distinguish typed failure, exhaustion, backoff and cancellation | None |
 | [`resolutioncheck`](../integration/resolution/package.blood) | Require exact evidence and preserve a sibling’s deferred wake | None |

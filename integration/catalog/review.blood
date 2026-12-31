@@ -1,0 +1,82 @@
+namespace catalogcheck
+
+priv const RETRY_REVIEW: u64 = 6507
+priv const DECLINED: u64 = 6508
+priv const CANCEL_REVIEW: u64 = 6509
+priv const REVIEW: u64 = 65
+priv const REVIEW_MS: u64 = 40
+priv const RECOVER_MS: u64 = 41
+
+priv struct Publication {
+    priv registry: plasmaflow.catalog.Registry,
+    priv selector: plasmaflow.catalog.Selector,
+    priv submission: plasmaflow.catalog.Submission,
+}
+
+priv fn review_project() -> plasmaflow.catalog.Project {
+    .{
+        release: .{ id: "reviews", version: "1" }, default_workflow: "release",
+        operations: [.{ contract: contract() }],
+        workflows: [.{
+            id: "release", version: "1", program: REVIEW,
+            inputs: [.{ name: "item", kind: .String, origin: .Task("ticket") }],
+            operations: ["approved"],
+            entry: .Finite([
+                .Signal { name: "gate", channel: "review", branch: .{ yes: 1, no: 3 } },
+                .Call {
+                    name: "ask", operation: "approved", input: .Input("item"),
+                    resume: .Boolean(.{ yes: 2, no: 3 }),
+                },
+                .Return(true), .Return(false),
+            ]),
+            invariants: [
+                .{ name: "approval-first", when: .Before("ask"), rule: .Require(.{ step: "gate", branch: .Some(true) }) },
+                approved(),
+            ],
+        }],
+    }
+}
+
+/// Each owner loads the release from the same formatted author document.
+priv fn publication() -> Publication fails { Failure } {
+    let source = std.json.encode(review_project())
+    let text = "{ \"format\": 1, \"project\": $source, \"task\": { \"ticket\": \"report\" } }"
+    let declared = plasmaflow.catalog.Declaration.from_json(text) catch {
+        reason => fail Failure { rule: "read review $reason" },
+    }
+    let selector = plasmaflow.catalog.Selector { project: declared.project.release.clone() }
+    let registry = plasmaflow.catalog.Registry.new()
+    registry.publish(move declared.project) catch { reason => fail Failure { rule: "publish review $reason" } }
+    Publication { registry, selector, submission: move declared.submission }
+}
+
+priv fn review_authority(admission: plasmaflow.catalog.Admission) -> plasmaflow.catalog.Authority {
+    .{ binding: admission.binding(), environment: "local", pool: "default", operations: [contract()] }
+}
+
+priv fn valid_review(request: plasmaflow.activation.Pending) -> bool {
+    request.identity.step == 1 && request.operation.name == "approved"
+        && request.operation.input == r#""report""# && request.operation.recovery == .Reconcile
+}
+
+priv layer ReviewProvider: plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let id = request.identity
+        let expected = plasmaflow.types.Fence { run: RETRY_REVIEW, program: REVIEW, revision: 5 }
+        if !valid_review(request) || request.cancelling || request.dispatch != .Some(expected)
+            || id.run != RETRY_REVIEW || id.attempt != 2 || id.execution != expected.revision {
+            return .Inconclusive
+        }
+        .Confirmed("true")
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let id = request.identity
+        if !valid_review(request) || request.dispatch.is_some() || id.attempt != 1 || id.execution != 4 {
+            return .Inconclusive
+        }
+        if id.run == RETRY_REVIEW && !request.cancelling { return .FencedAbsent }
+        if id.run == CANCEL_REVIEW && request.cancelling { return .FencedAbsent }
+        .Inconclusive
+    }
+}

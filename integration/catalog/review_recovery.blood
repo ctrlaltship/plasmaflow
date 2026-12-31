@@ -1,0 +1,93 @@
+namespace catalogcheck
+
+priv fn register_review(mut session: plasmaflow.durable.Session, admission: plasmaflow.catalog.Admission)
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { Failure } {
+    let first = admission.drive(mut session, review_authority(admission), REVIEW_MS, 1) catch {
+        reason => fail Failure { rule: "open review $reason" },
+    }
+    require(first.reason == .Blocked && first.dispatches == 0 && session.status() == .Waiting,
+        "review skipped its gate")?
+    let expected = session.fence()
+    let vote = std.json.encode(expected.run != DECLINED)
+    let accepted = passive(mut session, .{
+        expected, command: 1, at_ms: REVIEW_MS, event: .Control(.Signal { channel: "review", payload: vote }),
+    }) catch { reason => fail Failure { rule: "review signal $reason" } }
+    require(accepted == .Fresh(session.fence()) && session.status() == .Ready, "review decision refused")?
+}
+
+priv fn lose_review_reply(mut session: plasmaflow.durable.Session, admission: plasmaflow.catalog.Admission)
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { Failure } {
+    let before = session.query()
+    let worker = review_authority(admission)
+    provide { journalfaults.Interrupt(.Run(before.fence.run), .After) } {
+        let lost = try admission.drive(mut session, worker, REVIEW_MS, 1)
+        require(lost is .Err(.UnknownCommit), "lost publication response appeared fresh")?
+    }
+    let again = try admission.drive(mut session, worker, REVIEW_MS, 1)
+    require(again is .Err(.Stale) && session.query() == before, "duplicate publication authorized the old owner")?
+}
+
+priv fn begin_review(release: Publication, run: u64)
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { Failure } {
+    let admission = release.registry.admit(release.selector, release.submission, run, .Checked) catch {
+        reason => fail Failure { rule: "admit review $reason" },
+    }
+    let receipt = plasmaflow.durable.start(admission.start_request()) catch {
+        reason => fail Failure { rule: "start review $reason" },
+    }
+    require(receipt is .Fresh(_), "expected a new review")?
+    let session = open(admission.start_request().handle)?
+    defer session.close()
+    register_review(mut session, admission)?
+    if run != DECLINED { lose_review_reply(mut session, admission)? }
+}
+
+priv fn settle_review(mut session: plasmaflow.durable.Session, admission: plasmaflow.catalog.Admission)
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { Failure } {
+    let worker = review_authority(admission)
+    let waiting = admission.drive(mut session, worker, RECOVER_MS, 1) catch {
+        reason => fail Failure { rule: "resume review $reason" },
+    }
+    require(waiting.reason == .NeedsEvidence && waiting.dispatches == 0, "restored grant escaped")?
+    let stopped = session.fence().run == CANCEL_REVIEW
+    if stopped { cancel(mut session) catch { reason => fail Failure { rule: "cancel review $reason" } } }
+    let sends = admission.reconcile(mut session, worker, RECOVER_MS) catch {
+        reason => fail Failure { rule: "settle review $reason" },
+    }
+    if stopped {
+        require(sends == 0 && session.status() == .Cancelled, "cancelled review retried")?
+    } else {
+        require(sends == 1 && session.status() == .Ready, "review missed the only authorized retry")?
+    }
+}
+
+priv fn finish_review(release: Publication, run: u64)
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { Failure } {
+    let session = open(.{ run, program: REVIEW })?
+    defer session.close()
+    let admission = restored(release.registry, session)?
+    if run != DECLINED { settle_review(mut session, admission)? }
+    let result = admission.drive(mut session, review_authority(admission), RECOVER_MS, 1) catch {
+        reason => fail Failure { rule: "finish review $reason" },
+    }
+    require(result.reason == .Terminal && result.dispatches == 0, "review dispatched at closure")?
+    let status = session.query()
+    let expected: Option<str> = if run == CANCEL_REVIEW { .None } else { .Some(std.json.encode(run == RETRY_REVIEW)) }
+    require(status.output == expected && session.pending().is_none(), "incorrect review result")?
+    check_bounds(admission, status)?
+}
+
+@derive(Copy)
+priv enum ReviewStage { BeforeReopen, AfterReopen }
+
+priv fn reviews(stage: ReviewStage) needs { plasmaflow.store.Journal } fails { Failure } {
+    let release = publication()?
+    provide { ReviewProvider } {
+        for run in [RETRY_REVIEW, DECLINED, CANCEL_REVIEW] {
+            match stage {
+                .BeforeReopen => begin_review(release, run)?,
+                .AfterReopen => finish_review(release, run)?,
+            }
+        }
+    }
+}

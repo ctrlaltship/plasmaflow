@@ -61,6 +61,7 @@ pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
     pause(registrations, RETRY)?
     pause(registrations, SIGNAL)?
     host_before(registrations)?
+    reviews(.BeforeReopen)?
 }
 
 priv fn restored(registry: plasmaflow.catalog.Registry, session: plasmaflow.durable.Session)
@@ -130,4 +131,5 @@ pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
     complete(registrations, .{ run: RETRY, program: PROGRAM })?
     complete(registrations, .{ run: SIGNAL, program: VOTE })?
     host_after(registrations)?
+    reviews(.AfterReopen)?
 }
