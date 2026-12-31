@@ -67,6 +67,20 @@ The [production resolver](../../packages/effects/effects.blood) is called by a `
 
 [Additional executable checks](../../verification/core_tests.blood) cover all sixteen equality patterns of the four write preconditions, 256 equality patterns for original command receipts, counter boundaries, replay divergence and a swallowed yield. These are concrete and partition-based tests. They do not prove the implementation over every possible 64-bit input or arbitrary history.
 
+## Workflow verification for authors
+
+The [roadmap](../roadmap.md#workflow-verification-for-authors) tracks the author experience. Each row below needs its own evidence against the selected workflow and declared domain. A protocol model can establish a narrower claim independently.
+
+| Property | Required witness or proof | Current scope |
+| :--- | :--- | :--- |
+| Safety | Every prefix that requests `ship` contains an earlier approval with result `true`. A bypass must produce a shortest replayable violation, including when two paths merge. | Planned for named rules in the finite profile. |
+| Coverage | Record every reachable step and branch. Distinguish an unreachable trigger from a tested rule, and incomplete exploration from either result. | The [validator](../../packages/certify/validate.blood) rejects unreachable instructions. Per-rule coverage is open. |
+| Worker correspondence | Replay the same typed decisions with the pinned worker. Reject a modified branch or incompatible release. No replay may grant an operation permit. | [Admission](../admission.md) checks finite prefixes. Exportable counterexamples and regression paths are open. |
+| Possible completion | From **each** reachable state, **some** continuation reaches a declared terminal state. A reachable state with no such path disproves it. | Open for author reports. |
+| Eventual completion | **Every** execution that satisfies the stated fairness assumptions reaches a terminal state. Check deadlocks and fair infinite cycles. Retain the prefix and repeating cycle for a violation. | The [interruption model](#interrupted-operation) has a specific fairness proof. General workflow liveness remains open. |
+
+A wait with a self-loop and an exit illustrates the difference. The exit makes completion possible. Without a guarantee that the awaited event arrives, remaining in the loop forever may still be fair. A timeout, a bounded search or an assumed external reply must never silently turn that case into a proof.
+
 ## Assumptions
 
 | Boundary | Required fact | What would break without it |

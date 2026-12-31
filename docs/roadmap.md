@@ -23,6 +23,21 @@ The first target is a durable executor that can stop after **any** committed tra
 
 **Evidence.** Reject a missing or invalid proof, unknown callback, unverified host effect, inconsistent codec, exhausted bound or incompatible version. Establish replay determinism, resource bounds and progress assumptions for each admitted profile. Require checked equivalence before migrating histories. A proof for one workflow cannot authorize a different program.
 
+### Workflow verification for authors
+
+An author should be able to ask **“Can this workflow ever ship an order before approval?”** and get a result for the exact release, input and limits they intend to deploy. Track each guarantee independently in the [verification ledger](proofs/index.md#workflow-verification-for-authors).
+
+| Deliverable | Acceptance criteria |
+| :--- | :--- |
+| Named safety rules | Declare that `ship` requires an earlier positive `approval`. Evaluate the rule immediately before dispatch on every reachable prefix, including paths that merge. Report the result of each rule separately. |
+| Coverage and diagnostics | Identify unreachable steps, branches and rule triggers. Show which edges the search visited and where it stopped. A rule whose trigger never fires must be flagged explicitly. |
+| Counterexamples | Return a shortest violating trace with stable tie breaking. Show step names and branch outcomes without inputs, secrets or provider payloads. |
+| Replay and regression tests | Run the trace through the pinned SDK worker without issuing external operations. Detect changed code or invalid replies. Save representative paths as repeatable tests, including the failing example. |
+| Search limits | Report the declared domain, explored counts, limits and whether exploration finished. An unfinished search can demonstrate a violation. It cannot certify a passing rule. |
+| Progress | Report whether each reachable state has a path to completion. Track eventual completion of **every fair execution** separately, naming required worker, timer and external delivery assumptions. Show a stalled state or repeating cycle when the stronger check fails. |
+
+**Release gate.** Exercise a valid workflow, a bypass around approval, an unreachable trigger and an exhausted search budget. Include a workflow that can finish but can also wait forever. Run these cases in CI and refuse checked admission when required evidence is missing, violated or inconclusive. Keep arbitrary callbacks outside the finite claim.
+
 ## 3 · Recover operations and waits
 
 **Build.** Complete operation contexts, durable attempts and deferrals, retry budgets and backoff, manual resolution, cancellation cleanup, pause/resume, causal retry lineages and provider receipts. Add durable signal mailboxes, approval choices, polling and news checkpoints.
