@@ -140,7 +140,7 @@ Conclusive evidence must name the exact pending request. Reject contradictory ev
 
 Pause gates new admission while preserving deadlines and received evidence. A stop asks a particular handler to unwind. Cancellation closes admission for the run, revokes waits, propagates to owned children and requests cleanup. A bounded grace period can end the worker process. It cannot prove the absence of an external effect. Resolve outstanding authority before terminal closure.
 
-Retry selects the causal failure only. A handled failure remains part of history. Retain the immutable prefix and the abandoned suffix for audit. Start a new lineage with a recorded retry link. A retry may never reinterpret an already completed effect as fresh work. Program migration likewise requires an explicit new binding, a compatible history transformation and a replay equivalence check.
+Retry selects the causal failure only. A handled failure remains part of history. Retain the immutable prefix and the abandoned suffix for audit. Start a new lineage with a recorded retry link. A retry may never reinterpret an already completed effect as fresh work. Program migration likewise requires an explicit new binding, a compatible history transformation and a replay equivalence check. The [release comparison](compatibility.md) checks unchanged worker histories for a single finite submission. It cannot authorize rewriting stored state.
 
 ## Scheduler and trigger admission
 

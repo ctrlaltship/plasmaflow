@@ -1,0 +1,207 @@
+namespace plasmaflow.certify
+
+priv fn review_release() -> FiniteRelease {
+    .{ code: review_code(), signature: review_signature() }
+}
+
+priv fn changed_at(original: FiniteRelease, candidate: FiniteRelease, inputs: Vec<Argument>, reason: Mismatch,
+    index: u64) -> bool {
+    let .Different(witness) = compare(original, candidate, inputs) else { return false }
+    witness.reason == reason && witness.original.instruction == index
+}
+
+test "behavioral equality allows two new exit addresses and explores both merged replies" {
+    let original = FiniteRelease { code: gates(5) }
+    let equal = split_gate(true)
+    let result = compare(original, equal, [])
+    assert result is .Equivalent(proof) && proof.pairs == 7 && proof.transitions == 10
+        && proof.original.prefixes == 63 && proof.candidate.prefixes == 63
+        && proof.original.terminals == 32 && proof.candidate.terminals == 32
+    assert compare(equal, original, []) is .Equivalent(_)
+    let changed = split_gate(false)
+    let .Different(witness) = compare(original, changed, []) else { assert false; return }
+    assert witness.reason == .Exit && witness.original.instruction == 5 && witness.candidate.instruction == 6
+    let path = witness.original.prefix
+    assert path == witness.candidate.prefix && path.steps.len() == 5
+    for i in 0..4 { assert path.steps[i].branch == .Some(false) }
+    assert path.steps[4].branch == .Some(true)
+    assert replay(original.code, .{}, [], original.limits, path)? == .Return(true)
+    assert replay(changed.code, .{}, [], changed.limits, path)? == .Return(false)
+    assert compare(changed, original, []) is .Different(reverse) && reverse.original.prefix == path
+}
+
+test "breadth first witnesses prefer a short true arm over an earlier deep false arm" {
+    let original = FiniteRelease { code: [
+        .Signal { name: "gate", channel: "votes", branch: .{ yes: 3, no: 1 } },
+        .Until { name: "hold", at: .Literal(.Unsigned(9)), next: 2 },
+        .Record { name: "audit", value: .Literal(.String("private")), next: 4 },
+        .Return(true), .Return(true),
+    ] }
+    let changed = original.clone()
+    changed.code[3] = .Return(false)
+    changed.code[4] = .Return(false)
+    let result = compare(original, changed, [])
+    assert result is .Different(witness) && witness.reason == .Exit && witness.original.step.is_none()
+        && witness.original.prefix.steps == [Hop { name: "gate", branch: .Some(true) }]
+    assert !std.json.encode(result).contains("private")
+    let immediate = FiniteRelease { code: [.Return(true)] }
+    assert compare(original, immediate, []) is .Different(at_entry) && at_entry.reason == .Exit
+        && at_entry.original.prefix.steps.is_empty() && at_entry.candidate.prefix.steps.is_empty()
+}
+
+test "the same concrete record can have two distinct diagnostic trace annotations" {
+    let computed = FiniteRelease {
+        signature: .{ inputs: [.{ name: "enabled", kind: .Boolean }] },
+        code: [
+            .Choose {
+                name: "decision", condition: .{ input: "enabled", equals: .Boolean(true) },
+                branch: .{ yes: 1, no: 2 },
+            },
+            .Return(true), .Return(false),
+        ],
+    }
+    let recorded = FiniteRelease {
+        signature: computed.signature.clone(),
+        code: [.Record { name: "decision", value: .Literal(.Boolean(true)), next: 1 }, .Return(true)],
+    }
+    let yes: Vec<Argument> = [.{ name: "enabled", value: .Boolean(true) }]
+    let no: Vec<Argument> = [.{ name: "enabled", value: .Boolean(false) }]
+    assert compare(computed, recorded, yes) is .Equivalent(_)
+    assert changed_at(computed, recorded, no, .RecordedValue, 0)
+    recorded.code[1] = .Return(false)
+    let .Different(witness) = compare(computed, recorded, yes) else { assert false; return }
+    assert witness.original.prefix.steps[0].branch == .Some(true)
+    assert witness.candidate.prefix.steps[0].branch.is_none()
+    assert replay(computed.code, computed.signature, yes, computed.limits, witness.original.prefix)? == .Return(true)
+    assert replay(recorded.code, recorded.signature, yes, recorded.limits, witness.candidate.prefix)? == .Return(false)
+}
+
+test "the worker checks exact request order, names, absolute deadlines, channels and records" {
+    let original = review_release()
+    let inputs = review_inputs(true)
+    let candidate = original.clone()
+    candidate.code[2] = .Until { name: "renamed", at: .Literal(.Unsigned(99)), next: 3 }
+    assert changed_at(original, candidate, inputs, .Address, 2)
+    candidate.code[2] = .Until { name: "later", at: .Literal(.Unsigned(100)), next: 3 }
+    assert changed_at(original, candidate, inputs, .Deadline, 2)
+    candidate.code[2] = .Record { name: "later", value: .Literal(.Unsigned(99)), next: 3 }
+    assert changed_at(original, candidate, inputs, .Action, 2)
+    candidate.code[2] = original.code[2].clone()
+    candidate.code[3] = .Signal { name: "approval", channel: "private-vote", branch: .{ yes: 4, no: 5 } }
+    assert changed_at(original, candidate, inputs, .Channel, 3)
+    let result = compare(original, candidate, inputs)
+    assert result is .Different(witness) && witness.original.step == .Some("approval")
+    assert !std.json.encode(result).contains("private-vote")
+    assert compare(original, candidate, review_inputs(false)) is .Equivalent(_)
+    let ordered = FiniteRelease { code: [
+        .Record { name: "first", value: .Literal(.String("one")), next: 1 },
+        .Record { name: "second", value: .Literal(.String("two")), next: 2 },
+        .Return(true),
+    ] }
+    let other = ordered.clone()
+    other.code[0] = .Record { name: "first", value: .Literal(.String("different")), next: 1 }
+    assert changed_at(ordered, other, [], .RecordedValue, 0)
+    other.code[0] = .Record { name: "second", value: .Literal(.String("two")), next: 1 }
+    other.code[1] = .Record { name: "first", value: .Literal(.String("one")), next: 2 }
+    assert changed_at(ordered, other, [], .Address, 0)
+}
+
+test "operation versions, built-in codecs, recovery, retry budget and exact arguments remain observable" {
+    let original = review_release()
+    let inputs = review_inputs(true)
+    inputs[1].value = .String("private-original")
+    let candidate = original.clone()
+    candidate.signature.operations[0].version = "next"
+    assert changed_at(original, candidate, inputs, .OperationContract, 1)
+    assert compare(original, candidate, review_inputs(false)) is .Equivalent(_)
+    candidate.signature = original.signature.clone()
+    candidate.signature.operations[0].recovery = .Reconcile
+    assert changed_at(original, candidate, inputs, .OperationContract, 1)
+    candidate.signature = original.signature.clone()
+    candidate.limits.attempts += 1
+    assert changed_at(original, candidate, inputs, .RetryPolicy, 1)
+    candidate.limits = original.limits
+    candidate.code[1] = .Call {
+        name: "lookup", operation: "inspect", input: .Literal(.String("private-candidate")),
+        resume: .Boolean(.{ yes: 2, no: 5 }),
+    }
+    let result = compare(original, candidate, inputs)
+    assert result is .Different(witness) && witness.reason == .Arguments
+    assert !std.json.encode(result).contains("private-")
+    candidate.signature.operations[0].codec = FORMAT + 1
+    assert compare(original, candidate, inputs) is .Inconclusive { side: .Candidate, error: .Codec }
+}
+
+test "aliases and output codecs remain distinguishable even with identical continuations" {
+    let source = call_program(.{ yes: true, no: true }, false, false)
+    let candidate = source.clone()
+    candidate.signature.operations[0].name = "alias"
+    candidate.code[0] = .Call {
+        name: "lookup", operation: "alias", input: .Literal(.String("private")),
+        resume: .Boolean(.{ yes: 1, no: 1 }),
+    }
+    assert changed_at(source, candidate, [], .OperationContract, 0)
+    candidate.signature.operations[0].name = "check"
+    candidate.signature.operations[0].output = .Unit
+    candidate.code[0] = .Call {
+        name: "lookup", operation: "check", input: .Literal(.String("private")), resume: .Unit(1),
+    }
+    assert changed_at(source, candidate, [], .OperationContract, 0)
+    assert changed_at(candidate, source, [], .OperationContract, 0)
+}
+
+test "immediate exits have one paired decision, no deliveries and an empty failure recipe" {
+    let source = FiniteRelease { code: [.Return(true)] }
+    let candidate = source.clone()
+    candidate.limits.steps = 1
+    candidate.limits.attempts = 1
+    assert compare(source, candidate, [], 1) is .Equivalent(proof) && proof.pairs == 1
+        && proof.transitions == 0 && proof.original.terminals == 1 && proof.candidate.terminals == 1
+    candidate.code[0] = .Return(false)
+    assert compare(source, candidate, [], 1) is .Different(found) && found.reason == .Exit
+        && found.candidate.step.is_none() && found.candidate.prefix.steps.is_empty()
+}
+
+test "the reply alphabet compares delivered bytes before pairing destinations" {
+    let original = FiniteRelease { code: gates(1) }
+    let left = verified_release(original, [])?
+    let right = verified_release(original, [])?
+    right.plan.rules[0].edges[0].reply = .Value("null")
+    let result = compare_product(move left, move right, MAX_PREFIXES)?
+    assert result is .Different(found) && found.reason == .Deliveries && found.original.prefix.steps.is_empty()
+}
+
+test "operator retries cannot enter finite admission or compatibility on either side" {
+    let source = FiniteRelease { code: [.Return(true)] }
+    let unsupported = source.clone()
+    unsupported.limits.manual_retries = .Some(1)
+    assert (try check(unsupported.code, .{}, [], unsupported.limits)) is .Err(.Limit)
+    let report = inspect(unsupported.code, .{}, [], unsupported.limits)
+    assert report.error == .Some(.Limit) && !report.proved()
+    assert compare(source, unsupported, []) is .Inconclusive { side: .Candidate, error: .Limit }
+    assert compare(unsupported, source, []) is .Inconclusive { side: .Original, error: .Limit }
+}
+
+test "side-specific resource, policy and comparison limits never certify compatibility" {
+    let small = FiniteRelease { code: gates(5) }
+    let split = split_gate(true)
+    assert compare(small, split, [], 7) is .Equivalent(_)
+    for bound in [0u64, 1, 6, MAX_PREFIXES + 1] {
+        assert compare(small, split, [], bound) is .Inconclusive { side: .Product, error: .SearchLimit }
+    }
+    let large = FiniteRelease { code: gates(12) }
+    assert compare(large, small, []) is .Inconclusive { side: .Original, error: .SearchLimit }
+    assert compare(small, large, []) is .Inconclusive { side: .Candidate, error: .SearchLimit }
+    let limited = small.clone()
+    limited.limits.steps = 4
+    assert compare(small, limited, []) is .Inconclusive { side: .Candidate, error: .Limit }
+    assert compare(review_release(), review_release(), []) is .Inconclusive { side: .Original, error: .BadInput }
+    let unsafe = small.clone()
+    unsafe.invariants = [.{ name: "blocked", when: .Success, rule: .Forbid(.{ step: "gate-0" }) }]
+    assert compare(small, unsafe, []) is .Inconclusive { side: .Candidate, error: .Violated }
+    let never = FiniteRelease {
+        code: [.Record { name: "decline", value: .Literal(.Boolean(false)), next: 1 }, .Return(false)],
+        invariants: [.{ name: "vacuous", when: .Success, rule: .Require(.{ step: "decline" }) }],
+    }
+    assert compare(never, never, []) is .Inconclusive { side: .Original, error: .Inconclusive }
+}

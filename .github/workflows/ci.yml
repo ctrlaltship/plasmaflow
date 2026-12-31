@@ -66,6 +66,11 @@ jobs:
             test "$actual" -eq "$expected"
           }
           "$checker" check "$review" --json
+          "$checker" compare "$review" examples/checks/review-reordered.json --json
+          check_exit 1 compare "$review" examples/checks/review-updated-operation.json --json
+          check_exit 2 compare "$review" examples/checks/unreached.json
+          check_exit 3 compare "$review" examples/checks/review-reordered.json --max-pairs 3
+          check_exit 3 compare "$review" "$broken"
           check_exit 1 check "$broken"
           check_exit 3 check examples/checks/unreached.json
           check_exit 1 check "$review" --require-progress

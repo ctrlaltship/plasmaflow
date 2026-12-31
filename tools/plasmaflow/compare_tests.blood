@@ -1,0 +1,178 @@
+namespace plasmaflow.cli
+
+priv fn next_review(broken: bool = false) -> plasmaflow.catalog.Workflow {
+    let candidate = review(broken)
+    candidate.version = "2"
+    candidate.program = 42
+    move candidate
+}
+
+priv fn comparison_files(move workflow: plasmaflow.catalog.Workflow, release: str = "2") -> Documents {
+    let project = plasmaflow.catalog.Project {
+        release: .{ id: "editorial", version: release.clone() }, default_workflow: workflow.id.clone(),
+        workflows: [workflow],
+    }
+    let text = "{\"format\":1,\"project\":${std.json.encode(project)},\"task\":{\"label\":${std.json.encode(SECRET)}}}"
+    Documents { definition: fixture(review(false)), candidate: .Some(text) }
+}
+
+priv fn compare_json(files: Documents) -> Output fails { Fault } {
+    command(["compare", "old", "new", "--json"], files)?
+}
+
+test "compare requires two bounded source files and dedicated options" {
+    let parsed = arguments(["compare", "a", "b", "--max-pairs", "4", "--candidate-workflow", "new"])?
+    assert parsed.mode is .Compare && parsed.file == "a" && parsed.comparison.file == .Some("b")
+    assert parsed.comparison.max_pairs == 4 && parsed.comparison.workflow == .Some("new")
+    assert (try arguments(["compare", "a", "--json"])) is .Err(.Compare(.Missing))
+    assert (try arguments(["compare", "a", "b", "c"])) is .Err(.Usage)
+    assert (try arguments(["compare", "a", "b", "--max-pairs", "0"])) is .Err(.Compare(.PairLimit))
+    assert (try arguments(["compare", "a", "b", "--max-pairs", "${plasmaflow.certify.MAX_PREFIXES + 1}"])) is .Err(.Compare(.PairLimit))
+    assert (try arguments(["compare", "a", "b", "--max-pairs", "01"])) is .Err(.BadNumber)
+    assert (try arguments(["compare", "a", "b", "--max-pairs", "1", "--max-pairs", "2"])) is .Err(.DuplicateOption)
+    assert (try arguments(["compare", "a", "b", "--paths", "0"])) is .Err(.CheckOption)
+    assert (try arguments(["compare", "a", "b", "--assume-operations"])) is .Err(.CheckOption)
+    assert (try arguments(["compare", "a", "b", "--trace", "trace"])) is .Err(.ReplayOption)
+    assert (try arguments(["check", "a", "--max-pairs", "4"])) is .Err(.Compare(.Option))
+    assert (try arguments(["replay", "a", "--candidate-workflow", "x"])) is .Err(.Compare(.Option))
+}
+
+test "comparison pins both selections, counts every matched reply and never prints submitted values" {
+    let files = comparison_files(next_review())
+    let output = compare_json(files)?
+    let result = std.json.decode<Comparison>(output.body)?
+    assert output.exit == OK && result.exit == OK && result.status == "equivalent"
+    assert result.original.version == "1" && result.original.program == 41 && result.original.release.version == "1"
+    assert result.candidate.version == "2" && result.candidate.program == 42 && result.candidate.release.version == "2"
+    assert result.evidence is .Some(counts) && counts.pairs == 4 && counts.transitions == 3
+        && counts.prefixes_per_release == 4 && counts.terminals_per_release == 2
+    assert result.max_pairs == plasmaflow.certify.MAX_PREFIXES && result.counterexample.is_none()
+    assert result.side.is_none() && result.error.is_none()
+    assert !output.body.contains(SECRET) && output.body == compare_json(files)?.body
+    let text = command(["compare", "old", "new", "--max-pairs", "4"], files)?
+    assert text.exit == OK && !text.body.contains(SECRET) && text.body.contains("4 pairs, 3 matched replies")
+    files.candidate = .Some(files.definition.clone())
+    assert compare_json(files)?.exit == OK
+}
+
+test "candidate workflow overrides the shared workflow selector and default choices resolve independently" {
+    let renamed = next_review()
+    renamed.id = "renamed"
+    let files = comparison_files(move renamed)
+    let resolved = std.json.decode<Comparison>(compare_json(files)?.body)?
+    assert resolved.original.workflow == "review" && resolved.candidate.workflow == "renamed"
+    let unknown = command(["compare", "old", "new", "--workflow", "review", "--json"], files)?
+    assert unknown.exit == INVALID && std.json.decode<Failure>(unknown.body)?.error == "workflow"
+    let args: Vec<str> = ["compare", "old", "new", "--workflow", "review", "--candidate-workflow", "renamed", "--json"]
+    assert command(args, files)?.body == compare_json(files)?.body
+}
+
+test "a differing record reports both shortest recipes and no record or argument bytes" {
+    let changed = next_review()
+    changed.entry = .Finite([
+        .Signal { name: "gate", channel: "review", branch: .{ yes: 2, no: 1 } },
+        .Return(false),
+        .Record { name: "publish", value: .Literal(.String("private-candidate")), next: 3 },
+        .Return(true),
+    ])
+    let files = comparison_files(move changed)
+    let output = compare_json(files)?
+    let report = std.json.decode<Comparison>(output.body)?
+    assert output.exit == VIOLATED && report.exit == VIOLATED && report.status == "different"
+    assert report.evidence.is_none() && report.side.is_none() && report.error.is_none()
+    let .Some(witness) = report.counterexample else { assert false; return }
+    assert witness.reason == .RecordedValue && witness.original.instruction == 1 && witness.candidate.instruction == 2
+    assert witness.original.prefix == witness.candidate.prefix && witness.original.prefix.steps.len() == 1
+    assert witness.original.prefix.steps[0].branch == .Some(true) && witness.candidate.step == .Some("publish")
+    let text = command(["compare", "old", "new"], files)?
+    assert text.exit == VIOLATED && text.body.contains("\"gate\"=true") && text.body.contains("RecordedValue")
+    assert !text.body.contains(SECRET) && !output.body.contains(SECRET)
+    assert !text.body.contains("private-candidate") && !output.body.contains("private-candidate")
+}
+
+test "conflicting release identities, changed subjects and unequal submissions fail before any success" {
+    let files = comparison_files(next_review(), "1")
+    let conflict = compare_json(files)?
+    assert conflict.exit == INVALID && std.json.decode<Failure>(conflict.body)?.error == "release_conflict"
+    let reused = next_review()
+    reused.program = 41
+    assert std.json.decode<Failure>(compare_json(comparison_files(move reused))?.body)?.error == "release_conflict"
+    let callback = next_review()
+    callback.entry = .Callback(.{ id: "dev", version: "1" })
+    assert std.json.decode<Failure>(compare_json(comparison_files(move callback))?.body)?.error == "profile"
+    let subject = next_review()
+    subject.subject = .Some("draft")
+    let drift = compare_json(comparison_files(move subject))?
+    assert drift.exit == INVALID && std.json.decode<Failure>(drift.body)?.error == "normalization"
+    let different = comparison_files(next_review())
+    different.definition = different.definition.replace(SECRET, "changed-private-value")
+    let rejected = compare_json(different)?
+    assert rejected.exit == INVALID && std.json.decode<Failure>(rejected.body)?.error == "submission"
+    assert !rejected.body.contains(SECRET) && !rejected.body.contains("changed-private-value")
+}
+
+test "field order is immaterial but task and ordinary input sources stay distinct" {
+    let original = review(false)
+    original.inputs.push(.{ name: "a", kind: .Unsigned })
+    original.inputs.push(.{ name: "b", kind: .Boolean })
+    let candidate = next_review()
+    candidate.inputs = original.inputs.clone()
+    let files = comparison_files(move candidate)
+    let reordered = r#""inputs":{"b":true,"a":1},"task""#
+    let forward = r#""inputs":{"a":1,"b":true},"task""#
+    files.definition = fixture(move original).replace(r#""task""#, forward)
+    let .Some(text) = files.candidate else { assert false; return }
+    files.candidate = .Some(text.replace(r#""task""#, reordered))
+    assert compare_json(files)?.exit == OK
+    files.candidate = .Some(text.replace(r#""task""#, r#""inputs""#))
+    assert std.json.decode<Failure>(compare_json(files)?.body)?.error == "submission"
+}
+
+test "limits and failed invariants identify the affected side without a partial proof" {
+    let files = comparison_files(next_review())
+    let output = command(["compare", "old", "new", "--max-pairs", "3", "--json"], files)?
+    let stopped = std.json.decode<Comparison>(output.body)?
+    assert output.exit == INCONCLUSIVE && stopped.status == "inconclusive"
+    assert stopped.max_pairs == 3 && stopped.side == .Some(.Product) && stopped.error == .Some(.SearchLimit)
+    assert stopped.evidence.is_none() && stopped.counterexample.is_none() && stopped.message.contains("--max-pairs")
+    let short = next_review()
+    short.limits.steps = 1
+    let bounded = std.json.decode<Comparison>(compare_json(comparison_files(move short))?.body)?
+    assert bounded.exit == INCONCLUSIVE && bounded.side == .Some(.Candidate) && bounded.error == .Some(.Limit)
+    let broken = comparison_files(next_review(true))
+    let unsafe = std.json.decode<Comparison>(compare_json(broken)?.body)?
+    assert unsafe.exit == INCONCLUSIVE && unsafe.error == .Some(.Violated) && unsafe.side == .Some(.Candidate)
+    let text = command(["compare", "old", "new"], broken)?
+    assert text.body.contains("Candidate") && text.body.contains("Violated") && !text.body.contains(SECRET)
+}
+
+test "a mismatch at entry still requires enough bytes for the complete candidate pin" {
+    let source = load(fixture(review(false)), .None)?
+    let report = inspect(source)?
+    let .Some(summary) = report.evidence else { assert false; return }
+    let candidate = next_review()
+    candidate.entry = .Finite([
+        .Signal { name: "gate", channel: "revote", branch: .{ yes: 1, no: 2 } },
+        .Record { name: "publish", value: .Input("draft"), next: 3 },
+        .Return(false), .Return(true),
+    ])
+    let difference = std.json.decode<Comparison>(compare_json(comparison_files(candidate.clone()))?.body)?
+    assert difference.counterexample is .Some(witness) && witness.reason == .Channel
+    candidate.limits.bytes = summary.maximum.bytes
+    let blocked = std.json.decode<Comparison>(compare_json(comparison_files(move candidate))?.body)?
+    assert blocked.exit == INCONCLUSIVE && blocked.side == .Some(.Candidate) && blocked.error == .Some(.Limit)
+    assert blocked.counterexample.is_none() && blocked.evidence.is_none()
+}
+
+test "both files require the same strict size, duplicate-key and schema checks" {
+    let files = comparison_files(next_review())
+    files.candidate = .Some(r#"{"format":1,"format":1}"#)
+    assert std.json.decode<Failure>(compare_json(files)?.body)?.error == "duplicate_key"
+    files.candidate = .Some(r#"{"format":1,"project":{},"foreign":1}"#)
+    assert std.json.decode<Failure>(compare_json(files)?.body)?.error == "unknown_field"
+    let text = "x"
+    while text.len() <= plasmaflow.codec.MAX_PAYLOAD_BYTES { text.push(text.clone()) }
+    files.candidate = .Some(move text)
+    let rejected = compare_json(files)?
+    assert rejected.exit == INVALID && std.json.decode<Failure>(rejected.body)?.error == "file_limit"
+}

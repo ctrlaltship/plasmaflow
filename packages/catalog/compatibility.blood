@@ -1,0 +1,124 @@
+namespace plasmaflow.catalog
+
+/// Both default workflow selections are resolved before returning identities.
+@derive(Eq, std.Json)
+pub struct ReleasePin {
+    pub project: Release,
+    pub workflow: Release,
+    pub program: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct ReleaseComparison {
+    pub original: ReleasePin,
+    pub candidate: ReleasePin,
+    pub result: plasmaflow.certify.Compatibility,
+}
+
+priv struct ComparisonInput {
+    priv release: view Published,
+    priv workflow: view Workflow,
+    priv code: view Vec<plasmaflow.certify.Instruction>,
+    priv values: Vec<plasmaflow.certify.Argument>,
+    priv subject: Option<str>,
+}
+
+priv fn finite_code(workflow: Workflow) -> view Vec<plasmaflow.certify.Instruction> fails { Error } {
+    match workflow.entry {
+        .Finite(code) => code,
+        .Callback(_) => fail .WrongProfile,
+    }
+}
+
+priv fn comparison_input(registry: Registry, selector: Selector, submission: Submission)
+    -> ComparisonInput from { registry } fails { Error } {
+    let .Some(release) = registry.releases.get_view(selector.project) else { fail .Missing }
+    let workflow = select_workflow(release.project, selector)?
+    let code = finite_code(workflow)?
+    let values = normalize(workflow, submission)?
+    let selected = subject(workflow, values)?
+    ComparisonInput { release, workflow, code, values, subject: move selected }
+}
+
+priv fn finite_release(input: ComparisonInput) -> plasmaflow.certify.FiniteRelease fails { Error } {
+    plasmaflow.certify.FiniteRelease {
+        code: input.code.to_owned(), signature: signature(input.release.project, input.workflow)?,
+        limits: input.workflow.limits, invariants: input.workflow.invariants.clone(),
+    }
+}
+
+priv fn release_pin(input: ComparisonInput) -> ReleasePin {
+    let workflow = input.workflow
+    ReleasePin {
+        project: input.release.project.release.clone(), program: workflow.program,
+        workflow: .{ id: workflow.id.clone(), version: workflow.version.clone() },
+    }
+}
+
+/// Normalization is by name. Reordering declarations alone preserves the
+/// concrete submission. An implicit default cannot silently change its value.
+priv fn same_submission(left: ComparisonInput, right: ComparisonInput) -> bool {
+    if left.subject != right.subject || left.values.len() != right.values.len() { return false }
+    for value in left.values {
+        let .Some(other) = find(right.values, value.name) else { return false }
+        if other != value.value { return false }
+    }
+    true
+}
+
+/// Price the exact checked pin and resolve placement using freshly computed
+/// evidence. The transient launch is discarded and never leaves this module.
+priv fn fits_pin(move input: ComparisonInput, run: u64, evidence: plasmaflow.certify.Evidence)
+    -> bool fails { Error } {
+    let _ = seal(input.release, input.workflow, run, .Checked, move input.values, move input.subject,
+        .Some(evidence.clone())) catch {
+        Error.Limit => return false,
+        error => fail error,
+    }
+    true
+}
+
+priv fn compare_inputs(move original: ComparisonInput, move candidate: ComparisonInput, run: u64, max_pairs: u64)
+    -> plasmaflow.certify.Compatibility fails { Error } {
+    if !same_submission(original, candidate) { fail .ChangedPin }
+    let before = finite_release(original)?
+    let after = finite_release(candidate)?
+    let pair = plasmaflow.certify.prepare_comparison(before, after, original.values, max_pairs) catch {
+        issue => return issue.verdict(),
+    }
+    if !fits_pin(move original, run, pair.original_evidence())? {
+        return .Inconclusive { side: .Original, error: .Limit }
+    }
+    if !fits_pin(move candidate, run, pair.candidate_evidence())? {
+        return .Inconclusive { side: .Candidate, error: .Limit }
+    }
+    plasmaflow.certify.PreparedComparison.evaluate(move pair)
+}
+
+/// Compare two published finite releases for a submission. No callback,
+/// dispatch, journal transition or migration follows from this report.
+pub fn Registry.compare(registry: Registry, original: Selector, candidate: Selector, submission: Submission,
+    run: u64 = 1, max_pairs: u64 = plasmaflow.certify.MAX_PREFIXES) -> ReleaseComparison fails { Error } {
+    if !valid_id(run) { fail .InvalidPolicy }
+    let left = comparison_input(registry, original, submission)?
+    let right = comparison_input(registry, candidate, submission)?
+    let before = release_pin(left)
+    let after = release_pin(right)
+    let result = compare_inputs(move left, move right, run, max_pairs)?
+    ReleaseComparison { original: move before, candidate: move after, result }
+}
+
+/// Revalidate the exact source pin and preserve its materialized defaults
+/// when asking how a candidate would behave for an existing submission.
+pub fn Registry.compare_pin(registry: Registry, original: plasmaflow.api.Start, candidate: Selector,
+    max_pairs: u64 = plasmaflow.certify.MAX_PREFIXES) -> ReleaseComparison fails { Error } {
+    if original.profile != .Finite { fail .WrongProfile }
+    let _ = registry.restore(original)?
+    let pin = plasmaflow.codec.decode<Pin>(original.input, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
+        _ => fail .ChangedPin,
+    }
+    let workflow = registry.project(pin.project)?.workflow(original.workflow)?
+    let submission = restored_submission(workflow, pin.values)?
+    let selector = Selector { project: move pin.project, workflow: .Some(original.workflow.clone()) }
+    registry.compare(selector, candidate, submission, original.handle.run, max_pairs)?
+}

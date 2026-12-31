@@ -1,0 +1,132 @@
+namespace plasmaflow.certify
+
+/// Every Boolean response function, including constants, over one call.
+@derive(Copy, Eq, std.Json)
+priv struct Answers { priv no: bool, priv yes: bool }
+
+@derive(Copy, Eq, std.Json)
+priv struct ReleaseTrial {
+    priv before: Answers,
+    priv after: Answers,
+    priv rearrange: bool,
+    priv changed_version: bool,
+}
+
+@derive(Copy)
+priv struct ReleaseModel {}
+
+impl verify.Named<ReleaseTrial> for ReleaseModel {
+    fn action_name(_model: Self, trial: ReleaseTrial) -> str { std.json.encode(trial) }
+}
+
+impl verify.Model<bool, ReleaseTrial> for ReleaseModel {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+    fn actions(_model: Self, _s: bool, mut out: Vec<ReleaseTrial>) {
+        let answers: Vec<Answers> = []
+        for no in [false, true] {
+            for yes in [false, true] { answers.push(.{ no, yes }) }
+        }
+        for before in answers {
+            for after in answers {
+                for rearrange in [false, true] {
+                    for changed_version in [false, true] {
+                        out.push(.{ before, after, rearrange, changed_version })
+                    }
+                }
+            }
+        }
+    }
+    fn step(_model: Self, state: bool, _trial: ReleaseTrial) -> Option<bool> { .Some(state) }
+    fn check(_model: Self, _s: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+@derive(Copy, Eq)
+priv enum ComparisonOutcome { Equal, Binding, Exit(bool), Invalid }
+
+/// The independent oracle only knows a binding and its two answers.
+priv fn expected_comparison(trial: ReleaseTrial) -> ComparisonOutcome {
+    if trial.changed_version { return .Binding }
+    if trial.before.no != trial.after.no { return .Exit(false) }
+    if trial.before.yes != trial.after.yes { return .Exit(true) }
+    .Equal
+}
+
+/// Normally share equal destinations. The alternative always splits and
+/// lays the true destination out first, reversing physical instruction order.
+priv fn call_program(answers: Answers, rearrange: bool, changed_version: bool) -> FiniteRelease {
+    let contract = Operation {
+        name: "check", version: if changed_version { "2" } else { "1" },
+        recovery: .Repeatable, input: .String, output: .Boolean,
+    }
+    let merge = !rearrange && answers.no == answers.yes
+    let branch = Branch { yes: if merge || rearrange { 1 } else { 2 }, no: if rearrange { 2 } else { 1 } }
+    let code: Vec<Instruction> = [
+        .Call { name: "lookup", operation: "check", input: .Literal(.String("private")), resume: .Boolean(branch) },
+        .Return(if rearrange { answers.yes } else { answers.no }),
+    ]
+    if !merge { code.push(.Return(if rearrange { answers.no } else { answers.yes })) }
+    FiniteRelease { code, signature: .{ operations: [contract] } }
+}
+
+priv fn comparison_outcome(result: Compatibility) -> ComparisonOutcome {
+    if result is .Equivalent(proof) && proof.transitions == 2
+        && proof.original.terminals == 2 && proof.candidate.terminals == 2 { return .Equal }
+    let .Different(witness) = result else { return .Invalid }
+    let before = witness.original
+    let after = witness.candidate
+    if before.prefix != after.prefix || before.step != after.step { return .Invalid }
+    let steps = before.prefix.steps
+    if witness.reason == .OperationContract && steps.is_empty() && before.step == .Some("lookup")
+        && before.instruction == 0 && after.instruction == 0 { return .Binding }
+    if witness.reason == .Exit && before.step.is_none() && steps.len() == 1
+        && steps[0].name == "lookup" && steps[0].branch is .Some(bit) { return .Exit(bit) }
+    .Invalid
+}
+
+@derive(Copy, Eq)
+priv enum Omission { None, Version, TrueAnswer }
+
+@derive(Copy)
+priv struct ReleaseSut {
+    priv omit: Omission,
+    priv result: ComparisonOutcome = .Invalid,
+}
+
+impl verify.Snapshot<ComparisonOutcome> for ReleaseSut {
+    fn save(sut: Self) -> ComparisonOutcome { sut.result }
+    fn restore(mut sut: Self, move saved: ComparisonOutcome) { sut.result = saved }
+}
+
+impl verify.Sut<bool, ReleaseTrial> for ReleaseSut {
+    fn reset(mut sut: Self) { sut.result = .Invalid }
+    fn apply(mut sut: Self, trial: ReleaseTrial) fails { verify.Refused } {
+        let after = trial.after
+        if sut.omit == .TrueAnswer { after.yes = trial.before.yes }
+        let original = call_program(trial.before, false, false)
+        let candidate = call_program(after, trial.rearrange, trial.changed_version && sut.omit != .Version)
+        sut.result = comparison_outcome(compare(original, candidate, []))
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+priv fn refine_comparison(omit: Omission) -> verify.Proof<ReleaseTrial> needs { std.test.Asserts } {
+    let spec = verify.spec<ReleaseModel, bool, ReleaseTrial>(ReleaseModel {})
+    let found = spec.try_explore(.{ name: "paired-releases" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 64, depth: 1, .. } }
+    let sut = ReleaseSut { omit }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "equivalence-and-witness" },
+        { state => state }, { _state, trial, actual => actual.result == expected_comparison(trial) },
+    )
+}
+
+test "all sixty-four finite release trials refine the binding and Boolean response table" {
+    refine_comparison(.None).assert_proved()
+}
+
+test "ignoring the binding or a true response breaks compatibility refinement" {
+    verify.breaks("forgot-binding", refine_comparison(.Version), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("forgot-true", refine_comparison(.TrueAnswer), kind: .Some(.ConformOutput)).assert_caught()
+}

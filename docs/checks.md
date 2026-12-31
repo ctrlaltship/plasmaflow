@@ -26,6 +26,17 @@ blood run plasmaflow.cli.main --frozen -- replay examples/checks/review.json --t
 
 For the selected property, the worker completes `publish` after rejection and returns `true`. The submitted trace in the last command instead reaches `Return(false)` in the passing workflow.
 
+## Check a proposed change
+
+[Compare two releases](compatibility.md) on the same submission. Reordering the exits in the example preserves its four decisions. Changing the operation version changes what the worker would call after a positive review.
+
+```sh
+blood run plasmaflow.cli.main --frozen -- compare examples/checks/review.json examples/checks/review-reordered.json
+blood run plasmaflow.cli.main --frozen -- compare examples/checks/review.json examples/checks/review-updated-operation.json --json
+```
+
+The second command exits 1 with a shortest difference. Each side includes its own replay trace. The comparison never changes an existing run.
+
 ## Check progress independently
 
 The default `check` exit code follows the safety rules and worker correspondence. The report also answers two questions about the selected input.

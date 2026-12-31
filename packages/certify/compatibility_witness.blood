@@ -1,0 +1,33 @@
+namespace plasmaflow.certify
+
+/// Build the two step recipes from one chain of matching wire deliveries.
+/// The queue orders parents before children and breaks Boolean ties false first.
+priv fn location(plan: Plan, queue: Vec<Arrival>, index: u64, original: bool) -> Location fails { Error } {
+    let target = queue[index].pair
+    let pc = if original { target.original } else { target.candidate }
+    let visits: Vec<Visit> = []
+    let cursor = index
+    while queue[cursor].parent is .Some(parent) {
+        if parent >= cursor { fail .Divergence }
+        let next = queue[cursor]
+        let prior = queue[parent].pair
+        visits.push(.{
+            pc: if original { prior.original } else { prior.candidate },
+            branch: if original { next.original_bit } else { next.candidate_bit },
+        })
+        cursor = parent
+    }
+    visits.reverse()
+    let prefix = redacted(plan.rules, visits)?
+    let reached = replay_plan(plan, prefix)?
+    if reached != endpoint(plan.rules[pc].expected)? { fail .Divergence }
+    let step: Option<str> = match move reached { .Before(name) => .Some(name), .Return(_) => .None }
+    Location { instruction: pc, step, prefix }
+}
+
+priv fn difference(before: Plan, after: Plan, queue: Vec<Arrival>, index: u64, reason: Mismatch)
+    -> Compatibility fails { Error } {
+    let original = location(before, queue, index, true)?
+    let candidate = location(after, queue, index, false)?
+    .Different(.{ reason, original, candidate })
+}

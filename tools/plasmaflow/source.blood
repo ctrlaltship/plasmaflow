@@ -10,6 +10,7 @@ priv struct Documents {
     priv definition: str,
     priv trace: Option<str> = .None,
     priv cases: Option<str> = .None,
+    priv candidate: Option<str> = .None,
 }
 
 priv fn read_documents(options: Options) -> Documents needs { std.sys.Fs } fails { Fault } {
@@ -17,8 +18,14 @@ priv fn read_documents(options: Options) -> Documents needs { std.sys.Fs } fails
     let trace: Option<str> = if options.selection is .Trace(file) {
         .Some(read_file(file)?)
     } else { .None }
-    let cases: Option<str> = if options.cases_file is .Some(file) { .Some(read_file(file)?) } else { .None }
-    Documents { definition, trace, cases }
+    let cases = optional_file(options.cases_file)?
+    let candidate = optional_file(options.comparison.file)?
+    Documents { definition, trace, cases, candidate }
+}
+
+priv fn optional_file(path: Option<str>) -> Option<str> needs { std.sys.Fs } fails { Fault } {
+    if path is .Some(file) { return .Some(read_file(file)?) }
+    .None
 }
 
 priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { Fault } {
@@ -91,16 +98,26 @@ priv fn validate_header(root: std.json.DocNode) fails { Fault } {
     }
 }
 
-priv fn load(text: str, workflow: Option<str>) -> Source fails { Fault } {
+priv struct Declaration {
+    priv project: plasmaflow.catalog.Project,
+    priv submission: plasmaflow.catalog.Submission,
+}
+
+priv fn declaration(text: str) -> Declaration fails { Fault } {
     let doc = document(text)?
     let root = doc.root()
     validate_header(root)?
     let .Some(node) = root.get("project") else { fail .Format }
     let project = typed<plasmaflow.catalog.Project>(node, .Project)?
-    let selector = plasmaflow.catalog.Selector { project: project.release.clone(), workflow: workflow.clone() }
+    Declaration { project, submission: .{ values: values(root, "inputs")?, task: values(root, "task")? } }
+}
+
+priv fn load(text: str, workflow: Option<str>) -> Source fails { Fault } {
+    let source = declaration(text)?
+    let selector = plasmaflow.catalog.Selector { project: source.project.release.clone(), workflow: workflow.clone() }
     let registry = plasmaflow.catalog.Registry.new()
-    registry.publish(move project) catch { reason => fail .Catalog(reason) }
-    Source { registry, selector, submission: .{ values: values(root, "inputs")?, task: values(root, "task")? } }
+    registry.publish(move source.project) catch { reason => fail .Catalog(reason) }
+    Source { registry, selector, submission: move source.submission }
 }
 
 priv fn parse_trace(text: str) -> plasmaflow.certify.Trace fails { Fault } {

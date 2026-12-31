@@ -1,0 +1,79 @@
+namespace plasmaflow.cli
+
+/// Use the same representative run ID as a single-file inspection.
+priv const COMPARISON_RUN: u64 = 1
+
+priv struct ComparisonOptions {
+    priv file: Option<str> = .None,
+    priv workflow: Option<str> = .None,
+    priv max_pairs: u64 = plasmaflow.certify.MAX_PREFIXES,
+}
+
+@derive(Copy, Eq)
+priv enum ComparisonError { Missing, Option, PairLimit, Submission, Normalization, Conflict }
+
+priv fn comparison_failure(error: ComparisonError) -> Failure {
+    match error {
+        .Missing => invalid("candidate_file", "Supply the original file followed by the candidate file."),
+        .Option => invalid("compare_option", "Use --candidate-workflow and --max-pairs with compare only."),
+        .PairLimit => invalid("pair_limit", "Choose --max-pairs between 1 and ${plasmaflow.certify.MAX_PREFIXES}."),
+        .Submission => invalid("submission", "Use the same inputs and task fields, types and values in both files."),
+        .Normalization => invalid("normalization", "Check that the defaults, named values and selected subject agree."),
+        .Conflict => invalid("release_conflict", "Use new versions for changed declarations and a unique program ID for a new workflow version."),
+    }
+}
+
+priv fn comparison_option(mut options: Options, key: str, value: str) fails { Fault } {
+    if !(options.mode is .Compare) { fail .Compare(.Option) }
+    if key == "--candidate-workflow" {
+        options.comparison.workflow = .Some(value.clone())
+        return
+    }
+    let limit = number(value)?
+    if limit == 0 || limit > plasmaflow.certify.MAX_PREFIXES { fail .Compare(.PairLimit) }
+    options.comparison.max_pairs = limit
+}
+
+/// The document reader has already rejected duplicate names. Each object
+/// compares by typed membership so JSON field order has no significance.
+priv fn same_fields(left: Vec<plasmaflow.certify.Argument>, right: Vec<plasmaflow.certify.Argument>) -> bool {
+    if left.len() != right.len() { return false }
+    for field in left {
+        if !right.contains(field) { return false }
+    }
+    true
+}
+
+priv fn register_candidate(mut source: Source, move candidate: plasmaflow.catalog.Project) fails { Fault } {
+    if candidate.release == source.selector.project {
+        let known = source.registry.project(source.selector.project) catch { reason => fail .Catalog(reason) }
+        if known != candidate { fail .Compare(.Conflict) }
+        return
+    }
+    source.registry.publish(move candidate) catch {
+        plasmaflow.catalog.Error.IncompatibleVersion => fail .Compare(.Conflict),
+        reason => fail .Catalog(reason),
+    }
+}
+
+/// The registry resolves both selectors and validates both normalizations.
+/// Only the common submission is passed to the actual worker comparison.
+priv fn compare_releases(move original: Source, options: ComparisonOptions, candidate: Option<str>, json: bool)
+    -> Output fails { Fault } {
+    let .Some(text) = candidate else { fail .Compare(.Missing) }
+    let next = declaration(text)?
+    if !same_fields(original.submission.values, next.submission.values)
+        || !same_fields(original.submission.task, next.submission.task) { fail .Compare(.Submission) }
+    let workflow = if options.workflow.is_some() { options.workflow.clone() } else { original.selector.workflow.clone() }
+    let selector = plasmaflow.catalog.Selector { project: next.project.release.clone(), workflow }
+    register_candidate(mut original, move next.project)?
+    let result = original.registry.compare(
+        original.selector, selector, original.submission, COMPARISON_RUN, options.max_pairs,
+    ) catch {
+        plasmaflow.catalog.Error.ChangedPin => fail .Compare(.Normalization),
+        reason => fail .Catalog(reason),
+    }
+    let report = comparison_report(move result, options.max_pairs)
+    let body = if json { std.json.encode(report) } else { comparison_summary(report) }
+    Output { exit: report.exit, body }
+}

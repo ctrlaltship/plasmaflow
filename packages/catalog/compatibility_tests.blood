@@ -1,0 +1,121 @@
+namespace plasmaflow.catalog
+
+priv fn next_selector() -> Selector {
+    .{ project: .{ id: "requests", version: "2027" }, workflow: .Some("review") }
+}
+
+priv fn next_project() -> Project {
+    let candidate = example_project()
+    candidate.release = next_selector().project
+    candidate.workflows[0].version = "2"
+    candidate.workflows[0].program = 9
+    move candidate
+}
+
+test "release comparison resolves default selectors and preserves the exact original checked start" {
+    let registry = example_registry()?
+    let candidate = next_project()
+    candidate.workflows[0].inputs.reverse()
+    registry.publish(move candidate)?
+    let before = example_selector()
+    let after = next_selector()
+    let admitted = registry.admit(before, example_input(), 53, .Checked)?
+    let start = admitted.start_request().to_owned()
+    let report = registry.compare(before, after, example_input(), 53)?
+    assert report.original == ReleasePin { project: example_release(), workflow: .{ id: "review", version: "1" }, program: 8 }
+    assert report.candidate == ReleasePin { project: after.project.clone(), workflow: .{ id: "review", version: "2" }, program: 9 }
+    assert report.result is .Equivalent(proof) && proof.original == proof.candidate && proof.pairs == 4
+    assert !std.json.encode(report).contains("case-8")
+    assert registry.compare_pin(start, after)? == report
+    assert registry.restore(start)?.start_request() == admitted.start_request()
+    assert (try registry.compare(before, after, example_input(), 0)) is .Err(.InvalidPolicy)
+    start.handle.run += 1
+    assert (try registry.compare_pin(start, after)) is .Err(.ChangedPin)
+    start.handle.run -= 1
+    start.profile = .General
+    assert (try registry.compare_pin(start, after)) is .Err(.WrongProfile)
+}
+
+test "a manual retry budget is invalid at publication and in a supplied finite start" {
+    let registry = example_registry()?
+    let candidate = next_project()
+    candidate.workflows[0].limits.manual_retries = .Some(1)
+    assert (try registry.publish(move candidate)) is .Err(.InvalidPolicy)
+    registry.publish(next_project())?
+    let admitted = registry.admit(example_selector(), example_input(), 5, .Checked)?
+    let start = admitted.start_request().to_owned()
+    start.limits.manual_retries = .Some(1)
+    assert !start.valid()
+    assert (try registry.compare_pin(start, next_selector())) is .Err(.ChangedPin)
+}
+
+test "the same fresh omission changes meaning while the existing pin keeps its materialized default" {
+    let registry = example_registry()?
+    let candidate = next_project()
+    candidate.workflows[0].inputs[0].fallback = .Some(.Boolean(false))
+    registry.publish(move candidate)?
+    let original = example_selector()
+    let next = next_selector()
+    assert (try registry.compare(original, next, example_input())) is .Err(.ChangedPin)
+    let admission = registry.admit(original, example_input(), 8, .Checked)?
+    assert registry.compare_pin(admission.start_request(), next)?.result is .Equivalent(_)
+    let explicit = example_input()
+    explicit.values.push(.{ name: "active", value: .Boolean(true) })
+    assert registry.compare(original, next, explicit, 8)? == registry.compare_pin(admission.start_request(), next)?
+}
+
+test "subject drift and callback releases cannot qualify as an equivalent finite check" {
+    let registry = example_registry()?
+    let unrelated = next_project()
+    unrelated.workflows[0].subject = .None
+    registry.publish(move unrelated)?
+    let before = example_selector()
+    let after = next_selector()
+    assert (try registry.compare(before, after, example_input())) is .Err(.ChangedPin)
+    let mixed = example_registry()?
+    let candidate = next_project()
+    let callback = Release { id: "inspect", version: "1" }
+    mixed.bind(.{ release: callback.clone(), run: development })?
+    candidate.workflows[0].entry = .Callback(callback)
+    mixed.publish(move candidate)?
+    assert (try mixed.compare(before, after, example_input())) is .Err(.WrongProfile)
+    assert (try mixed.compare(after, before, example_input())) is .Err(.WrongProfile)
+}
+
+test "a changed operation binding matters on exactly the histories that can call it" {
+    let registry = example_registry()?
+    let candidate = next_project()
+    candidate.operations[0].contract.version = "3"
+    registry.publish(move candidate)?
+    let before = example_selector()
+    let after = next_selector()
+    let report = registry.compare(before, after, example_input())?
+    let .Different(witness) = report.result else { assert false; return }
+    assert witness.reason == .OperationContract && witness.original.step == .Some("query")
+    assert witness.original.prefix.steps.len() == 1
+    assert registry.replay(before, example_input(), witness.original.prefix)? == .Before("query")
+    assert registry.replay(after, example_input(), witness.candidate.prefix)? == .Before("query")
+    assert !std.json.encode(report).contains("case-8")
+    let inactive = example_input()
+    inactive.values.push(.{ name: "active", value: .Boolean(false) })
+    assert registry.compare(before, after, inactive)?.result is .Equivalent(_)
+}
+
+test "both concrete starts must fit before reporting equivalence or an operation difference" {
+    for changed in [false, true] {
+        let registry = example_registry()?
+        let before = example_selector()
+        let after = next_selector()
+        let input = example_input()
+        let original = registry.admit(before, input, 8, .Checked)?
+        let .Some(summary) = original.evidence() else { assert false; return }
+        let candidate = next_project()
+        if changed { candidate.operations[0].contract.version = "3" }
+        candidate.workflows[0].limits.bytes = summary.maximum.bytes
+        registry.publish(move candidate)?
+        assert (try registry.admit(after, input, 8, .Checked)) is .Err(.Limit)
+        assert registry.compare(before, after, input, 8)?.result is .Inconclusive { side: .Candidate, error: .Limit }
+        assert registry.compare(after, before, input, 8)?.result is .Inconclusive { side: .Original, error: .Limit }
+        assert registry.compare_pin(original.start_request(), after)?.result is .Inconclusive { side: .Candidate, error: .Limit }
+    }
+}

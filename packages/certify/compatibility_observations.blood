@@ -1,0 +1,54 @@
+namespace plasmaflow.certify
+
+/// The runtime call descriptor carries the exact request and recovery
+/// policy. The release signature also pins the implementation and codecs.
+priv fn compare_calls(left: VerifiedRelease, right: VerifiedRelease,
+    before: plasmaflow.definition.Operation, after: plasmaflow.definition.Operation)
+    -> Option<Mismatch> fails { Error } {
+    if left.signature.operation(before.name)? != right.signature.operation(after.name)? {
+        return .Some(.OperationContract)
+    }
+    if before.input != after.input { return .Some(.Arguments) }
+    if before != after || left.attempts != right.attempts { return .Some(.RetryPolicy) }
+    .None
+}
+
+priv fn compare_steps(left: VerifiedRelease, right: VerifiedRelease,
+    before: plasmaflow.definition.Step, after: plasmaflow.definition.Step)
+    -> Option<Mismatch> fails { Error } {
+    if before.name != after.name || before.scope != after.scope || before.occurrence != after.occurrence
+        || before.depth != after.depth { return .Some(.Address) }
+    if before.action is .Call(a) && after.action is .Call(b) { return compare_calls(left, right, a, b)? }
+    if before.action == after.action { return .None }
+    match (before.action, after.action) {
+        (.SleepUntil(_), .SleepUntil(_)) => .Some(.Deadline),
+        (.Signal(_), .Signal(_)) => .Some(.Channel),
+        (.Record(_), .Record(_)) => .Some(.RecordedValue),
+        _ => .Some(.Action),
+    }
+}
+
+priv fn compare_decisions(left: VerifiedRelease, right: VerifiedRelease, at: Pair)
+    -> Option<Mismatch> fails { Error } {
+    let before = left.plan.rules[at.original]
+    let after = right.plan.rules[at.candidate]
+    match (before.expected, after.expected) {
+        (.Request(a), .Request(b)) => {
+            if compare_steps(left, right, a, b)? is .Some(reason) { return .Some(reason) }
+            if before.edges.len() != after.edges.len() { return .Some(.Deliveries) }
+            .None
+        },
+        (.Return(a), .Return(b)) => if a == b { .None } else { .Some(.Exit) },
+        (.Request(_), .Return(_)) | (.Return(_), .Request(_)) => .Some(.Exit),
+        _ => fail .Divergence,
+    }
+}
+
+/// Match by the actual history entry. A deterministic Choose and a Boolean
+/// Record can agree even though only Choose has a diagnostic branch bit.
+priv fn delivery(rule: Transition, reply: plasmaflow.definition.Reply) -> Option<view Edge> from { rule } {
+    for edge in rule.edges {
+        if edge.reply == reply { return .Some(edge) }
+    }
+    .None
+}

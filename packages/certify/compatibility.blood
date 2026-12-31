@@ -1,0 +1,124 @@
+namespace plasmaflow.certify
+
+/// Authored finite control flow and primitive contracts. Both sides of a
+/// comparison consume exactly the same named, normalized arguments.
+@derive(Eq, std.Json)
+pub struct FiniteRelease {
+    pub code: Vec<Instruction>,
+    pub signature: Signature = .{},
+    pub limits: plasmaflow.api.Limits = .{ administrative_bytes: .Some(0) },
+    pub invariants: Vec<Invariant> = [],
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ComparisonSide { Original, Candidate, Product }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Mismatch {
+    Address, Action, OperationContract, Arguments, RetryPolicy, Channel, Deadline,
+    RecordedValue, Deliveries, Exit,
+}
+
+/// The trace ends immediately before the mismatching decision. A terminal
+/// instruction has no step name. No request or response bytes are retained.
+@derive(Eq, std.Json)
+pub struct Location {
+    pub instruction: u64,
+    pub step: Option<str>,
+    pub prefix: Trace,
+}
+
+@derive(Eq, std.Json)
+pub struct Counterexample {
+    pub reason: Mismatch,
+    pub original: Location,
+    pub candidate: Location,
+}
+
+@derive(Eq, std.Json)
+pub struct Equivalence {
+    pub pairs: u64,
+    pub transitions: u64,
+    pub original: Evidence,
+    pub candidate: Evidence,
+}
+
+/// Diagnostic evidence only. No value of this type can launch a workflow,
+/// rewrite a binding, grant a capability or authorize an external operation.
+@derive(Eq, std.Json)
+pub enum Compatibility {
+    Equivalent(Equivalence),
+    Different(Counterexample),
+    Inconclusive { side: ComparisonSide, error: Error },
+}
+
+priv struct VerifiedRelease {
+    priv plan: Plan,
+    priv signature: view Signature,
+    priv attempts: u32,
+}
+
+priv fn verified_release(source: FiniteRelease, inputs: Vec<Argument>)
+    -> VerifiedRelease from { source } fails { Error } {
+    let checked = analyze(source.code, source.signature, inputs, source.limits, source.invariants, false)?
+    enforce(checked.review.findings)?
+    VerifiedRelease {
+        plan: move checked.plan, signature: source.signature, attempts: source.limits.attempts,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ComparisonFailure {
+    pub side: ComparisonSide,
+    pub error: Error,
+}
+
+pub fn ComparisonFailure.verdict(issue: ComparisonFailure) -> Compatibility {
+    .Inconclusive { side: issue.side, error: issue.error }
+}
+
+/// Both programs have passed their concrete worker checks for the same
+/// normalized input. The catalog can price both pins before product search.
+pub struct PreparedComparison {
+    priv original: VerifiedRelease,
+    priv candidate: VerifiedRelease,
+    priv max_pairs: u64,
+}
+
+pub fn PreparedComparison.original_evidence(pair: PreparedComparison) -> view Evidence {
+    pair.original.plan.evidence
+}
+
+pub fn PreparedComparison.candidate_evidence(pair: PreparedComparison) -> view Evidence {
+    pair.candidate.plan.evidence
+}
+
+pub fn prepare_comparison(original: FiniteRelease, candidate: FiniteRelease, normalized: Vec<Argument>,
+    max_pairs: u64 = MAX_PREFIXES) -> PreparedComparison from { original, candidate } fails { ComparisonFailure } {
+    if max_pairs == 0 || max_pairs > MAX_PREFIXES {
+        fail ComparisonFailure { side: .Product, error: .SearchLimit }
+    }
+    let left = verified_release(original, normalized) catch {
+        error => fail ComparisonFailure { side: .Original, error },
+    }
+    let right = verified_release(candidate, normalized) catch {
+        error => fail ComparisonFailure { side: .Candidate, error },
+    }
+    PreparedComparison { original: move left, candidate: move right, max_pairs }
+}
+
+pub fn PreparedComparison.evaluate(move pair: PreparedComparison) -> Compatibility {
+    let PreparedComparison { original, candidate, max_pairs } = move pair
+    compare_product(move original, move candidate, max_pairs) catch {
+        error => .Inconclusive { side: .Product, error },
+    }
+}
+
+/// Check the identity transformation on every admitted worker history.
+pub fn compare(original: FiniteRelease, candidate: FiniteRelease, normalized: Vec<Argument>,
+    max_pairs: u64 = MAX_PREFIXES) -> Compatibility {
+    let pair = prepare_comparison(original, candidate, normalized, max_pairs) catch {
+        issue => return issue.verdict(),
+    }
+    PreparedComparison.evaluate(move pair)
+}

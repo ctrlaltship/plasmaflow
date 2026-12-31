@@ -1,0 +1,111 @@
+namespace plasmaflow.cli
+
+@derive(Copy, std.Json)
+priv struct ComparisonCounts {
+    priv pairs: u64,
+    priv transitions: u64,
+    priv prefixes_per_release: u64,
+    priv terminals_per_release: u64,
+}
+
+@derive(std.Json)
+priv struct Comparison {
+    priv format: u32 = FORMAT,
+    priv command: str = "compare",
+    priv scope: str = "finite_worker_decisions_for_this_submission",
+    priv original: Target,
+    priv candidate: Target,
+    priv max_pairs: u64,
+    priv max_prefixes_per_release: u64 = plasmaflow.certify.MAX_PREFIXES,
+    priv status: str,
+    priv exit: u8,
+    priv message: str,
+    priv evidence: Option<ComparisonCounts> = .None,
+    priv counterexample: Option<plasmaflow.certify.Counterexample> = .None,
+    priv side: Option<plasmaflow.certify.ComparisonSide> = .None,
+    priv error: Option<plasmaflow.certify.Error> = .None,
+}
+
+priv fn pinned_target(move pin: plasmaflow.catalog.ReleasePin) -> Target {
+    Target {
+        release: move pin.project, workflow: move pin.workflow.id, version: move pin.workflow.version,
+        program: pin.program,
+    }
+}
+
+priv fn comparison_report(move result: plasmaflow.catalog.ReleaseComparison, max_pairs: u64) -> Comparison {
+    let original = pinned_target(move result.original)
+    let candidate = pinned_target(move result.candidate)
+    match move result.result {
+        .Equivalent(proof) => Comparison {
+            original, candidate, max_pairs, status: "equivalent", exit: OK,
+            message: "Every reachable pair matched. Migration requires separate authorization.",
+            evidence: .Some(.{
+                pairs: proof.pairs, transitions: proof.transitions, prefixes_per_release: proof.original.prefixes,
+                terminals_per_release: proof.original.terminals,
+            }),
+        },
+        .Different(witness) => Comparison {
+            original, candidate, max_pairs, status: "different", exit: VIOLATED,
+            message: difference_message(witness.reason), counterexample: .Some(move witness),
+        },
+        .Inconclusive { side, error } => Comparison {
+            original, candidate, max_pairs, status: "inconclusive", exit: INCONCLUSIVE,
+            message: comparison_hint(side, error), side: .Some(side), error: .Some(error),
+        },
+    }
+}
+
+priv fn difference_message(reason: plasmaflow.certify.Mismatch) -> str {
+    match reason {
+        .Address => "Check the step names, order and scope.",
+        .Action => "The next worker actions have different kinds.",
+        .OperationContract => "Check operation names, versions, codecs, types and recovery policy.",
+        .Arguments => "The serialized operation arguments differ.",
+        .RetryPolicy => "Check the operation policy and attempt ceiling.",
+        .Channel => "The workers wait on different signal channels.",
+        .Deadline => "The absolute timer deadlines differ.",
+        .RecordedValue => "The workers record different values.",
+        .Deliveries => "The workers accept different replies.",
+        .Exit => "The workers return different results or stop at different points.",
+    }
+}
+
+priv fn comparison_hint(side: plasmaflow.certify.ComparisonSide, error: plasmaflow.certify.Error) -> str {
+    if side == .Product && error == .SearchLimit {
+        return "Increase --max-pairs up to ${plasmaflow.certify.MAX_PREFIXES} or simplify the workflows."
+    }
+    match error {
+        .Violated => "Run check on the affected file to inspect its failing property.",
+        .Inconclusive => "Run check on the affected file to find unreachable property triggers.",
+        .Divergence => "The worker or witness replay disagreed with the reference model.",
+        _ => diagnostic(.Incomplete(error)).message,
+    }
+}
+
+priv fn location_line(label: str, location: plasmaflow.certify.Location) -> str {
+    let endpoint = if location.step is .Some(name) { "before ${std.json.encode(name)}" } else { "at return" }
+    "$label  ${route(location.prefix)}  instruction ${location.instruction} $endpoint"
+}
+
+priv fn comparison_summary(report: Comparison) -> str {
+    let lines: Vec<str> = [
+        "${report.status}  finite worker decisions for this submission",
+        heading("Original", report.original), heading("Candidate", report.candidate),
+        "Search bounds  ${report.max_pairs} pairs, ${report.max_prefixes_per_release} prefixes per release",
+    ]
+    if report.evidence is .Some(proof) {
+        lines.push("Complete search  ${proof.pairs} pairs, ${proof.transitions} matched replies")
+        lines.push("Each release  ${proof.prefixes_per_release} prefixes, ${proof.terminals_per_release} terminal paths")
+    }
+    if report.counterexample is .Some(witness) {
+        lines.push("Shortest difference  ${std.text.show(witness.reason)}")
+        lines.push(location_line("Original", witness.original))
+        lines.push(location_line("Candidate", witness.candidate))
+    }
+    if report.side is .Some(side) && report.error is .Some(error) {
+        lines.push("Incomplete check  ${std.text.show(side)}  ${std.text.show(error)}")
+    }
+    lines.push(report.message.clone())
+    std.text.join(lines, "\n")
+}

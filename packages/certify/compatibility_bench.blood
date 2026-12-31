@@ -1,0 +1,34 @@
+namespace plasmaflow.certify
+
+/// The original merges both replies at the final gate. The candidate splits
+/// them into two terminal instructions, optionally changing just the true one.
+priv fn split_gate(answer: bool) -> FiniteRelease {
+    let code = gates(5)
+    code[4] = .Signal { name: "gate-4", channel: "input", branch: .{ yes: 6, no: 5 } }
+    code.push(.Return(answer))
+    FiniteRelease { code }
+}
+
+/// Includes validation, pricing, all 126 concrete activations and the product.
+pub fn bench_compatibility_63_prefixes(mut b: std.perf.Bencher) -> u64 {
+    let original = FiniteRelease { code: gates(5) }
+    let candidate = split_gate(true)
+    let visited: u64 = 0
+    while b.step() {
+        let .Equivalent(proof) = compare(original, candidate, []) else { assert false; return 0 }
+        visited = visited.wrapping_add(proof.pairs.black_box())
+    }
+    visited
+}
+
+/// Includes concrete replay of both five-step recipes for the first mismatch.
+pub fn bench_compatibility_witness(mut b: std.perf.Bencher) -> u64 {
+    let original = FiniteRelease { code: gates(5) }
+    let candidate = split_gate(false)
+    let lengths: u64 = 0
+    while b.step() {
+        let .Different(witness) = compare(original, candidate, []) else { assert false; return 0 }
+        lengths = lengths.wrapping_add(witness.original.prefix.steps.len().black_box())
+    }
+    lengths
+}

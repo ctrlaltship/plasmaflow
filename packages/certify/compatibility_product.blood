@@ -1,0 +1,65 @@
+namespace plasmaflow.certify
+
+@derive(Copy, Eq, Hash)
+priv struct Pair { priv original: u64, priv candidate: u64 }
+
+@derive(Copy)
+priv struct Arrival {
+    priv pair: Pair,
+    priv parent: Option<u64> = .None,
+    priv original_bit: Option<bool> = .None,
+    priv candidate_bit: Option<bool> = .None,
+}
+
+priv struct Product {
+    priv bound: u64,
+    priv queue: Vec<Arrival> = [],
+    priv seen: Set<Pair>,
+    priv transitions: u64 = 0,
+}
+
+/// Only the first arrival at a pair is needed. The normalized input fixes
+/// each continuation's decisions independently of the path used to reach it.
+priv fn discover(mut search: Product, arrival: Arrival) fails { Error } {
+    if !search.seen.insert(arrival.pair) { return }
+    if search.queue.len() >= search.bound { fail .SearchLimit }
+    search.queue.push(arrival)
+}
+
+priv fn expand_pair(mut search: Product, index: u64, before: Transition, after: Transition)
+    -> bool fails { Error } {
+    for edge in before.edges {
+        let .Some(other) = delivery(after, edge.reply) else { return false }
+        let next = Pair { original: edge.next, candidate: other.next }
+        discover(mut search, .{
+            pair: next, parent: .Some(index), original_bit: edge.branch, candidate_bit: other.branch,
+        })?
+        search.transitions += 1
+    }
+    true
+}
+
+priv fn compare_product(move left: VerifiedRelease, move right: VerifiedRelease, limit: u64)
+    -> Compatibility fails { Error } {
+    let search = Product { bound: limit, seen: Set.new() }
+    discover(mut search, .{ pair: .{ original: 0, candidate: 0 } })?
+    let index: u64 = 0
+    while index < search.queue.len() {
+        let pair = search.queue[index].pair
+        if compare_decisions(left, right, pair)? is .Some(reason) {
+            return difference(left.plan, right.plan, search.queue, index, reason)?
+        }
+        let before = left.plan.rules[pair.original]
+        let after = right.plan.rules[pair.candidate]
+        if !expand_pair(mut search, index, before, after)? {
+            return difference(left.plan, right.plan, search.queue, index, .Deliveries)?
+        }
+        index += 1
+    }
+    if left.plan.evidence.prefixes != right.plan.evidence.prefixes
+        || left.plan.evidence.terminals != right.plan.evidence.terminals { fail .Divergence }
+    .Equivalent(.{
+        pairs: index, transitions: search.transitions,
+        original: move left.plan.evidence, candidate: move right.plan.evidence,
+    })
+}

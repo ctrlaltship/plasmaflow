@@ -4,7 +4,7 @@ priv const DEFAULT_PATHS: u64 = 8
 priv const MAX_PATHS: u64 = 64
 
 @derive(Copy)
-priv enum Mode { Check, Replay, Cases, Test }
+priv enum Mode { Check, Replay, Cases, Test, Compare }
 priv enum Selection { Shortest, Property(str), Path(u64), Trace(str) }
 
 priv struct Options {
@@ -13,6 +13,7 @@ priv struct Options {
     priv workflow: Option<str> = .None,
     priv paths: u64 = DEFAULT_PATHS,
     priv progress: ProgressGate = .{},
+    priv comparison: ComparisonOptions = .{},
     priv selection: Selection = .Shortest,
     priv cases_file: Option<str> = .None,
     priv expect_violation: Option<str> = .None,
@@ -45,6 +46,7 @@ priv fn arguments(args: Vec<str>) -> Options fails { Fault } {
         "replay" => .Replay,
         "cases" => .Cases,
         "test" => .Test,
+        "compare" => .Compare,
         _ => fail .Usage,
     }
     let .Some(file) = args.get_view(1) else { fail .Usage }
@@ -52,6 +54,12 @@ priv fn arguments(args: Vec<str>) -> Options fails { Fault } {
     let options = Options { mode, file: file.to_owned() }
     let seen: Set<str> = Set.new()
     let index: u64 = 2
+    if mode is .Compare {
+        let .Some(candidate) = args.get_view(index) else { fail .Compare(.Missing) }
+        if candidate.is_empty() || candidate.starts_with("--") { fail .Compare(.Missing) }
+        options.comparison.file = .Some(candidate.to_owned())
+        index += 1
+    }
     while index < args.len() {
         let key = args[index]
         if !seen.insert(key.clone()) { fail .DuplicateOption }
@@ -70,6 +78,7 @@ priv fn arguments(args: Vec<str>) -> Options fails { Fault } {
 priv fn apply_option(mut options: Options, key: str, value: str) fails { Fault } {
     match key {
         "--workflow" => options.workflow = .Some(value.clone()),
+        "--candidate-workflow" | "--max-pairs" => comparison_option(mut options, key, value)?,
         "--paths" => {
             if !(options.mode is .Check) { fail .CheckOption }
             options.paths = number(value)?

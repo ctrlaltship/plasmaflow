@@ -10,7 +10,7 @@ priv enum Fault {
     Usage, DuplicateOption, BadNumber, CheckOption, ReplayOption, TooManyPaths, BadIndex,
     ReadFile, FileSize, Utf8, Json, DuplicateKey, Format, UnknownField, Project, Trace,
     Catalog(plasmaflow.catalog.Error), MissingWitness, UnknownProperty, InvalidWitness,
-    Incomplete(plasmaflow.certify.Error), Unreached, Cases(CaseError),
+    Incomplete(plasmaflow.certify.Error), Unreached, Cases(CaseError), Compare(ComparisonError),
 }
 
 @derive(std.Json)
@@ -64,8 +64,9 @@ priv fn catalog_failure(reason: plasmaflow.catalog.Error) -> Failure {
 
 priv fn diagnostic(reason: Fault) -> Failure {
     match reason {
-        .Usage => invalid("usage", "Use check, replay, cases or test with a source file. Run --help for options."),
+        .Usage => invalid("usage", "Use check, replay, cases, test or compare. Run --help for file and option syntax."),
         .Cases(error) => case_failure(error),
+        .Compare(error) => comparison_failure(error),
         .DuplicateOption => invalid("duplicate_option", "Supply each option only once."),
         .BadNumber => invalid("number", "Use an unsigned decimal integer without leading zeros."),
         .BadIndex => invalid("path", "Choose a coverage index between 1 and the reported total."),

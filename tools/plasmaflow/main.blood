@@ -23,6 +23,7 @@ priv fn execute(options: Options, files: Documents, json: bool) -> Output fails 
             let body = if json { std.json.encode(result) } else { replay_summary(result) }
             Output { exit: result.exit, body }
         },
+        .Compare => compare_releases(move source, options.comparison, files.candidate, json)?,
         .Cases => export_cases(source, options.expect_violation)?,
         .Test => run_cases(source, options.expect_violation, files.cases, json)?,
     }
@@ -30,16 +31,18 @@ priv fn execute(options: Options, files: Documents, json: bool) -> Output fails 
 
 priv fn help() -> str {
     std.text.join([
-        "Check one finite workflow for a concrete submission.",
+        "Check and compare finite workflows for a concrete submission.",
         "  check FILE [--workflow ID] [--paths N] [--json]",
         "             [--require-progress] [--assume-operations] [--assume-signals]",
         "  replay FILE [--workflow ID] [--property NAME | --path N | --trace FILE] [--json]",
         "  cases FILE [--workflow ID] [--expect-violation NAME] [--json]",
         "  test FILE --cases FILE [--workflow ID] [--expect-violation NAME] [--json]",
+        "  compare OLD NEW [--workflow ID] [--candidate-workflow ID] [--max-pairs N] [--json]",
+        "Compare uses identical inputs and task fields, with up to ${plasmaflow.certify.MAX_PREFIXES} pairs.",
         "Cases writes one complete JSON suite. Test replays every saved case.",
         "Check shows up to ${DEFAULT_PATHS} edge paths by default. Choose 0 through ${MAX_PATHS}.",
         "Replay defaults to the shortest violation. Coverage indices start at 1.",
-        "Exit codes  0 success, 1 unexpected property result, 2 invalid, 3 inconclusive, 4 I/O.",
+        "Exit codes  0 success, 1 violation or difference, 2 invalid, 3 inconclusive, 4 I/O.",
     ], "\n")
 }
 
