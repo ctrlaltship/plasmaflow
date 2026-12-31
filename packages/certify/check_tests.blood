@@ -1,0 +1,176 @@
+namespace plasmaflow.certify
+
+priv fn review_signature() -> Signature {
+    Signature {
+        inputs: [Parameter { name: "active", kind: .Boolean }, Parameter { name: "name", kind: .String }],
+        operations: [
+            Operation { name: "inspect", version: "1", recovery: .Repeatable, input: .String, output: .Boolean },
+            Operation { name: "apply", version: "2", recovery: .Reconcile, input: .Boolean, output: .Unit },
+        ],
+    }
+}
+
+priv fn review_inputs(active: bool) -> Vec<Argument> {
+    [Argument { name: "active", value: .Boolean(active) }, Argument { name: "name", value: .String("case") }]
+}
+
+priv fn review_code() -> Vec<Instruction> {
+    [
+        Instruction.Choose {
+            name: "enabled", condition: .{ input: "active", equals: .Boolean(true) }, branch: .{ yes: 1, no: 5 },
+        },
+        Instruction.Call {
+            name: "lookup", operation: "inspect", input: .Input("name"), resume: .Boolean(.{ yes: 2, no: 5 }),
+        },
+        Instruction.Until { name: "later", at: .Literal(.Unsigned(99)), next: 3 },
+        Instruction.Signal { name: "approval", channel: "review", branch: .{ yes: 4, no: 5 } },
+        Instruction.Call { name: "save", operation: "apply", input: .Input("active"), resume: .Unit(6) },
+        Instruction.Return(false), Instruction.Return(true),
+    ]
+}
+
+test "all feasible prefixes and bounds depend on this input" {
+    let checked = check(review_code(), review_signature(), review_inputs(true), local_limits())?
+    let evidence = checked.evidence()
+    assert evidence.prefixes == 8 && evidence.transitions == 7 && evidence.terminals == 3
+    assert evidence.maximum.steps == 5 && evidence.maximum.signals == 1 && evidence.maximum.attempts == 4
+    assert evidence.operations.len() == 2 && evidence.maximum.bytes > 0
+    let skipped = check(review_code(), review_signature(), review_inputs(false), local_limits())?
+    assert skipped.evidence().prefixes == 2 && skipped.evidence().terminals == 1
+    assert skipped.evidence().operations.is_empty() && skipped.evidence().maximum.steps == 1
+}
+
+test "a single feasible path over the step or byte policy invalidates the whole admission" {
+    let code = review_code()
+    let signature = review_signature()
+    let inputs = review_inputs(true)
+    let upper = check(code, signature, inputs, local_limits())?.evidence().maximum.bytes
+    let policy = plasmaflow.api.Limits { steps: 5, bytes: upper, administrative_bytes: .Some(0) }
+    assert (try check(code, signature, inputs, policy)).is_ok()
+    policy.bytes -= 1
+    assert (try check(code, signature, inputs, policy)) is .Err(.Limit)
+    policy.bytes = upper
+    policy.steps = 4
+    assert (try check(code, signature, inputs, policy)) is .Err(.Limit)
+    assert (try check(code, signature, review_inputs(false), policy)).is_ok()
+}
+
+test "static checks also cover unreachable input arms and do not accept duplicate addresses" {
+    let code = review_code()
+    let signature = review_signature()
+    let skipped = review_inputs(false)
+    code[3] = .Signal { name: "approval", channel: "ok", branch: .{ yes: 3, no: 4 } }
+    assert (try check(code, signature, skipped, local_limits())) is .Err(.InvalidTarget)
+    code[3] = .Signal { name: "later", channel: "ok", branch: .{ yes: 4, no: 5 } }
+    assert (try check(code, signature, skipped, local_limits())) is .Err(.DuplicateName)
+    code[3] = .Signal { name: "approval", channel: "ok", branch: .{ yes: 4, no: 7 } }
+    assert (try check(code, signature, skipped, local_limits())) is .Err(.InvalidTarget)
+    code[3] = .Return(false)
+    assert (try check(code, signature, skipped, local_limits())) is .Err(.Unreachable)
+}
+
+test "wrong codecs, unknown operations, undeclared bindings and oversized deadlines fail closed" {
+    let code = review_code()
+    let signature = review_signature()
+    let inputs = review_inputs(true)
+    signature.operations[0].output = .Unit
+    assert (try check(code, signature, inputs, local_limits())) is .Err(.Codec)
+    signature.operations[0].output = .Boolean
+    signature.operations[0].codec = FORMAT + 1
+    assert (try check(code, signature, inputs, local_limits())) is .Err(.Codec)
+    signature.operations[0].codec = FORMAT
+    signature.operations[0].name = "renamed"
+    assert (try check(code, signature, inputs, local_limits())) is .Err(.UnknownOperation)
+    inputs[0].name = "extra"
+    assert (try check(code, review_signature(), inputs, local_limits())) is .Err(.UnknownInput)
+    code[2] = .Until { name: "later", at: .Literal(.Unsigned(std.u64.MAX)), next: 3 }
+    assert (try check(code, review_signature(), review_inputs(true), local_limits())) is .Err(.Limit)
+}
+
+test "merging identical continuations cannot hide an exponential number of typed prefixes" {
+    let code: Vec<Instruction> = []
+    for pc in 0..12 {
+        let next = pc + 1
+        code.push(.Signal { name: "step-$pc", channel: "event", branch: .{ yes: next, no: next } })
+    }
+    code.push(.Return(true))
+    assert (try check(code, .{}, [], local_limits())) is .Err(.SearchLimit)
+}
+
+test "the checker detects a corrupted compiler target even with the same graph shape" {
+    let code: Vec<Instruction> = [
+        Instruction.Signal { name: "decision", channel: "parity", branch: .{ yes: 1, no: 2 } },
+        Instruction.Return(true), Instruction.Return(false),
+    ]
+    let compiled = check(code, .{}, [], local_limits())?
+    let rules: Vec<Rule> = []
+    for instruction in code { rules.push(specification(instruction, .{}, [])?) }
+    compiled.nodes[1] = .Return(false)
+    assert (try refine(compiled.nodes, rules, compiled.evidence)) is .Err(.Divergence)
+}
+
+test "malformed replies and extra suffixes cannot produce a successful result" {
+    let code: Vec<Instruction> = [
+        Instruction.Signal { name: "vote", channel: "room", branch: .{ yes: 1, no: 1 } },
+        Instruction.Return(true),
+    ]
+    let checked = check(code, .{}, [], local_limits())?
+    let step = plasmaflow.definition.Step { name: "vote", action: .Signal("room") }
+    let history = plasmaflow.history.History.new()
+    history.append(.{ step: step.clone(), result: .Value("null") })
+    assert observe(checked.nodes, history) is .Reject(.InvalidResult)
+    let extra = plasmaflow.history.History.new()
+    extra.append(.{ step: step.clone(), result: .Value("true") })
+    extra.append(.{ step, result: .Value("true") })
+    assert observe(checked.nodes, extra) is .Reject(.UnreadHistory)
+}
+
+test "recovered work must match the exact reachable operation bytes and position" {
+    let active = check(review_code(), review_signature(), review_inputs(true), local_limits())?
+    let skipped = check(review_code(), review_signature(), review_inputs(false), local_limits())?
+    let request = plasmaflow.definition.Operation { name: "inspect", input: r#""case""#, recovery: .Repeatable }
+    assert active.accepts(1, request) && !active.accepts(0, request)
+    assert !skipped.accepts(1, request)
+    request.input = r#""changed""#
+    assert !active.accepts(1, request)
+}
+
+test "all reachable ordinals of a merged operation survive the proof" {
+    let code: Vec<Instruction> = [
+        .Signal { name: "extra", channel: "audit", branch: .{ yes: 1, no: 2 } },
+        .Record { name: "trace", value: .Literal(.String("a\nb")), next: 2 },
+        .Call { name: "write", operation: "apply", input: .Literal(.Boolean(false)), resume: .Unit(3) },
+        .Return(true),
+    ]
+    let active = check(code, review_signature(), review_inputs(true), local_limits())?
+    let request = plasmaflow.definition.Operation { name: "apply", input: "false", recovery: .Reconcile }
+    assert active.accepts(1, request) && active.accepts(2, request)
+    assert !active.accepts(3, request)
+    assert active.evidence().prefixes == 6
+}
+
+test "a second Boolean delivery exceeds a one-signal policy even when both branches merge" {
+    let code: Vec<Instruction> = [
+        .Signal { name: "a", channel: "vote", branch: .{ yes: 1, no: 2 } },
+        .Signal { name: "b", channel: "vote", branch: .{ yes: 2, no: 2 } },
+        .Return(true),
+    ]
+    let policy = plasmaflow.api.Limits { signals: 1, administrative_bytes: .Some(0) }
+    assert (try check(code, .{}, [], policy)) is .Err(.Limit)
+    assert check(code, .{}, [], local_limits())?.evidence().maximum.signals == 2
+}
+
+test "the complete administrative allocation is reserved before admitting any program work" {
+    let code = review_code()
+    let inputs = review_inputs(true)
+    let schema = review_signature()
+    let local = check(code, schema, inputs, local_limits())?.evidence().maximum.bytes
+    let limits = local_limits()
+    limits.administrative_bytes = .Some(65536)
+    limits.bytes = local + 65536
+    assert check(code, schema, inputs, limits)?.evidence().maximum.bytes == limits.bytes
+    limits.bytes -= 1
+    assert (try check(code, schema, inputs, limits)) is .Err(.Limit)
+    limits.administrative_bytes = .None
+    assert (try check(code, schema, inputs, limits)) is .Err(.Limit)
+}

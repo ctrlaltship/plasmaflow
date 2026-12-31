@@ -1,0 +1,104 @@
+namespace plasmaflow.triggers
+
+priv fn locate<T>(root: std.json.DocNode, path: Vec<str>, read: |std.json.DocNode| -> T fails E)
+    -> Option<T> fails E {
+    descend(root, path, 0, read)?
+}
+
+priv fn descend<T>(node: std.json.DocNode, path: Vec<str>, index: u64, read: |std.json.DocNode| -> T fails E)
+    -> Option<T> fails E {
+    if index == path.len() { return .Some(read(node)?) }
+    let .Some(child) = node.get(path[index]) else { return .None }
+    descend(child, path, index + 1, read)?
+}
+
+priv fn select_group(trigger: Trigger, root: std.json.DocNode) -> Group fails { Error } {
+    match trigger.subject {
+        .Trigger => .Trigger(trigger.id.clone()),
+        .Fixed(name) => .Fixed(name.clone()),
+        .Field { group, path } => {
+            let .Some(field) = locate(root, path, { node => node.as_str() }) else { fail .MissingField }
+            let .Some(value) = field else { fail .WrongType }
+            if !plasmaflow.api.valid_pin(value) { fail .InvalidIdentity }
+            .Field { group: group.clone(), value }
+        },
+    }
+}
+
+priv fn pick_value(pick: Pick, root: std.json.DocNode) -> str fails { Error } {
+    let selected = locate(root, pick.from, { node =>
+        if !accepts(pick.kind, node) { fail Error.WrongType }
+        node.encode()
+    })?
+    let .Some(value) = move selected else {
+        if pick.fallback is .Some(value) { return value.clone() }
+        fail .MissingField
+    }
+    move value
+}
+
+priv fn project(picks: Vec<Pick>, root: std.json.DocNode) -> str fails { Error } {
+    if picks.is_empty() { return root.encode() }
+    let input = "{"
+    for pick in picks {
+        let value = pick_value(pick, root)?
+        let field = std.json.encode(pick.to)
+        let size = field.len() + value.len() + 2
+        if input.len() + size > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .Limit }
+        if input.len() != 1 { input.push(",") }
+        input.push(field)
+        input.push(":")
+        input.push(value)
+    }
+    input.push("}")
+    plasmaflow.codec.validate(input) catch { _ => fail .Limit }
+    move input
+}
+
+priv fn unpack(expected: Source, event: Event, tick_body: str) -> std.json.Doc fails { Error } {
+    match event {
+        .Event { source, key, body } => {
+            let .Event(name) = expected else { fail .WrongSource }
+            if source != name { fail .WrongSource }
+            if !plasmaflow.api.valid_pin(key) { fail .InvalidIdentity }
+            document(body)?
+        },
+        .Webhook { source, key, body } => {
+            let .Webhook(name) = expected else { fail .WrongSource }
+            if source != name { fail .WrongSource }
+            if !plasmaflow.api.valid_pin(key) { fail .InvalidIdentity }
+            document(body)?
+        },
+        .Tick(tick) => {
+            let .Schedule(schedule) = expected else { fail .WrongSource }
+            if !schedule.contains(tick) { fail .InvalidTick }
+            document(tick_body)?
+        },
+    }
+}
+
+pub fn Trigger.evaluate(trigger: Trigger, event: Event) -> Preview fails { Error } {
+    trigger.validate()?
+    let tick_body = if event is .Tick(tick) { std.json.encode(tick) } else { "" }
+    let doc = unpack(trigger.source, event, tick_body)?
+    let root = doc.root()
+    for filter in trigger.filters {
+        let .Some(value) = locate(root, filter.path, { node => node.encode() }) else { fail .Filtered }
+        if value != filter.equals { fail .Filtered }
+    }
+    Preview { input: project(trigger.picks, root)?, subject: select_group(trigger, root)? }
+}
+
+/// A trusted host may supply the checked registry's normalized, proof-bearing input.
+pub fn Delivery.resolve(delivery: Delivery, preview: Preview) -> plasmaflow.api.Start fails { Error } {
+    if delivery.run == 0 || delivery.run > std.i64.MAX.to_u64() { fail .InvalidIdentity }
+    let target = delivery.trigger.target
+    if delivery.admitted is .Some(start) {
+        if start.handle.run != delivery.run || start.handle.program != target.program
+            || start.version != target.version || start.workflow != target.workflow
+            || start.limits != target.limits { fail .InvalidIdentity }
+        plasmaflow.codec.validate(start.input) catch { _ => fail .InvalidPayload }
+        return start.clone()
+    }
+    preview.start(target, delivery.run)
+}

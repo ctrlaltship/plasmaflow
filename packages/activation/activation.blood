@@ -26,6 +26,8 @@ pub struct Pending {
     pub identity: Identity,
     pub operation: plasmaflow.definition.Operation,
     pub cancelling: bool,
+    /// Present only on the fresh execution request, never on a restored obligation.
+    pub dispatch: Option<plasmaflow.types.Fence> = .None,
 }
 
 /// Only the trusted host constructs this token after a fresh authorization.
@@ -57,6 +59,6 @@ pub fn Permit.consume(move permit: Permit, move outcome: Outcome) -> Observation
 /// Transfer an authorization to its operation host. A recovered Pending value
 /// only describes work and is never accepted by the execution entry point.
 pub fn Permit.into_request(move permit: Permit) -> Pending {
-    let Permit { identity, operation, .. } = move permit
-    Pending { identity, operation, cancelling: false }
+    let Permit { identity, operation, base } = move permit
+    Pending { identity, operation, cancelling: false, dispatch: .Some(base) }
 }

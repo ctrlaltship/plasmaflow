@@ -1,0 +1,76 @@
+namespace operationcheck
+
+@derive(Eq, std.Json)
+priv struct Note { priv description: str }
+
+priv fn note() -> Note { Note { description: "item 34" } }
+
+priv const NOTE_SCHEMA: str = "item/v1"
+priv const QUANTITY_SCHEMA: str = "quantity/v1"
+
+priv fn record_values(ctx: plasmaflow.operations.Context)
+    needs { plasmaflow.operations.ContextPort, plasmaflow.operations.WorkspacePort }
+    fails { Failure, plasmaflow.operations.Error } {
+    ctx.assert_active()?
+    require(ctx.run_id() == RUN && ctx.attempt_id().key == ctx.operation_key(), "wrong context identity")?
+    let first = ctx.results_page(.None, 1)?
+    let second = ctx.results_page(first.next, 1)?
+    require(first.entries.len() == 1 && second.entries.len() == 1 && second.next.is_none(), "wrong result page")?
+    let selected = ctx.choose("amount", QUANTITY_SCHEMA, { => 42u64 })?
+    require(selected == 42, "wrong original choice")?
+    require((try ctx.results_page(first.next, 1)) is .Err(.InvalidCursor), "stale cursor accepted")?
+    require(ctx.keep_value("item", NOTE_SCHEMA, note())? == 1, "missing local version")?
+    require(ctx.keep_run_value("item", 0, NOTE_SCHEMA, note())? == 1, "missing shared version")?
+    let stale = try ctx.keep_run_value("item", 0, NOTE_SCHEMA, note())
+    require(stale is .Err(.RevisionConflict), "stale shared write succeeded")?
+    let bytes = check_files(ctx)?
+    ctx.retain_request("inventory/v1", bytes)?
+    let mark = ctx.news("stock")?
+    require(mark.position == 0, "wrong initial news position")?
+    let unauthorized = try plasmaflow.operations.ContextPort.commit(.{
+        identity: ctx.identity(), command: .Publish(.{ key: "stock", position: 1 }),
+    })
+    require(unauthorized is .Err(.Denied), "handler published scheduler news")?
+    let wait = ctx.r#defer(.{ until_ms: .Some(DUE_MS), news: .Some(move mark) })?
+    require(wait.wake_at() == .Some(DUE_MS), "incorrect deferral deadline")?
+    require((try ctx.assert_active()) is .Err(.Deferred), "released handler retained authority")?
+}
+
+priv fn sample(observation: plasmaflow.operations.Observation) -> plasmaflow.operations.Sample {
+    .{
+        key: "available", observation, news: .Some(.{ key: "stock", position: 1 }),
+        policy: .{ timeout_ms: 20, backoff: .{ initial_ms: 10, maximum_ms: 20 } },
+    }
+}
+
+priv fn continue_lookup(ctx: plasmaflow.operations.Context)
+    needs { plasmaflow.operations.ContextPort } fails { Failure, plasmaflow.operations.Error } {
+    let calls: u64 = 0
+    let selected = ctx.choose("amount", QUANTITY_SCHEMA, { => calls += 1; calls })?
+    require(selected == 42 && calls == 0, "candidate recomputed after reopen")?
+    require(ctx.read_kept<Note>("item", NOTE_SCHEMA)? == .Some(note()), "lost step-local value")?
+    let .Some(saved) = ctx.read_run_kept<Note>("item", NOTE_SCHEMA)? else {
+        fail Failure { rule: "missing shared value" }
+    }
+    require(saved.revision == 1 && saved.value == note(), "changed shared value")?
+    require(ctx.keep_run_value("item", saved.revision, NOTE_SCHEMA, note())? == 2, "wrong shared revision")?
+    let .Some(request) = ctx.retained_request()? else { fail Failure { rule: "missing retained request" } }
+    require(request.provider == "inventory/v1" && request.body == [0u8, 7, 255], "changed request")?
+    require((try ctx.retain_request("other", request.body)) is .Err(.RequestConflict), "provider substitution")?
+    require(ctx.news("stock")?.position == 1, "lost delivered news")?
+    let progress = ctx.poll(sample(.NotMatched))?
+    require(progress.status == .Waiting && progress.first_at_ms == NEWS_MS, "missing initial observation")?
+}
+
+priv fn finish_lookup(ctx: plasmaflow.operations.Context)
+    needs { plasmaflow.operations.ContextPort } fails { Failure, plasmaflow.operations.Error } {
+    let .Some(before) = ctx.poll_progress("available")? else { fail Failure { rule: "lost poll" } }
+    require(before.ordinal == 1 && before.first_at_ms == NEWS_MS, "incorrect saved poll")?
+    let after = ctx.poll(sample(.Matched))?
+    require(after.ordinal == 2 && after.status == .Matched, "poll failed to finish")?
+    ctx.write_receipt(QUANTITY_SCHEMA, 42u64)?
+    ctx.write_receipt(QUANTITY_SCHEMA, 42u64)?
+    require((try ctx.write_receipt(QUANTITY_SCHEMA, 41u64)) is .Err(.ReceiptConflict), "contradictory receipt")?
+    let evidence = ctx.read_receipt_for<u64>(ctx.identity(), QUANTITY_SCHEMA)?
+    require(evidence == .Some(42), "lost original receipt")?
+}

@@ -1,0 +1,92 @@
+namespace plasmaflow.triggers
+
+priv fn review() -> Trigger {
+    Trigger {
+        id: "issues", source: .Webhook("tracker"),
+        target: .{ program: 8, version: "2", workflow: "review" },
+        picks: [
+            .{ from: ["issue", "id"], to: "ticket", kind: .Unsigned },
+            .{ from: ["team"], to: "team", kind: .String },
+            .{ from: ["urgent"], to: "urgent", kind: .Boolean, fallback: .Some("false") },
+        ],
+        filters: [.{ path: ["open"], equals: "true" }],
+        subject: .Field { group: "triage", path: ["team"] },
+        overlap: .Latest,
+    }
+}
+
+priv fn webhook(body: str) -> Event { .Webhook { source: "tracker", key: "42", body: body.clone() } }
+
+priv fn example() -> Event {
+    webhook("{\"team\":\"a:b\",\"issue\":{\"id\":12},\"open\":true}")
+}
+
+test "preview and checked delivery pin exact mapped fields and group identity" {
+    let delivery = Delivery { trigger: review(), event: example(), run: 42 }
+    assert delivery.identity()? == Identity { trigger: "issues", key: "42" }
+    let preview = delivery.trigger.evaluate(delivery.event)?
+    assert preview.input == "{\"ticket\":12,\"team\":\"a:b\",\"urgent\":false}"
+    assert preview.subject == .Field { group: "triage", value: "a:b" }
+    let admitted = delivery.resolve(preview)?
+    assert admitted.input == preview.input && admitted.handle.run == 42
+    admitted.input = "{\"proof\":true}"
+    delivery.admitted = .Some(admitted.clone())
+    assert delivery.resolve(preview)? == admitted
+    admitted.limits.steps += 1
+    delivery.admitted = .Some(move admitted)
+    assert (try delivery.resolve(preview)) is .Err(.InvalidIdentity)
+}
+
+test "conditions and source checks precede mapping without coercion or duplicate fields" {
+    let trigger = review()
+    assert (try trigger.evaluate(.Event { source: "tracker", key: "42", body: "{}" })) is .Err(.WrongSource)
+    assert (try trigger.evaluate(webhook("{}"))) is .Err(.Filtered)
+    assert (try trigger.evaluate(webhook("{\"open\":false}"))) is .Err(.Filtered)
+    assert (try trigger.evaluate(webhook("{\"open\":true}"))) is .Err(.MissingField)
+    assert (try trigger.evaluate(webhook("{\"open\":true,\"open\":false}"))) is .Err(.InvalidPayload)
+    assert (try trigger.evaluate(webhook("{\"open\":true,\"issue\":{\"id\":-1}}"))) is .Err(.WrongType)
+    assert (try trigger.evaluate(webhook("{\"open\":true,\"issue\":{\"id\":\"1\"}}"))) is .Err(.WrongType)
+    let invalid = trigger.clone()
+    invalid.picks.push(.{ from: [], to: "team", kind: .Any })
+    assert (try invalid.validate()) is .Err(.InvalidDefinition)
+    trigger.picks.push(.{ from: ["labels"], to: "tags", kind: .Array, fallback: .Some("{}") })
+    assert (try trigger.validate()) is .Err(.InvalidDefinition)
+}
+
+test "passthrough preserves number spelling and paths distinguish literal dots" {
+    let trigger = Trigger { id: "calc", source: .Event("feed"), target: review().target.clone() }
+    let body = "{\"a.b\":9007199254740993,\"a\":{\"b\":33}}"
+    let event = Event.Event { source: "feed", key: "1", body: body.clone() }
+    assert trigger.evaluate(event)?.input == body
+    trigger.picks = [.{ from: ["a.b"], to: "n", kind: .Number }]
+    assert trigger.evaluate(event)?.input == "{\"n\":9007199254740993}"
+}
+
+test "coalescing records exact missed range and catch up handles one tick at a time" {
+    let cadence = Schedule { first_ms: 20, interval_ms: 10 }
+    assert cadence.next_tick(.None, 19)? == .None
+    assert cadence.next_tick(.None, 20)? == .Some(.{ due_ms: 20 })
+    assert cadence.next_tick(.Some(20), 65)? == .Some(.{ due_ms: 30 })
+    assert (try cadence.next_tick(.Some(21), 65)) is .Err(.InvalidTick)
+    cadence.missed = .Coalesce
+    assert cadence.next_tick(.Some(20), 65)? == .Some(.{ due_ms: 60, omitted: 3 })
+    assert cadence.next_tick(.Some(60), 65)? == .None
+    assert !cadence.contains(.{ due_ms: 60, omitted: 5 })
+    let last = Schedule { first_ms: 0, interval_ms: 1, missed: .Coalesce }
+    assert last.next_tick(.None, std.u64.MAX)? == .Some(.{ due_ms: std.u64.MAX, omitted: std.u64.MAX })
+    assert last.next_tick(.Some(std.u64.MAX), std.u64.MAX)? == .None
+    last.interval_ms = 0
+    assert (try last.next_tick(.None, 1)) is .Err(.InvalidDefinition)
+}
+
+test "a fixed offset daily schedule respects midnight and the integer boundary" {
+    let east = daily(0, 60, 120, .CatchUp)?
+    let west = daily(0, 1380, -120, .CatchUp)?
+    let hour: u64 = 3600000
+    assert east.first_ms == 23 * hour && west.first_ms == hour
+    assert daily(hour, 1380, -120, .CatchUp)?.first_ms == hour
+    assert daily(hour + 1, 1380, -120, .CatchUp)?.first_ms == 25 * hour
+    assert (try daily(std.u64.MAX, 0, 0, .CatchUp)) is .Err(.Limit)
+    assert (try daily(0, 1440, 0, .CatchUp)) is .Err(.InvalidDefinition)
+    assert (try daily(0, 0, 841, .CatchUp)) is .Err(.InvalidDefinition)
+}

@@ -1,0 +1,12 @@
+namespace plasmaflow.triggers
+
+/// Covers constant-time arithmetic for a long scheduling outage.
+pub fn bench_coalesced_schedule(mut b: std.perf.Bencher) -> u64 {
+    let cadence = Schedule { first_ms: 1000, interval_ms: 250, missed: .Coalesce }
+    let count: u64 = 0
+    while b.step() {
+        let tick = try cadence.next_tick(.Some(1000), 1800000000000u64.black_box())
+        if tick is .Ok(.Some(due)) { count = count.wrapping_add(due.omitted.black_box()) }
+    }
+    count
+}

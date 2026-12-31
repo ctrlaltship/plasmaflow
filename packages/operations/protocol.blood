@@ -77,7 +77,7 @@ pub enum Answer {
 pub const MAX_KEY_BYTES: u64 = 512
 
 priv fn validate_key(key: str) fails { Error } {
-    if key.len() > MAX_KEY_BYTES || key.trim().is_empty() || key.contains("\0") { fail .InvalidKey }
+    if key.len() > MAX_KEY_BYTES || key.trim_view().is_empty() || key.contains("\0") { fail .InvalidKey }
 }
 
 priv fn validate_value(value: Value) fails { Error } {

@@ -1,0 +1,115 @@
+namespace operationcheck
+
+priv layer Files: plasmaflow.operations.WorkspacePort {
+    fn resolve(_id: plasmaflow.activation.Identity, workspace: str)
+        -> plasmaflow.operations.WorkspaceGrant fails { plasmaflow.operations.Error } {
+        if workspace != "source" { fail .Denied }
+        plasmaflow.operations.WorkspaceGrant { revision: "fixed", paths: ["data/file", "large"], max_bytes: 3 }
+    }
+
+    fn read(move access: plasmaflow.operations.FileRead) -> Vec<u8> fails { plasmaflow.operations.Error } {
+        let file = plasmaflow.operations.FileRead.consume(move access)
+        if file.identity.run != RUN || file.revision != "fixed" { fail .Denied }
+        if file.path == "large" { return [1, 2, 3, 4] }
+        [0, 7, 255]
+    }
+}
+
+priv fn check_files(ctx: plasmaflow.operations.Context) -> Vec<u8>
+    needs { plasmaflow.operations.ContextPort, plasmaflow.operations.WorkspacePort }
+    fails { Failure, plasmaflow.operations.Error } {
+    let bytes = ctx.read_workspace_file("source", "fixed", "data/file")?
+    require(bytes == [0u8, 7, 255], "changed workspace bytes")?
+    for path in ["data/../file", "data//file", "./data/file", "/data/file", "data\\file", "data/secret"] {
+        let result = try ctx.read_workspace_file("source", "fixed", path)
+        require(result is .Err(.Denied), "invalid workspace path")?
+    }
+    let moving = try ctx.read_workspace_file("source", "moving", "data/file")
+    require(moving is .Err(.Denied), "unbound workspace revision")?
+    let large = try ctx.read_workspace_file("source", "fixed", "large")
+    require(large is .Err(.Limit), "oversized workspace file")?
+    move bytes
+}
+
+priv fn document_service(name: str) -> plasmaflow.operations.ServiceGrant fails { plasmaflow.operations.Error } {
+    if name != "documents" { fail .Denied }
+    plasmaflow.operations.ServiceGrant {
+        provider: "store/v1", actions: ["submit"], uploads: ["proof"], values: ["token"], max_bytes: 16,
+    }
+}
+
+priv layer Documents: plasmaflow.operations.ServicePort needs { plasmaflow.operations.ContextPort } {
+    fn resolve(_id: plasmaflow.activation.Identity, name: str) -> plasmaflow.operations.ServiceGrant
+        fails { plasmaflow.operations.Error } {
+        document_service(name)?
+    }
+
+    fn send(move dispatch: plasmaflow.operations.Dispatch) -> Vec<u8> fails { plasmaflow.operations.Error } {
+        let work = plasmaflow.operations.Dispatch.consume(move dispatch)
+        let ctx = plasmaflow.operations.Context.new(work.identity)
+        let .Some(saved) = ctx.retained_request()? else { fail .Corrupt }
+        if saved != work.request { fail .RequestConflict }
+        let .Some(route) = saved.route else { fail .Corrupt }
+        if route.uploads != upload().uploads || route.values != upload().values { fail .Corrupt }
+        move work.request.body
+    }
+}
+
+priv fn upload() -> plasmaflow.operations.ServiceRequest {
+    .{
+        action: "submit", body: [7, 0, 255], values: ["token"],
+        uploads: [plasmaflow.operations.Upload { name: "proof", bytes: [4, 5] }],
+    }
+}
+
+priv fn send_document(ctx: plasmaflow.operations.Context)
+    needs { plasmaflow.operations.ContextPort, plasmaflow.operations.ServicePort }
+    fails { Failure, plasmaflow.operations.Error } {
+    require(ctx.read_kept<Note>("item", NOTE_SCHEMA)?.is_none(), "leaked step-local value")?
+    let .Some(item) = ctx.read_run_kept<Note>("item", NOTE_SCHEMA)? else {
+        fail Failure { rule: "missing shared value at later step" }
+    }
+    require(item.revision == 2 && item.value == note(), "wrong cross-step revision")?
+    require((try ctx.r#service("unknown")) is .Err(.Denied), "undeclared connection allowed")?
+    let connection = ctx.r#service("documents")?
+    require(connection.provider_id() == "store/v1", "unknown provider")?
+    let wrong = try connection.request(.{ action: "remove" })
+    require(wrong is .Err(.Denied), "undeclared action allowed")?
+    let secret = try connection.request(.{ action: "submit", values: ["other"] })
+    require(secret is .Err(.Denied), "undeclared bound value allowed")?
+    let large = try connection.request(.{ action: "submit", body: Vec.filled(17, 0u8) })
+    require(large is .Err(.Limit), "oversized service request allowed")?
+    require(ctx.retained_request()?.is_none(), "invalid service sent")?
+    require(connection.request(upload())? == upload().body, "wrong service result")?
+    require((try connection.request(upload())) is .Err(.AlreadySent), "dispatch repeated")?
+    let deferred = try ctx.r#defer(.{ until_ms: .Some(DUE_MS) })
+    require(deferred is .Err(.PendingSend), "outstanding send was parked")?
+}
+
+priv fn submit_document(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let grant = issue(mut session, POLL_MS, call("submit"))?
+    let ctx = plasmaflow.operations.Context.new(grant.identity)
+    provide { Instant(POLL_MS), plasmaflow.operationhost.Journal(grant), Documents } {
+        send_document(ctx) catch {
+            Failure { rule } => fail Failure { rule },
+            reason => fail Failure { rule: "service dispatch failed with $reason" },
+        }
+        session.refresh()?
+        passive(mut session, POLL_MS, .Handoff)?
+        require((try ctx.assert_active()) is .Err(.Stale), "handoff retained old authority")?
+    }
+    let recovery = plasmaflow.operationhost.Grant.reconcile(session, grant.identity, POLL_MS)?
+    provide { Instant(POLL_MS), plasmaflow.operationhost.Journal(recovery), Documents } {
+        let connection = ctx.r#service("documents") catch { _ => fail Failure { rule: "missing declared service" } }
+        require((try connection.request(upload())) is .Err(.Denied), "reconciliation allowed retransmission")?
+        passive(mut session, POLL_MS, .Control(.Cancel))?
+        require((try ctx.assert_active()) is .Err(.Cancelled), "cancellation lost")?
+        ctx.write_receipt("store/v1", true) catch { _ => fail Failure { rule: "lost late receipt" } }
+        let receipt = ctx.read_receipt<bool>("store/v1") catch { _ => fail Failure { rule: "unreadable receipt" } }
+        require(receipt == .Some(true), "wrong late receipt")?
+    }
+    session.refresh()?
+    passive(mut session, POLL_MS, .Observe { identity: grant.identity, outcome: .Confirmed("true") })?
+    require(session.status() == .Cancelled && session.pending().is_none(), "unsettled cancellation")?
+}

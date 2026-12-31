@@ -107,6 +107,8 @@ pub fn public_error(error: Error) -> plasmaflow.api.Error {
         .Storage(.AmbiguousCommit) => .UnknownCommit,
         .Storage(.OutOfRange) | .Limit | .Rejected(.StepLimit) => .Limit,
         .Rejected(.Conflict(_)) | .Rejected(.WrongExecution) => .Stale,
+        .Rejected(.Lease(.Expired)) | .Rejected(.Lease(.WrongOwner)) => .Stale,
+        .Rejected(.Lease(.Busy)) => .Conflict,
         .Rejected(.Inbox(.Unauthorized)) => .Denied,
         .Rejected(.Inbox(.IdConflict)) => .Conflict,
         .Rejected(.Inbox(.Limit)) => .Limit,

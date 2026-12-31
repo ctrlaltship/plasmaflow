@@ -1,0 +1,65 @@
+namespace plasmaflow.coordination
+
+priv fn record(mut session: Session, at_ms: u64, move fact: Fact)
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let entry = Entry {
+        prior: session.revision, key: plasmaflow.api.RUNNER_KEY_BASE + session.revision, at_ms, fact,
+    }
+    let _ = append(mut session, entry)?
+}
+
+/// Authorization survives a crash before launch or a lost response. Every retry uses identical bytes.
+priv fn launch(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Error } {
+    let .Some(run) = session.runs.get_view(handle.run) else { fail .Missing }
+    if run.state.phase == .Ready { record(mut session, at_ms, .Authorize(handle))? }
+    let .Some(sending) = session.runs.get_view(handle.run) else { fail .Corrupt }
+    let .Some(start) = sending.request else { fail .Corrupt }
+    let response = try plasmaflow.api.Gateway.launch(start)
+    match response {
+        .Ok(ack) => {
+            if !handle.matches(ack.fence) { fail .Corrupt }
+            record(mut session, at_ms, .Launched(ack.fence))?
+        },
+        .Err(reason) => {
+            if !declined(reason) { fail .Gateway(reason) }
+            record(mut session, at_ms, .Refused { handle, reason })?
+        },
+    }
+}
+
+priv fn observe(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64, stopping: bool)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Error } {
+    let found = plasmaflow.api.Gateway.inspect(handle) catch { reason => fail .Gateway(reason) }
+    if !handle.matches(found.fence) { fail .Corrupt }
+    if ended(found.status) {
+        record(mut session, at_ms, .Observed(move found))?
+        return
+    }
+    let .Some(run) = session.runs.get_view(handle.run) else { fail .Missing }
+    if found.status == .Cancelling {
+        if !run.stopping { record(mut session, at_ms, .Stopping(found.fence))? }
+    } else if stopping {
+        let .Some(requested_at) = run.state.cancellation_ms else { fail .Corrupt }
+        let ack = plasmaflow.durable.cancel_owned(found.fence, requested_at) catch { reason => fail .Gateway(reason) }
+        if !handle.matches(ack.fence) { fail .Corrupt }
+        record(mut session, at_ms, .Stopping(ack.fence))?
+    }
+}
+
+/// Drive one run once. A successful launch does not imply completion or consume a workflow attempt.
+pub fn Session.dispatch(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64) -> Option<Intent>
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Error } {
+    check_prefix(session, at_ms)?
+    let .Some(run) = session.runs.get_view(handle.run) else { fail .Missing }
+    if run.state.owner.handle != handle { fail .WrongOwner }
+    let task = intent(run)
+    match task {
+        .Some(.Launch(_)) => launch(mut session, handle, at_ms)?,
+        .Some(.Cancel(_)) => observe(mut session, handle, at_ms, true)?,
+        .Some(.Observe(_)) => observe(mut session, handle, at_ms, false)?,
+        .None => return .None,
+    }
+    let .Some(current) = session.runs.get_view(handle.run) else { fail .Corrupt }
+    intent(current)
+}

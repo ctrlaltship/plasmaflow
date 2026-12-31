@@ -13,6 +13,7 @@ pub enum Error {
     StepLimit,
     Operation(plasmaflow.operations.Error),
     Inbox(plasmaflow.inbox.Error),
+    Lease(plasmaflow.leases.Error),
 }
 
 @derive(Eq, std.Json)
@@ -20,6 +21,7 @@ priv enum Phase {
     Ready,
     Calling { step: plasmaflow.definition.Step, identity: plasmaflow.activation.Identity, cancelling: bool },
     Sleeping { step: plasmaflow.definition.Step, timer: plasmaflow.scheduler.Timer },
+    Retrying { step: plasmaflow.definition.Step, identity: plasmaflow.activation.Identity, due_ms: u64 },
     Waiting(plasmaflow.definition.Step),
     Complete(str),
     Cancelled,
@@ -33,6 +35,9 @@ pub linear struct Run {
     priv history: plasmaflow.history.History,
     priv phase: Phase = .Ready,
     priv operations: plasmaflow.operations.State,
+    priv dispatch_revision: u64 = 0,
+    priv authority: plasmaflow.leases.State,
+    priv paused: bool = false,
     priv inbox: plasmaflow.inbox.State,
     priv limits: plasmaflow.api.Limits = .{},
 }
@@ -52,11 +57,13 @@ pub fn Run.history(run: Run) -> view plasmaflow.history.History { run.history }
 
 pub fn Run.completed_steps(run: Run) -> u64 { run.history.len() }
 
+pub fn Run.paused(run: Run) -> bool { run.paused }
+
 pub fn Run.status(run: Run) -> plasmaflow.api.Status {
     match run.phase {
         .Ready => .Ready,
         .Calling { cancelling, .. } => if cancelling { .Cancelling } else { .Executing },
-        .Sleeping { .. } => .Sleeping,
+        .Sleeping { .. } | .Retrying { .. } => .Sleeping,
         .Waiting(_) => .Waiting,
         .Complete(_) => .Complete,
         .Cancelled => .Cancelled,
@@ -70,7 +77,7 @@ pub fn Run.refusal(run: Run) -> Option<plasmaflow.definition.Refusal> {
 }
 
 pub fn Run.snapshot(run: Run) -> plasmaflow.activation.Snapshot fails { Error } {
-    if !(run.phase is .Ready) { fail .WrongState }
+    if run.paused || !(run.phase is .Ready) { fail .WrongState }
     plasmaflow.activation.Snapshot { base: run.fence, history: run.history }
 }
 
@@ -93,7 +100,7 @@ pub fn Run.admitted(id: u64, program: u64, limits: plasmaflow.api.Limits) -> Run
 
 priv fn new_run(fence: plasmaflow.types.Fence, limits: plasmaflow.api.Limits) -> Run {
     Run {
-        fence, limits, history: plasmaflow.history.History.new(),
+        fence, limits, authority: plasmaflow.leases.State.new(), history: plasmaflow.history.History.new(),
         operations: plasmaflow.operations.State.new(), inbox: plasmaflow.inbox.State.new(limits.signals),
     }
 }

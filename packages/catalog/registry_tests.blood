@@ -1,0 +1,236 @@
+namespace plasmaflow.catalog
+
+priv fn example_release() -> Release { Release { id: "requests", version: "2026" } }
+
+priv fn example_selector() -> Selector { Selector { project: example_release() } }
+
+priv fn contract() -> plasmaflow.certify.Operation {
+    plasmaflow.certify.Operation {
+        name: "eligible", version: "2", input: .String, output: .Boolean, recovery: .Repeatable,
+    }
+}
+
+priv fn definition() -> Workflow {
+    Workflow {
+        id: "review", version: "1", program: 8,
+        inputs: [
+            Field { name: "active", kind: .Boolean, fallback: .Some(.Boolean(true)) },
+            Field { name: "item", kind: .String, origin: .Task("subject") },
+        ],
+        subject: .Some("item"), operations: ["eligible"],
+        needs: [
+            Requirement {
+                demand: .Access(.Participant("reviewer")),
+                when: .Some(.{ input: "active", equals: .Boolean(true) }),
+            },
+        ],
+        entry: .Finite([
+            .Choose {
+                name: "route", condition: .{ input: "active", equals: .Boolean(true) }, branch: .{ yes: 1, no: 3 },
+            },
+            .Call {
+                name: "query", operation: "eligible", input: .Input("item"), resume: .Boolean(.{ yes: 2, no: 3 }),
+            },
+            .Return(true), .Return(false),
+        ]),
+    }
+}
+
+priv fn example_project() -> Project {
+    Project {
+        release: example_release(), default_workflow: "review", workflows: [definition()],
+        placement: .{ environments: ["test", "prod"], pool: .Some("standard"), labels: ["fast"] },
+        operations: [Operation {
+            contract: contract(),
+            needs: [
+                Requirement { demand: .Place(.{ environments: ["prod"], labels: ["verified"] }) },
+                Requirement {
+                    demand: .Access(.Setting { service: "ledger", key: "team" }),
+                    when: .Some(.{ input: "item", equals: .String("case-8") }),
+                },
+            ],
+        }],
+    }
+}
+
+priv fn example_registry() -> Registry fails { Error } {
+    let registry = Registry.new()
+    registry.publish(example_project())?
+    move registry
+}
+
+priv fn example_input() -> Submission {
+    Submission { task: [.{ name: "subject", value: .String("case-8") }] }
+}
+
+priv fn inventory() -> Authority {
+    Authority {
+        binding: .{ program: 8, version: "1", workflow: "review" },
+        environment: "prod", pool: "standard", labels: ["fast", "verified"],
+        capabilities: [
+            .Participant("reviewer"), .Service("ledger"), .Setting { service: "ledger", key: "team" },
+        ],
+        operations: [contract()],
+    }
+}
+
+test "defaults, task ownership, placement and proof survive admission and reopening" {
+    let registry = example_registry()?
+    let admitted = registry.admit(example_selector(), example_input(), 5, .Checked)?
+    assert admitted.subject() == .Some("case-8")
+    assert admitted.needs().capabilities.len() == 3 && admitted.needs().operations.len() == 1
+    assert admitted.needs().placement.environments.len() == 1
+    assert admitted.permits(inventory())
+    let .Some(summary) = admitted.evidence() else { assert false; return }
+    assert summary.prefixes == 4 && summary.terminals == 2 && summary.maximum.steps == 2
+    let explicit = example_input()
+    explicit.values.push(.{ name: "active", value: .Boolean(true) })
+    let selected = Selector { project: example_release(), workflow: .Some("review") }
+    let repeated = registry.admit(selected, explicit, 5, .Checked)?
+    assert admitted.start_request() == repeated.start_request()
+    let restored = registry.restore(admitted.start_request())?
+    assert restored.evidence() == admitted.evidence() && restored.start_request() == admitted.start_request()
+}
+
+test "the checker drops requirements for statically unreachable operations only" {
+    let registry = example_registry()?
+    let inactive = example_input()
+    inactive.values.push(.{ name: "active", value: .Boolean(false) })
+    let admitted = registry.admit(example_selector(), inactive, 5, .Checked)?
+    assert admitted.needs().operations.is_empty() && admitted.needs().capabilities.is_empty()
+    let worker = inventory()
+    worker.environment = "test"
+    worker.labels = ["fast"]
+    worker.operations.clear()
+    worker.capabilities.clear()
+    assert admitted.permits(worker)
+    let active = registry.admit(example_selector(), example_input(), 5, .Checked)?
+    assert !active.permits(worker)
+}
+
+test "publication is atomic and both workflow and operation releases are immutable" {
+    let registry = Registry.new()
+    let project = example_project()
+    project.default_workflow = "missing"
+    assert (try registry.publish(move project)) is .Err(.UnknownWorkflow)
+    assert (try registry.project(example_release())) is .Err(.Missing)
+    registry.publish(example_project())?
+    assert (try registry.publish(example_project())) is .Err(.Duplicate)
+    let changed = example_project()
+    changed.release.version = "2027"
+    changed.operations[0].contract.recovery = .Reconcile
+    assert (try registry.publish(changed.clone())) is .Err(.IncompatibleVersion)
+    changed.operations[0].contract.version = "3"
+    assert (try registry.publish(changed.clone())) is .Err(.IncompatibleVersion)
+    changed.workflows[0].version = "2"
+    assert (try registry.publish(changed.clone())) is .Err(.IncompatibleVersion)
+    changed.workflows[0].program = 9
+    registry.publish(changed.clone())?
+    assert registry.project(example_release())? == example_project()
+    assert registry.project(changed.release)? == changed
+}
+
+test "bad references and conditional requirements fail before publication" {
+    let registry = Registry.new()
+    let project = example_project()
+    project.workflows[0].inputs[0].fallback = .Some(.Unsigned(7))
+    assert (try registry.publish(move project)) is .Err(.BadDefault)
+    let wrong = example_project()
+    wrong.operations[0].needs[1].when = .Some(.{ input: "absent", equals: .Boolean(false) })
+    assert (try registry.publish(move wrong)) is .Err(.Proof(.UnknownInput))
+    let conflict = example_project()
+    conflict.operations[0].needs.push(.{ demand: .Place(.{ pool: .Some("exclusive") }) })
+    registry.publish(move conflict)?
+    assert (try registry.admit(example_selector(), example_input(), 6, .Checked)) is .Err(.InvalidPlacement)
+    let inactive = example_input()
+    inactive.values.push(.{ name: "active", value: .Boolean(false) })
+    assert (try registry.admit(example_selector(), inactive, 6, .Checked)).is_ok()
+}
+
+test "input sources reject fallback type confusion, shadows, duplicate and foreign arguments" {
+    let registry = example_registry()?
+    assert (try registry.admit(example_selector(), .{}, 1, .Checked)) is .Err(.MissingInput)
+    let submission = example_input()
+    submission.values.push(.{ name: "item", value: .String("override") })
+    assert (try registry.admit(example_selector(), submission, 1, .Checked)) is .Err(.UnknownInput)
+    submission.values[0].name = "active"
+    assert (try registry.admit(example_selector(), submission, 1, .Checked)) is .Err(.BadInput)
+    submission.values[0].value = .Boolean(true)
+    submission.values.push(.{ name: "active", value: .Boolean(false) })
+    assert (try registry.admit(example_selector(), submission, 1, .Checked)) is .Err(.Duplicate)
+    assert (try Submission.from_json(r#"{"k":true,"k":false}"#)) is .Err(.BadInput)
+    assert (try Submission.from_json(r#"{"v":[42]}"#)) is .Err(.BadInput)
+}
+
+test "no edited proof, policy, source, capability, or program pin is replay authority" {
+    let registry = example_registry()?
+    let admission = registry.admit(example_selector(), example_input(), 3, .Checked)?
+    let start = admission.start_request().to_owned()
+    let original = std.json.decode<Pin>(start.input)?
+    let pin = original.clone()
+    pin.evidence = .None
+    start.input = std.json.encode(pin)
+    assert (try registry.restore(start)) is .Err(.ChangedPin)
+    pin = original.clone()
+    pin.source.push(" ")
+    start.input = std.json.encode(pin)
+    assert (try registry.restore(start)) is .Err(.ChangedPin)
+    pin = original.clone()
+    pin.needs.capabilities.clear()
+    start.input = std.json.encode(pin)
+    assert (try registry.restore(start)) is .Err(.ChangedPin)
+    start.input = std.json.encode(original)
+    start.profile = .General
+    assert (try registry.restore(start)) is .Err(.ChangedPin)
+    start.profile = .Finite
+    start.limits.attempts += 1
+    assert (try registry.restore(start)) is .Err(.ChangedPin)
+    start.limits.attempts -= 1
+    start.handle.program = 99
+    assert (try registry.restore(start)) is .Err(.ChangedPin)
+}
+
+test "the benchmark actually binds five prefixes and one conditional service" {
+    let registry = sample_registry()?
+    let admission = registry.admit(sample_selector(), .{}, 17, .Checked)?
+    let restored = registry.restore(admission.start_request())?
+    let .Some(summary) = restored.evidence() else { assert false; return }
+    assert summary.prefixes == 5 && summary.terminals == 3
+    assert restored.needs().capabilities.len() == 1
+}
+
+test "a valid proof cannot be transplanted to a different run or a sibling with identical counts" {
+    let registry = Registry.new()
+    let project = example_project()
+    let sibling = definition()
+    sibling.id = "other"
+    sibling.program = 29
+    project.workflows.push(move sibling)
+    registry.publish(move project)?
+    let admission = registry.admit(example_selector(), example_input(), 5, .Checked)?
+    let changed = admission.start_request().to_owned()
+    changed.handle.run = 6
+    assert (try registry.restore(changed)) is .Err(.ChangedPin)
+    changed.handle.run = 5
+    changed.handle.program = 29
+    changed.workflow = "other"
+    assert (try registry.restore(changed)) is .Err(.ChangedPin)
+}
+
+test "invalid policies, large definitions and insufficient space for the actual start fail closed" {
+    let registry = Registry.new()
+    let project = example_project()
+    project.workflows[0].limits.steps = 0
+    assert (try registry.publish(project.clone())) is .Err(.InvalidPolicy)
+    project.workflows[0].limits = .{ bytes: 1, administrative_bytes: .Some(0) }
+    registry.publish(move project)?
+    assert (try registry.admit(example_selector(), example_input(), 5, .Checked)) is .Err(.Proof(.Limit))
+    let oversized = example_project()
+    let text = ""
+    for _ in 0..plasmaflow.certify.MAX_STRING_BYTES { text.push("x") }
+    for index in 0..MAX_ANNOTATIONS {
+        oversized.workflows[0].reports.push(.{ id: "report-$index", display: .{ description: text.clone() } })
+    }
+    let empty = Registry.new()
+    assert (try empty.publish(move oversized)) is .Err(.Limit)
+}

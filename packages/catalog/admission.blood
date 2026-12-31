@@ -1,0 +1,80 @@
+namespace plasmaflow.catalog
+
+priv enum Executable {
+    Development(Callback),
+    Checked(plasmaflow.certify.Checked),
+}
+
+pub struct Admission {
+    priv start: plasmaflow.api.Start,
+    priv executable: Executable,
+    priv needs: Needs,
+    priv subject: Option<str>,
+}
+
+pub fn Admission.start_request(admission: Admission) -> view plasmaflow.api.Start { admission.start }
+
+pub fn Admission.needs(admission: Admission) -> view Needs { admission.needs }
+
+pub fn Admission.subject(admission: Admission) -> Option<view str> {
+    if admission.subject is .Some(value) { return .Some(value) }
+    .None
+}
+
+pub fn Admission.evidence(admission: Admission) -> Option<plasmaflow.certify.Evidence> {
+    if admission.executable is .Checked(program) { return .Some(program.evidence().to_owned()) }
+    .None
+}
+
+priv fn executable(registry: Registry, project: Project, workflow: Workflow, profile: Profile,
+    values: Vec<plasmaflow.certify.Argument>) -> Executable fails { Error } {
+    match workflow.entry {
+        .Callback(release) => {
+            if profile != .Development { fail .WrongProfile }
+            let .Some(callback) = registry.callbacks.get_view(release) else { fail .UnknownCallback }
+            .Development(callback.to_owned())
+        },
+        .Finite(code) => {
+            if profile != .Checked { fail .WrongProfile }
+            let schema = signature(project, workflow)?
+            let program = plasmaflow.certify.check(code, schema, values, workflow.limits) catch {
+                reason => fail .Proof(reason),
+            }
+            .Checked(move program)
+        },
+    }
+}
+
+priv fn select_workflow(project: Project, selector: Selector) -> view Workflow from { project } fails { Error } {
+    if selector.workflow is .Some(id) { return project.workflow(id)? }
+    project.workflow(project.default_workflow)?
+}
+
+pub fn Registry.admit(registry: Registry, selector: Selector, submission: Submission, run: u64, profile: Profile)
+    -> Admission fails { Error } {
+    if !valid_id(run) { fail .InvalidPolicy }
+    let .Some(release) = registry.releases.get_view(selector.project) else { fail .Missing }
+    let project = release.project
+    let workflow = select_workflow(project, selector)?
+    let values = normalize(workflow, submission)?
+    let selected = subject(workflow, values)?
+    let entry = executable(registry, project, workflow, profile, values)?
+    let evidence: Option<plasmaflow.certify.Evidence> = .None
+    let needs = match entry {
+        .Development(_) => resolve_needs(project, workflow, values, workflow.operations)?,
+        .Checked(program) => {
+            evidence = .Some(program.evidence().to_owned())
+            resolve_needs(project, workflow, values, program.evidence().operations)?
+        },
+    }
+    let pin = Pin {
+        project: project.release.clone(), source: release.source.clone(), values, run,
+        binding: .{ program: workflow.program, workflow: workflow.id.clone(), version: workflow.version.clone() },
+        subject: selected, needs, profile, evidence,
+    }
+    let start = request(run, workflow, pin)?
+    Admission {
+        start, executable: entry,
+        needs: move pin.needs, subject: move pin.subject,
+    }
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "plasmaflow.triggers"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.codec" }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -1,0 +1,15 @@
+Package {
+    name: "catalogcheck"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.catalog" }
+        Dep { name: "plasmaflow.certify" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.worker" }
+    ]
+}

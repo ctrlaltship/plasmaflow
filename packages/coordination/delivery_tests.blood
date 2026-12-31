@@ -1,0 +1,82 @@
+namespace plasmaflow.coordination
+
+priv fn incoming(id: u64, overlap: plasmaflow.triggers.Overlap) -> plasmaflow.triggers.Delivery {
+    let trigger = plasmaflow.triggers.Trigger {
+        id: "events", source: .Event("feed"), overlap,
+        target: .{ workflow: "audit", program: 8, version: "v1" },
+    }
+    .{ trigger, event: .Event { source: "feed", key: "$id", body: "$id" }, run: id }
+}
+
+test "replace never promotes a successor before confirmed closure and keeps only the newest input" {
+    let session = empty()
+    let group = plasmaflow.triggers.Group.Trigger("events")
+    let _ = apply(mut session, command(1, .Deliver(incoming(1, .Replace))))?
+    launch_child(mut session, 1)?
+    let _ = apply(mut session, command(2, .Deliver(incoming(2, .Replace))))?
+    let _ = apply(mut session, command(3, .Deliver(incoming(3, .Replace))))?
+    assert session.pending() == [Intent.Cancel(owner(1).handle)]
+    assert session.outcome(owner(2).handle) == .Some(.Superseded(owner(3).handle))
+    assert session.subject(group) == .Some(.{
+        active: .Some(owner(1).handle), queued: .Some(owner(3).handle), overlap: .Replace,
+    })
+    observed(mut session, .Observed(outcome(1, .Complete)))?
+    assert session.pending() == [Intent.Launch(owner(3).handle)]
+    assert session.outcome(owner(1).handle) == .Some(.Ended(outcome(1, .Complete)))
+    let _ = apply(mut session, command(4, .Cancel(owner(3).handle)))?
+    assert session.subject(group) == .Some(.{ overlap: .Replace })
+    assert session.pending().is_empty()
+}
+
+test "latest input can be admitted directly without cancelling a live execution" {
+    let session = empty()
+    for id in 1..5 {
+        let _ = apply(mut session, command(id, .Admit { subject: "queue", start: start(id) }))?
+        if id == 1 { launch_child(mut session, 1)? }
+    }
+    assert session.pending() == [Intent.Observe(owner(1).handle)]
+    assert session.subject(.Fixed("queue")) == .Some(.{
+        active: .Some(owner(1).handle), queued: .Some(owner(4).handle), overlap: .Latest,
+    })
+    observed(mut session, .Observed(outcome(1, .Failed)))?
+    assert session.pending() == [Intent.Launch(owner(4).handle)]
+    assert session.outcome(owner(3).handle) == .Some(.Superseded(owner(4).handle))
+}
+
+test "skip, allow and rejected inputs retain distinct immutable decisions" {
+    let session = empty()
+    let _ = apply(mut session, command(1, .Deliver(incoming(1, .Skip))))?
+    let _ = apply(mut session, command(2, .Deliver(incoming(2, .Skip))))?
+    let receipt = session.receipt(.{ trigger: "events", key: "2" })
+    assert receipt is .Some(skipped) && skipped.disposition == .Skipped
+    assert session.state(owner(2).handle).is_none()
+    assert (try apply(mut session, command(3, .Deliver(incoming(3, .Allow))))) is .Err(.IncompatiblePolicy)
+    let rejected = incoming(3, .Skip)
+    rejected.event = .Event { source: "feed", key: "3", body: "{" }
+    let _ = apply(mut session, command(3, .Deliver(move rejected)))?
+    let error = session.receipt(.{ trigger: "events", key: "3" })
+    assert error is .Some(bad) && bad.disposition == .Rejected(.InvalidPayload)
+    let other = empty()
+    for id in 1..4 { let _ = apply(mut other, command(id, .Deliver(incoming(id, .Allow))))? }
+    assert other.pending().len() == 3
+}
+
+test "due cursor advances only with an exact scheduled receipt including a filtered tick" {
+    let session = empty()
+    let delivery = incoming(1, .Skip)
+    delivery.trigger.source = .Schedule(.{ first_ms: 10, interval_ms: 10, missed: .Coalesce })
+    delivery.trigger.filters = [.{ path: ["omitted"], equals: "0" }]
+    delivery.event = .Tick(.{ due_ms: 10 })
+    assert (try apply(mut session, command(1, .Deliver(delivery.clone())))) is .Err(.NotDue)
+    assert (try apply(mut session, .{ key: 1, at_ms: 34, action: .Deliver(delivery.clone()) }))
+        is .Err(.Trigger(.InvalidTick))
+    let .Some(due) = session.next_tick(delivery.trigger, 34)? else { assert false; return }
+    assert due.due_ms == 30 && due.omitted == 2
+    delivery.event = .Tick(due)
+    let _ = apply(mut session, .{ key: 1, at_ms: 34, action: .Deliver(delivery.clone()) })?
+    let receipt = session.receipt(delivery.identity()?)
+    assert receipt is .Some(filtered) && filtered.disposition == .Rejected(.Filtered)
+    assert session.next_tick(delivery.trigger, 39)?.is_none()
+    assert session.next_tick(delivery.trigger, 40)? == .Some(.{ due_ms: 40 })
+    assert session.pending().is_empty()
+}

@@ -1,0 +1,201 @@
+namespace plasmaflow.coordination
+
+/// The order of actor IDs is the order of issue. Expiry order deliberately differs.
+@derive(Copy, Eq, Hash)
+priv struct Allocation {
+    priv width: u32 = 0,
+    priv issued: u64 = 0,
+    priv clock: u64 = 0,
+    priv live: u64 = 0,
+    priv granted: u64 = 0,
+}
+
+@derive(Copy, Eq, std.Json)
+priv enum Move { Width(u32), Acquire, Release(u64), Cancel(u64), Revoke(u64), Tick, Recover }
+
+@derive(Copy)
+priv struct FIFO {}
+
+priv fn bit(actor: u64) -> u64 { 1u64 << (actor - 1) }
+
+/// Specification by rank among surviving claims, independent of pool and queue representation.
+priv fn prefix(state: Allocation) -> u64 {
+    let count: u32 = 0
+    let grants: u64 = 0
+    for actor in 1..4 {
+        if (state.live & bit(actor)) == 0 { continue }
+        if count < state.width { grants |= bit(actor) }
+        count += 1
+    }
+    grants
+}
+
+impl verify.Named<Move> for FIFO {
+    fn action_name(_model: Self, event: Move) -> str { std.json.encode(event) }
+}
+
+impl verify.Model<Allocation, Move> for FIFO {
+    fn init(_model: Self, mut out: Vec<Allocation>) { out.push(Allocation {}) }
+
+    fn actions(_model: Self, state: Allocation, mut out: Vec<Move>) {
+        if state.width == 0 {
+            out.push(.Width(1))
+            out.push(.Width(2))
+            return
+        }
+        out.push(.Recover)
+        if state.issued < 3 && state.clock == 0 { out.push(.Acquire) }
+        if state.clock < 3 { out.push(.Tick) }
+        for actor in 1..4 {
+            if (state.live & bit(actor)) == 0 { continue }
+            out.push(.Release(actor))
+            out.push(.Cancel(actor))
+            out.push(.Revoke(actor))
+        }
+    }
+
+    fn step(_model: Self, state: Allocation, event: Move) -> Option<Allocation> {
+        let next = state
+        match event {
+            .Width(width) => next.width = width,
+            .Acquire => {
+                next.issued += 1
+                next.live |= bit(next.issued)
+            },
+            .Release(actor) | .Cancel(actor) | .Revoke(actor) => next.live &= ~bit(actor),
+            .Tick => {
+                next.clock += 1
+                let expires: u64 = match next.clock { 1 => 2, 2 => 3, _ => 1 }
+                next.live &= ~bit(expires)
+            },
+            .Recover => (),
+        }
+        next.granted = prefix(next)
+        .Some(next)
+    }
+
+    fn check(_model: Self, state: Allocation, mut broken: Vec<verify.FailureId>) {
+        if (state.granted & state.live) != state.granted || state.granted != prefix(state) {
+            broken.push(verify.FailureId.invariant("slots", .Custom("non-prefix")))
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Machine {
+    priv allocation: Allocation = .{},
+    priv broken: bool,
+    priv writers: u64 = 0,
+}
+
+priv fn actor_claim(actor: u64, width: u32) -> Claim {
+    let request = claim(actor)
+    request.capacity = width
+    request.expires_ms = match actor { 1 => 3, 2 => 1, _ => 2 }
+    move request
+}
+
+priv fn token(actor: u64) -> Token { .{ owner: owner(actor), ticket: actor } }
+
+/// The snapshot stores every surviving ticket and grant. No actor submits twice.
+priv fn reconstruct(state: Allocation) -> Locks {
+    let locks = empty_locks()
+    for actor in 1..(state.issued + 1) {
+        if (state.live & bit(actor)) != 0 { acquire(mut locks, actor_claim(actor, state.width), actor) }
+    }
+    move locks
+}
+
+priv fn audit(locks: Locks, state: Allocation) -> bool {
+    let count: u64 = 0
+    let grants: u32 = 0
+    for actor in 1..(state.issued + 1) {
+        let actual = live_position(locks, token(actor), state.clock)
+        if actual.is_some() != ((state.live & bit(actor)) != 0) { return false }
+        if actual.is_none() { continue }
+        count += 1
+        if actual == .Some(.Held) { grants += 1 }
+        let .Some(index) = locks.tickets.get_view(actor) else { return false }
+        if index.len() != 1 || !index.contains(actor) { return false }
+        let request = actor_claim(actor, state.width)
+        if !locks.deadlines.contains(.{ at_ms: request.expires_ms, ticket: actor }) { return false }
+    }
+    if locks.deadlines.len() != count || locks.tickets.len() != count || locks.leases.len() != count { return false }
+    let .Some(pool) = locks.pools.get_view(.{ run: STREAM, name: "printer" }) else { return count == 0 }
+    pool.held == grants && pool.waiting.len() == count - grants.to_u64()
+}
+
+priv fn project(locks: Locks, state: Allocation) -> Allocation {
+    let next = Allocation { width: state.width, issued: state.issued, clock: state.clock }
+    for actor in 1..(state.issued + 1) {
+        if live_position(locks, token(actor), state.clock) is .Some(position) {
+            next.live |= bit(actor)
+            if position == .Held { next.granted |= bit(actor) }
+        }
+    }
+    next
+}
+
+priv fn writers(locks: Locks, state: Allocation, broken: bool) -> u64 {
+    let mask: u64 = 0
+    for actor in 1..(state.issued + 1) {
+        if can_write(locks, token(actor), state.clock) || broken { mask |= bit(actor) }
+    }
+    mask
+}
+
+impl verify.Snapshot<Allocation> for Machine {
+    fn save(sut: Self) -> Allocation { sut.allocation }
+    fn restore(mut sut: Self, move saved: Allocation) { sut.allocation = saved; sut.writers = 0 }
+}
+
+impl verify.Sut<Allocation, Move> for Machine {
+    fn reset(mut sut: Self) { sut.allocation = Allocation {}; sut.writers = 0 }
+
+    fn apply(mut sut: Self, event: Move) fails { verify.Refused } {
+        let state = sut.allocation
+        let locks = reconstruct(state)
+        if project(locks, state) != state { fail verify.Refused {} }
+        match event {
+            .Width(width) => state.width = width,
+            .Acquire => {
+                state.issued += 1
+                let request = actor_claim(state.issued, state.width)
+                check_claim(locks, request, state.clock) catch { _ => fail verify.Refused {} }
+                acquire(mut locks, request, state.issued)
+            },
+            .Release(actor) => release(mut locks, actor),
+            .Revoke(actor) | .Cancel(actor) => release_run(mut locks, actor),
+            .Tick => { state.clock += 1; expire(mut locks, state.clock) },
+            .Recover => (),
+        }
+        let after = project(locks, state)
+        if !audit(locks, after) { fail verify.Refused {} }
+        sut.allocation = after
+        sut.writers = writers(locks, after, sut.broken)
+    }
+
+    fn observe(sut: Self) -> Allocation { sut.allocation }
+}
+
+priv fn prove_fifo(broken: bool) -> verify.Proof<Move> needs { std.test.Asserts } {
+    let spec = verify.spec<FIFO, Allocation, Move>(FIFO {})
+    let found = spec.try_explore(.{ name: "FIFO capacity and fencing" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 71, edges: 304, depth: 8, .. } }
+    let machine = Machine { broken }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "pool implementation" },
+        { state => state },
+        { _state, _event, sut => sut.writers == sut.allocation.granted },
+    )
+}
+
+test "all reachable pool transitions preserve capacity, FIFO order and write fencing" {
+    prove_fifo(false).assert_proved()
+}
+
+test "allowing a released token or a waiting token to write violates refinement" {
+    assert prove_fifo(true) is .Violated { .. }
+}

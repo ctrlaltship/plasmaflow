@@ -1,0 +1,99 @@
+namespace plasmaflow.durable
+
+priv fn lease_entry(session: Session, at: u64, worker: u64, action: plasmaflow.leases.Action, due: Option<u64>)
+    -> plasmaflow.store.Record fails { Error } {
+    let base = session.fence()
+    let command = base.revision
+    let committed = base
+    committed.revision += 1
+    if action.replaces() { committed.epoch += 1 }
+    let frame = Mutation { expected: base, command, at_ms: at, worker, event: .Lease(action) }
+    plasmaflow.store.Record { prior: base, committed, command, wake_at: due, event: encode(frame)? }
+}
+
+test "a claimed run requires its worker and the exact expiry transfers the epoch" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let claim = lease_entry(session, 10, 3, .Claim(20), .Some(30))?
+    restore(mut session, claim)?
+    let first = session.fence()
+    assert first.epoch == 1
+    session.authorize_worker(11, 3)?
+    assert (try session.authorize_worker(11, 0)) is .Err(.Rejected(.Lease(.WrongOwner)))
+    let rival = lease_entry(session, 29, 4, .Claim(1), .Some(30))?
+    assert (try restore(mut session, rival)) is .Err(.Rejected(.Lease(.Busy)))
+    assert session.fence() == first
+    let renewal = lease_entry(session, 29, 3, .Renew(20), .Some(49))?
+    restore(mut session, renewal)?
+    assert session.fence().epoch == 1
+    assert (try session.authorize_worker(49, 3)) is .Err(.Rejected(.Lease(.Expired)))
+    let next = lease_entry(session, 49, 4, .Claim(11), .Some(60))?
+    restore(mut session, next)?
+    assert session.fence().epoch == 2
+    assert (try session.authorize_worker(50, 3)) is .Err(.Rejected(.Lease(.WrongOwner)))
+    let release = lease_entry(session, 50, 4, .Release, .Some(0))?
+    restore(mut session, release)?
+    assert session.fence().epoch == 3 && session.lease().is_none()
+    assert session.usage().administrative == session.query().bytes - open_row()?.event.len()
+}
+
+test "pause accepts conclusive evidence without authorizing a retry until resume" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let op = plasmaflow.definition.Operation { name: "charge", input: "1", recovery: .Reconcile }
+    let request = plasmaflow.engine.Event.Propose(.Request(.{ name: "sale", action: .Call(move op) }))
+    restore(mut session, entry(session.fence(), 1, move request, .None)?)?
+    let .Some(work) = session.pending() else { assert false; return }
+    restore(mut session, entry(session.fence(), 2, .Control(.Pause), .None)?)?
+    assert session.query().paused
+    let negative = plasmaflow.engine.Event.Observe { identity: work.identity, outcome: .FencedAbsent }
+    restore(mut session, entry(session.fence(), 3, move negative, .None)?)?
+    assert session.pending().is_none() && session.paused()
+    let refused = entry(session.fence(), 4, .Wake, .None)?
+    assert (try restore(mut session, refused)) is .Err(.Rejected(.WrongState))
+    restore(mut session, entry(session.fence(), 5, .Control(.Resume), .Some(0))?)?
+    restore(mut session, entry(session.fence(), 6, .Wake, .None)?)?
+    let .Some(next) = session.pending() else { assert false; return }
+    assert next.identity.attempt == 2 && next.identity.execution == session.fence().revision
+    assert next.dispatch.is_none()
+}
+
+test "a full admin allocation leaves cancellation and the final provider receipt available" {
+    let start = initial()
+    start.limits.administrative_bytes = .Some(0)
+    let row = open_row()?
+    row.event = encode(start)?
+    let session = restore_start(start.handle, row)?
+    defer session.close()
+    let lease = lease_entry(session, 9, 8, .Claim(5), .Some(14))?
+    assert (try restore(mut session, lease)) is .Err(.Limit)
+    let op = plasmaflow.definition.Operation { name: "charge", input: "1", recovery: .Reconcile }
+    let request = plasmaflow.engine.Event.Propose(.Request(.{ name: "sale", action: .Call(move op) }))
+    restore(mut session, entry(session.fence(), 10, move request, .None)?)?
+    let .Some(work) = session.pending() else { assert false; return }
+    let used = session.usage().work
+    restore(mut session, entry(session.fence(), 11, .Control(.Cancel), .None)?)?
+    let confirmed = plasmaflow.engine.Event.Observe { identity: work.identity, outcome: .Confirmed("true") }
+    restore(mut session, entry(session.fence(), 12, move confirmed, .None)?)?
+    assert session.usage().work == used && session.usage().cleanup > 0
+    assert session.history().len() == 1 && session.status() == .Cancelled
+}
+
+test "the finite value profile rejects an out-of-alphabet signal before replay" {
+    let start = initial()
+    start.profile = .Finite
+    start.limits.administrative_bytes = .Some(0)
+    let row = open_row()?
+    row.event = encode(start)?
+    let session = restore_start(start.handle, row)?
+    defer session.close()
+    let request = plasmaflow.engine.Event.Propose(.Request(.{ name: "gate", action: .Signal("release") }))
+    restore(mut session, entry(session.fence(), 1, move request, .None)?)?
+    let base = session.fence()
+    let invalid = entry(base, 2, .Control(.Signal { channel: "release", payload: "1" }), .Some(0))?
+    assert (try restore(mut session, invalid)) is .Err(.InvalidPayload)
+    assert session.fence() == base
+    let valid = entry(base, 3, .Control(.Signal { channel: "release", payload: "false" }), .Some(0))?
+    restore(mut session, valid)?
+    assert session.status() == .Ready
+}

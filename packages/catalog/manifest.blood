@@ -1,0 +1,123 @@
+namespace plasmaflow.catalog
+
+pub const FORMAT: u32 = 1
+pub const MAX_WORKFLOWS: u64 = 64
+pub const MAX_TRIGGERS: u64 = 64
+pub const MAX_REQUIREMENTS: u64 = 128
+pub const MAX_ANNOTATIONS: u64 = 128
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidName, Duplicate, Missing, UnknownWorkflow, UnknownOperation, UnknownCallback,
+    IncompatibleVersion, BadDefault, UnknownInput, MissingInput, BadInput, InvalidSubject,
+    InvalidPlacement, WrongProfile, InvalidPolicy, Limit, ChangedPin,
+    Proof(plasmaflow.certify.Error), Trigger(plasmaflow.triggers.Error),
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Profile { Development, Checked }
+
+@derive(Eq, Hash, std.Json)
+pub struct Release { pub id: str, pub version: str }
+
+@derive(Eq, std.Json)
+pub struct Selector { pub project: Release, pub workflow: Option<str> = .None }
+
+@derive(Eq, std.Json)
+pub struct Display {
+    pub title: str = "",
+    pub description: str = "",
+    pub hidden: bool = false,
+}
+
+@derive(Eq, std.Json)
+pub enum Origin { Input, Task(str) }
+
+@derive(Eq, std.Json)
+pub struct Field {
+    pub name: str,
+    pub kind: plasmaflow.certify.Kind,
+    pub fallback: Option<plasmaflow.certify.Value> = .None,
+    pub origin: Origin = .Input,
+    pub display: Display = .{},
+}
+
+@derive(Eq, std.Json)
+pub struct Submission {
+    pub values: Vec<plasmaflow.certify.Argument> = [],
+    pub task: Vec<plasmaflow.certify.Argument> = [],
+}
+
+@derive(Eq, std.Json)
+pub struct Annotation { pub id: str, pub display: Display = .{} }
+
+@derive(Eq, std.Json)
+pub enum Entry {
+    Callback(Release),
+    Finite(Vec<plasmaflow.certify.Instruction>),
+}
+
+@derive(Eq, std.Json)
+pub struct Workflow {
+    pub id: str,
+    pub version: str,
+    pub program: u64,
+    pub entry: Entry,
+    pub inputs: Vec<Field> = [],
+    pub operations: Vec<str> = [],
+    pub subject: Option<str> = .None,
+    pub needs: Vec<Requirement> = [],
+    pub limits: plasmaflow.api.Limits = .{ administrative_bytes: .Some(0) },
+    pub display: Display = .{},
+    pub stages: Vec<Annotation> = [],
+    pub reports: Vec<Annotation> = [],
+    pub scenarios: Vec<Annotation> = [],
+}
+
+/// The host installs one matching version of each operation for this worker.
+/// Dispatch and reconciliation both resolve the same contract.
+@derive(Eq, std.Json)
+pub struct Operation {
+    pub contract: plasmaflow.certify.Operation,
+    pub needs: Vec<Requirement> = [],
+}
+
+@derive(Eq, std.Json)
+pub struct Project {
+    pub release: Release,
+    pub default_workflow: str,
+    pub workflows: Vec<Workflow>,
+    pub operations: Vec<Operation> = [],
+    pub placement: Placement = .{},
+    pub triggers: Vec<plasmaflow.triggers.Trigger> = [],
+}
+
+priv fn name(value: str) fails { Error } {
+    if !plasmaflow.certify.valid_name(value) { fail .InvalidName }
+}
+
+priv fn unique(mut seen: Set<str>, value: str) fails { Error } {
+    name(value)?
+    if !seen.insert(value.clone()) { fail .Duplicate }
+}
+
+priv fn valid_release(release: Release) fails { Error } {
+    name(release.id)?
+    name(release.version)?
+}
+
+priv fn valid_id(id: u64) -> bool { id > 0 && id <= std.i64.MAX.to_u64() }
+
+pub fn Project.workflow(project: Project, id: str) -> view Workflow from { project } fails { Error } {
+    for workflow in project.workflows {
+        if workflow.id == id { return workflow }
+    }
+    fail .UnknownWorkflow
+}
+
+pub fn Project.operation(project: Project, id: str) -> view Operation from { project } fails { Error } {
+    for operation in project.operations {
+        if operation.contract.name == id { return operation }
+    }
+    fail .UnknownOperation
+}

@@ -1,0 +1,55 @@
+namespace plasmaflow.durable
+
+/// A full work journal cannot prevent cancellation and a final receipt. Only
+/// cleanup commands can use this extra space. The hard frame limit still applies.
+pub const CLEANUP_BYTES: u64 = 3 * plasmaflow.store.MAX_EVENT_BYTES
+
+@derive(Copy, Eq)
+pub struct Usage {
+    pub work: u64 = 0,
+    pub administrative: u64 = 0,
+    pub cleanup: u64 = 0,
+}
+
+pub fn Session.usage(session: Session) -> Usage { session.usage }
+
+pub fn Usage.total(usage: Usage) -> u64 { usage.work + usage.cleanup }
+
+priv fn charge(used: u64, size: u64, limit: u64) -> u64 fails { Error } {
+    if used > limit || size > limit - used { fail .Limit }
+    used + size
+}
+
+priv fn administrative(event: plasmaflow.engine.Event) -> bool {
+    match event {
+        .Handoff | .Lease(_) | .Control(.Pause) | .Control(.Resume) | .Control(.Inbox(_)) | .Operation(_) => true,
+        .Observe { outcome: .Inconclusive, .. } => true,
+        _ => false,
+    }
+}
+
+priv fn cleanup(session: Session, event: plasmaflow.engine.Event) -> bool {
+    if event is .Control(.Cancel) { return true }
+    if session.status() != .Cancelling { return false }
+    match event {
+        .Observe { outcome: .Inconclusive, .. } => false,
+        .Observe { .. } => true,
+        .Operation(request) => request.command is .WriteReceipt(_),
+        _ => false,
+    }
+}
+
+priv fn budget(session: Session, event: plasmaflow.engine.Event, size: u64) -> Usage fails { Error } {
+    let limits = session.request.limits
+    let used = session.usage
+    if cleanup(session, event) {
+        used.cleanup = charge(used.cleanup, size, CLEANUP_BYTES)?
+        return used
+    }
+    used.work = charge(used.work, size, limits.bytes)?
+    if administrative(event) {
+        let allowance = limits.administrative_bytes ?? limits.bytes
+        used.administrative = charge(used.administrative, size, allowance)?
+    }
+    used
+}

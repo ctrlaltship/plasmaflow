@@ -6,7 +6,7 @@ Package {
         Dep { name: "plasmaflow.sql", caps: [.Clock] }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.types" }
-        Dep { name: "recovery" }
+        Dep { name: "profiles" }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
 }

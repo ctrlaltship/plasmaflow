@@ -31,3 +31,11 @@ priv fn operation_change(run: Run, at: u64, move request: plasmaflow.operations.
     let dispatch = prepared.resumes()
     Change { phase: run.phase.clone(), dispatch, operation: .Some(move prepared) }
 }
+
+/// Reissuing a deferred invocation preserves its operation identity but
+/// invalidates host bindings retained from earlier dispatches.
+pub fn Run.dispatch_revision(run: Run, identity: plasmaflow.activation.Identity)
+    -> u64 fails { plasmaflow.operations.Error } {
+    let _ = run.cancellation(identity)?
+    run.dispatch_revision
+}

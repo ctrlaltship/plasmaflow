@@ -36,3 +36,22 @@ priv fn validate_step(step: plasmaflow.definition.Step) fails { Error } {
         _ => (),
     }
 }
+
+/// The finite profile has Boolean signals and only Boolean or unit receipts.
+/// The catalog additionally checks the exact declared type at each call site.
+priv fn finite_event(event: plasmaflow.engine.Event) fails { Error } {
+    match event {
+        .Control(.Signal { payload: value, .. }) | .Propose(.Return(value)) => {
+            if value != "true" && value != "false" { fail .InvalidPayload }
+        },
+        .Observe { outcome: .Confirmed(value), .. } => {
+            if value != "true" && value != "false" && value != "null" { fail .InvalidPayload }
+        },
+        .Control(.Inbox(_)) => fail .InvalidPayload,
+        .Propose(.Request(step)) => match step.action {
+            .Call(_) | .Signal(_) | .Record(_) | .SleepUntil(_) => (),
+            _ => fail .InvalidPayload,
+        },
+        _ => (),
+    }
+}

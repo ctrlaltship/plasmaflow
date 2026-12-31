@@ -19,19 +19,28 @@ priv struct Header {
     priv checksum: u32,
 }
 
+/// The Blood JSON encoder counts every byte past the end of the destination.
+/// A single scratch byte gives the exact wire size without building a temporary string.
+priv fn encoded_size<T: std.Json>(value: T) -> u64 {
+    let sink: [u8; 1] = [0u8]
+    let size: u64 = 0
+    std.Json.to_json(value, mut sink, mut size)
+    size
+}
+
 priv fn frame_size(frame: Frame) -> u64 fails { Error } {
-    let size = std.json.encode(frame).len()
+    let size = encoded_size(frame)
     if size > MAX_FRAME_BYTES { fail .Limit }
     size + 1
 }
 
 /// After admission closes at the normal bound there is room for a wake and cancellation.
-priv fn check_capacity(state: State, event: Event, bytes: u64) fails { Error } {
+priv fn check_capacity(count: u64, retained: u64, event: Event, bytes: u64) fails { Error } {
     if bytes == 0 { return }
     let cleanup = event is .Cancel || event is .Wake
     let records = if cleanup { MAX_RECORDS } else { MAX_RECORDS - CLEANUP_RECORDS }
     let limit = if cleanup { MAX_RETAINED_BYTES } else { MAX_RETAINED_BYTES - CLEANUP_BYTES }
-    if state.revision() >= records || bytes > limit || state.retained > limit - bytes { fail .Limit }
+    if count >= records || bytes > limit || retained > limit - bytes { fail .Limit }
 }
 
 priv fn checksum(signals: u32, records: u64, body: str) -> u32 {
@@ -69,10 +78,12 @@ pub fn State.restore(text: str) -> State fails { Error } {
     let offset: u64 = 0
     for _ in 0..header.records {
         let end = body.find_from("\n", offset) catch { _ => fail .Corrupt }
+        if end - offset > MAX_FRAME_BYTES { fail .Limit }
         let frame = plasmaflow.codec.decode<Frame>(body[offset..end], MAX_FRAME_BYTES) catch { _ => fail .Corrupt }
         if frame.at_ms < last_time(state) { fail .Corrupt }
-        let outcome = state.commit(frame.at_ms, move frame.event) catch { _ => fail .Corrupt }
-        if outcome.duplicate { fail .Corrupt }
+        let update = candidate(state, move frame, .Some(end - offset + 1)) catch { _ => fail .Corrupt }
+        if update.duplicate() { fail .Corrupt }
+        install(mut state, move update.frame, update.bytes, update.outcome)
         offset = end + 1
     }
     if offset != body.len() { fail .Corrupt }

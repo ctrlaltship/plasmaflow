@@ -1,0 +1,56 @@
+namespace plasmaflow.catalog
+
+/// The complete canonical release travels in the pin. Reopening compares it
+/// against the registry before accepting any execution authority.
+@derive(Eq, std.Json)
+priv struct Pin {
+    priv format: u32 = FORMAT,
+    priv project: Release,
+    priv source: str,
+    priv run: u64,
+    priv binding: plasmaflow.runner.Binding,
+    priv values: Vec<plasmaflow.certify.Argument>,
+    priv subject: Option<str>,
+    priv needs: Needs,
+    priv profile: Profile,
+    priv evidence: Option<plasmaflow.certify.Evidence>,
+}
+
+priv fn source_text(project: Project) -> str fails { Error } {
+    let source = encode_payload(project)?
+    if std.json.str_encoded_len(source) > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .Limit }
+    move source
+}
+
+priv fn request(run: u64, workflow: Workflow, pin: Pin) -> plasmaflow.api.Start fails { Error } {
+    let input = encode_payload(pin)?
+    let start = plasmaflow.api.Start {
+        handle: .{ run, program: workflow.program },
+        workflow: workflow.id.clone(), version: workflow.version.clone(),
+        input, limits: workflow.limits,
+        profile: if pin.evidence.is_some() { .Finite } else { .General },
+    }
+    let size = plasmaflow.durable.frame_size(start)
+    if size > plasmaflow.store.MAX_EVENT_BYTES || size > start.limits.bytes { fail .Limit }
+    if pin.evidence is .Some(proof) && proof.maximum.bytes > start.limits.bytes - size { fail .Limit }
+    move start
+}
+
+/// Never deserialize execution authority. Rebuild the proof, resolved needs
+/// and exact start bytes from the registered release before accepting a pin.
+pub fn Registry.restore(registry: Registry, start: plasmaflow.api.Start) -> Admission fails { Error } {
+    let pin = plasmaflow.codec.decode<Pin>(start.input, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
+        _ => fail .ChangedPin,
+    }
+    if pin.format != FORMAT { fail .IncompatibleVersion }
+    if pin.run != start.handle.run || !pin.binding.matches(start) { fail .ChangedPin }
+    let .Some(release) = registry.releases.get_view(pin.project) else { fail .Missing }
+    if pin.source != release.source { fail .ChangedPin }
+    let workflow = release.project.workflow(start.workflow)?
+    if workflow.program != start.handle.program || workflow.version != start.version { fail .ChangedPin }
+    let submission = restored_submission(workflow, pin.values)?
+    let selector = Selector { project: move pin.project, workflow: .Some(start.workflow.clone()) }
+    let restored = registry.admit(selector, submission, start.handle.run, pin.profile)?
+    if restored.start_request() != start { fail .ChangedPin }
+    move restored
+}

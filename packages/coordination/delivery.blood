@@ -1,0 +1,112 @@
+namespace plasmaflow.coordination
+
+priv enum Decision {
+    Reject(plasmaflow.triggers.Error),
+    Skip,
+    Accept {
+        start: plasmaflow.api.Start,
+        group: plasmaflow.triggers.Group,
+        admission: plasmaflow.triggers.Admission,
+    },
+}
+
+priv fn check_trigger(registry: Deliveries, trigger: plasmaflow.triggers.Trigger) fails { Error } {
+    if registry.pins.get_view(trigger.id) is .Some(pin) {
+        if pin != trigger { fail .IncompatiblePolicy }
+    } else {
+        trigger.validate() catch { reason => fail .Trigger(reason) }
+    }
+}
+
+priv fn choose(session: Session, group: plasmaflow.triggers.Group, policy: plasmaflow.triggers.Overlap,
+    start: plasmaflow.api.Start) -> Decision fails { Error } {
+    let busy = false
+    if session.deliveries.subjects.get_view(group) is .Some(subject) {
+        if subject.overlap != policy { fail .IncompatiblePolicy }
+        busy = subject.active.is_some()
+    }
+    let admission = plasmaflow.triggers.select(policy, busy)
+    if admission == .Skip { return .Skip }
+    check_start(session, start)?
+    .Accept { start: start.clone(), group: group.clone(), admission }
+}
+
+priv fn check_tick(session: Session, delivery: plasmaflow.triggers.Delivery, at_ms: u64) fails { Error } {
+    if delivery.event is .Tick(tick) {
+        let due = session.next_tick(delivery.trigger, at_ms)?
+        if due.is_none() { fail .NotDue }
+        if due != .Some(tick) { fail .Trigger(.InvalidTick) }
+    }
+}
+
+priv fn decide(session: Session, delivery: plasmaflow.triggers.Delivery, at_ms: u64)
+    -> Decision fails { Error } {
+    let id = delivery.identity() catch { reason => fail .Trigger(reason) }
+    if session.deliveries.receipts.contains(id) { fail .KeyReuse }
+    check_trigger(session.deliveries, delivery.trigger)?
+    check_tick(session, delivery, at_ms)?
+    let preview = delivery.trigger.evaluate(delivery.event) catch {
+        plasmaflow.triggers.Error.WrongSource => fail .Trigger(.WrongSource),
+        reason => return .Reject(reason),
+    }
+    let request = delivery.resolve(preview) catch { reason => fail .Trigger(reason) }
+    choose(session, preview.subject, delivery.trigger.overlap, request)?
+}
+
+priv fn disposition(decision: Decision) -> Disposition {
+    match decision {
+        .Reject(reason) => .Rejected(reason),
+        .Skip => .Skipped,
+        .Accept { start, admission, .. } => .Accepted { handle: start.handle, decision: admission },
+    }
+}
+
+priv fn record_delivery(mut session: Session, delivery: plasmaflow.triggers.Delivery, key: u64, decision: Decision) {
+    let .Ok(id) = try delivery.identity() else { return }
+    let trigger = delivery.trigger
+    if !session.deliveries.pins.contains(trigger.id) {
+        session.deliveries.pins.insert(trigger.id.clone(), trigger.clone())
+    }
+    if delivery.event is .Tick(tick) { session.deliveries.ticks.insert(trigger.id.clone(), tick.due_ms) }
+    session.deliveries.receipts.insert(id, Receipt {
+        key, revision: session.revision, disposition: disposition(decision),
+    })
+    apply_admission(mut session, decision, trigger.overlap)
+}
+
+priv fn apply_admission(mut session: Session, decision: Decision, policy: plasmaflow.triggers.Overlap) {
+    let .Accept { start, group, admission } = decision else { return }
+    let handle = start.handle
+    let index = session.deliveries.subjects.ensure(group.clone(), Subject { overlap: policy })
+    let phase: Phase = if admission == .Launch { .Ready } else { .Queued }
+    let state = State { owner: .{ handle, epoch: 0 }, root: handle, phase }
+    let superseded: Option<plasmaflow.api.Handle> = .None
+    let replacing: Option<plasmaflow.api.Handle> = .None
+    session.deliveries.subjects.with_value_mut(index, { mut subject =>
+        if phase == .Queued {
+            superseded = subject.queued
+            subject.queued = .Some(handle)
+            if admission == .Replace { replacing = subject.active }
+        } else if policy != .Allow { subject.active = .Some(handle) }
+    })
+    track(mut session, state, start, .Some(group.clone()))
+    if superseded is .Some(prior) { finish_run(mut session, prior.run, .Superseded(handle)) }
+    if replacing is .Some(active) { cancel(mut session, active.run) }
+}
+
+/// Promotion and release share the terminal transaction. A superseded or cancelled waiter cannot launch.
+priv fn advance_subject(mut session: Session, group: plasmaflow.triggers.Group, handle: plasmaflow.api.Handle) {
+    let promote: Option<plasmaflow.api.Handle> = .None
+    let _ = session.deliveries.subjects.modify(group, { mut subject =>
+        if subject.queued == .Some(handle) { subject.queued = .None }
+        if subject.active == .Some(handle) {
+            promote = subject.queued
+            subject.active = promote
+            subject.queued = .None
+        }
+    })
+    if promote is .Some(next) {
+        let _ = session.runs.modify(next.run, { mut run => run.state.phase = .Ready })
+        session.active.insert(next.run, true)
+    }
+}

@@ -1,0 +1,23 @@
+namespace plasmaflow.catalog
+
+priv fn development(mut ctx: plasmaflow.Context, values: Vec<plasmaflow.certify.Argument>)
+    -> Result<bool, plasmaflow.Exit> {
+    let count = (try ctx.record("count", values.len()))?
+    .Ok(count == 2)
+}
+
+test "callback registration can never substitute a development function for a checked program" {
+    let registry = Registry.new()
+    let project = example_project()
+    let callback = Release { id: "inspect", version: "1" }
+    project.workflows[0].entry = .Callback(callback.clone())
+    assert (try registry.publish(project.clone())) is .Err(.UnknownCallback)
+    registry.bind(.{ release: callback.clone(), run: development })?
+    assert (try registry.bind(.{ release: callback, run: development })) is .Err(.Duplicate)
+    registry.publish(move project)?
+    let selector = example_selector()
+    assert (try registry.admit(selector, example_input(), 12, .Checked)) is .Err(.WrongProfile)
+    let admission = registry.admit(selector, example_input(), 12, .Development)?
+    assert admission.evidence().is_none()
+    assert registry.restore(admission.start_request())?.evidence().is_none()
+}

@@ -1,0 +1,74 @@
+namespace plasmaflow.coordination
+
+/// The host reserves run zero for this journal. Every worker and client shares this stream.
+pub const STREAM: u64 = 0
+priv const STREAM_PROGRAM: u64 = 1
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Invalid, Limit, Stale, KeyReuse, Closed, WrongOwner, Missing, Waiting, Deadlock,
+    CapacityMismatch, RunInUse, IncompatiblePolicy, NotDue, Corrupt, UnsupportedVersion,
+    Trigger(plasmaflow.triggers.Error), Gateway(plasmaflow.api.Error), Storage(plasmaflow.store.Fault),
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Owner { pub handle: plasmaflow.api.Handle, pub epoch: u64 }
+
+@derive(Copy, Eq, std.Json)
+pub enum Scope { Run, Shared }
+
+/// Different addresses in the same run may contend for a run-local lock.
+@derive(Eq, std.Json)
+pub struct Claim {
+    pub owner: Owner,
+    pub scope: Scope,
+    pub name: str,
+    pub address: str = "root",
+    pub capacity: u32 = 1,
+    pub expires_ms: u64,
+}
+
+/// The ticket is the revision at which the request entered its FIFO.
+@derive(Copy, Eq, std.Json)
+pub struct Token { pub owner: Owner, pub ticket: u64 }
+
+@derive(Copy, Eq, std.Json)
+pub enum Position { Waiting, Held }
+
+@derive(Copy, Eq, std.Json)
+pub enum Policy { Owned, Detached }
+
+@derive(Eq, std.Json)
+pub struct Child {
+    pub parent: Owner,
+    pub address: str,
+    pub start: plasmaflow.api.Start,
+    pub policy: Policy = .Owned,
+}
+
+@derive(Eq, std.Json)
+pub enum Action {
+    Acquire(Claim),
+    Renew { token: Token, expires_ms: u64 },
+    Release(Token),
+    Write { token: Token, value: str },
+    Advance,
+    Revoke(Owner),
+    Cancel(plasmaflow.api.Handle),
+    Spawn(Child),
+    Join { parent: Owner, address: str },
+    Deliver(plasmaflow.triggers.Delivery),
+    Admit { subject: str, start: plasmaflow.api.Start },
+}
+
+@derive(Eq, std.Json)
+pub struct Command { pub key: u64, pub at_ms: u64, pub action: Action }
+
+@derive(Copy, Eq, std.Json)
+pub struct Ack { pub revision: u64, pub duplicate: bool }
+
+
+priv fn check_handle(handle: plasmaflow.api.Handle) fails { Error } {
+    if handle.run == STREAM || handle.run > std.i64.MAX.to_u64()
+        || handle.program > std.i64.MAX.to_u64() { fail .Invalid }
+}

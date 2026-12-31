@@ -1,0 +1,164 @@
+namespace operationcheck
+
+priv const RUN: u64 = 6201
+priv const CANCEL_RUN: u64 = 6202
+priv const PROGRAM: u64 = 62
+priv const START_MS: u64 = 1800000000000
+priv const DUE_MS: u64 = START_MS + 500
+priv const NEWS_MS: u64 = START_MS + 50
+priv const POLL_MS: u64 = NEWS_MS + 10
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv layer Instant(at_ms: u64): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { at_ms }
+}
+
+priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: PROGRAM } }
+
+priv fn launch(run: u64) -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let outcome = plasmaflow.durable.start(.{
+        handle: handle(run), workflow: "fulfil", version: "fulfil/v1", input: "null",
+    })?
+    require(outcome is .Fresh(_), "expected a new operation run")?
+    plasmaflow.durable.open(handle(run))?
+}
+
+priv fn passive(mut session: plasmaflow.durable.Session, at_ms: u64, move event: plasmaflow.engine.Event)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let applied = session.advance(at_ms, move event)?
+    let _ = plasmaflow.durable.Applied.passive(move applied)?
+}
+
+priv fn issue(mut session: plasmaflow.durable.Session, at_ms: u64, move event: plasmaflow.engine.Event, worker: u64 = 0)
+    -> plasmaflow.operationhost.Grant needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let applied = session.advance(at_ms, move event, worker)?
+    let permit = plasmaflow.durable.Applied.take(move applied)
+    let .Some(work) = move permit else { fail .UnexpectedPermit }
+    let pending = plasmaflow.activation.Permit.into_request(move work)
+    plasmaflow.operationhost.Grant.execution(pending, at_ms, worker) catch { reason => fail .Operation(reason) }
+}
+
+priv fn call(name: str) -> plasmaflow.engine.Event {
+    .Propose(.Request(.{
+        name: name.clone(), action: .Call(.{ name: name.clone(), input: "null", recovery: .Reconcile }),
+    }))
+}
+
+priv fn resume(identity: plasmaflow.activation.Identity) -> plasmaflow.engine.Event {
+    .Operation(.{ identity, command: .Resume })
+}
+
+/// Checkpoint a live execution at the host's restart boundary.
+pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    prepare() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "opening operation state failed with $reason" },
+    }
+}
+
+priv fn prepare() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = launch(RUN)?
+    defer session.close()
+    passive(mut session, START_MS, .Propose(.Request(.{ name: "opened", action: .Now })))?
+    passive(mut session, START_MS, .Propose(.Request(.{ name: "issued", action: .Now })))?
+    let grant = issue(mut session, START_MS, call("lookup"))?
+    require(grant.identity.step == 2 && grant.identity.attempt == 1, "wrong initial owner")?
+    provide { Instant(START_MS), plasmaflow.operationhost.Journal(grant), Files } {
+        record_values(plasmaflow.operations.Context.new(grant.identity)) catch {
+            Failure { rule } => fail Failure { rule },
+            reason => fail Failure { rule: "recording operation values failed with $reason" },
+        }
+    }
+    session.refresh()?
+    require(session.deadline() == .Some(DUE_MS), "deferral missing before reopen")?
+    cancelled_wait()?
+    before_driver_restart()?
+    check_lease()?
+    check_uncertain_send()?
+    check_revoked_service()?
+}
+
+/// Resume only through fresh journal acknowledgments under the original identity.
+pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    recover() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "resuming operation state failed with $reason" },
+    }
+}
+
+priv fn recover() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let cancelled = plasmaflow.durable.query(handle(CANCEL_RUN))?
+    require(cancelled.status == .Cancelled && cancelled.deadline_ms.is_none(), "cancelled wait survived recovery")?
+    let session = plasmaflow.durable.open(handle(RUN))?
+    defer session.close()
+    let .Some(pending) = session.pending() else { fail Failure { rule: "lost pending operation" } }
+    let identity = pending.identity
+    require(session.deadline() == .Some(DUE_MS) && identity.attempt == 1, "changed original timer or attempt")?
+    let grant = wake_on_news(mut session, identity)?
+    provide { Instant(NEWS_MS), plasmaflow.operationhost.Journal(grant) } {
+        continue_lookup(plasmaflow.operations.Context.new(identity)) catch {
+            Failure { rule } => fail Failure { rule },
+            reason => fail Failure { rule: "continuing operation failed with $reason" },
+        }
+    }
+    session.refresh()?
+    require(session.deadline() == .Some(POLL_MS), "poll timer missing")?
+    let resumed = issue(mut session, POLL_MS, resume(identity))?
+    require(resumed.identity == identity, "poll wake replaced the execution")?
+    provide { Instant(POLL_MS), plasmaflow.operationhost.Journal(resumed) } {
+        finish_lookup(plasmaflow.operations.Context.new(identity)) catch {
+            Failure { rule } => fail Failure { rule },
+            reason => fail Failure { rule: "finishing operation failed with $reason" },
+        }
+    }
+    session.refresh()?
+    passive(mut session, POLL_MS, .Observe { identity, outcome: .Confirmed("42") })?
+    submit_document(mut session)?
+    after_driver_restart()?
+}
+
+priv fn wake_on_news(mut session: plasmaflow.durable.Session, identity: plasmaflow.activation.Identity)
+    -> plasmaflow.operationhost.Grant needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let before = session.fence()
+    let early = try issue(mut session, NEWS_MS, resume(identity))
+    require(early is .Err(.Operation(.NotDue)) && session.fence() == before, "premature resume")?
+    let result = session.operation_write(.{ identity, command: .Publish(.{ key: "stock", position: 1 }) }, NEWS_MS)?
+    require(result == .Position(1) && session.deadline() == .Some(0), "lost news")?
+    let grant = issue(mut session, NEWS_MS, resume(identity))?
+    require(grant.identity == identity, "news wake replaced the execution")?
+    let repeated = try issue(mut session, NEWS_MS, resume(identity))
+    require(repeated is .Err(.Operation(.NoWait)), "duplicate resume issued authority")?
+    grant
+}
+
+priv fn cancelled_wait() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = launch(CANCEL_RUN)?
+    defer session.close()
+    let grant = issue(mut session, START_MS, call("poll"))?
+    let event = plasmaflow.engine.Event.Operation(.{
+        identity: grant.identity, command: .Defer(.{ until_ms: .Some(DUE_MS) }),
+    })
+    passive(mut session, START_MS, event.clone())?
+    provide { Instant(DUE_MS), plasmaflow.operationhost.Journal(grant) } {
+        let ctx = plasmaflow.operations.Context.new(grant.identity)
+        require((try ctx.assert_active()) is .Err(.Deferred), "dormant grant was active")?
+        let continuation = issue(mut session, DUE_MS, resume(grant.identity))?
+        require(continuation.identity == grant.identity, "continuation changed the identity")?
+        require((try ctx.assert_active()) is .Err(.Stale), "prior grant survived same-identity resume")?
+    }
+    provide { Instant(DUE_MS), plasmaflow.operationhost.Journal(grant) } {
+        let old = plasmaflow.operations.Context.new(grant.identity)
+        let attempted = try old.keep_value("old", "quantity/v1", 1u64)
+        require(attempted is .Err(.Stale), "reconstructed grant wrote after resume")?
+    }
+    passive(mut session, DUE_MS, move event)?
+    passive(mut session, DUE_MS, .Control(.Cancel))?
+    require(session.status() == .Cancelled && session.deferral().is_none(), "cancellation retained the slot")?
+}

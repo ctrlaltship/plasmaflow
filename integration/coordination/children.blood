@@ -1,0 +1,49 @@
+namespace coordinationcheck
+
+priv const PARENT: u64 = 201
+priv const CHILD: u64 = 202
+
+/// Lose only the launch acknowledgement. Inspection on the next process uses the real gateway.
+priv layer LostReply: plasmaflow.api.Gateway needs { plasmaflow.api.Gateway } {
+    fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        let _ = plasmaflow.api.Gateway.launch(request)?
+        fail .UnknownCommit
+    }
+
+    fn inspect(handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+        plasmaflow.api.Gateway.inspect(handle)?
+    }
+
+    fn send(control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        plasmaflow.api.Gateway.send(control)?
+    }
+}
+
+priv fn prepare_child(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    let start = plasmaflow.api.Start {
+        handle: handle(CHILD), workflow: "compile", version: "v1", input: "42",
+    }
+    let child = plasmaflow.coordination.Child { parent: owner(PARENT), address: "build", start }
+    let _ = session.submit(.{ key: 201, at_ms: 5, action: .Spawn(move child) })?
+    let _ = session.submit(.{ key: 202, at_ms: 5, action: .Join { parent: owner(PARENT), address: "build" } })?
+    provide { plasmaflow.durable.Gateway, LostReply } {
+        require((try session.dispatch(handle(CHILD), 6)) is .Err(.Gateway(.UnknownCommit)), "lost reply disappeared")?
+    }
+    let _ = session.submit(.{ key: 203, at_ms: 7, action: .Cancel(handle(PARENT)) })?
+    require(!session.drained(handle(PARENT)), "parent closed before child reconciliation")?
+}
+
+priv fn resolve_child(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.coordination.Error } {
+    require(session.child(handle(PARENT), "build") == .Some(handle(CHILD)), "child lineage missing")?
+    require(session.dispatch(handle(CHILD), 100)? == .Some(.Cancel(handle(CHILD))), "lost launch was not reconciled")?
+    let child = plasmaflow.api.Gateway.inspect(handle(CHILD)) catch { reason => fail .Gateway(reason) }
+    require(child.fence.revision == 1, "duplicate launch created a second run")?
+    require(session.dispatch(handle(CHILD), 100)? == .Some(.Observe(handle(CHILD))), "missing cancellation poll")?
+    require(session.dispatch(handle(CHILD), 100)?.is_none(), "terminal child remained live")?
+    require(session.drained(handle(PARENT)), "parent retained terminal child")?
+    let result = session.outcome(handle(CHILD))
+    require(result is .Some(.Ended(view)) && view.status == .Cancelled, "child cancellation lost outcome")?
+}

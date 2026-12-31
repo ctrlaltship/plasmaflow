@@ -20,17 +20,16 @@ pub fn resolve(request: Mutation) -> Option<plasmaflow.store.Commit>
     let .Some(row) = prior else { return .None }
     let change = plasmaflow.store.Change {
         expected: request.expected, command: request.command, event: encode(request)?,
-        wake_at: row.wake_at, replace_worker: request.event is .Handoff,
+        wake_at: row.wake_at, replace_worker: request.event.replaces(),
     }
     .Some(row.receipt().replay(change))
 }
 
-priv fn prepare(session: Session, move request: Mutation, size: u64) -> plasmaflow.engine.Update fails { Error } {
+priv fn prepare(session: Session, move request: Mutation) -> plasmaflow.engine.Update fails { Error } {
     if request.command == 0 { fail .InvalidKey }
-    let limits = session.request.limits
-    if session.bytes > limits.bytes || size > limits.bytes - session.bytes { fail .Limit }
     validate_event(request.event)?
-    session.run.prepare(request.expected, request.at_ms, move request.event) catch {
+    if session.request.profile == .Finite { finite_event(request.event)? }
+    session.run.prepare(request.expected, request.at_ms, move request.event, request.worker) catch {
         plasmaflow.engine.Error.Operation(reason) => fail .Operation(reason),
         reason => fail .Rejected(reason),
     }
@@ -43,10 +42,10 @@ pub fn Session.apply(mut session: Session, move request: Mutation) -> Applied
         if resolve(request)? is .Some(receipt) { return Applied { receipt, permit: .None } }
     }
     let event = encode(request)?
-    let replace_worker = request.event is .Handoff
+    let replace_worker = request.event.replaces()
     let command = request.command
-    let size = event.len()
-    let update = prepare(session, move request, size)?
+    let used = budget(session, request.event, event.len())?
+    let update = prepare(session, move request)?
     let change = plasmaflow.store.Change {
         expected: session.fence(), command, event, wake_at: update.wake_at(), replace_worker,
     }
@@ -54,7 +53,7 @@ pub fn Session.apply(mut session: Session, move request: Mutation) -> Applied
     if !(receipt is .Fresh(_)) { return Applied { receipt, permit: .None } }
     let answer = update.operation_answer()
     let permit = session.run.accept(move update, receipt) catch { _ => fail .Corrupt }
-    session.bytes += size
+    session.usage = used
     Applied { receipt, permit, answer }
 }
 
@@ -75,12 +74,12 @@ pub fn Applied.passive(move answer: Applied) -> plasmaflow.store.Commit fails { 
 
 /// Scheduler commands have a unique key at each revision. A stale sender must
 /// reload the committed prefix, even when its proposed bytes were identical.
-pub fn Session.advance(mut session: Session, at_ms: u64, move event: plasmaflow.engine.Event)
+pub fn Session.advance(mut session: Session, at_ms: u64, move event: plasmaflow.engine.Event, worker: u64 = 0)
     -> Applied needs { plasmaflow.store.Journal } fails { Error } {
     let expected = session.fence()
     if expected.revision >= plasmaflow.api.RUNNER_KEY_BASE { fail .Limit }
     let applied = session.apply(.{
-        expected, command: plasmaflow.api.RUNNER_KEY_BASE + expected.revision, at_ms, event,
+        expected, command: plasmaflow.api.RUNNER_KEY_BASE + expected.revision, at_ms, event, worker,
     })?
     if !(applied.receipt is .Fresh(_)) {
         let _ = Applied.passive(move applied)?

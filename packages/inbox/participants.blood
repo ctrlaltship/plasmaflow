@@ -112,11 +112,11 @@ pub fn State.messages(state: State, page: Page) -> Vec<Message> fails { Error } 
     if page.after > current.posts.len() { fail .FutureCursor }
     let end = std.num.min(current.posts.len(), page.after + page.limit.to_u64())
     let messages: Vec<Message> = Vec.with_capacity(end - page.after)
-    let remaining = MAX_FRAME_BYTES - std.json.encode(Reply.Messages([])).len()
+    let remaining = MAX_FRAME_BYTES - encoded_size(Reply.Messages([]))
     for offset in page.after..end {
         let post = post_at(state, current.posts[offset])?
         let message = Message { ordinal: offset + 1, post: post.to_owned() }
-        let bytes = std.json.encode(message).len() + 1
+        let bytes = encoded_size(message) + 1
         if bytes > remaining { break }
         remaining -= bytes
         messages.push(move message)

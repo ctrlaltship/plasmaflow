@@ -1,0 +1,173 @@
+namespace plasmaflow.coordination
+
+@derive(Copy, Eq, std.Json)
+pub enum Phase { External, Queued, Ready, Sending, Running, Draining, Terminal }
+
+@derive(Eq, std.Json)
+pub enum Outcome {
+    Ended(plasmaflow.api.View),
+    Withdrawn,
+    Superseded(plasmaflow.api.Handle),
+    Rejected(plasmaflow.api.Error),
+}
+
+@derive(Eq, std.Json)
+pub struct Link {
+    pub parent: plasmaflow.api.Handle,
+    pub address: str,
+    pub policy: Policy,
+}
+
+@derive(Eq, std.Json)
+pub struct State {
+    pub owner: Owner,
+    pub root: plasmaflow.api.Handle,
+    pub depth: u32 = 0,
+    pub parent: Option<Link> = .None,
+    pub phase: Phase = .External,
+    pub cancellation_ms: Option<u64> = .None,
+    pub joining: Option<plasmaflow.api.Handle> = .None,
+    pub owned: u64 = 0,
+    pub sealed: bool = false,
+}
+
+priv struct Run {
+    priv state: State,
+    priv request: Option<plasmaflow.api.Start> = .None,
+    priv group: Option<plasmaflow.triggers.Group> = .None,
+    priv children: Map<str, plasmaflow.api.Handle>,
+    priv descendants: u64 = 0,
+    priv stopping: bool = false,
+    priv result: Option<Outcome> = .None,
+    priv reservations: Vec<u64> = [],
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Intent {
+    Launch(plasmaflow.api.Handle),
+    Cancel(plasmaflow.api.Handle),
+    Observe(plasmaflow.api.Handle),
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Disposition {
+    Rejected(plasmaflow.triggers.Error),
+    Skipped,
+    Accepted { handle: plasmaflow.api.Handle, decision: plasmaflow.triggers.Admission },
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Receipt {
+    pub key: u64,
+    pub revision: u64,
+    pub disposition: Disposition,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Subject {
+    pub overlap: plasmaflow.triggers.Overlap,
+    pub active: Option<plasmaflow.api.Handle> = .None,
+    pub queued: Option<plasmaflow.api.Handle> = .None,
+}
+
+priv struct Deliveries {
+    priv pins: Map<str, plasmaflow.triggers.Trigger>,
+    priv ticks: Map<str, u64>,
+    priv receipts: Map<plasmaflow.triggers.Identity, Receipt>,
+    priv subjects: Map<plasmaflow.triggers.Group, Subject>,
+}
+
+pub struct Session {
+    priv revision: u64 = 0,
+    priv clock: u64 = 0,
+    priv commands: Map<u64, u64>,
+    priv calls: Map<Address, u64>,
+    priv locks: Locks,
+    priv runs: Map<u64, Run>,
+    priv active: std.BTreeMap<u64, bool>,
+    priv deliveries: Deliveries,
+}
+
+priv fn empty() -> Session {
+    Session {
+        commands: Map.new(), calls: Map.new(), locks: empty_locks(), runs: Map.new(), active: std.BTreeMap.new(),
+        deliveries: Deliveries {
+            pins: Map.new(), ticks: Map.new(), receipts: Map.new(), subjects: Map.new(),
+        },
+    }
+}
+
+pub fn Session.revision(session: Session) -> u64 { session.revision }
+pub fn Session.now(session: Session) -> u64 { session.clock }
+pub fn Session.deadline(session: Session) -> Option<u64> { next_expiry(session.locks) }
+
+pub fn Session.position(session: Session, token: Token) -> Option<Position> {
+    live_position(session.locks, token, session.clock)
+}
+
+/// A protected value can only be installed in the transaction that checked its live token.
+pub fn Session.read(session: Session, owner: Owner, scope: Scope, name: str) -> Option<str> {
+    let .Some(pool) = session.locks.pools.get_view(resource(owner, scope, name)) else { return .None }
+    pool.value.clone()
+}
+
+pub fn Session.state(session: Session, handle: plasmaflow.api.Handle) -> Option<State> {
+    let .Some(run) = session.runs.get_view(handle.run) else { return .None }
+    if run.state.owner.handle != handle { return .None }
+    .Some(run.state.clone())
+}
+
+pub fn Session.child(session: Session, parent: plasmaflow.api.Handle, address: str) -> Option<plasmaflow.api.Handle> {
+    let .Some(run) = session.runs.get_view(parent.run) else { return .None }
+    if run.state.owner.handle != parent { return .None }
+    run.children.lookup(address)
+}
+
+pub fn Session.outcome(session: Session, handle: plasmaflow.api.Handle) -> Option<Outcome> {
+    let .Some(run) = session.runs.get_view(handle.run) else { return .None }
+    if run.state.owner.handle != handle || run.state.phase != .Terminal { return .None }
+    run.result.clone()
+}
+
+/// An external parent must satisfy this check before acknowledging terminal ownership.
+pub fn Session.drained(session: Session, parent: plasmaflow.api.Handle) -> bool {
+    let .Some(run) = session.runs.get_view(parent.run) else { return false }
+    run.state.owner.handle == parent && run.state.owned == 0 && run.state.joining.is_none()
+        && !session.locks.tickets.contains(parent.run)
+}
+
+pub fn Session.receipt(session: Session, id: plasmaflow.triggers.Identity) -> Option<Receipt> {
+    session.deliveries.receipts.lookup(id)
+}
+
+pub fn Session.subject(session: Session, group: plasmaflow.triggers.Group) -> Option<Subject> {
+    session.deliveries.subjects.lookup(group)
+}
+
+pub fn Session.next_tick(session: Session, trigger: plasmaflow.triggers.Trigger, at_ms: u64)
+    -> Option<plasmaflow.triggers.Tick> fails { Error } {
+    check_trigger(session.deliveries, trigger)?
+    let .Schedule(schedule) = trigger.source else { fail .Invalid }
+    let previous = session.deliveries.ticks.lookup(trigger.id)
+    schedule.next_tick(previous, at_ms) catch { reason => fail .Trigger(reason) }
+}
+
+priv fn intent(run: Run) -> Option<Intent> {
+    let handle = run.state.owner.handle
+    match run.state.phase {
+        .Ready | .Sending => .Some(.Launch(handle)),
+        .Running => {
+            if run.state.cancellation_ms.is_some() && !run.stopping { return .Some(.Cancel(handle)) }
+            .Some(.Observe(handle))
+        },
+        _ => .None,
+    }
+}
+
+pub fn Session.pending(session: Session) -> Vec<Intent> {
+    let work: Vec<Intent> = []
+    session.active.for_each({ id, _ =>
+        if session.runs.get_view(id) is .Some(run) && intent(run) is .Some(task) { work.push(task) }
+    })
+    move work
+}

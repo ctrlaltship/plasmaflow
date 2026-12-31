@@ -1,0 +1,93 @@
+namespace plasmaflow.catalog
+
+@derive(Copy)
+priv struct PlacementModel {}
+
+priv const COMBINATIONS: u64 = 512
+
+impl verify.Model<bool, u64> for PlacementModel {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+    fn actions(_model: Self, _s: bool, mut out: Vec<u64>) {
+        for missing in 0..COMBINATIONS { out.push(missing) }
+    }
+    fn step(_model: Self, state: bool, _missing: u64) -> Option<bool> { .Some(state) }
+    fn check(_model: Self, _s: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<u64> for PlacementModel {
+    fn action_name(_model: Self, missing: u64) -> str { "missing-$missing" }
+}
+
+priv fn worker_with_gaps(mask: u64) -> Authority {
+    let worker = inventory()
+    if mask & 1 != 0 { worker.binding.program = 10 }
+    if mask & 2 != 0 { worker.environment = "test" }
+    if mask & 4 != 0 { worker.pool = "archive" }
+    if mask & 8 != 0 { worker.labels = ["fast"] }
+    if mask & 16 != 0 { worker.capabilities[0] = .Participant("agent") }
+    if mask & 32 != 0 { worker.capabilities[1] = .Service("archive") }
+    if mask & 64 != 0 { worker.capabilities[2] = .Setting { service: "ledger", key: "department" } }
+    if mask & 128 != 0 { worker.operations[0].version = "1" }
+    if mask & 256 != 0 { worker.slots = 0 }
+    move worker
+}
+
+priv struct Authorizer {
+    priv admission: Admission,
+    priv permitted: bool = false,
+}
+
+impl verify.Sut<bool, u64> for Authorizer {
+    fn reset(mut sut: Self) { sut.permitted = false }
+    fn apply(mut sut: Self, mask: u64) fails { verify.Refused } {
+        sut.permitted = sut.admission.permits(worker_with_gaps(mask))
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for Authorizer {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.permitted = false }
+}
+
+priv fn refine_placement(move admission: Admission) -> verify.Proof<u64> needs { std.test.Asserts } {
+    let spec = verify.spec<PlacementModel, bool, u64>(PlacementModel {})
+    let found = spec.try_explore(.{ name: "placement" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 512, depth: 1, .. } }
+    let authorizer = Authorizer { admission }
+    spec.try_refine_out(
+        found.space, mut authorizer, .{ name: "placement-grant" },
+        { state => state },
+        { _state, mask, sut => sut.permitted == (mask == 0) },
+    )
+}
+
+test "all combinations of nine independent worker mismatches reject placement" {
+    let registry = example_registry()?
+    let admission = registry.admit(example_selector(), example_input(), 1, .Checked)?
+    refine_placement(move admission).assert_proved()
+}
+
+test "forgetting the named service value creates an unauthorized placement" {
+    let registry = example_registry()?
+    let admission = registry.admit(example_selector(), example_input(), 1, .Checked)?
+    let removed = admission.needs.capabilities.pop()?
+    assert removed is .Setting { .. }
+    verify.breaks("setting", refine_placement(move admission), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn authorize_prepared(admission: Admission, authority: Authority) -> bool {
+    admission.permits(authority)
+}
+
+test "placement on prepared values does not allocate or copy buffers" {
+    let registry = example_registry()?
+    let admission = registry.admit(example_selector(), example_input(), 1, .Checked)?
+    let worker = inventory()
+    assert authorize_prepared(admission, worker)
+    worker.environment = "another-environment-with-a-long-name"
+    assert !authorize_prepared(admission, worker)
+}

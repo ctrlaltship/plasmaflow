@@ -1,0 +1,170 @@
+namespace plasmaflow.coordination
+
+pub const MAX_CAPACITY: u32 = 65536
+pub const MAX_CLAIMS: u64 = 4096
+
+@derive(Eq, Hash)
+priv struct Resource { priv run: u64, priv name: str }
+
+priv struct Pool {
+    priv capacity: u32,
+    priv held: u32 = 0,
+    priv waiting: std.BTreeMap<u64, bool>,
+    priv value: Option<str> = .None,
+}
+
+@derive(Copy, Eq, Ord)
+priv struct Expiry { priv at_ms: u64, priv ticket: u64 }
+
+priv struct Lease {
+    priv owner: Owner,
+    priv address: str,
+    priv resource: Resource,
+    priv position: Position,
+    priv expires_ms: u64,
+}
+
+priv struct Locks {
+    priv pools: Map<Resource, Pool>,
+    priv leases: Map<u64, Lease>,
+    priv tickets: Map<u64, Set<u64>>,
+    priv deadlines: std.BTreeMap<Expiry, bool>,
+}
+
+priv fn empty_locks() -> Locks {
+    Locks { pools: Map.new(), leases: Map.new(), tickets: Map.new(), deadlines: std.BTreeMap.new() }
+}
+
+priv fn resource(owner: Owner, scope: Scope, name: str) -> Resource {
+    let run = if scope == .Run { owner.handle.run } else { STREAM }
+    Resource { run, name: name.clone() }
+}
+
+/// Every actor must acquire shared keys first, then local keys, in increasing byte order.
+priv fn precedes(held: Resource, next: Resource) -> bool {
+    held.run < next.run || (held.run == next.run && held.name < next.name)
+}
+
+priv fn check_order(locks: Locks, claim: Claim, key: Resource, at_ms: u64) fails { Error } {
+    let .Some(tickets) = locks.tickets.get_view(claim.owner.handle.run) else { return }
+    let count: u64 = 0
+    for ticket in tickets.items_view() {
+        let .Some(lease) = locks.leases.get_view(ticket) else { fail .Corrupt }
+        if lease.expires_ms <= at_ms { continue }
+        count += 1
+        if lease.address != claim.address { continue }
+        if lease.position == .Waiting || !precedes(lease.resource, key) { fail .Deadlock }
+    }
+    if count >= MAX_CLAIMS { fail .Limit }
+}
+
+priv fn check_claim(locks: Locks, claim: Claim, at_ms: u64) fails { Error } {
+    if !plasmaflow.api.valid_pin(claim.name) || !plasmaflow.api.valid_pin(claim.address)
+        || claim.expires_ms <= at_ms || claim.capacity == 0 { fail .Invalid }
+    if claim.capacity > MAX_CAPACITY { fail .Limit }
+    let key = resource(claim.owner, claim.scope, claim.name)
+    if locks.pools.get_view(key) is .Some(pool) && pool.capacity != claim.capacity { fail .CapacityMismatch }
+    check_order(locks, claim, key, at_ms)?
+}
+
+priv fn has_live_claim(locks: Locks, run: u64, at_ms: u64) -> bool {
+    let .Some(tickets) = locks.tickets.get_view(run) else { return false }
+    for ticket in tickets.items_view() {
+        if locks.leases.get_view(ticket) is .Some(lease) && lease.expires_ms > at_ms { return true }
+    }
+    false
+}
+
+priv fn live_position(locks: Locks, token: Token, at_ms: u64) -> Option<Position> {
+    let .Some(lease) = locks.leases.get_view(token.ticket) else { return .None }
+    if token.owner != lease.owner || lease.expires_ms <= at_ms { return .None }
+    .Some(lease.position)
+}
+
+priv fn check_renewal(locks: Locks, token: Token, at_ms: u64, expires_ms: u64) fails { Error } {
+    let .Some(lease) = locks.leases.get_view(token.ticket) else { fail .WrongOwner }
+    if token.owner != lease.owner || lease.expires_ms <= at_ms { fail .WrongOwner }
+    if expires_ms <= lease.expires_ms { fail .Invalid }
+}
+
+priv fn acquire(mut locks: Locks, claim: Claim, ticket: u64) {
+    let key = resource(claim.owner, claim.scope, claim.name)
+    let index = locks.pools.ensure(key.clone(), Pool { capacity: claim.capacity, waiting: std.BTreeMap.new() })
+    let position: Position = .Waiting
+    locks.pools.with_value_mut(index, { mut pool =>
+        if pool.held < pool.capacity {
+            pool.held += 1
+            position = .Held
+        } else { pool.waiting.insert(ticket, true) }
+    })
+    let run = claim.owner.handle.run
+    let row = locks.tickets.ensure(run, Set.new())
+    locks.tickets.with_value_mut(row, { mut tickets => let _ = tickets.insert(ticket) })
+    locks.deadlines.insert(.{ at_ms: claim.expires_ms, ticket }, true)
+    locks.leases.insert(ticket, Lease {
+        owner: claim.owner, address: claim.address.clone(), resource: key, position, expires_ms: claim.expires_ms,
+    })
+}
+
+priv fn renew(mut locks: Locks, ticket: u64, expires_ms: u64) {
+    let previous: u64 = 0
+    let _ = locks.leases.modify(ticket, { mut lease =>
+        previous = lease.expires_ms
+        lease.expires_ms = expires_ms
+    })
+    let _ = locks.deadlines.remove(.{ at_ms: previous, ticket })
+    locks.deadlines.insert(.{ at_ms: expires_ms, ticket }, true)
+}
+
+priv fn vacate(mut pool: Pool, ticket: u64, position: Position) -> Option<u64> {
+    if position == .Waiting {
+        let _ = pool.waiting.remove(ticket)
+        return .None
+    }
+    if pool.waiting.pop_first() is .Some((next, _)) { return .Some(next) }
+    pool.held -= 1
+    .None
+}
+
+priv fn release(mut locks: Locks, ticket: u64) {
+    let .Some(lease) = locks.leases.remove(ticket) else { return }
+    let _ = locks.deadlines.remove(.{ at_ms: lease.expires_ms, ticket })
+    let run = lease.owner.handle.run
+    let empty = false
+    let _ = locks.tickets.modify(run, { mut tickets =>
+        let _ = tickets.remove(ticket)
+        empty = tickets.is_empty()
+    })
+    if empty { let _ = locks.tickets.remove(run) }
+    let promote: Option<u64> = .None
+    let _ = locks.pools.modify(lease.resource, { mut pool => promote = vacate(mut pool, ticket, lease.position) })
+    if promote is .Some(next) {
+        let _ = locks.leases.modify(next, { mut successor => successor.position = .Held })
+    }
+}
+
+priv fn release_run(mut locks: Locks, run: u64) {
+    let .Some(tickets) = locks.tickets.get_cloned(run) else { return }
+    for ticket in tickets.items_view() { release(mut locks, ticket) }
+}
+
+priv fn expire(mut locks: Locks, at_ms: u64) {
+    while locks.deadlines.first_key_value_cloned() is .Some((next, _)) {
+        if next.at_ms > at_ms { break }
+        release(mut locks, next.ticket)
+    }
+}
+
+priv fn next_expiry(locks: Locks) -> Option<u64> {
+    let .Some((next, _)) = locks.deadlines.first_key_value_cloned() else { return .None }
+    .Some(next.at_ms)
+}
+
+priv fn write_value(mut locks: Locks, ticket: u64, value: str) {
+    let .Some(lease) = locks.leases.get_view(ticket) else { return }
+    let _ = locks.pools.modify(lease.resource, { mut pool => pool.value = .Some(value.clone()) })
+}
+
+priv fn can_write(locks: Locks, token: Token, at_ms: u64) -> bool {
+    live_position(locks, token, at_ms) == .Some(.Held)
+}

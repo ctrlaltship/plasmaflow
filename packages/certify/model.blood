@@ -1,0 +1,63 @@
+namespace plasmaflow.certify
+
+priv struct Edge {
+    priv next: u64,
+    priv reply: plasmaflow.definition.Reply,
+}
+
+/// Reference semantics use the source instructions, canonical wire primitives and
+/// a complete response alphabet. They never call the lowering pass or the SDK.
+priv struct Rule {
+    priv expected: plasmaflow.definition.Decision,
+    priv edges: Vec<Edge> = [],
+    priv cost: Usage = .{},
+}
+
+priv fn wire(value: Value) -> str {
+    match value {
+        .String(text) => std.json.encode(text),
+        .Boolean(flag) => if flag { "true" } else { "false" },
+        .Unsigned(count) => "$count",
+    }
+}
+
+priv fn flags(branch: Branch) -> Vec<Edge> {
+    [
+        Edge { next: branch.no, reply: .Value("false") },
+        Edge { next: branch.yes, reply: .Value("true") },
+    ]
+}
+
+priv fn unit(next: u64) -> Vec<Edge> { [Edge { next, reply: .Value("null") }] }
+
+priv fn request(name: str, move action: plasmaflow.definition.Action, move edges: Vec<Edge>) -> Rule {
+    Rule { expected: .Request(.{ name: name.clone(), action }), edges }
+}
+
+priv fn specification(instruction: Instruction, signature: Signature, inputs: Vec<Argument>) -> Rule fails { Error } {
+    match instruction {
+        .Call { name, operation, input, resume } => {
+            let contract = signature.operation(operation)?
+            let action = plasmaflow.definition.Action.Call(.{
+                name: contract.name.clone(), recovery: contract.recovery, input: wire(resolve(input, inputs)?),
+            })
+            let edges = match resume { .Unit(next) => unit(next), .Boolean(branch) => flags(branch) }
+            request(name, move action, move edges)
+        },
+        .Signal { name, channel, branch } => request(name, .Signal(channel.clone()), flags(branch)),
+        .Until { name, at, next } => {
+            let .Unsigned(instant) = resolve(at, inputs)? else { fail .BadInput }
+            request(name, .SleepUntil(instant), [Edge { next, reply: .Elapsed }])
+        },
+        .Record { name, value, next } => request(name, .Record(wire(resolve(value, inputs)?)), unit(next)),
+        .Choose { name, condition, branch } => {
+            let observed = argument(inputs, condition.input)?
+            if observed == condition.equals {
+                request(name, .Record("true"), unit(branch.yes))
+            } else {
+                request(name, .Record("false"), unit(branch.no))
+            }
+        },
+        .Return(answer) => Rule { expected: .Return(if answer { "true" } else { "false" }) },
+    }
+}

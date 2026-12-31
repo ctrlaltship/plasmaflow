@@ -1,0 +1,125 @@
+namespace plasmaflow.operationhost
+
+priv fn translate(reason: plasmaflow.durable.Error) -> plasmaflow.operations.Error {
+    if reason is .Operation(error) { return error }
+    match plasmaflow.durable.public_error(reason) {
+        .UnknownCommit => .UnknownCommit,
+        .Unavailable => .Unavailable,
+        .Denied | .WrongVersion => .Denied,
+        .Corrupt => .Corrupt,
+        .Limit => .Limit,
+        .Conflict | .Missing | .Stale => .Stale,
+        .Invalid => .InvalidValue,
+    }
+}
+
+/// Keep exactly one local prefix for the lifetime of an operation callback.
+priv linear struct Binding {
+    priv grant: Grant,
+    priv high_water_ms: std.cell.Cell<u64>,
+    priv session: std.sync.Mutex<plasmaflow.durable.Session>,
+    priv released: std.cell.Cell<Option<plasmaflow.operations.Error>>,
+}
+
+priv fn bind(grant: Grant) -> Binding needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let handle = plasmaflow.api.Handle { run: grant.identity.run, program: grant.program }
+    let session = plasmaflow.durable.open(handle)?
+    Binding {
+        grant: grant.clone(), session: std.sync.Mutex.new(move session), high_water_ms: std.cell.Cell.new(grant.at_ms),
+        released: std.cell.Cell.new(.None),
+    }
+}
+
+priv fn release(move binding: Binding) {
+    let Binding { session, .. } = move binding
+    let owner = std.sync.Mutex.into_inner(move session)
+    owner.close()
+}
+
+priv fn current(binding: Binding, identity: plasmaflow.activation.Identity)
+    -> view std.sync.Mutex<plasmaflow.durable.Session> from { binding }
+    fails { plasmaflow.operations.Error } {
+    if binding.grant.identity != identity { fail .Denied }
+    if binding.released.get() is .Some(reason) { fail reason }
+    binding.session
+}
+
+/// Refresh only the suffix. Journal writes still compare the complete base fence.
+priv fn refresh(mut session: plasmaflow.durable.Session, binding: Binding) -> u64
+    needs { plasmaflow.store.Journal, plasmaflow.api.Clock } fails { plasmaflow.operations.Error } {
+    let grant = binding.grant
+    session.refresh() catch { reason => fail translate(reason) }
+    let now = plasmaflow.api.Clock.now_ms()
+    if now < binding.high_water_ms.get() { fail .Stale }
+    binding.high_water_ms.set(now)
+    session.authorize_worker(now, grant.worker) catch { reason => fail translate(reason) }
+    if session.fence().epoch != grant.epoch { fail .Stale }
+    let revision = session.dispatch_revision(grant.identity) catch { reason => fail translate(reason) }
+    if revision != grant.dispatch_revision { fail .Stale }
+    if session.deferral().is_some() { fail .Deferred }
+    now
+}
+
+priv fn writable(role: Role, command: plasmaflow.operations.Command) -> bool {
+    match command {
+        .Publish(_) | .Resume => false,
+        .WriteReceipt(_) => true,
+        _ => role == .Execute,
+    }
+}
+
+priv fn parked(answer: plasmaflow.operations.Answer) -> bool {
+    match answer {
+        .Deferred(_) => true,
+        .Poll(.Some(progress)) => progress.status == .Waiting,
+        _ => false,
+    }
+}
+
+pub layer Journal(grant: Grant): plasmaflow.operations.ContextPort
+    needs { plasmaflow.store.Journal, plasmaflow.api.Clock } fails { plasmaflow.durable.Error } {
+    let binding: Binding = bind(grant)?
+    defer release(move binding)
+
+    fn read(identity: plasmaflow.activation.Identity, query: plasmaflow.operations.Query)
+        -> plasmaflow.operations.Answer fails { plasmaflow.operations.Error } {
+        let holder = current(binding, identity)?
+        holder.with({ mut session =>
+            let _ = refresh(mut session, binding)?
+            session.operation_read(identity, query) catch { reason => fail translate(reason) }
+        })
+    }
+
+    fn commit(request: plasmaflow.operations.Request)
+        -> plasmaflow.operations.Answer fails { plasmaflow.operations.Error } {
+        if !writable(grant.role, request.command) { fail .Denied }
+        let holder = current(binding, request.identity)?
+        let answer = holder.with({ mut session =>
+            let now = refresh(mut session, binding)?
+            session.operation_write(request.clone(), now, grant.worker) catch { reason => {
+                let error = translate(reason)
+                if error == .UnknownCommit { binding.released.set(.Some(error)) }
+                fail error
+            } }
+        })
+        if parked(answer) { binding.released.set(.Some(.Deferred)) }
+        move answer
+    }
+
+    fn results_page(identity: plasmaflow.activation.Identity, cursor: Option<plasmaflow.operations.Cursor>, size: u32)
+        -> plasmaflow.operations.Page fails { plasmaflow.operations.Error } {
+        let holder = current(binding, identity)?
+        holder.with({ mut session =>
+            let _ = refresh(mut session, binding)?
+            session.results_page(identity, cursor, size) catch { reason => fail translate(reason) }
+        })
+    }
+
+    fn cancellation(identity: plasmaflow.activation.Identity) -> bool fails { plasmaflow.operations.Error } {
+        let holder = current(binding, identity)?
+        holder.with({ mut session =>
+            let _ = refresh(mut session, binding)?
+            session.cancellation(identity) catch { reason => fail translate(reason) }
+        })
+    }
+}

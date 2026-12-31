@@ -1,0 +1,121 @@
+namespace plasmaflow.certify
+
+pub const FORMAT: u32 = 1
+pub const MAX_INSTRUCTIONS: u64 = 128
+pub const MAX_PREFIXES: u64 = 4096
+pub const MAX_PARAMETERS: u64 = 64
+pub const MAX_NAME_BYTES: u64 = 128
+pub const MAX_STRING_BYTES: u64 = 2048
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidName, DuplicateName, UnknownInput, BadInput, UnknownOperation, Codec,
+    InvalidTarget, Unreachable, Limit, SearchLimit, Divergence,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Kind { Boolean, Unsigned, String }
+
+@derive(Eq, std.Json)
+pub enum Value { Boolean(bool), Unsigned(u64), String(str) }
+
+pub fn Value.kind(value: Value) -> Kind {
+    match value {
+        .Boolean(_) => .Boolean,
+        .Unsigned(_) => .Unsigned,
+        .String(_) => .String,
+    }
+}
+
+pub fn Value.fits(value: Value) -> bool {
+    if value is .String(text) { return text.len() <= MAX_STRING_BYTES }
+    true
+}
+
+@derive(Eq, std.Json)
+pub struct Parameter { pub name: str, pub kind: Kind }
+
+@derive(Eq, std.Json)
+pub struct Argument { pub name: str, pub value: Value }
+
+@derive(Eq, std.Json)
+pub enum Operand { Literal(Value), Input(str) }
+
+@derive(Eq, std.Json)
+pub struct Condition { pub input: str, pub equals: Value }
+
+@derive(Copy, Eq, std.Json)
+pub enum Output { Unit, Boolean }
+
+/// One immutable name and version select the implementation and both primitive JSON codecs.
+@derive(Eq, std.Json)
+pub struct Operation {
+    pub name: str,
+    pub version: str,
+    pub recovery: plasmaflow.definition.Recovery,
+    pub input: Kind,
+    pub output: Output,
+    pub codec: u32 = FORMAT,
+}
+
+@derive(Eq, std.Json)
+pub struct Signature {
+    pub inputs: Vec<Parameter> = [],
+    pub operations: Vec<Operation> = [],
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Branch { pub yes: u64, pub no: u64 }
+
+@derive(Copy, Eq, std.Json)
+pub enum Continuation { Unit(u64), Boolean(Branch) }
+
+/// Index zero is the entry. Every nonterminal instruction has one observable SDK address.
+@derive(Eq, std.Json)
+pub enum Instruction {
+    Call { name: str, operation: str, input: Operand, resume: Continuation },
+    Signal { name: str, channel: str, branch: Branch },
+    Until { name: str, at: Operand, next: u64 },
+    Record { name: str, value: Operand, next: u64 },
+    Choose { name: str, condition: Condition, branch: Branch },
+    Return(bool),
+}
+
+pub fn valid_name(name: str) -> bool {
+    !name.is_empty() && name.len() <= MAX_NAME_BYTES && name.trim_view() == name && !name.contains("\0")
+}
+
+pub fn Signature.operation(signature: Signature, name: str) -> view Operation
+    from { signature } fails { Error } {
+    for operation in signature.operations {
+        if operation.name == name { return operation }
+    }
+    fail .UnknownOperation
+}
+
+pub fn Signature.kind(signature: Signature, name: str) -> Kind fails { Error } {
+    for parameter in signature.inputs {
+        if parameter.name == name { return parameter.kind }
+    }
+    fail .UnknownInput
+}
+
+pub fn argument(inputs: Vec<Argument>, name: str) -> view Value from { inputs } fails { Error } {
+    for input in inputs {
+        if input.name == name { return input.value }
+    }
+    fail .UnknownInput
+}
+
+pub fn Condition.matches(condition: Condition, inputs: Vec<Argument>) -> bool fails { Error } {
+    let value = argument(inputs, condition.input)?
+    if value.kind() != condition.equals.kind() { fail .BadInput }
+    value == condition.equals
+}
+
+priv fn resolve(operand: Operand, inputs: Vec<Argument>) -> view Value fails { Error } {
+    match operand {
+        .Literal(value) => value,
+        .Input(name) => argument(inputs, name)?,
+    }
+}

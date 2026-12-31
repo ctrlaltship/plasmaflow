@@ -1,0 +1,70 @@
+namespace plasmaflow.leases
+
+/// Worker zero belongs to the embedded host. Remote worker IDs are authenticated
+/// by the transport and never read from a worker-supplied command body.
+pub const LOCAL: u64 = 0
+pub const MAX_TTL_MS: u64 = 86400000
+
+@derive(Copy, Eq, Show)
+pub enum Error { Invalid, Busy, Expired, WrongOwner, NotExtended, Overflow }
+
+@derive(Copy, Eq, std.Json)
+pub enum Action { Claim(u64), Renew(u64), Release }
+
+@derive(Copy, Eq, std.Json)
+pub struct Lease { pub worker: u64, pub expires_ms: u64 }
+
+@derive(Copy, Eq)
+pub struct State {
+    priv owner: Option<Lease> = .None,
+    priv high_water_ms: u64 = 0,
+}
+
+pub fn State.new() -> State { State {} }
+
+pub fn State.lease(state: State) -> Option<Lease> { state.owner }
+
+pub fn State.observe(state: State, now_ms: u64) -> State {
+    State { high_water_ms: std.num.max(state.high_water_ms, now_ms), ..state }
+}
+
+pub fn State.authorize(state: State, now_ms: u64, worker: u64) fails { Error } {
+    let .Some(lease) = state.owner else {
+        if worker == LOCAL { return }
+        fail .WrongOwner
+    }
+    if worker != lease.worker { fail .WrongOwner }
+    if std.num.max(now_ms, state.high_water_ms) >= lease.expires_ms { fail .Expired }
+}
+
+/// The journal advances the epoch for both acquisition and release. A renewal
+/// preserves ownership and must move the expiry strictly forward.
+pub fn Action.replaces(action: Action) -> bool { !(action is .Renew(_)) }
+
+pub fn State.transition(state: State, at_ms: u64, worker: u64, action: Action) -> State fails { Error } {
+    if worker == LOCAL || worker > std.i64.MAX.to_u64() { fail .Invalid }
+    let next = state.observe(at_ms)
+    match action {
+        .Claim(ttl) => {
+            if state.owner is .Some(owner) && next.high_water_ms < owner.expires_ms { fail .Busy }
+            next.owner = .Some(lease(worker, next.high_water_ms, ttl)?)
+        },
+        .Renew(ttl) => {
+            next.authorize(at_ms, worker)?
+            let renewed = lease(worker, next.high_water_ms, ttl)?
+            if state.owner is .Some(owner) && renewed.expires_ms <= owner.expires_ms { fail .NotExtended }
+            next.owner = .Some(renewed)
+        },
+        .Release => {
+            next.authorize(at_ms, worker)?
+            next.owner = .None
+        },
+    }
+    next
+}
+
+priv fn lease(worker: u64, now: u64, ttl: u64) -> Lease fails { Error } {
+    if ttl == 0 || ttl > MAX_TTL_MS { fail .Invalid }
+    if now > std.i64.MAX.to_u64() - ttl { fail .Overflow }
+    Lease { worker, expires_ms: now + ttl }
+}

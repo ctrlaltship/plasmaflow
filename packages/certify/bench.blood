@@ -1,0 +1,17 @@
+namespace plasmaflow.certify
+
+/// Five Boolean observations with merged destinations have 63 distinct prefixes.
+pub fn bench_check_63_prefixes(mut b: std.perf.Bencher) -> u64 {
+    let code: Vec<Instruction> = []
+    for pc in 0..5 {
+        let next = pc + 1
+        code.push(.Signal { name: "gate-$pc", channel: "input", branch: .{ yes: next, no: next } })
+    }
+    code.push(.Return(true))
+    let visited: u64 = 0
+    while b.step() {
+        let .Ok(program) = try check(code, .{}, [], local_limits()) else { assert false; return 0 }
+        visited = visited.wrapping_add(program.evidence().prefixes.black_box())
+    }
+    visited
+}

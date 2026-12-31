@@ -21,3 +21,17 @@ test "recorded result pages are bounded and tied to the exact run, program, line
     assert (try results_page(history, base, 1, .None, 0)) is .Err(.Limit)
     assert (try results_page(history, base, 1, .None, MAX_PAGE_SIZE + 1)) is .Err(.Limit)
 }
+
+test "the page byte limit stops before copying the first excess record" {
+    let history = plasmaflow.history.History.new()
+    let base = plasmaflow.types.Fence { run: 7, program: 2, revision: 5 }
+    let body = "payload"
+    for _ in 0..15 { body.push(body.clone()) }
+    for _ in 0..5 {
+        history.append(.{ step: .{ name: "stamp", action: .Now }, result: .Value(body.clone()) })
+    }
+    let first = results_page(history, base, 1, .None, MAX_PAGE_SIZE)?
+    assert first.entries.len() == 4 && first.next.is_some()
+    let second = results_page(history, base, 1, first.next, MAX_PAGE_SIZE)?
+    assert second.entries.len() == 1 && second.next.is_none()
+}

@@ -33,7 +33,7 @@ pub fn drive<I: std.Json, O: std.Json>(
     }
     let slices: u64 = 0
     let sends: u64 = 0
-    while slices < budget {
+    while slices < budget && !session.paused() {
         let next = match session.status() {
             .Ready => {
                 let snapshot = session.snapshot() catch { reason => fail plasmaflow.durable.public_error(reason) }
@@ -58,6 +58,7 @@ pub fn drive<I: std.Json, O: std.Json>(
         sends += dispatch(mut session, now_ms, move permit)?
         slices += 1
     }
+    if session.paused() { return Progress { reason: .Blocked, activations: slices, dispatches: sends } }
     let reason = match session.status() {
         .Ready => Stop.Yielded,
         .Executing => if session.deferral().is_some() { Stop.Blocked } else { Stop.NeedsEvidence },

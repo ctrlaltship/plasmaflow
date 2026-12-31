@@ -1,0 +1,79 @@
+namespace coordinationcheck
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle(id: u64) -> plasmaflow.api.Handle { .{ run: id, program: 37 } }
+priv fn owner(id: u64) -> plasmaflow.coordination.Owner { .{ handle: handle(id), epoch: 0 } }
+
+pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    prepare() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "coordinator setup failed ($reason)" },
+    }
+}
+
+pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    resume() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "coordinator recovery failed ($reason)" },
+    }
+}
+
+priv fn prepare() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    let session = plasmaflow.coordination.open()?
+    require(session.revision() == 0, "coordination contract requires a fresh namespace")?
+    contend(mut session)?
+    prepare_child(mut session)?
+    let delivery = event(301)
+    let receipt = session.submit(.{ key: 301, at_ms: 10, action: .Deliver(delivery.clone()) })?
+    let retried = session.submit(.{ key: 302, at_ms: 11, action: .Deliver(delivery.clone()) })?
+    require(retried.duplicate && retried.revision == receipt.revision, "delivery receipt changed under retry")?
+    let _ = session.submit(.{ key: 303, at_ms: 11, action: .Deliver(event(303)) })?
+    let _ = session.submit(.{ key: 304, at_ms: 11, action: .Deliver(event(304)) })?
+    require(session.outcome(handle(303)) == .Some(.Superseded(handle(304))), "latest waiter did not coalesce")?
+}
+
+priv fn resume() needs { plasmaflow.store.Journal }
+    fails { Failure, plasmaflow.coordination.Error } {
+    let session = plasmaflow.coordination.open()?
+    check_pool(mut session)?
+    provide { plasmaflow.durable.Gateway } {
+        resolve_child(mut session)?
+        resolve_delivery(mut session)?
+    }
+    let recovered = plasmaflow.coordination.open()?
+    require(recovered.pending().is_empty(), "terminal work remained dispatchable after reopen")?
+    require(recovered.deadline().is_none(), "coordinator retained an expired pool claim")?
+}
+
+priv fn event(id: u64) -> plasmaflow.triggers.Delivery {
+    let trigger = plasmaflow.triggers.Trigger {
+        id: "sync", source: .Event("feed"), overlap: .Latest,
+        target: .{ program: 37, workflow: "synchronize", version: "v1" },
+        picks: [.{ from: ["version"], to: "revision", kind: .Unsigned }],
+    }
+    let body = "{\"version\":$id}"
+    .{ trigger, event: .Event { source: "feed", key: "$id", body }, run: id }
+}
+
+priv fn resolve_delivery(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.coordination.Error } {
+    let group = plasmaflow.triggers.Group.Trigger("sync")
+    let state = session.subject(group)
+    require(state is .Some(subject) && subject.active == .Some(handle(301))
+        && subject.queued == .Some(handle(304)), "lost latest-only subject")?
+    let _ = session.submit(.{ key: 401, at_ms: 100, action: .Cancel(handle(301)) })?
+    require(session.outcome(handle(301)) == .Some(.Withdrawn), "cancel before authorization launched a run")?
+    require(session.dispatch(handle(304), 100)? == .Some(.Observe(handle(304))), "latest input was not promoted")?
+    let _ = session.submit(.{ key: 402, at_ms: 100, action: .Cancel(handle(304)) })?
+    let _ = session.dispatch(handle(304), 100)?
+    require(session.dispatch(handle(304), 100)?.is_none(), "delivery cancellation did not settle")?
+    require(session.subject(group) is .Some(free) && free.active.is_none() && free.queued.is_none(),
+        "subject still occupied")?
+}

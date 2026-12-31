@@ -1,0 +1,72 @@
+namespace plasmaflow.engine
+
+pub fn Run.lease(run: Run) -> Option<plasmaflow.leases.Lease> { run.authority.lease() }
+
+pub fn Run.authorize_worker(run: Run, at: u64, worker: u64) fails { Error } {
+    run.authority.authorize(at, worker) catch { reason => fail .Lease(reason) }
+}
+
+pub fn Event.replaces(event: Event) -> bool {
+    match event {
+        .Handoff => true,
+        .Lease(action) => action.replaces(),
+        _ => false,
+    }
+}
+
+priv fn authority(run: Run, at: u64, worker: u64, event: Event) -> plasmaflow.leases.State fails { Error } {
+    match event {
+        .Lease(action) => {
+            if terminal(run.phase) { fail .WrongState }
+            run.authority.transition(at, worker, action) catch { reason => fail .Lease(reason) }
+        },
+        .Control(_) => {
+            if worker != plasmaflow.leases.LOCAL { fail .WrongExecution }
+            run.authority.observe(at)
+        },
+        _ => {
+            run.authorize_worker(at, worker)?
+            run.authority.observe(at)
+        },
+    }
+}
+
+priv fn terminal(phase: Phase) -> bool {
+    match phase {
+        .Complete(_) | .Cancelled | .Failed | .Rejected(_) => true,
+        _ => false,
+    }
+}
+
+/// A leased run is hidden from other workers until its lease expires. A crashed
+/// owner with an unresolved operation must become visible for reconciliation.
+priv fn availability(phase: Phase, state: plasmaflow.leases.State, due: Option<u64>) -> Option<u64> {
+    if terminal(phase) { return .None }
+    let .Some(owner) = state.lease() else { return due }
+    if due is .Some(at) { return .Some(std.num.max(at, owner.expires_ms)) }
+    if phase is .Calling { .. } { return .Some(owner.expires_ms) }
+    .None
+}
+
+/// Pausing closes admission. Completed work, messages and cancellation can
+/// still arrive, but no new operation may be issued until the gate reopens.
+priv fn admission(run: Run, event: Event) -> bool fails { Error } {
+    match event {
+        .Control(.Pause) | .Control(.Resume) => {
+            if terminal(run.phase) || run.status() == .Cancelling { fail .WrongState }
+            let pause = event is .Control(.Pause)
+            if pause == run.paused { fail .WrongState }
+            pause
+        },
+        .Control(.Cancel) => false,
+        .Propose(_) | .Wake | .Lease(.Claim(_)) => {
+            if run.paused { fail .WrongState }
+            false
+        },
+        .Operation(request) => {
+            if run.paused && !(request.command is .WriteReceipt(_) | .Publish(_)) { fail .WrongState }
+            run.paused
+        },
+        _ => run.paused,
+    }
+}

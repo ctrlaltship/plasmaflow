@@ -5,12 +5,21 @@ priv fn indexed_lookup(inbox: plasmaflow.inbox.State) -> u64 {
     lookup(inbox, "ticket-1023") + lookup(inbox, "missing")
 }
 
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn indexed_match(inbox: plasmaflow.inbox.State) -> u64 fails { plasmaflow.inbox.Error } {
+    select(inbox, "region-1023")?
+}
+
 test "inbox workloads match the last route and receipt lookups allocate nothing" {
     let wide = fixture(WIDTH)?
     assert indexed_lookup(wide) == WIDTH
-    assert select(wide, "region-1023")? == "ticket-1023".len() + "true".len()
+    assert indexed_match(wide)? == "ticket-1023".len() + "true".len()
     assert select(fixture(BATCH)?, "region-31")? == "ticket-31".len() + "true".len()
     assert consume_batch()? == 2 * BATCH
     let snapshot = fixture(RESTORE_SIZE)?.snapshot()
     assert plasmaflow.inbox.State.restore(snapshot)?.queued() == RESTORE_SIZE
+}
+
+test "the runnable inbox example replaces its owner before a delayed delivery" {
+    plasmaflow.inbox.example.review_draft()?
 }

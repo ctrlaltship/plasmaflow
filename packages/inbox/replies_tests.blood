@@ -1,0 +1,65 @@
+namespace plasmaflow.inbox
+
+test "replay rejects impossible delivery times, a missing timeout policy and an altered vote" {
+    let wait = Step.Signal(.{ channel: "alerts", deadline_ms: .Some(50) })
+    let late = Reply.Signal(.{ id: "late", channel: "alerts", payload: "1", available_ms: 50 })
+    assert (try wait.decode_reply(std.json.encode(late))) is .Err(.InvalidOutput)
+    let forever = Step.Signal(.{ channel: "alerts" })
+    assert !forever.accepts(.Timeout)
+    let .Step(offer) = review() else { assert false; return }
+    let other = Decision { approval: "wrong", ..decision("test") }
+    assert !offer.accepts(.Approved(move other))
+    assert !offer.accepts(.Approved(.{ output: "", ..decision("empty") }))
+}
+
+test "all admitted output schemas discriminate the top level JSON kinds" {
+    let schemas = [Schema.Null, Schema.Bool, Schema.Number, Schema.String, Schema.Array, Schema.Object]
+    let bodies = ["null", "false", "-3.5", "\"letter\"", "[1]", "{}"]
+    for index in 0..schemas.len() {
+        for other in 0..bodies.len() {
+            assert accepts(schemas[index], bodies[other]) == (index == other)
+            assert accepts(.Any, bodies[other])
+        }
+    }
+}
+
+test "reply validation rejects a missing, repeated or future participant message" {
+    let handle = Handle { session: 1, generation: 1 }
+    let page = Step.Messages(.{ handle, after: 3 })
+    let first = Message { ordinal: 4, post: post(handle, "one") }
+    let gap = Message { ordinal: 6, post: post(handle, "two") }
+    let duplicate = Message { ordinal: 5, post: post(handle, "one") }
+    let future = Message { ordinal: 5, post: post(.{ session: 1, generation: 2 }, "two") }
+    assert !page.accepts(.Messages([first.clone(), move gap]))
+    assert !page.accepts(.Messages([first.clone(), move duplicate]))
+    assert !page.accepts(.Messages([move first, move future]))
+}
+
+test "wire size accounting agrees with the encoder for escaped payloads and maximum timestamps" {
+    let frames = [
+        Frame { at_ms: std.u64.MAX, event: delivery("long-delivery-identifier-12345", 5) },
+        Frame { at_ms: std.u64.MAX, event: review() },
+        Frame { at_ms: 0, event: .Command(.Signal(.{
+            id: "line", channel: "feed", key: .Some("quoted-\""), payload: r#"{"note":"\n\t"}"#,
+        })) },
+        Frame { at_ms: 0, event: .Cancel },
+    ]
+    for frame in frames { assert frame_size(frame)? == std.json.encode(frame).len() + 1 }
+}
+
+test "page size limits split escaped message bodies without dropping a post" {
+    let inbox = State.new(1)
+    let handle = open_session(mut inbox)?
+    let text = "x\0\0\0"
+    for _ in 0..10 { text = "$text$text" }
+    for i in 0..MAX_PAGE_SIZE.to_u64() {
+        let item = Post { body: text.clone(), ..post(handle, "post-$i") }
+        let _ = inbox.commit(i, .Command(.Post(move item)))?
+    }
+    let first = inbox.messages(.{ handle })?
+    let cursor = first.len()
+    assert cursor > 0 && cursor < MAX_PAGE_SIZE.to_u64()
+    assert encoded_size(Reply.Messages(move first)) <= MAX_FRAME_BYTES
+    let second = inbox.messages(.{ handle, after: cursor })?
+    assert second[0].ordinal == cursor + 1 && cursor + second.len() == MAX_PAGE_SIZE.to_u64()
+}

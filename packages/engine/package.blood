@@ -9,6 +9,7 @@ Package {
         Dep { name: "plasmaflow.effects" }
         Dep { name: "plasmaflow.history" }
         Dep { name: "plasmaflow.inbox" }
+        Dep { name: "plasmaflow.leases" }
         Dep { name: "plasmaflow.operations" }
         Dep { name: "plasmaflow.scheduler" }
         Dep { name: "plasmaflow.store" }

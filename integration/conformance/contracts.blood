@@ -1,5 +1,7 @@
 namespace conformance
 
+// The first range holds the raw SQL contracts and crash fixtures.
+priv const PROFILE_BASE: u64 = 1024
 priv const PROGRAM: u64 = 7
 priv const DEADLINE: u64 = 604800000
 
@@ -25,7 +27,7 @@ pub fn exercise(id: u64) needs { sql.Db } fails { sql.Error, Failure } {
     changed.wake_at = .None
     require(plasmaflow.sql.commit(changed)? == .KeyReuse, "reused key accepted a different deadline")?
     provide { plasmaflow.sql.Journal } {
-        recovery.before_reopen(id + 2) catch { recovery.Failure { rule } => fail Failure { rule } }
+        profiles.before_reopen(id + PROFILE_BASE) catch { profiles.Failure { rule } => fail Failure { rule } }
     }
     check_guards(scheduled)?
     exercise_rollback(scheduled)?
@@ -70,7 +72,7 @@ pub fn verify_reopen(id: u64) needs { sql.Db } fails { sql.Error, Failure } {
     let current = plasmaflow.types.Fence { run: id, program: PROGRAM, revision: 2, epoch: 1 }
     require(plasmaflow.sql.load(id)? == .Some(current), "reopened head")?
     provide { plasmaflow.sql.Journal } {
-        recovery.after_reopen(id + 2) catch { recovery.Failure { rule } => fail Failure { rule } }
+        profiles.after_reopen(id + PROFILE_BASE) catch { profiles.Failure { rule } => fail Failure { rule } }
     }
     let page = plasmaflow.sql.read_after(id, 0, 1)?
     require(page.len() == 1, "bounded read")?

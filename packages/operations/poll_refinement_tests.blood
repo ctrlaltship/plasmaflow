@@ -1,0 +1,124 @@
+namespace plasmaflow.operations
+
+@derive(Copy, Eq)
+priv struct PollCase {
+    priv at: u64,
+    priv observation: Observation,
+    priv news_arrived: bool,
+}
+
+@derive(Copy)
+priv struct PollContract {}
+
+impl verify.Named<PollCase> for PollContract {
+    fn action_name(_model: Self, event: PollCase) -> str {
+        let kind = match event.observation {
+            .Matched => "matches",
+            .NotMatched => "absent",
+            .Unavailable => "unknown",
+        }
+        "$kind at ${event.at} with news ${event.news_arrived}"
+    }
+}
+
+impl verify.Model<bool, PollCase> for PollContract {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _state: bool, mut out: Vec<PollCase>) {
+        for at in 1u64..=3u64 {
+            for observation in [Observation.Matched, Observation.NotMatched, Observation.Unavailable] {
+                for news_arrived in [false, true] {
+                    out.push(PollCase { at, observation, news_arrived })
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _event: PollCase) -> Option<bool> { .Some(state) }
+
+    fn check(_model: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+@derive(Copy)
+priv struct PollMachine {
+    priv mutate: bool,
+    priv status: PollStatus = .Waiting,
+    priv due: Option<u64> = .None,
+}
+
+priv fn observation_command(observation: Observation) -> Command {
+    .Poll(.{
+        key: "stock", observation, news: .Some(news(0)),
+        policy: .{ timeout_ms: 2, backoff: .{ initial_ms: 1, maximum_ms: 2 } },
+    })
+}
+
+priv fn actual_observation(mut machine: PollMachine, input: PollCase) fails { Error } {
+    let identity = owner()
+    let state = State.new()
+    let first = state.prepare(identity, false, 0, .{ identity, command: observation_command(.NotMatched) })?
+    state.apply(move first)
+    let _ = command(mut state, identity, 1, .Resume)?
+    if input.news_arrived { let _ = command(mut state, identity, 1, .Publish(news(1)))? }
+    let request = Request { identity, command: observation_command(input.observation) }
+    let next = state.prepare(identity, false, input.at, move request)?
+    let .Poll(.Some(result)) = next.answer() else { fail .InvalidResponse }
+    if result.ordinal != 2 || result.first_at_ms != 0 || result.deadline_ms != 2 || result.interval_ms != 2 {
+        fail .Corrupt
+    }
+    machine.status = result.status
+    state.apply(move next)
+    if state.waiting(identity) is .Some(wait) { machine.due = wait.wake_at() }
+}
+
+impl verify.Snapshot<bool> for PollMachine {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.status = .Waiting; sut.due = .None }
+}
+
+impl verify.Sut<bool, PollCase> for PollMachine {
+    fn reset(mut sut: Self) { sut.status = .Waiting; sut.due = .None }
+
+    fn apply(mut sut: Self, event: PollCase) fails { verify.Refused } {
+        actual_observation(mut sut, event) catch { _ => fail verify.Refused {} }
+        if sut.mutate && event.observation == .Unavailable && event.at >= 2 {
+            sut.status = .Expired
+            sut.due = .None
+        }
+    }
+
+    fn observe(_sut: Self) -> bool { false }
+}
+
+priv fn justified_poll(event: PollCase, result: PollMachine) -> bool {
+    if event.observation == .Matched { return result.status == .Matched && result.due.is_none() }
+    if result.status == .Matched { return false }
+    if event.news_arrived { return result.status == .Waiting && result.due == .Some(0) }
+    if event.at == 1 { return result.status == .Waiting && result.due == .Some(2) }
+    if event.observation == .Unavailable {
+        return result.status == .Waiting && result.due == .Some(event.at + 2)
+    }
+    result.status == .Expired && result.due.is_none()
+}
+
+priv fn check_polling(mutate: bool) -> verify.Proof<PollCase> needs { std.test.Asserts } {
+    let spec = verify.spec<PollContract, bool, PollCase>(PollContract {})
+    let found = spec.try_explore(.{ name: "poll deadline and high water" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 18, depth: 1, .. } }
+    let machine = PollMachine { mutate }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "committed operation poll" },
+        { state => state },
+        { _state, event, sut => justified_poll(event, sut) },
+    )
+}
+
+test "all second observations before, at and after the deadline justify their outcome" {
+    check_polling(false).assert_proved()
+}
+
+test "a failed observation cannot time out the poll" {
+    assert check_polling(true) is .Violated { .. }
+}

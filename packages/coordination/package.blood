@@ -1,0 +1,16 @@
+Package {
+    name: "plasmaflow.coordination"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.codec" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.triggers" }
+        Dep { name: "plasmaflow.types" }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

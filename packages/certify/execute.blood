@@ -1,0 +1,80 @@
+namespace plasmaflow.certify
+
+/// The interpreter receives no callback, host capability or untrusted program counter.
+priv enum Node {
+    Call { name: str, operation: str, recovery: plasmaflow.definition.Recovery, input: Value, resume: Continuation },
+    Signal { name: str, channel: str, branch: Branch },
+    Until { name: str, at: u64, next: u64 },
+    Record { name: str, value: Value, next: u64 },
+    Return(bool),
+}
+
+priv fn lower(instruction: Instruction, signature: Signature, inputs: Vec<Argument>) -> Node fails { Error } {
+    match instruction {
+        .Call { name, operation, input, resume } => {
+            let contract = signature.operation(operation)?
+            .Call {
+                name: name.clone(), operation: operation.clone(), recovery: contract.recovery,
+                input: resolve(input, inputs)?.to_owned(), resume,
+            }
+        },
+        .Signal { name, channel, branch } => .Signal { name: name.clone(), channel: channel.clone(), branch },
+        .Until { name, at, next } => {
+            let .Unsigned(instant) = resolve(at, inputs)? else { fail .BadInput }
+            if instant > std.i64.MAX.to_u64() { fail .Limit }
+            .Until { name: name.clone(), at: instant, next }
+        },
+        .Record { name, value, next } =>
+            .Record { name: name.clone(), value: resolve(value, inputs)?.to_owned(), next },
+        .Choose { name, condition, branch } => {
+            let taken = condition.matches(inputs)?
+            .Record { name: name.clone(), value: .Boolean(taken), next: choose(branch, taken) }
+        },
+        .Return(answer) => .Return(answer),
+    }
+}
+
+priv fn choose(branch: Branch, decision: bool) -> u64 {
+    if decision { branch.yes } else { branch.no }
+}
+
+priv fn invoke<T: std.Json>(mut ctx: plasmaflow.Context, name: str, operation: str,
+    recovery: plasmaflow.definition.Recovery, input: T, resume: Continuation) -> u64 fails { plasmaflow.Exit } {
+    match resume {
+        .Unit(next) => {
+            ctx.step(name, plasmaflow.command(operation, recovery, input))?
+            next
+        },
+        .Boolean(branch) => {
+            let request: plasmaflow.Call<bool> = plasmaflow.operation(operation, recovery, input)
+            choose(branch, ctx.step(name, move request)?)
+        },
+    }
+}
+
+priv fn record(mut ctx: plasmaflow.Context, name: str, value: Value) fails { plasmaflow.Exit } {
+    match value {
+        .Boolean(flag) => { let _ = ctx.record(name, flag)? },
+        .Unsigned(count) => { let _ = ctx.record(name, count)? },
+        .String(text) => { let _ = ctx.record(name, text.clone())? },
+    }
+}
+
+priv fn execute(nodes: Vec<Node>, mut ctx: plasmaflow.Context) -> bool fails { plasmaflow.Exit } {
+    let pc: u64 = 0
+    for _ in 0..nodes.len() {
+        let .Some(node) = nodes.get_view(pc) else { fail plasmaflow.Exit {} }
+        pc = match node {
+            .Call { name, operation, recovery, input, resume } => match input {
+                .Boolean(flag) => invoke(mut ctx, name, operation, recovery, flag, resume)?,
+                .Unsigned(number) => invoke(mut ctx, name, operation, recovery, number, resume)?,
+                .String(text) => invoke(mut ctx, name, operation, recovery, text, resume)?,
+            },
+            .Signal { name, channel, branch } => choose(branch, ctx.signal<bool>(name, channel)?),
+            .Until { name, at, next } => { ctx.sleep_until(name, at)?; next },
+            .Record { name, value, next } => { record(mut ctx, name, value)?; next },
+            .Return(answer) => return answer,
+        }
+    }
+    fail plasmaflow.Exit {}
+}

@@ -1,0 +1,13 @@
+Package {
+    name: "profiles"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "catalogcheck" }
+        Dep { name: "coordinationcheck" }
+        Dep { name: "operationcheck" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.types" }
+        Dep { name: "recovery" }
+    ]
+}

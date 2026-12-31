@@ -1,0 +1,88 @@
+namespace catalogcheck
+
+priv const CHECKED: u64 = 6501
+priv const UNCERTAIN: u64 = 6502
+priv const CALLBACK: u64 = 6503
+priv const RETRY: u64 = 6504
+priv const SIGNAL: u64 = 6505
+priv const PROGRAM: u64 = 61
+priv const DEVELOPMENT: u64 = 62
+priv const VOTE: u64 = 63
+
+priv fn release() -> plasmaflow.catalog.Release { .{ id: "batch", version: "1" } }
+
+priv fn contract() -> plasmaflow.certify.Operation {
+    .{ name: "approved", version: "2", input: .String, output: .Boolean, recovery: .Reconcile }
+}
+
+priv fn checked() -> plasmaflow.catalog.Workflow {
+    .{
+        id: "decide", version: "1", program: PROGRAM,
+        inputs: [.{ name: "ref", kind: .String, fallback: .Some(.String("task")) }],
+        operations: ["approved"],
+        entry: .Finite([
+            .Record { name: "request", value: .Input("ref"), next: 1 },
+            .Call {
+                name: "ask", operation: "approved", input: .Input("ref"),
+                resume: .Boolean(.{ yes: 2, no: 3 }),
+            },
+            .Return(true), .Return(false),
+        ]),
+    }
+}
+
+priv fn development(mut ctx: plasmaflow.Context, values: Vec<plasmaflow.certify.Argument>)
+    -> Result<bool, plasmaflow.Exit> {
+    let count = (try ctx.record("count", values.len()))?
+    .Ok(count == 0)
+}
+
+/// Each side of the reopen barrier loads its own copy of the exact definitions.
+priv fn registry() -> plasmaflow.catalog.Registry fails { plasmaflow.catalog.Error } {
+    let registry = plasmaflow.catalog.Registry.new()
+    let callback = plasmaflow.catalog.Release { id: "empty", version: "1" }
+    registry.bind(.{ release: callback.clone(), run: development })?
+    registry.publish(.{
+        release: release(), default_workflow: "decide",
+        workflows: [
+            checked(), .{ id: "inspect", version: "1", program: DEVELOPMENT, entry: .Callback(callback) },
+            .{
+                id: "vote", version: "1", program: VOTE,
+                entry: .Finite([
+                    .Signal { name: "decision", channel: "vote", branch: .{ yes: 1, no: 2 } },
+                    .Return(true), .Return(false),
+                ]),
+            },
+        ],
+        operations: [.{ contract: contract(), needs: [.{ demand: .Access(.Service("store")) }] }],
+        placement: .{ environments: ["local"], pool: .Some("default") },
+    })?
+    move registry
+}
+
+priv fn authority(program: u64) -> plasmaflow.catalog.Authority {
+    let name = if program == VOTE { "vote" }
+        else if program == PROGRAM { "decide" }
+        else { "inspect" }
+    .{
+        binding: .{ program, workflow: name, version: "1" },
+        environment: "local", pool: "default",
+        capabilities: [.Service("store")], operations: [contract()],
+    }
+}
+
+priv layer Operations: plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.identity.run == UNCERTAIN { return .Confirmed("7") }
+        if request.identity.run == RETRY && request.identity.attempt == 1 { return .FencedAbsent }
+        if request.operation.name == "approved" && request.operation.input == r#""task""# {
+            return .Confirmed("true")
+        }
+        .Inconclusive
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.identity.run == UNCERTAIN && request.cancelling { return .Confirmed("false") }
+        .Inconclusive
+    }
+}

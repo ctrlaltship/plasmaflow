@@ -1,0 +1,52 @@
+namespace plasmaflow.catalog
+
+priv fn sample_selector() -> Selector { .{ project: .{ id: "batch", version: "1" } } }
+
+priv fn sample_registry() -> Registry fails { Error } {
+    let registry = Registry.new()
+    registry.publish(.{
+        release: sample_selector().project, default_workflow: "send",
+        workflows: [.{
+            id: "send", version: "1", program: 8,
+            inputs: [.{ name: "items", kind: .Unsigned, fallback: .Some(.Unsigned(9)) }],
+            operations: ["inspect"],
+            entry: .Finite([
+                .Call {
+                    name: "status", operation: "inspect", input: .Input("items"),
+                    resume: .Boolean(.{ yes: 1, no: 3 }),
+                },
+                .Signal { name: "decision", channel: "vote", branch: .{ yes: 2, no: 3 } },
+                .Return(true), .Return(false),
+            ]),
+        }],
+        operations: [.{
+            contract: .{ name: "inspect", version: "1", recovery: .Repeatable, input: .Unsigned, output: .Boolean },
+            needs: [.{ demand: .Access(.Service("store")), when: .Some(.{ input: "items", equals: .Unsigned(9) }) }],
+        }],
+    })?
+    move registry
+}
+
+/// Include specialization, proof, conditional needs, exact source pin and byte accounting.
+pub fn bench_admit_checked(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(registry) = try sample_registry() else { assert false; return 0 }
+    let selector = sample_selector()
+    let bytes: u64 = 0
+    while b.step() {
+        let .Ok(admission) = try registry.admit(selector, .{}, 17, .Checked) else { assert false; return 0 }
+        bytes = bytes.wrapping_add(admission.start_request().input.len().black_box())
+    }
+    bytes
+}
+
+/// Restoration must independently reconstruct and compare the entire start.
+pub fn bench_restore_checked(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(registry) = try sample_registry() else { assert false; return 0 }
+    let .Ok(original) = try registry.admit(sample_selector(), .{}, 17, .Checked) else { assert false; return 0 }
+    let bytes: u64 = 0
+    while b.step() {
+        let .Ok(restored) = try registry.restore(original.start_request()) else { assert false; return 0 }
+        bytes = bytes.wrapping_add(restored.start_request().input.len().black_box())
+    }
+    bytes
+}

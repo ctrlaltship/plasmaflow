@@ -1,0 +1,95 @@
+namespace plasmaflow.catalog
+
+/// Development callbacks have no route to a checked certificate.
+pub struct Callback {
+    pub release: Release,
+    pub run: fn(mut plasmaflow.Context, Vec<plasmaflow.certify.Argument>) -> Result<bool, plasmaflow.Exit>,
+}
+
+@derive(Eq, Hash)
+priv struct Version {
+    priv project: str,
+    priv id: str,
+    priv version: str,
+}
+
+priv fn version(project: Project, id: str, revision: str) -> Version {
+    Version { project: project.release.id.clone(), id: id.clone(), version: revision.clone() }
+}
+
+priv struct Published {
+    priv project: Project,
+    priv source: str,
+}
+
+/// Every index points into a retained release. No removal or in-place update
+/// can invalidate a previously admitted run.
+pub struct Registry {
+    priv releases: Map<Release, Published>,
+    priv callbacks: Map<Release, Callback>,
+    priv programs: Map<u64, Version>,
+    priv workflows: Map<Version, Release>,
+    priv operations: Map<Version, Release>,
+}
+
+pub fn Registry.new() -> Registry {
+    Registry {
+        releases: Map.new(), callbacks: Map.new(), programs: Map.new(),
+        workflows: Map.new(), operations: Map.new(),
+    }
+}
+
+pub fn Registry.bind(mut registry: Registry, move callback: Callback) fails { Error } {
+    valid_release(callback.release)?
+    if registry.callbacks.contains(callback.release) { fail .Duplicate }
+    registry.callbacks.insert(callback.release.clone(), move callback)
+}
+
+pub fn Registry.project(registry: Registry, release: Release) -> view Project from { registry } fails { Error } {
+    let .Some(project) = registry.releases.get_view(release) else { fail .Missing }
+    project.project
+}
+
+priv fn check_workflow_version(registry: Registry, project: Project, workflow: Workflow) fails { Error } {
+    let key = version(project, workflow.id, workflow.version)
+    if registry.programs.get_view(workflow.program) is .Some(registered) && registered != key {
+        fail .IncompatibleVersion
+    }
+    let .Some(prior) = registry.workflows.get_view(key) else { return }
+    let old = registry.project(prior)?
+    if old.workflow(workflow.id)? != workflow || old.placement != project.placement { fail .IncompatibleVersion }
+    for id in workflow.operations {
+        if old.operation(id)? != project.operation(id)? { fail .IncompatibleVersion }
+    }
+}
+
+priv fn check_operation_version(registry: Registry, project: Project, operation: Operation) fails { Error } {
+    let key = version(project, operation.contract.name, operation.contract.version)
+    let .Some(prior) = registry.operations.get_view(key) else { return }
+    if registry.project(prior)?.operation(operation.contract.name)? != operation { fail .IncompatibleVersion }
+}
+
+priv fn check_versions(registry: Registry, project: Project) fails { Error } {
+    if registry.releases.contains(project.release) { fail .Duplicate }
+    for operation in project.operations { check_operation_version(registry, project, operation)? }
+    for workflow in project.workflows {
+        if workflow.entry is .Callback(release) && !registry.callbacks.contains(release) { fail .UnknownCallback }
+        check_workflow_version(registry, project, workflow)?
+    }
+}
+
+pub fn Registry.publish(mut registry: Registry, move project: Project) fails { Error } {
+    validate_project(project)?
+    check_versions(registry, project)?
+    let source = source_text(project)?
+    for operation in project.operations {
+        let key = version(project, operation.contract.name, operation.contract.version)
+        registry.operations.insert(move key, project.release.clone())
+    }
+    for workflow in project.workflows {
+        let key = version(project, workflow.id, workflow.version)
+        registry.programs.insert(workflow.program, key.clone())
+        registry.workflows.insert(move key, project.release.clone())
+    }
+    registry.releases.insert(project.release.clone(), Published { project, source })
+}

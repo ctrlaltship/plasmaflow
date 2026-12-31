@@ -1,0 +1,177 @@
+namespace plasmaflow.coordination
+
+@derive(Copy, Eq, Hash)
+priv enum Stage { Empty, Planned, Authorized, Active, Stopping, Withdrawn, Rejected, Complete, Cancelled }
+
+@derive(Copy, Eq, Hash)
+priv struct Lineage { priv stage: Stage = .Empty, priv parent_closed: bool = false }
+
+@derive(Copy, Eq, std.Name)
+priv enum ChildEvent { Spawn, Authorize, CancelParent, Launched, Declined, CancelSent, Complete, Cancelled, Recover }
+
+@derive(Copy)
+priv struct ChildProtocol {}
+
+impl verify.Named<ChildEvent> for ChildProtocol {
+    fn action_name(_model: Self, event: ChildEvent) -> str { event.name().clone() }
+}
+
+priv fn attached(stage: Stage) -> bool {
+    stage == .Planned || stage == .Authorized || stage == .Active || stage == .Stopping
+}
+
+impl verify.Model<Lineage, ChildEvent> for ChildProtocol {
+    fn init(_model: Self, mut out: Vec<Lineage>) { out.push(Lineage {}) }
+
+    fn actions(_model: Self, state: Lineage, mut out: Vec<ChildEvent>) {
+        out.push(.Recover)
+        if attached(state.stage) && !state.parent_closed { out.push(.CancelParent) }
+        match state.stage {
+            .Empty => out.push(.Spawn),
+            .Planned => out.push(.Authorize),
+            .Authorized => { out.push(.Launched); out.push(.Declined) },
+            .Active | .Stopping => {
+                if state.stage == .Active && state.parent_closed { out.push(.CancelSent) }
+                out.push(.Complete)
+                out.push(.Cancelled)
+            },
+            _ => (),
+        }
+    }
+
+    fn step(_model: Self, state: Lineage, event: ChildEvent) -> Option<Lineage> {
+        let next = state
+        match event {
+            .Spawn => next.stage = .Planned,
+            .Authorize => next.stage = .Authorized,
+            .CancelParent => {
+                next.parent_closed = true
+                if state.stage == .Planned { next.stage = .Withdrawn }
+            },
+            .Launched => next.stage = .Active,
+            .Declined => next.stage = .Rejected,
+            .CancelSent => next.stage = .Stopping,
+            .Complete => next.stage = .Complete,
+            .Cancelled => next.stage = .Cancelled,
+            .Recover => (),
+        }
+        .Some(next)
+    }
+
+    fn check(_model: Self, state: Lineage, mut broken: Vec<verify.FailureId>) {
+        if state.parent_closed && state.stage == .Planned {
+            broken.push(verify.FailureId.invariant("children", .Custom("launch-after-close")))
+        }
+    }
+}
+
+priv fn drive_child(mut session: Session, event: ChildEvent) fails { verify.Refused } {
+    if event == .Recover { return }
+    let handle = owner(2).handle
+    let fact: Fact = match event {
+        .Spawn => .Submit(.Spawn(child_of(1, 2, .Owned))),
+        .CancelParent => .Submit(.Cancel(owner(1).handle)),
+        .Authorize => .Authorize(handle),
+        .Launched => .Launched(.{ run: 2, program: 8, revision: 1 }),
+        .Declined => .Refused { handle, reason: .Conflict },
+        .CancelSent => .Stopping(.{ run: 2, program: 8, revision: 2 }),
+        .Complete => .Observed(outcome(2, .Complete)),
+        .Cancelled => .Observed(outcome(2, .Cancelled)),
+        .Recover => fail verify.Refused {},
+    }
+    let prior = session.revision()
+    let key = if fact is .Submit(_) { prior + 1 } else { plasmaflow.api.RUNNER_KEY_BASE + prior }
+    let entry = Entry { prior, key, at_ms: 1, fact }
+    let decision = prepare(session, entry) catch { _ => fail verify.Refused {} }
+    install(mut session, entry, decision)
+}
+
+priv fn stage(session: Session) -> Stage fails { verify.Refused } {
+    let .Some(child) = session.runs.get_view(2) else { return .Empty }
+    match child.state.phase {
+        .Ready => .Planned,
+        .Sending => .Authorized,
+        .Running => if child.stopping { .Stopping } else { .Active },
+        .Terminal => match child.result {
+            .Some(.Withdrawn) => .Withdrawn,
+            .Some(.Rejected(.Conflict)) => .Rejected,
+            .Some(.Ended(view)) => {
+                if view.status == .Complete { return .Complete }
+                if view.status == .Cancelled { return .Cancelled }
+                fail verify.Refused {}
+            },
+            _ => fail verify.Refused {},
+        },
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn child_lineage(session: Session) -> Lineage fails { verify.Refused } {
+    let closed = session.runs.get_view(1) is .Some(run) && run.state.cancellation_ms.is_some()
+    Lineage { stage: stage(session)?, parent_closed: closed }
+}
+
+priv fn expected_work(state: Lineage) -> Vec<Intent> {
+    let child = owner(2).handle
+    match state.stage {
+        .Planned | .Authorized => [.Launch(child)],
+        .Active => if state.parent_closed { [.Cancel(child)] } else { [.Observe(child)] },
+        .Stopping => [.Observe(child)],
+        _ => [],
+    }
+}
+
+@derive(Eq)
+priv struct Trace { priv log: Vec<ChildEvent> = [], priv state: Lineage = .{} }
+
+priv struct ChildMachine {
+    priv trace: Trace = .{},
+    priv closed_early: bool,
+    priv held: bool = false,
+    priv pending: Vec<Intent> = [],
+}
+
+impl verify.Snapshot<Trace> for ChildMachine {
+    fn save(sut: Self) -> Trace { sut.trace.clone() }
+    fn restore(mut sut: Self, move saved: Trace) { sut.trace = move saved }
+}
+
+impl verify.Sut<Lineage, ChildEvent> for ChildMachine {
+    fn reset(mut sut: Self) { sut.trace = Trace {}; sut.held = false; sut.pending.clear() }
+
+    fn apply(mut sut: Self, event: ChildEvent) fails { verify.Refused } {
+        let session = empty()
+        for prior in sut.trace.log { drive_child(mut session, prior)? }
+        if child_lineage(session)? != sut.trace.state { fail verify.Refused {} }
+        drive_child(mut session, event)?
+        if event != .Recover { sut.trace.log.push(event) }
+        let state = child_lineage(session)?
+        sut.trace.state = state
+        sut.pending = session.pending()
+        sut.held = state.stage != .Empty && !session.drained(owner(1).handle)
+        if sut.closed_early && state.stage == .Authorized && state.parent_closed { sut.held = false }
+    }
+
+    fn observe(sut: Self) -> Lineage { sut.trace.state }
+}
+
+priv fn child_proof(closed_early: bool) -> verify.Proof<ChildEvent> needs { std.test.Asserts } {
+    let spec = verify.spec<ChildProtocol, Lineage, ChildEvent>(ChildProtocol {})
+    let found = spec.try_explore(.{ name: "child ownership" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 14, edges: 30, depth: 6, .. } }
+    let machine = ChildMachine { closed_early }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "outbox and parent gate" },
+        { state => state },
+        { _state, _event, sut =>
+            sut.held == attached(sut.trace.state.stage) && sut.pending == expected_work(sut.trace.state)
+        },
+    )
+}
+
+test "attachment and outbox agree after every child transition and rebuilt prefix" {
+    child_proof(false).assert_proved()
+    assert child_proof(true) is .Violated { .. }
+}

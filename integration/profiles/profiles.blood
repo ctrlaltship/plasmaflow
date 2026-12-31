@@ -1,0 +1,24 @@
+namespace profiles
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv const RECOVERY_RUN: u64 = 6001
+
+pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    provide { Range(base) } {
+        recovery.before_reopen(RECOVERY_RUN) catch { recovery.Failure { rule } => fail Failure { rule } }
+        operationcheck.before_reopen() catch { operationcheck.Failure { rule } => fail Failure { rule } }
+        coordinationcheck.before_reopen() catch { coordinationcheck.Failure { rule } => fail Failure { rule } }
+        catalogcheck.before_reopen() catch { catalogcheck.Failure { rule } => fail Failure { rule } }
+    }
+}
+
+pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    provide { Range(base) } {
+        recovery.after_reopen(RECOVERY_RUN) catch { recovery.Failure { rule } => fail Failure { rule } }
+        operationcheck.after_reopen() catch { operationcheck.Failure { rule } => fail Failure { rule } }
+        coordinationcheck.after_reopen() catch { coordinationcheck.Failure { rule } => fail Failure { rule } }
+        catalogcheck.after_reopen() catch { catalogcheck.Failure { rule } => fail Failure { rule } }
+    }
+}

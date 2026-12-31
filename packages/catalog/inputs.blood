@@ -1,0 +1,98 @@
+namespace plasmaflow.catalog
+
+priv fn scalar(node: std.json.DocNode) -> plasmaflow.certify.Value fails { Error } {
+    if node.as_bool() is .Some(flag) { return .Boolean(flag) }
+    if node.as_u64() is .Some(number) { return .Unsigned(number) }
+    if node.as_str_bytes() is .Some(bytes) && bytes.len() > plasmaflow.certify.MAX_STRING_BYTES {
+        fail .Limit
+    }
+    if node.as_str() is .Some(text) { return .String(move text) }
+    fail .BadInput
+}
+
+/// Accept a canonical JSON object of primitive values with no duplicate keys.
+pub fn Submission.from_json(text: str) -> Submission fails { Error } {
+    plasmaflow.codec.validate(text) catch { _ => fail .BadInput }
+    let doc = std.json.Doc.parse_with(text, .{ max_depth: plasmaflow.codec.MAX_DEPTH, surrogates: .Reject }) catch {
+        _ => fail .BadInput,
+    }
+    let root = doc.root()
+    if !root.is_object() { fail .BadInput }
+    if root.len() > plasmaflow.certify.MAX_PARAMETERS { fail .Limit }
+    let fields = root.fields()
+    let submission = Submission {}
+    while fields.next(root) is .Some(field) {
+        let key = field.key_str()
+        name(key)?
+        submission.values.push(.{ name: key, value: scalar(field.value)? })
+    }
+    move submission
+}
+
+priv fn check_arguments(values: Vec<plasmaflow.certify.Argument>) fails { Error } {
+    if values.len() > plasmaflow.certify.MAX_PARAMETERS { fail .Limit }
+    let seen: Set<str> = Set.new()
+    for input in values {
+        unique(mut seen, input.name)?
+        if !input.value.fits() { fail .Limit }
+    }
+}
+
+priv fn find(values: Vec<plasmaflow.certify.Argument>, key: str)
+    -> Option<view plasmaflow.certify.Value> from { values } {
+    for input in values {
+        if input.name == key { return .Some(input.value) }
+    }
+    .None
+}
+
+priv fn supplied(submission: Submission, field: Field) -> Option<view plasmaflow.certify.Value> from { submission } {
+    match field.origin {
+        .Input => find(submission.values, field.name),
+        .Task(key) => find(submission.task, key),
+    }
+}
+
+/// Each source is consumed exactly once. Stable schema order collapses
+/// different field orderings and explicit defaults to the same pin.
+priv fn normalize(workflow: Workflow, submission: Submission) -> Vec<plasmaflow.certify.Argument> fails { Error } {
+    check_arguments(submission.values)?
+    check_arguments(submission.task)?
+    let taken: u64 = 0
+    let normalized: Vec<plasmaflow.certify.Argument> = Vec.with_capacity(workflow.inputs.len())
+    for field in workflow.inputs {
+        let value = if supplied(submission, field) is .Some(actual) {
+            taken += 1
+            actual.to_owned()
+        } else if field.fallback is .Some(default_value) {
+            default_value.clone()
+        } else { fail .MissingInput }
+        if value.kind() != field.kind { fail .BadInput }
+        normalized.push(.{ name: field.name.clone(), value })
+    }
+    if taken != submission.values.len() + submission.task.len() { fail .UnknownInput }
+    move normalized
+}
+
+priv fn subject(workflow: Workflow, values: Vec<plasmaflow.certify.Argument>) -> Option<str> fails { Error } {
+    let .Some(key) = workflow.subject else { return .None }
+    let .Some(.String(value)) = find(values, key) else { fail .InvalidSubject }
+    if !plasmaflow.certify.valid_name(value) { fail .InvalidSubject }
+    .Some(value.clone())
+}
+
+priv fn restored_submission(workflow: Workflow, values: Vec<plasmaflow.certify.Argument>)
+    -> Submission fails { Error } {
+    if workflow.inputs.len() != values.len() { fail .ChangedPin }
+    let submission = Submission {}
+    for index in 0..values.len() {
+        let field = workflow.inputs[index]
+        let input = values[index]
+        if field.name != input.name { fail .ChangedPin }
+        match field.origin {
+            .Input => submission.values.push(input.clone()),
+            .Task(key) => submission.task.push(.{ name: key.clone(), value: input.value.clone() }),
+        }
+    }
+    move submission
+}

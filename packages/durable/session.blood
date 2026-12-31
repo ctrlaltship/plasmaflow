@@ -4,7 +4,7 @@ namespace plasmaflow.durable
 pub linear struct Session {
     priv run: plasmaflow.engine.Run,
     priv request: plasmaflow.api.Start,
-    priv bytes: u64,
+    priv usage: Usage,
 }
 
 pub fn Session.close(move session: Session) {
@@ -15,6 +15,7 @@ pub fn Session.close(move session: Session) {
 pub fn Session.fence(session: Session) -> plasmaflow.types.Fence { session.run.fence() }
 pub fn Session.lineage(session: Session) -> u64 { session.fence().run }
 pub fn Session.start_request(session: Session) -> view plasmaflow.api.Start { session.request }
+pub fn Session.paused(session: Session) -> bool { session.run.paused() }
 pub fn Session.status(session: Session) -> plasmaflow.api.Status { session.run.status() }
 pub fn Session.deadline(session: Session) -> Option<u64> { session.run.deadline() }
 pub fn Session.pending(session: Session) -> Option<plasmaflow.activation.Pending> { session.run.pending() }
@@ -27,8 +28,8 @@ pub fn Session.query(session: Session) -> plasmaflow.api.View {
     let output: Option<str> = .None
     if session.run.output() is .Some(value) { output = .Some(value.to_owned()) }
     plasmaflow.api.View {
-        fence: session.fence(), status: session.status(), steps: session.run.completed_steps(),
-        bytes: session.bytes, deadline_ms: session.deadline(), output,
+        fence: session.fence(), status: session.status(), paused: session.paused(), steps: session.run.completed_steps(),
+        bytes: session.usage.total(), deadline_ms: session.deadline(), output,
     }
 }
 
@@ -59,3 +60,11 @@ pub fn Session.delivery(session: Session, id: str) -> Option<plasmaflow.inbox.Di
 pub fn Session.question(session: Session) -> Option<view plasmaflow.inbox.Step> {
     session.run.question()
 }
+
+pub fn Session.lease(session: Session) -> Option<plasmaflow.leases.Lease> { session.run.lease() }
+
+pub fn Session.authorize_worker(session: Session, at_ms: u64, worker: u64) fails { Error } {
+    session.run.authorize_worker(at_ms, worker) catch { reason => fail .Rejected(reason) }
+}
+
+pub fn Session.history(session: Session) -> view plasmaflow.history.History { session.run.history() }

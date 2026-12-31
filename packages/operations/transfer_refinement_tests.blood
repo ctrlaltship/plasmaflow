@@ -1,0 +1,182 @@
+namespace plasmaflow.operations
+
+@derive(Copy, Eq, Hash)
+priv enum Mark { Missing, First, Second, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct TransferView {
+    priv request: Mark = .Missing,
+    priv receipt: Mark = .Missing,
+    priv sent: bool = false,
+    priv cancelling: bool = false,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum TransferEvent { RetainA, RetainB, SendA, SendB, ReceiptA, ReceiptB, Cancel, Stale, Reopen }
+
+@derive(Copy)
+priv struct TransferContract {}
+
+priv fn expected_record(event: TransferEvent) -> Mark {
+    match event {
+        .RetainA | .SendA | .ReceiptA => .First,
+        .RetainB | .SendB | .ReceiptB => .Second,
+        _ => .Missing,
+    }
+}
+
+/// Predicate over observable facts, independent of how production stores them.
+priv fn allowed(state: TransferView, event: TransferEvent) -> bool {
+    let candidate = expected_record(event)
+    match event {
+        .Cancel | .Reopen => true,
+        .Stale => false,
+        .ReceiptA | .ReceiptB => state.receipt == .Missing || state.receipt == candidate,
+        .RetainA | .RetainB => !state.cancelling && (state.request == candidate
+            || (state.request == .Missing && state.receipt == .Missing)),
+        .SendA | .SendB => !state.cancelling && !state.sent && state.receipt == .Missing
+            && (state.request == candidate || state.request == .Missing),
+    }
+}
+
+impl verify.Named<TransferEvent> for TransferContract {
+    fn action_name(_model: Self, event: TransferEvent) -> str { event.name().clone() }
+}
+
+impl verify.Model<TransferView, TransferEvent> for TransferContract {
+    fn init(_model: Self, mut out: Vec<TransferView>) { out.push(TransferView {}) }
+
+    fn actions(_model: Self, _state: TransferView, mut out: Vec<TransferEvent>) {
+        for event in TransferEvent.values() { out.push(event) }
+    }
+
+    fn step(_model: Self, state: TransferView, event: TransferEvent) -> Option<TransferView> {
+        if !allowed(state, event) { return .Some(state) }
+        let next = state
+        match event {
+            .RetainA | .RetainB => next.request = expected_record(event),
+            .SendA | .SendB => { next.request = expected_record(event); next.sent = true },
+            .ReceiptA | .ReceiptB => next.receipt = expected_record(event),
+            .Cancel => next.cancelling = true,
+            _ => (),
+        }
+        .Some(next)
+    }
+
+    fn check(_model: Self, state: TransferView, mut failures: Vec<verify.FailureId>) {
+        if state.sent && state.request == .Missing {
+            failures.push(verify.FailureId.invariant("operation", .Custom("sent without retention")))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum TransferMutation { None, Reissue, Contradict, IgnoreCancel }
+
+@derive(Eq)
+priv struct TransferSnapshot {
+    priv encoded: str,
+    priv cancelling: bool = false,
+}
+
+priv fn empty_transfer() -> TransferSnapshot { TransferSnapshot { encoded: std.json.encode(State.new()) } }
+
+priv struct TransferMachine {
+    priv snapshot: TransferSnapshot,
+    priv mutation: TransferMutation,
+    priv accepted: bool = false,
+}
+
+impl verify.Snapshot<TransferSnapshot> for TransferMachine {
+    fn save(sut: Self) -> TransferSnapshot { sut.snapshot.clone() }
+    fn restore(mut sut: Self, move saved: TransferSnapshot) { sut.snapshot = move saved; sut.accepted = false }
+}
+
+priv fn alternative() -> RetainedRequest { RetainedRequest { body: [0, 255, 8], ..original() } }
+
+priv fn transfer_command(event: TransferEvent) -> Command {
+    match event {
+        .RetainA => .RetainRequest(original()),
+        .RetainB => .RetainRequest(alternative()),
+        .SendA => .BeginSend(original()),
+        .SendB => .BeginSend(alternative()),
+        .ReceiptA => .WriteReceipt(integer(1)),
+        .ReceiptB => .WriteReceipt(integer(2)),
+        .Stale | .Cancel | .Reopen => .BeginSend(original()),
+    }
+}
+
+priv fn transfer_view(state: State, cancelling: bool) -> TransferView fails { Error } {
+    let id = owner()
+    let answer = state.read(id, .RetainedRequest)?
+    let .Retained(request) = move answer else { fail .InvalidResponse }
+    let view = TransferView { cancelling }
+    if move request is .Some(saved) {
+        if saved == original() { view.request = .First }
+        else if saved == alternative() { view.request = .Second }
+        else { fail .Corrupt }
+        let probe = Request { identity: id, command: .BeginSend(move saved) }
+        view.sent = (try state.prepare(id, false, 1, move probe)) is .Err(.AlreadySent)
+    }
+    let .Value(evidence) = state.read(id, .Receipt)? else { fail .InvalidResponse }
+    if evidence is .Some(value) {
+        if value == integer(1) { view.receipt = .First }
+        else if value == integer(2) { view.receipt = .Second }
+        else { fail .Corrupt }
+    }
+    view
+}
+
+impl verify.Sut<TransferView, TransferEvent> for TransferMachine {
+    fn reset(mut sut: Self) { sut.snapshot = empty_transfer(); sut.accepted = false }
+
+    fn apply(mut sut: Self, event: TransferEvent) fails { verify.Refused } {
+        sut.accepted = true
+        if event == .Cancel { sut.snapshot.cancelling = true; return }
+        let state = std.json.decode<State>(sut.snapshot.encoded) catch { _ => fail verify.Refused {} }
+        if event != .Reopen {
+            let identity = owner()
+            if event == .Stale { identity.execution += 1 }
+            let request = Request { identity, command: transfer_command(event) }
+            let cancelling = sut.snapshot.cancelling && sut.mutation != .IgnoreCancel
+            let candidate = state.prepare(owner(), cancelling, 1, move request) catch { reason => {
+                sut.accepted = (reason == .AlreadySent && sut.mutation == .Reissue)
+                    || (reason == .ReceiptConflict && sut.mutation == .Contradict)
+                return
+            } }
+            state.apply(move candidate)
+        }
+        sut.snapshot.encoded = std.json.encode(state)
+    }
+
+    fn observe(sut: Self) -> TransferView {
+        let invalid = TransferView { request: .Invalid }
+        let .Ok(state) = try std.json.decode<State>(sut.snapshot.encoded) else { return invalid }
+        let .Ok(result) = try transfer_view(state, sut.snapshot.cancelling) else { return invalid }
+        result
+    }
+}
+
+priv fn check_transfers(mutation: TransferMutation) -> verify.Proof<TransferEvent> needs { std.test.Asserts } {
+    let spec = verify.spec<TransferContract, TransferView, TransferEvent>(TransferContract {})
+    let found = spec.try_explore(.{ name: "retained operations" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 30, edges: 270, depth: 4, .. } }
+    let machine = TransferMachine { mutation, snapshot: empty_transfer() }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "durable requests and receipts" },
+        { state => state },
+        { state, event, sut => sut.accepted == allowed(state, event) },
+    )
+}
+
+test "exact request identity and execution receipts refine all sends, cancellation and reopens" {
+    check_transfers(.None).assert_proved()
+}
+
+test "repeat grants, contradictory receipts and ignoring cancellation violate transfer refinement" {
+    for mutation in [TransferMutation.Reissue, TransferMutation.Contradict, TransferMutation.IgnoreCancel] {
+        assert check_transfers(mutation) is .Violated { .. }
+    }
+}

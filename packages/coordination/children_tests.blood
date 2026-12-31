@@ -1,0 +1,95 @@
+namespace plasmaflow.coordination
+
+priv fn start(id: u64) -> plasmaflow.api.Start {
+    .{ handle: owner(id).handle, input: "$id", workflow: "audit", version: "v1" }
+}
+
+priv fn child_of(parent: u64, id: u64, policy: Policy) -> Child {
+    .{ parent: owner(parent), address: "child-$id", start: start(id), policy }
+}
+
+priv fn launch_child(mut session: Session, id: u64) fails { Error } {
+    observed(mut session, .Authorize(owner(id).handle))?
+    observed(mut session, .Launched(.{ run: id, program: 8, revision: 1 }))?
+}
+
+priv fn outcome(id: u64, status: plasmaflow.api.Status) -> plasmaflow.api.View {
+    .{
+        fence: .{ run: id, program: 8, revision: 2 }, status, output: .Some("12"),
+        steps: 1, bytes: 42, deadline_ms: .None,
+    }
+}
+
+test "owned children drain before parent completion and detached descendants stay independent" {
+    let session = empty()
+    let _ = apply(mut session, command(1, .Spawn(child_of(1, 2, .Owned))))?
+    launch_child(mut session, 2)?
+    let _ = apply(mut session, command(2, .Spawn(child_of(2, 3, .Owned))))?
+    let _ = apply(mut session, command(3, .Spawn(child_of(2, 4, .Detached))))?
+    let state = session.state(owner(3).handle)
+    assert state is .Some(nested) && nested.root == owner(1).handle && nested.depth == 2
+    assert session.child(owner(2).handle, "child-3") == .Some(owner(3).handle)
+    observed(mut session, .Observed(outcome(2, .Complete)))?
+    assert session.state(owner(2).handle) is .Some(draining) && draining.phase == .Draining
+    assert session.outcome(owner(2).handle).is_none() && !session.drained(owner(1).handle)
+    launch_child(mut session, 3)?
+    observed(mut session, .Observed(outcome(3, .Failed)))?
+    assert session.outcome(owner(2).handle) == .Some(.Ended(outcome(2, .Complete)))
+    assert session.outcome(owner(3).handle) == .Some(.Ended(outcome(3, .Failed)))
+    assert session.drained(owner(1).handle)
+    let _ = apply(mut session, command(4, .Cancel(owner(1).handle)))?
+    assert session.pending() == [Intent.Launch(owner(4).handle)]
+    assert session.outcome(owner(2).handle) == .Some(.Ended(outcome(2, .Complete)))
+}
+
+test "join waits only on immediate descendants and cannot form a lock cycle" {
+    let session = empty()
+    let first = take(mut session, 1, claim(1))?
+    let _ = apply(mut session, command(2, .Spawn(child_of(1, 2, .Owned))))?
+    let wait = command(3, .Join { parent: owner(1), address: "child-2" })
+    assert (try apply(mut session, wait.clone())) is .Err(.Deadlock)
+    let _ = apply(mut session, command(4, .Release(first)))?
+    let _ = apply(mut session, move wait)?
+    assert (try take(mut session, 5, claim(1))) is .Err(.Deadlock)
+    assert (try apply(mut session, command(6, .Join { parent: owner(1), address: "other" }))) is .Err(.Missing)
+    let _ = apply(mut session, command(7, .Cancel(owner(2).handle)))?
+    assert session.outcome(owner(2).handle) == .Some(.Withdrawn)
+    assert session.drained(owner(1).handle)
+    let _ = take(mut session, 8, claim(1))?
+    assert (try apply(mut session, command(9, .Spawn(child_of(1, 2, .Owned))))) is .Err(.RunInUse)
+    let duplicate = child_of(1, 3, .Owned)
+    duplicate.address = "child-2"
+    assert (try apply(mut session, command(10, .Spawn(move duplicate)))) is .Err(.KeyReuse)
+}
+
+test "a cancelled parent reconciles an authorized start before observing cancellation" {
+    let session = empty()
+    let _ = apply(mut session, command(1, .Spawn(child_of(1, 2, .Owned))))?
+    let _ = apply(mut session, command(2, .Spawn(child_of(1, 3, .Owned))))?
+    let _ = apply(mut session, command(3, .Spawn(child_of(1, 4, .Detached))))?
+    observed(mut session, .Authorize(owner(2).handle))?
+    let _ = apply(mut session, command(4, .Cancel(owner(1).handle)))?
+    assert session.outcome(owner(3).handle) == .Some(.Withdrawn)
+    assert session.pending() == [Intent.Launch(owner(2).handle), .Launch(owner(4).handle)]
+    assert !session.drained(owner(1).handle)
+    observed(mut session, .Launched(.{ run: 2, program: 8, revision: 1 }))?
+    assert session.pending()[0] == .Cancel(owner(2).handle)
+    observed(mut session, .Stopping(.{ run: 2, program: 8, revision: 2 }))?
+    assert session.pending()[0] == .Observe(owner(2).handle)
+    observed(mut session, .Observed(outcome(2, .Cancelled)))?
+    assert session.outcome(owner(2).handle) == .Some(.Ended(outcome(2, .Cancelled)))
+    assert session.pending() == [Intent.Launch(owner(4).handle)]
+    assert session.drained(owner(1).handle)
+    assert (try apply(mut session, command(5, .Spawn(child_of(1, 5, .Owned))))) is .Err(.Closed)
+}
+
+test "a definitive launch failure releases ownership without manufacturing an outcome" {
+    let session = empty()
+    let _ = apply(mut session, command(1, .Spawn(child_of(1, 2, .Owned))))?
+    observed(mut session, .Authorize(owner(2).handle))?
+    assert (try observed(mut session, .Refused { handle: owner(2).handle, reason: .UnknownCommit })) is .Err(.Invalid)
+    observed(mut session, .Refused { handle: owner(2).handle, reason: .Conflict })?
+    assert session.outcome(owner(2).handle) == .Some(.Rejected(.Conflict))
+    assert session.drained(owner(1).handle)
+    assert session.pending().is_empty()
+}

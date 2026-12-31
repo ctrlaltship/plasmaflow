@@ -9,6 +9,7 @@ pub enum Event {
     Operation(plasmaflow.operations.Request),
     Wake,
     Handoff,
+    Lease(plasmaflow.leases.Action),
 }
 
 priv struct Change {
@@ -25,6 +26,8 @@ pub struct Update {
     priv target: plasmaflow.types.Fence,
     priv change: Change,
     priv wake: Option<u64>,
+    priv authority: plasmaflow.leases.State,
+    priv paused: bool,
 }
 
 priv fn record(move step: plasmaflow.definition.Step, move result: plasmaflow.definition.Reply,
@@ -39,6 +42,11 @@ pub fn Update.wake_at(update: Update) -> Option<u64> {
 }
 
 pub fn Run.wake_at(run: Run) -> Option<u64> {
+    if run.paused { return .None }
+    availability(run.phase, run.authority, run_due(run))
+}
+
+priv fn run_due(run: Run) -> Option<u64> {
     if run.phase is .Waiting(_) { return run.inbox.deadline() }
     if run.deferral() is .Some(wait) { return wait.wake_at() }
     wake_time(run.phase)
@@ -61,31 +69,33 @@ priv fn wake_time(phase: Phase) -> Option<u64> {
     match phase {
         .Ready => .Some(0),
         .Sleeping { timer, .. } => .Some(timer.due_at()),
+        .Retrying { due_ms, .. } => .Some(due_ms),
         _ => .None,
     }
 }
 
-pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: Event)
+pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: Event, worker: u64 = 0)
     -> Update fails { Error } {
     let target = plasmaflow.store.advance(run.fence, base) catch { reason => fail .Conflict(reason) }
+    let owner = authority(run, at, worker, event)?
+    let paused = admission(run, event)?
+    if event.replaces() {
+        if target.epoch == std.u64.MAX { fail .Conflict(.Overflow) }
+        target.epoch += 1
+    }
     let change = match move event {
         .Propose(decision) => propose(run, target, at, move decision)?,
         .Observe { identity, outcome } => observe(run, target, identity, move outcome)?,
         .Control(command) => control(run, at, move command)?,
         .Operation(request) => operation_change(run, at, move request)?,
-        .Wake => wake(run, at)?,
-        .Handoff => {
-            match run.phase {
-                .Complete(_) | .Cancelled | .Failed | .Rejected(_) => fail .WrongState,
-                _ => (),
-            }
-            if target.epoch == std.u64.MAX { fail .Conflict(.Overflow) }
-            target.epoch += 1
+        .Wake => wake(run, target, at)?,
+        .Handoff | .Lease(_) => {
+            if terminal(run.phase) { fail .WrongState }
             Change { phase: run.phase.clone() }
         },
     }
-    let wake = next_wake(run, change)
-    Update { base, target, change, wake }
+    let wake: Option<u64> = if paused { .None } else { availability(change.phase, owner, next_wake(run, change)) }
+    Update { base, target, change, wake, authority: owner, paused }
 }
 
 priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision: plasmaflow.definition.Decision)
@@ -101,7 +111,7 @@ priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision
 
 priv fn install(mut run: Run, move update: Update) fails { Error } {
     if run.fence != update.base { fail .InvalidCommit }
-    let Change { phase, append, operation, inbox, .. } = move update.change
+    let Change { phase, append, operation, inbox, dispatch } = move update.change
     if move inbox is .Some(delivery) {
         run.inbox.apply(move delivery) catch { _ => fail .InvalidCommit }
     }
@@ -110,6 +120,9 @@ priv fn install(mut run: Run, move update: Update) fails { Error } {
         run.operations.clear_wait(identity)
     }
     if move append is .Some(entry) { run.history.append(move entry) }
+    if dispatch { run.dispatch_revision = update.target.revision }
+    run.paused = update.paused
+    run.authority = update.authority
     run.fence = update.target
     run.phase = move phase
 }

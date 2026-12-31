@@ -78,11 +78,18 @@ priv fn last_time(state: State) -> u64 {
 }
 
 pub fn State.prepare(state: State, at_ms: u64, move event: Event) -> Update fails { Error } {
-    validate(event)?
     let frame = Frame { at_ms: std.num.max(at_ms, last_time(state)), event }
+    candidate(state, move frame, .None)?
+}
+
+/// Reconstruction already has the exact length of a canonically decoded frame.
+priv fn candidate(state: State, move frame: Frame, decoded_size: Option<u64>) -> Update fails { Error } {
+    validate(frame.event)?
     let outcome = transition(state, frame)?
-    let bytes = if outcome.duplicate { 0 } else { frame_size(frame)? }
-    check_capacity(state, frame.event, bytes)?
+    let bytes = if outcome.duplicate { 0 }
+        else if decoded_size is .Some(size) { size }
+        else { frame_size(frame)? }
+    check_capacity(state.revision(), state.retained, frame.event, bytes)?
     Update { base: state.revision(), frame, bytes, outcome }
 }
 
@@ -91,7 +98,7 @@ pub fn State.apply(mut state: State, move update: Update) fails { Error } {
     if state.revision() != update.base || last_time(state) > update.frame.at_ms { fail .StaleUpdate }
     let observed = transition(state, update.frame) catch { _ => fail .StaleUpdate }
     if observed != update.outcome { fail .StaleUpdate }
-    check_capacity(state, update.frame.event, update.bytes)?
+    check_capacity(state.revision(), state.retained, update.frame.event, update.bytes)?
     install(mut state, move update.frame, update.bytes, update.outcome)
 }
 

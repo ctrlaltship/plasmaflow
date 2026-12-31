@@ -1,0 +1,172 @@
+namespace plasmaflow.coordination
+
+/// Only dispatch can construct observations. Public commands cannot manufacture child replies.
+@derive(Eq, std.Json)
+priv enum Fact {
+    Submit(Action),
+    Invoke(Invocation),
+    Close { owner: Owner, reason: Closure },
+    Expire,
+    Authorize(plasmaflow.api.Handle),
+    Launched(plasmaflow.types.Fence),
+    Stopping(plasmaflow.types.Fence),
+    Observed(plasmaflow.api.View),
+    Refused { handle: plasmaflow.api.Handle, reason: plasmaflow.api.Error },
+}
+
+@derive(Eq, std.Json)
+priv struct Entry {
+    priv prior: u64,
+    priv key: u64,
+    priv at_ms: u64,
+    priv fact: Fact,
+}
+
+priv fn check_acquire(session: Session, claim: Claim, at_ms: u64) fails { Error } {
+    check_owner(session, claim.owner)?
+    if session.runs.get_view(claim.owner.handle.run) is .Some(run) && run.state.joining.is_some() {
+        fail .Deadlock
+    }
+    check_claim(session.locks, claim, at_ms)?
+}
+
+priv fn check_cancel(session: Session, handle: plasmaflow.api.Handle) fails { Error } {
+    check_handle(handle)?
+    if session.runs.get_view(handle.run) is .Some(run) && run.state.owner.handle != handle {
+        fail .WrongOwner
+    }
+}
+
+priv fn validate_action(session: Session, action: Action, at_ms: u64) -> Option<Decision> fails { Error } {
+    match action {
+        .Acquire(claim) => check_acquire(session, claim, at_ms)?,
+        .Release(token) => if live_position(session.locks, token, at_ms).is_none() { fail .WrongOwner },
+        .Write { token, value } => {
+            if !can_write(session.locks, token, at_ms) { fail .WrongOwner }
+            plasmaflow.codec.validate(value) catch { _ => fail .Invalid }
+        },
+        .Renew { token, expires_ms } => check_renewal(session.locks, token, at_ms, expires_ms)?,
+        .Advance => (),
+        .Revoke(owner) => {
+            check_owner(session, owner)?
+            if owner.epoch == std.u64.MAX { fail .Limit }
+        },
+        .Cancel(handle) => check_cancel(session, handle)?,
+        .Spawn(child) => check_spawn(session, child)?,
+        .Join { parent, address } => check_join(session, parent, address, at_ms)?,
+        .Deliver(delivery) => return .Some(decide(session, delivery, at_ms)?),
+        .Admit { subject, start } => {
+            if !plasmaflow.api.valid_pin(subject) { fail .Invalid }
+            return .Some(choose(session, .Fixed(subject.clone()), .Latest, start)?)
+        },
+    }
+    .None
+}
+
+priv fn apply_action(mut session: Session, action: Action, key: u64, decision: Option<Decision>) {
+    match action {
+        .Acquire(claim) => {
+            register(mut session, claim.owner)
+            acquire(mut session.locks, claim, session.revision)
+        },
+        .Release(token) => release(mut session.locks, token.ticket),
+        .Write { token, value } => write_value(mut session.locks, token.ticket, value),
+        .Renew { token, expires_ms } => renew(mut session.locks, token.ticket, expires_ms),
+        .Advance => (),
+        .Revoke(owner) => revoke(mut session, owner),
+        .Cancel(handle) => {
+            register(mut session, .{ handle, epoch: 0 })
+            cancel(mut session, handle.run)
+        },
+        .Spawn(child) => spawn_child(mut session, child),
+        .Join { parent, address } => join_child(mut session, parent, address),
+        .Deliver(delivery) => if decision is .Some(result) { record_delivery(mut session, delivery, key, result) },
+        .Admit { .. } => if decision is .Some(result) { apply_admission(mut session, result, .Latest) },
+    }
+}
+
+priv fn require_phase(session: Session, handle: plasmaflow.api.Handle, expected: Phase) fails { Error } {
+    let .Some(run) = session.runs.get_view(handle.run) else { fail .Missing }
+    if run.state.owner.handle != handle { fail .WrongOwner }
+    if run.state.phase != expected { fail .Closed }
+}
+
+priv fn require_fence(session: Session, fence: plasmaflow.types.Fence, expected: Phase) fails { Error } {
+    if fence.revision == 0 { fail .Invalid }
+    require_phase(session, .{ run: fence.run, program: fence.program }, expected)?
+}
+
+priv fn ended(status: plasmaflow.api.Status) -> bool {
+    status == .Complete || status == .Cancelled || status == .Failed
+}
+
+priv fn declined(reason: plasmaflow.api.Error) -> bool {
+    reason == .Conflict || reason == .Invalid || reason == .Limit
+}
+
+priv fn validate_fact(session: Session, fact: Fact, at_ms: u64) -> Option<Decision> fails { Error } {
+    match fact {
+        .Submit(action) => return validate_action(session, action, at_ms)?,
+        .Invoke(call) => return validate_call(session, call, at_ms)?,
+        .Close { owner, reason } => validate_close(session, owner, reason)?,
+        .Expire => if !due(session, at_ms) { fail .NotDue },
+        .Authorize(handle) => require_phase(session, handle, .Ready)?,
+        .Launched(fence) => {
+            require_fence(session, fence, .Sending)?
+            if fence.revision != 1 || fence.epoch != 0 { fail .Invalid }
+        },
+        .Stopping(fence) => require_fence(session, fence, .Running)?,
+        .Observed(view) => {
+            require_fence(session, view.fence, .Running)?
+            if !ended(view.status) { fail .Invalid }
+            if view.output is .Some(output) { plasmaflow.codec.validate(output) catch { _ => fail .Invalid } }
+        },
+        .Refused { handle, reason } => {
+            require_phase(session, handle, .Sending)?
+            if !declined(reason) { fail .Invalid }
+        },
+    }
+    .None
+}
+
+priv fn prepare(session: Session, entry: Entry) -> Option<Decision> fails { Error } {
+    if entry.prior != session.revision || entry.at_ms < session.clock { fail .Stale }
+    if session.revision >= plasmaflow.api.RUNNER_KEY_BASE - 1 { fail .Limit }
+    if entry.fact is .Submit(_) {
+        if entry.key == 0 || entry.key >= plasmaflow.api.RUNNER_KEY_BASE { fail .Invalid }
+    } else if entry.key != plasmaflow.api.RUNNER_KEY_BASE + session.revision { fail .Invalid }
+    if session.commands.contains(entry.key) { fail .KeyReuse }
+    validate_fact(session, entry.fact, entry.at_ms)?
+}
+
+/// Every failed prepare and every failed append leave the complete local prefix unchanged.
+priv fn install(mut session: Session, entry: Entry, decision: Option<Decision>) {
+    session.revision += 1
+    session.clock = entry.at_ms
+    session.commands.insert(entry.key, session.revision)
+    expire(mut session.locks, entry.at_ms)
+    match entry.fact {
+        .Submit(action) => apply_action(mut session, action, entry.key, decision),
+        .Invoke(call) => apply_call(mut session, call, entry.key, decision),
+        .Close { owner, reason } => close_owner(mut session, owner, reason),
+        .Expire => (),
+        .Authorize(handle) => {
+            let _ = session.runs.modify(handle.run, { mut run => run.state.phase = .Sending })
+        },
+        .Launched(fence) => {
+            let _ = session.runs.modify(fence.run, { mut run =>
+                run.state.phase = .Running
+                run.request = .None
+            })
+        },
+        .Stopping(fence) => {
+            cancel(mut session, fence.run)
+            let _ = session.runs.modify(fence.run, { mut run => run.stopping = true })
+        },
+        .Observed(view) => {
+            if view.status != .Complete { cancel(mut session, view.fence.run) }
+            finish_run(mut session, view.fence.run, .Ended(view.clone()))
+        },
+        .Refused { handle, reason } => finish_run(mut session, handle.run, .Rejected(reason)),
+    }
+}

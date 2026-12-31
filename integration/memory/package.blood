@@ -5,6 +5,6 @@ Package {
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.memory" }
-        Dep { name: "recovery" }
+        Dep { name: "profiles" }
     ]
 }

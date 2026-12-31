@@ -1,0 +1,38 @@
+namespace plasmaflow.operationhost
+
+@derive(Copy, Eq)
+priv enum Role { Execute, Reconcile }
+
+/// Issued by a trusted dispatcher. Only a fresh execution may begin a send.
+pub struct Grant {
+    pub identity: plasmaflow.activation.Identity,
+    priv program: u64,
+    priv epoch: u64,
+    priv dispatch_revision: u64,
+    priv at_ms: u64,
+    priv worker: u64,
+    priv role: Role,
+}
+
+/// Session.pending() deliberately lacks the dispatch fence required here.
+pub fn Grant.execution(request: plasmaflow.activation.Pending, at_ms: u64, worker: u64 = 0)
+    -> Grant fails { plasmaflow.operations.Error } {
+    let .Some(base) = request.dispatch else { fail .Denied }
+    if request.cancelling || base.run != request.identity.run || base.revision < request.identity.execution {
+        fail .Denied
+    }
+    Grant {
+        identity: request.identity, program: base.program, epoch: base.epoch,
+        dispatch_revision: base.revision, at_ms, worker, role: .Execute,
+    }
+}
+
+/// A reconciliation grant may read what happened and record a receipt.
+pub fn Grant.reconcile(session: plasmaflow.durable.Session, identity: plasmaflow.activation.Identity, at_ms: u64, worker: u64 = 0)
+    -> Grant fails { plasmaflow.durable.Error } {
+    let base = session.fence()
+    Grant {
+        identity, program: base.program, epoch: base.epoch,
+        dispatch_revision: session.dispatch_revision(identity)?, at_ms, worker, role: .Reconcile,
+    }
+}

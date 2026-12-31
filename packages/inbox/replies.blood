@@ -4,7 +4,8 @@ namespace plasmaflow.inbox
 pub fn Step.accepts(step: Step, reply: Reply) -> bool {
     match step {
         .Signal(wait) => match reply {
-            .Signal(item) => wait.channel == item.channel && wait.key == item.key && valid_delivery(item),
+            .Signal(item) => wait.channel == item.channel && wait.key == item.key
+                && !expired(wait.deadline_ms, item.available_ms) && valid_delivery(item),
             .Timeout => wait.deadline_ms.is_some(),
             _ => false,
         },
@@ -41,11 +42,12 @@ priv fn valid_pending(handle: Handle, items: Vec<Question>) -> bool {
 
 priv fn valid_page(page: Page, items: Vec<Message>) -> bool {
     if items.len() > page.limit.to_u64() || items.len() > std.u64.MAX - page.after { return false }
+    let ids: Set<str> = Set.new()
     let expected = page.after
     for item in items {
         expected += 1
-        if !valid_post(item.post) || item.ordinal != expected || item.post.handle.session != page.handle.session
-            || item.post.handle.generation > page.handle.generation { return false }
+        if !valid_post(item.post) || item.ordinal != expected || !ids.insert(item.post.id.clone())
+            || item.post.handle.session != page.handle.session || item.post.handle.generation > page.handle.generation { return false }
     }
     true
 }

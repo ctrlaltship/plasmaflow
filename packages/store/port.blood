@@ -13,7 +13,7 @@ pub enum Fault {
 }
 
 /// A row returned by the journal. Both fences must be checked before folding.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Record {
     pub prior: plasmaflow.types.Fence,
     pub committed: plasmaflow.types.Fence,

@@ -1,0 +1,130 @@
+namespace catalogcheck
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn open(handle: plasmaflow.api.Handle) -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    plasmaflow.durable.open(handle) catch { reason => fail Failure { rule: "open $reason" } }
+}
+
+priv fn install(registry: plasmaflow.catalog.Registry, run: u64) -> plasmaflow.catalog.Admission
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let selector = plasmaflow.catalog.Selector { project: release() }
+    let profile: plasmaflow.catalog.Profile = .Checked
+    if run == SIGNAL { selector.workflow = .Some("vote") }
+    if run == CALLBACK {
+        selector.workflow = .Some("inspect")
+        profile = .Development
+    }
+    let admission = registry.admit(selector, .{}, run, profile) catch {
+        reason => fail Failure { rule: "admit $reason" },
+    }
+    let receipt = plasmaflow.durable.start(admission.start_request()) catch {
+        reason => fail Failure { rule: "start $reason" },
+    }
+    require(receipt is .Fresh(_), "expected a new start")?
+    move admission
+}
+
+priv fn pause(registry: plasmaflow.catalog.Registry, run: u64) needs { plasmaflow.store.Journal }
+    fails { Failure } {
+    let admission = install(registry, run)?
+    let handle = admission.start_request().handle
+    let session = open(handle)?
+    defer session.close()
+    let budget: u64 = if run == UNCERTAIN { 4 } else { 1 }
+    provide { Operations } {
+        let first = admission.drive(mut session, authority(handle.program), 40, budget) catch {
+            reason => fail Failure { rule: "first activation $reason" },
+        }
+        if run == UNCERTAIN {
+            require(first.reason == .NeedsEvidence && first.dispatches == 1, "bad receipt became conclusive")?
+        } else if run == SIGNAL {
+            require(first.reason == .Blocked && session.status() == .Waiting, "missed signal registration")?
+        } else {
+            require(first.reason == .Yielded && first.dispatches == 0, "activation crossed slice budget")?
+        }
+    }
+}
+
+pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    let registrations = registry() catch { reason => fail Failure { rule: "publish $reason" } }
+    pause(registrations, CHECKED)?
+    pause(registrations, UNCERTAIN)?
+    pause(registrations, CALLBACK)?
+    pause(registrations, RETRY)?
+    pause(registrations, SIGNAL)?
+}
+
+priv fn restored(registry: plasmaflow.catalog.Registry, session: plasmaflow.durable.Session)
+    -> plasmaflow.catalog.Admission fails { Failure } {
+    registry.restore(session.start_request()) catch { reason => fail Failure { rule: "restore $reason" } }
+}
+
+priv fn complete(registry: plasmaflow.catalog.Registry, handle: plasmaflow.api.Handle)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let session = open(handle)?
+    defer session.close()
+    let admission = restored(registry, session)?
+    let checked = handle.program != DEVELOPMENT
+    require(admission.evidence().is_some() == checked, "changed admission profile")?
+    if handle.program == VOTE { vote(mut session)? }
+    let worker = authority(handle.program)
+    let before = session.fence()
+    provide { Operations } {
+        if handle.program == PROGRAM {
+            worker.operations[0].version = "old"
+            let refusal = try admission.drive(mut session, worker, 41, 4)
+            require(refusal is .Err(.Denied) && session.fence() == before, "stale operation binding")?
+            worker = authority(handle.program)
+        }
+        let completed = admission.drive(mut session, worker, 42, 4) catch {
+            reason => fail Failure { rule: "resume $reason" },
+        }
+        let expected: u64 = if handle.run == RETRY { 2 } else if handle.program == PROGRAM { 1 } else { 0 }
+        require(completed.reason == .Terminal && completed.dispatches == expected, "wrong dispatch count")?
+        require(session.query().output == .Some("true"), "wrong typed result")?
+        check_bounds(admission, session)?
+        let replay = admission.drive(mut session, worker, 43, 4) catch {
+            reason => fail Failure { rule: "terminal $reason" },
+        }
+        require(replay.dispatches == 0 && replay.activations == 0, "terminal replay repeated work")?
+    }
+}
+
+priv fn cancel(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let expected = session.fence()
+    let applied = session.apply(.{ command: 55, expected, at_ms: 41, event: .Control(.Cancel) })?
+    let _ = plasmaflow.durable.Applied.passive(move applied)?
+}
+
+priv fn settle(registry: plasmaflow.catalog.Registry) needs { plasmaflow.store.Journal } fails { Failure } {
+    let session = open(.{ run: UNCERTAIN, program: PROGRAM })?
+    defer session.close()
+    let admission = restored(registry, session)?
+    require(session.pending().is_some(), "unresolved operation lost")?
+    cancel(mut session) catch { reason => fail Failure { rule: "cancel $reason" } }
+    require(session.status() == .Cancelling, "closed without evidence")?
+    provide { Operations } {
+        let sends = admission.reconcile(mut session, authority(PROGRAM), 42) catch {
+            reason => fail Failure { rule: "reconcile $reason" },
+        }
+        require(sends == 0 && session.status() == .Cancelled, "cancellation reauthorized execution")?
+        require(session.pending().is_none(), "retained a settled obligation")?
+    }
+}
+
+pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    let registrations = registry() catch { reason => fail Failure { rule: "republish $reason" } }
+    complete(registrations, .{ run: CHECKED, program: PROGRAM })?
+    settle(registrations)?
+    complete(registrations, .{ run: CALLBACK, program: DEVELOPMENT })?
+    complete(registrations, .{ run: RETRY, program: PROGRAM })?
+    complete(registrations, .{ run: SIGNAL, program: VOTE })?
+}

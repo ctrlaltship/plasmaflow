@@ -46,11 +46,16 @@ priv fn park(move step: plasmaflow.definition.Step, now: u64, timer: plasmaflow.
 pub fn Run.deadline(run: Run) -> Option<u64> {
     if run.phase is .Waiting(_) { return run.inbox.deadline() }
     if run.deferral() is .Some(wait) { return wait.wake_at() }
+    if run.phase is .Retrying { due_ms, .. } { return .Some(due_ms) }
     if run.phase is .Sleeping { timer, .. } { return .Some(timer.due_at()) }
     .None
 }
 
-priv fn wake(run: Run, now: u64) -> Change fails { Error } {
+priv fn wake(run: Run, target: plasmaflow.types.Fence, now: u64) -> Change fails { Error } {
+    if run.phase is .Retrying { step, identity, due_ms } {
+        if now < due_ms { fail .NotDue }
+        return retry(step.clone(), identity, target)
+    }
     if run.inbox.waiting() { return inbox_event(run, now, .Wake)? }
     let .Sleeping { step, timer } = run.phase else { fail .WrongState }
     if !timer.ready(now) { fail .NotDue }
@@ -66,6 +71,7 @@ priv fn control(run: Run, at: u64, move command: plasmaflow.api.Command) -> Chan
             }
             move change
         },
+        .Pause | .Resume => Change { phase: run.phase.clone() },
         .Inbox(message) => inbox_event(run, at, .Command(move message))?,
         .Signal { channel, payload } => deliver(run, channel, move payload)?,
     }
@@ -85,7 +91,7 @@ priv fn cancel(run: Run) -> Change fails { Error } {
             if run.deferral().is_some() { return Change { phase: .Cancelled } }
             Change { phase: .Calling { step: step.clone(), identity, cancelling: true } }
         },
-        .Ready | .Sleeping { .. } | .Waiting(_) => Change { phase: .Cancelled },
+        .Ready | .Sleeping { .. } | .Retrying { .. } | .Waiting(_) => Change { phase: .Cancelled },
         .Complete(_) | .Cancelled | .Failed | .Rejected(_) => fail .WrongState,
     }
 }

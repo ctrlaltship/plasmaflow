@@ -1,0 +1,124 @@
+namespace plasmaflow.coordination
+
+priv const FORMAT: str = "pfc1:"
+
+priv fn fence(revision: u64) -> plasmaflow.types.Fence {
+    plasmaflow.types.Fence { run: STREAM, program: STREAM_PROGRAM, revision }
+}
+
+priv fn encode(entry: Entry) -> str fails { Error } {
+    let body = std.json.encode(entry)
+    let sum = std.hash.crc32c(body)
+    let frame = "$FORMAT$sum:$body"
+    if frame.len() > plasmaflow.store.MAX_EVENT_BYTES { fail .Limit }
+    move frame
+}
+
+priv fn decode(frame: str) -> Entry fails { Error } {
+    if frame.len() > plasmaflow.store.MAX_EVENT_BYTES { fail .Corrupt }
+    if !frame.starts_with(FORMAT) { fail .UnsupportedVersion }
+    let split = frame.find_from(":", FORMAT.len()) catch { _ => fail .Corrupt }
+    let body = frame[(split + 1)..frame.len()]
+    let sum = std.hash.crc32c(body)
+    if frame[FORMAT.len()..split] != "$sum" { fail .Corrupt }
+    plasmaflow.codec.decode<Entry>(body, plasmaflow.store.MAX_EVENT_BYTES) catch { _ => fail .Corrupt }
+}
+
+priv fn unpack(row: plasmaflow.store.Record) -> Entry fails { Error } {
+    let entry = decode(row.event)?
+    if entry.prior >= plasmaflow.api.RUNNER_KEY_BASE || row.prior != fence(entry.prior)
+        || row.committed != fence(entry.prior + 1) || row.command != entry.key || row.wake_at.is_some() {
+        fail .Corrupt
+    }
+    move entry
+}
+
+priv fn restore(mut session: Session, row: plasmaflow.store.Record) fails { Error } {
+    let entry = unpack(row)?
+    let decision = prepare(session, entry) catch { _ => fail .Corrupt }
+    install(mut session, entry, decision)
+}
+
+priv fn head() -> plasmaflow.types.Fence needs { plasmaflow.store.Journal } fails { Error } {
+    let current = plasmaflow.store.Journal.head(STREAM) catch { reason => fail .Storage(reason) }
+    let .Some(found) = current else { return fence(0) }
+    if found != fence(found.revision) || found.revision == 0 || found.revision >= plasmaflow.api.RUNNER_KEY_BASE {
+        fail .Corrupt
+    }
+    found
+}
+
+pub fn open() -> Session needs { plasmaflow.store.Journal } fails { Error } {
+    let target = head()?
+    let session = empty()
+    while session.revision < target.revision {
+        let page = plasmaflow.store.Journal.page(STREAM, session.revision) catch { reason => fail .Storage(reason) }
+        if page.is_empty() || page.len() > plasmaflow.store.PAGE_SIZE.to_u64() { fail .Corrupt }
+        for row in page {
+            if session.revision == target.revision { break }
+            restore(mut session, row)?
+        }
+    }
+    move session
+}
+
+priv fn original(key: u64, revision: u64) -> Entry needs { plasmaflow.store.Journal } fails { Error } {
+    let found = plasmaflow.store.Journal.lookup(STREAM, key) catch { reason => fail .Storage(reason) }
+    let .Some(row) = found else { fail .Corrupt }
+    if row.committed.revision != revision || row.command != key { fail .Corrupt }
+    unpack(row)?
+}
+
+priv fn duplicate(session: Session, command: Command) -> Option<Ack>
+    needs { plasmaflow.store.Journal } fails { Error } {
+    if session.commands.lookup(command.key) is .Some(revision) {
+        let prior = original(command.key, revision)?
+        let .Submit(action) = prior.fact else { fail .KeyReuse }
+        if prior.at_ms != command.at_ms || action != command.action { fail .KeyReuse }
+        return .Some(.{ revision, duplicate: true })
+    }
+    if command.action is .Deliver(delivery) {
+        let id = delivery.identity() catch { reason => fail .Trigger(reason) }
+        if session.receipt(id) is .Some(receipt) {
+            let prior = original(receipt.key, receipt.revision)?
+            let .Submit(action) = prior.fact else { fail .Corrupt }
+            if action != command.action { fail .KeyReuse }
+            return .Some(.{ revision: receipt.revision, duplicate: true })
+        }
+    }
+    .None
+}
+
+priv fn append(mut session: Session, entry: Entry) -> Ack needs { plasmaflow.store.Journal } fails { Error } {
+    let decision = prepare(session, entry)?
+    let change = plasmaflow.store.Change {
+        expected: fence(session.revision), command: entry.key, event: encode(entry)?,
+    }
+    let receipt = plasmaflow.store.Journal.append(change, session.revision == 0) catch {
+        reason => fail .Storage(reason),
+    }
+    let target = fence(session.revision + 1)
+    match receipt {
+        .Refused(_) | .UnknownRun => fail .Stale,
+        .KeyReuse => fail .KeyReuse,
+        .Fresh(saved) | .Duplicate(saved) => if saved != target { fail .Corrupt },
+    }
+    install(mut session, entry, decision)
+    Ack { revision: target.revision, duplicate: receipt is .Duplicate(_) }
+}
+
+pub fn Session.submit(mut session: Session, command: Command) -> Ack
+    needs { plasmaflow.store.Journal } fails { Error } {
+    if duplicate(session, command)? is .Some(ack) { return ack }
+    let entry = Entry {
+        prior: session.revision, key: command.key, at_ms: command.at_ms, fact: .Submit(command.action.clone()),
+    }
+    append(mut session, entry)?
+}
+
+/// Read-only checks are point-in-time. An external protected resource must enforce its own fencing.
+pub fn Session.current(session: Session, token: Token, at_ms: u64) -> bool
+    needs { plasmaflow.store.Journal } fails { Error } {
+    check_prefix(session, at_ms)?
+    can_write(session.locks, token, at_ms)
+}

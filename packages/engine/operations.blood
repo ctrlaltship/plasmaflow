@@ -27,10 +27,10 @@ priv fn observe(run: Run, target: plasmaflow.types.Fence, reported: plasmaflow.a
     match decision {
         .Wait => Change { phase: run.phase.clone() },
         .Retry => {
-            let retry = plasmaflow.activation.Identity {
-                attempt: identity.attempt + 1, execution: target.revision, ..identity
+            if run.paused {
+                return Change { phase: .Retrying { step: step.clone(), identity, due_ms: 0 } }
             }
-            authorize(step.clone(), retry)
+            retry(step.clone(), identity, target)
         },
         .Cancel => Change { phase: .Cancelled },
         .Exhausted => Change { phase: .Failed },
@@ -40,4 +40,12 @@ priv fn observe(run: Run, target: plasmaflow.types.Fence, reported: plasmaflow.a
             record(step.clone(), .Value(move value), move phase)
         },
     }
+}
+
+priv fn retry(move step: plasmaflow.definition.Step, prior: plasmaflow.activation.Identity,
+    target: plasmaflow.types.Fence) -> Change {
+    let identity = plasmaflow.activation.Identity {
+        attempt: prior.attempt + 1, execution: target.revision, ..prior
+    }
+    authorize(move step, identity)
 }

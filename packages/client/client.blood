@@ -59,3 +59,11 @@ pub fn send(key: u64, at_ms: u64, move request: plasmaflow.api.Request) -> plasm
         || received.fence.epoch != base.epoch { fail .Corrupt }
     received
 }
+
+pub fn pause(expected: plasmaflow.types.Fence) -> plasmaflow.api.Request {
+    plasmaflow.api.Request { expected, command: .Pause }
+}
+
+pub fn resume(expected: plasmaflow.types.Fence) -> plasmaflow.api.Request {
+    plasmaflow.api.Request { expected, command: .Resume }
+}

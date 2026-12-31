@@ -40,7 +40,7 @@ priv fn page(id: u64, after: u64) -> Vec<plasmaflow.store.Record>
     move records
 }
 
-priv fn restore_start(handle: plasmaflow.api.Handle, row: plasmaflow.store.Record) -> Session fails { Error } {
+pub fn restore_start(handle: plasmaflow.api.Handle, row: plasmaflow.store.Record) -> Session fails { Error } {
     let base = plasmaflow.types.Fence { run: handle.run, program: handle.program }
     let expected = plasmaflow.types.Fence { revision: 1, ..base }
     if row.prior != base || row.committed != expected || row.command != 0 || row.wake_at != .Some(0) {
@@ -50,7 +50,7 @@ priv fn restore_start(handle: plasmaflow.api.Handle, row: plasmaflow.store.Recor
     validate_start(request)?
     if request.handle != handle || row.event.len() > request.limits.bytes { fail .Corrupt }
     let run = plasmaflow.engine.Run.admitted(handle.run, handle.program, request.limits)
-    Session { run, request, bytes: row.event.len() }
+    Session { run, request, usage: .{ work: row.event.len() } }
 }
 
 priv fn fold(mut session: Session, records: Vec<plasmaflow.store.Record>, offset: u64, through: u64) fails { Error } {
@@ -60,12 +60,13 @@ priv fn fold(mut session: Session, records: Vec<plasmaflow.store.Record>, offset
     }
 }
 
-priv fn restore(mut session: Session, row: plasmaflow.store.Record) fails { Error } {
+pub fn restore(mut session: Session, row: plasmaflow.store.Record) fails { Error } {
     if row.prior != session.fence() || row.command == 0 { fail .Corrupt }
     let request = decode<Mutation>(row.event)?
     if request.expected != row.prior || request.command != row.command { fail .Corrupt }
-    let update = prepare(session, move request, row.event.len())?
+    let used = budget(session, request.event, row.event.len())?
+    let update = prepare(session, move request)?
     if update.wake_at() != row.wake_at { fail .Corrupt }
     session.run.restore(move update, row.committed) catch { _ => fail .Corrupt }
-    session.bytes += row.event.len()
+    session.usage = used
 }

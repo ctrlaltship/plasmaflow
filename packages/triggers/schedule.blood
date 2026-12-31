@@ -1,0 +1,61 @@
+namespace plasmaflow.triggers
+
+priv const DAY_MS: u64 = 86400000
+priv const MINUTE_MS: u64 = 60000
+priv const DAY_MINUTES: i32 = 1440
+priv const MAX_OFFSET: i32 = 840
+
+@derive(Copy, Eq, std.Json)
+pub enum Missed { CatchUp, Coalesce }
+
+/// Fixed-duration cadence anchored to a Unix millisecond and a fixed UTC offset.
+@derive(Copy, Eq, std.Json)
+pub struct Schedule {
+    pub first_ms: u64,
+    pub interval_ms: u64,
+    pub offset_minutes: i32 = 0,
+    pub missed: Missed = .CatchUp,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Tick {
+    pub due_ms: u64,
+    pub omitted: u64 = 0,
+}
+
+pub fn Schedule.validate(schedule: Schedule) fails { Error } {
+    if schedule.interval_ms == 0 || !valid_offset(schedule.offset_minutes) { fail .InvalidDefinition }
+}
+
+priv fn valid_offset(minutes: i32) -> bool { minutes >= -MAX_OFFSET && minutes <= MAX_OFFSET }
+
+/// Return the earliest occurrence at or after from_ms for the fixed local minute of day.
+pub fn daily(from_ms: u64, minute: i32, offset_minutes: i32, missed: Missed) -> Schedule fails { Error } {
+    if minute < 0 || minute >= DAY_MINUTES || !valid_offset(offset_minutes) { fail .InvalidDefinition }
+    let utc_minute = (minute + DAY_MINUTES - offset_minutes) % DAY_MINUTES
+    let time = utc_minute.to_u64() * MINUTE_MS
+    let delta = (DAY_MS + time - from_ms % DAY_MS) % DAY_MS
+    if delta > std.u64.MAX - from_ms { fail .Limit }
+    Schedule { first_ms: from_ms + delta, interval_ms: DAY_MS, offset_minutes, missed }
+}
+
+pub fn Schedule.contains(schedule: Schedule, tick: Tick) -> bool {
+    if schedule.interval_ms == 0 || tick.due_ms < schedule.first_ms { return false }
+    if schedule.missed == .CatchUp && tick.omitted != 0 { return false }
+    let offset = tick.due_ms - schedule.first_ms
+    offset % schedule.interval_ms == 0 && tick.omitted <= offset / schedule.interval_ms
+}
+
+/// Derive one due occurrence in constant time. The caller commits the cursor with its receipt.
+pub fn Schedule.next_tick(schedule: Schedule, previous: Option<u64>, at_ms: u64) -> Option<Tick> fails { Error } {
+    schedule.validate()?
+    let first = schedule.first_ms
+    if previous is .Some(due) {
+        if !schedule.contains(.{ due_ms: due }) { fail .InvalidTick }
+        if schedule.interval_ms > std.u64.MAX - due { return .None }
+        first = due + schedule.interval_ms
+    }
+    if first > at_ms { return .None }
+    let omitted = if schedule.missed == .Coalesce { (at_ms - first) / schedule.interval_ms } else { 0 }
+    .Some(.{ due_ms: first + omitted * schedule.interval_ms, omitted })
+}

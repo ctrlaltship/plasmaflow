@@ -1,0 +1,155 @@
+namespace plasmaflow.coordination
+
+/// The engine supplies the immutable step ordinal. The coordinator allocates its journal key.
+@derive(Eq, std.Json)
+pub struct Invocation { pub owner: Owner, pub step: u64, pub action: Action }
+
+@derive(Copy, Eq, Hash)
+priv struct Address { priv run: u64, priv step: u64 }
+
+@derive(Copy, Eq, std.Json)
+pub enum Closure { Complete, Cancel, Revoke }
+
+priv fn address(call: Invocation) -> Address { Address { run: call.owner.handle.run, step: call.step } }
+
+priv fn due(session: Session, at_ms: u64) -> bool {
+    session.deadline() is .Some(deadline) && deadline <= at_ms
+}
+
+priv fn check_prefix(session: Session, at_ms: u64) needs { plasmaflow.store.Journal } fails { Error } {
+    if at_ms < session.clock || head()? != fence(session.revision) { fail .Stale }
+}
+
+priv fn check_reservations(session: Session, owner: Owner, at_ms: u64) fails { Error } {
+    let .Some(run) = session.runs.get_view(owner.handle.run) else { return }
+    for ticket in run.reservations {
+        match live_position(session.locks, .{ owner, ticket }, at_ms) {
+            .Some(.Held) => (),
+            .Some(.Waiting) => fail .Waiting,
+            .None => fail .WrongOwner,
+        }
+    }
+}
+
+/// Check this before accepting new external work from a yielded lock body.
+pub fn Session.assert_active(session: Session, owner: Owner, at_ms: u64)
+    needs { plasmaflow.store.Journal } fails { Error } {
+    check_prefix(session, at_ms)?
+    check_owner(session, owner)?
+    check_reservations(session, owner, at_ms)?
+}
+
+priv fn owned_action(session: Session, call: Invocation) -> bool {
+    let owner = call.owner
+    match call.action {
+        .Acquire(claim) => claim.owner == owner,
+        .Release(token) | .Renew { token, .. } | .Write { token, .. } => {
+            if token.owner != owner { return false }
+            let .Some(current) = session.runs.get_view(owner.handle.run) else { return false }
+            current.reservations.contains(token.ticket)
+        },
+        .Spawn(child) => child.parent == owner,
+        .Join { parent, .. } => parent == owner,
+        .Cancel(handle) => {
+            let .Some(run) = session.runs.get_view(handle.run) else { return false }
+            run.state.parent is .Some(link) && link.parent == owner.handle
+        },
+        .Admit { .. } => true,
+        .Deliver(_) | .Revoke(_) | .Advance => false,
+    }
+}
+
+priv fn validate_call(session: Session, call: Invocation, at_ms: u64) -> Option<Decision> fails { Error } {
+    check_owner(session, call.owner)?
+    if session.calls.contains(address(call)) { fail .KeyReuse }
+    check_reservations(session, call.owner, at_ms)?
+    if !owned_action(session, call) { fail .WrongOwner }
+    validate_action(session, call.action, at_ms)?
+}
+
+priv fn apply_call(mut session: Session, call: Invocation, key: u64, decision: Option<Decision>) {
+    register(mut session, call.owner)
+    session.calls.insert(address(call), key)
+    apply_action(mut session, call.action, key, decision)
+    let ticket = session.revision
+    let _ = session.runs.modify(call.owner.handle.run, { mut run =>
+        match call.action {
+            .Acquire(_) => run.reservations.push(ticket),
+            .Release(token) => run.reservations.retain({ id => id != token.ticket }),
+            _ => (),
+        }
+    })
+}
+
+/// A child already belongs to its parent run across a handoff. Lock grants never transfer.
+priv fn same_call(first: Invocation, current: Invocation) -> bool {
+    if first.owner.handle != current.owner.handle || first.step != current.step { return false }
+    match (first.action, current.action) {
+        (.Spawn(a), .Spawn(b)) => a.address == b.address && a.policy == b.policy && a.start == b.start,
+        (.Join { address: a, .. }, .Join { address: b, .. }) => a == b,
+        _ => first.action == current.action,
+    }
+}
+
+priv fn prior_call(session: Session, call: Invocation) -> Option<Ack>
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let .Some(key) = session.calls.lookup(address(call)) else { return .None }
+    let .Some(revision) = session.commands.lookup(key) else { fail .Corrupt }
+    let row = original(key, revision)?
+    let .Invoke(first) = row.fact else { fail .Corrupt }
+    if !same_call(first, call) { fail .KeyReuse }
+    .Some(.{ revision, duplicate: true })
+}
+
+pub fn Session.invoke(mut session: Session, call: Invocation, at_ms: u64)
+    -> Ack needs { plasmaflow.store.Journal } fails { Error } {
+    check_prefix(session, at_ms)?
+    check_owner(session, call.owner)?
+    if prior_call(session, call)? is .Some(saved) {
+        if due(session, at_ms) { record(mut session, at_ms, .Expire)? }
+        return saved
+    }
+    record(mut session, at_ms, .Invoke(call.clone()))?
+    Ack { revision: session.revision, duplicate: false }
+}
+
+priv fn validate_close(session: Session, owner: Owner, reason: Closure) fails { Error } {
+    check_handle(owner.handle)?
+    if reason == .Revoke && owner.epoch == std.u64.MAX { fail .Limit }
+    let .Some(run) = session.runs.get_view(owner.handle.run) else { return }
+    if run.state.owner != owner { fail .WrongOwner }
+    if run.state.phase == .Terminal { fail .Closed }
+    if reason != .Cancel && (run.state.sealed || run.state.cancellation_ms.is_some()) { fail .Closed }
+}
+
+priv fn close_owner(mut session: Session, owner: Owner, reason: Closure) {
+    register(mut session, owner)
+    match reason {
+        .Cancel => cancel(mut session, owner.handle.run),
+        .Revoke => revoke(mut session, owner),
+        .Complete => {
+            release_run(mut session.locks, owner.handle.run)
+            let _ = session.runs.modify(owner.handle.run, { mut run =>
+                run.state.sealed = true
+                run.reservations.clear()
+            })
+        },
+    }
+}
+
+priv fn closed(session: Session, owner: Owner, reason: Closure) -> bool {
+    let .Some(run) = session.runs.get_view(owner.handle.run) else { return false }
+    if run.state.owner.handle != owner.handle { return false }
+    if reason == .Revoke { return run.state.owner.epoch > owner.epoch }
+    if run.state.owner != owner { return false }
+    if run.state.phase == .Terminal { return true }
+    if reason == .Complete { run.state.sealed } else { run.state.cancellation_ms.is_some() }
+}
+
+/// Completion and cancellation wait for every attached child. A handoff only releases the old epoch.
+pub fn Session.close_owner(mut session: Session, owner: Owner, reason: Closure, at_ms: u64)
+    -> bool needs { plasmaflow.store.Journal } fails { Error } {
+    check_prefix(session, at_ms)?
+    if !closed(session, owner, reason) { record(mut session, at_ms, .Close { owner, reason })? }
+    reason == .Revoke || session.drained(owner.handle)
+}

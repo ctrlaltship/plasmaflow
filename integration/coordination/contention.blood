@@ -1,0 +1,62 @@
+namespace coordinationcheck
+
+priv const CONTENDERS: u64 = 96
+priv const CAPACITY: u32 = 4
+
+priv fn acquire(id: u64) -> plasmaflow.coordination.Command {
+    .{
+        key: id, at_ms: 1,
+        action: .Acquire(.{
+            owner: owner(1000 + id), scope: .Shared, name: "capacity", capacity: CAPACITY, expires_ms: 100,
+        }),
+    }
+}
+
+priv fn token(id: u64) -> plasmaflow.coordination.Token { .{ owner: owner(1000 + id), ticket: id } }
+
+/// Writers begin at the same prefix. Exactly one can advance it, even on first creation.
+priv fn contend(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    let competing = plasmaflow.coordination.open()?
+    let first = session.submit(acquire(1))?
+    require(first.revision == 1 && !first.duplicate, "missing first ticket")?
+    require((try competing.submit(acquire(2))) is .Err(.Stale), "second writer advanced a stale prefix")?
+    require(competing.revision() == 0 && competing.position(token(2)).is_none(), "stale writer retained a slot")?
+    for id in 2..(CONTENDERS + 1) {
+        let ack = session.submit(acquire(id))?
+        require(!ack.duplicate && ack.revision == id, "pool ticket order changed")?
+    }
+    let repeated = session.submit(acquire(1))?
+    require(repeated.duplicate && repeated.revision == 1, "late retry changed a ticket")?
+    let reused = acquire(1)
+    reused.at_ms = 2
+    require((try session.submit(reused)) is .Err(.KeyReuse), "changed request reused a receipt")?
+    let _ = session.submit(.{ key: 101, at_ms: 2, action: .Release(token(5)) })?
+    let _ = session.submit(.{ key: 102, at_ms: 3, action: .Cancel(owner(1001).handle) })?
+    require(!session.current(token(1), 3)? && session.current(token(6), 3)?, "incorrect promotion on cancellation")?
+    let _ = session.submit(.{ key: 103, at_ms: 4, action: .Write { token: token(6), value: "6" } })?
+}
+
+priv fn check_pool(mut session: plasmaflow.coordination.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    let held: u32 = 0
+    for id in 1..(CONTENDERS + 1) {
+        let actual = session.position(token(id))
+        if id == 1 || id == 5 {
+            require(actual.is_none(), "revoked pool claim returned after recovery")?
+        } else if id <= 6 {
+            require(actual == .Some(.Held), "wrong FIFO prefix after reconnect")?
+            held += 1
+        } else { require(actual == .Some(.Waiting), "queue lost a waiter")? }
+    }
+    require(held == CAPACITY, "pool capacity accounting")?
+    require(session.read(owner(1006), .Shared, "capacity") == .Some("6"), "lost protected write")?
+    let stale = plasmaflow.coordination.Command {
+        key: 104, at_ms: 99, action: .Write { token: token(1), value: "0" },
+    }
+    require((try session.submit(stale)) is .Err(.WrongOwner), "fenced writer changed the protected value")?
+    let other = plasmaflow.coordination.open()?
+    let _ = session.submit(.{ key: 105, at_ms: 100, action: .Advance })?
+    require((try other.current(token(6), 99)) is .Err(.Stale), "stale session asserted lease authority")?
+    require(session.deadline().is_none(), "expiry retained a wait reservation")?
+}

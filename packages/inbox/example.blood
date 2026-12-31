@@ -1,0 +1,38 @@
+namespace plasmaflow.inbox.example
+
+/// A pure rehearsal of delayed delivery, worker replacement and human review.
+pub fn review_draft() fails { plasmaflow.inbox.Error } {
+    let owner = plasmaflow.inbox.State.new(8)
+    let signal = plasmaflow.inbox.Delivery {
+        id: "upload-18", channel: "uploaded", key: .Some("draft-7"),
+        payload: "18", available_ms: 20,
+    }
+    let accepted = owner.commit(10, .Command(.Signal(move signal)))?
+    if accepted.disposition != .Queued { fail .Corrupt }
+    let wait = plasmaflow.inbox.Wait {
+        channel: "uploaded", key: .Some("draft-7"), deadline_ms: .Some(50),
+    }
+    let candidate = owner.prepare(11, .Step(.Signal(move wait)))?
+    if candidate.deadline() != .Some(20) { fail .Corrupt }
+    owner.apply(move candidate)?
+
+    let replacement = plasmaflow.inbox.State.restore(owner.snapshot())?
+    let ready = replacement.commit(20, .Wake)?
+    let .Some(.Signal(item)) = ready.reply else { fail .Corrupt }
+    review(mut replacement, item.id)?
+}
+
+priv fn review(mut owner: plasmaflow.inbox.State, attachment: str) fails { plasmaflow.inbox.Error } {
+    let offer = plasmaflow.inbox.Approval {
+        id: "review", choices: ["publish", "revise"], reviewers: ["Ada"],
+        schema: .Number, evidence: [attachment.clone()], deadline_ms: .Some(100),
+    }
+    let pending = owner.commit(21, .Step(.Approval(move offer)))?
+    if pending.reply.is_some() { fail .Corrupt }
+    let vote = plasmaflow.inbox.Decision {
+        id: "vote-1", approval: "review", actor: "Ada", choice: "publish", output: "18",
+    }
+    let result = owner.commit(30, .Command(.Decide(move vote)))?
+    let .Some(.Approved(decision)) = result.reply else { fail .Corrupt }
+    if decision.choice != "publish" || decision.output != "18" { fail .Corrupt }
+}

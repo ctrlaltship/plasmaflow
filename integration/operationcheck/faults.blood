@@ -1,0 +1,89 @@
+namespace operationcheck
+
+priv const LOST_ACK_RUN: u64 = 6208
+priv const REVOKED_RUN: u64 = 6209
+
+/// The inner journal commits. Only the acknowledgment disappears.
+priv layer LostAck: plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        let result = plasmaflow.store.Journal.append(change, create)?
+        if result is .Fresh(_) { fail .AmbiguousCommit }
+        result
+    }
+}
+
+priv layer Revoked: plasmaflow.operations.ServicePort needs { plasmaflow.operations.ContextPort } {
+    fn resolve(identity: plasmaflow.activation.Identity, name: str) -> plasmaflow.operations.ServiceGrant
+        fails { plasmaflow.operations.Error } {
+        let ctx = plasmaflow.operations.Context.new(identity)
+        if ctx.retained_request()?.is_some() { fail .Denied }
+        document_service(name)?
+    }
+
+    fn send(move dispatch: plasmaflow.operations.Dispatch) -> Vec<u8> fails { plasmaflow.operations.Error } {
+        let _ = plasmaflow.operations.Dispatch.consume(move dispatch)
+        fail .Corrupt
+    }
+}
+
+priv fn attempt_upload(ctx: plasmaflow.operations.Context)
+    needs { plasmaflow.operations.ContextPort, plasmaflow.operations.ServicePort }
+    fails { plasmaflow.operations.Error } {
+    let connection = ctx.r#service("documents")?
+    let _ = connection.request(upload())?
+}
+
+priv fn check_uncertain_send() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = launch(LOST_ACK_RUN)?
+    defer session.close()
+    let grant = issue(mut session, START_MS, call("uncertain"))?
+    let ctx = plasmaflow.operations.Context.new(grant.identity)
+    provide { LostAck, Instant(START_MS), plasmaflow.operationhost.Journal(grant), Documents } {
+        require((try attempt_upload(ctx)) is .Err(.UnknownCommit), "lost acknowledgment exposed a send")?
+        require((try ctx.assert_active()) is .Err(.UnknownCommit), "uncertain binding kept authority")?
+    }
+    session.refresh()?
+    let answer = session.operation_read(grant.identity, .RetainedRequest)?
+    require(answer is .Retained(.Some(_)), "ambiguous send lost its bytes")?
+    provide { Instant(START_MS), plasmaflow.operationhost.Journal(grant), Documents } {
+        require((try attempt_upload(ctx)) is .Err(.AlreadySent), "lost acknowledgment reissued a send")?
+    }
+    settle_unsent(mut session, grant.identity)?
+}
+
+priv fn check_revoked_service() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = launch(REVOKED_RUN)?
+    defer session.close()
+    let grant = issue(mut session, START_MS, call("revoked"))?
+    let ctx = plasmaflow.operations.Context.new(grant.identity)
+    provide { Instant(START_MS), plasmaflow.operationhost.Journal(grant), Revoked } {
+        require((try attempt_upload(ctx)) is .Err(.Denied), "revoked service ran after the write")?
+        require((try ctx.retained_request()) is .Ok(.Some(_)), "request not retained before recheck")?
+        let wait = try ctx.r#defer(.{ until_ms: .Some(DUE_MS) })
+        require(wait is .Err(.PendingSend), "revoked send lost its obligation")?
+    }
+    session.refresh()?
+    settle_unsent(mut session, grant.identity)?
+}
+
+/// Both fixtures establish that the provider never received the dispatch.
+priv fn settle_unsent(mut session: plasmaflow.durable.Session, identity: plasmaflow.activation.Identity)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    passive(mut session, NEWS_MS, .Control(.Cancel))?
+    require(session.status() == .Cancelling, "uncertain work lost before absence was established")?
+    passive(mut session, NEWS_MS, .Observe { identity, outcome: .FencedAbsent })?
+    require(session.status() == .Cancelled, "fenced cancellation was not settled")?
+}

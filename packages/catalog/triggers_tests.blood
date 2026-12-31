@@ -1,0 +1,44 @@
+namespace plasmaflow.catalog
+
+priv fn triggered_project() -> Project {
+    let project = example_project()
+    project.workflows[0].inputs[1].origin = .Input
+    project.triggers.push(.{
+        id: "submitted", source: .Event("inbox"), target: .{ program: 8, version: "1", workflow: "review", limits: plasmaflow.certify.local_limits() },
+        picks: [.{ from: ["subject"], to: "item", kind: .String }],
+    })
+    move project
+}
+
+test "the exact registered trigger selects its workflow and cannot substitute an override" {
+    let registry = Registry.new()
+    let project = triggered_project()
+    let delivery = plasmaflow.triggers.Delivery {
+        trigger: project.triggers[0].clone(), run: 13,
+        event: .Event { source: "inbox", key: "seq", body: r#"{"subject":"case-8"}"# },
+    }
+    registry.publish(move project)?
+    let admitted = registry.trigger(example_release(), delivery, .Checked)?
+    assert admitted.subject() == .Some("case-8")
+    let preview = delivery.trigger.evaluate(delivery.event)?
+    delivery.admitted = .Some(admitted.start_request().to_owned())
+    assert delivery.resolve(preview)? == admitted.start_request()
+    assert registry.trigger(example_release(), delivery, .Checked)?.start_request() == admitted.start_request()
+    delivery.admitted = .Some(preview.start(delivery.trigger.target, delivery.run))
+    assert (try registry.trigger(example_release(), delivery, .Checked)) is .Err(.ChangedPin)
+    delivery.admitted = .None
+    delivery.trigger.id = "changed"
+    assert (try registry.trigger(example_release(), delivery, .Checked)) is .Err(.ChangedPin)
+}
+
+test "trigger picks, required inputs and target versions are checked before publication" {
+    let registry = Registry.new()
+    let project = triggered_project()
+    project.triggers[0].target.version = "new"
+    assert (try registry.publish(project.clone())) is .Err(.IncompatibleVersion)
+    project.triggers[0].target.version = "1"
+    project.triggers[0].picks[0].kind = .Unsigned
+    assert (try registry.publish(project.clone())) is .Err(.BadInput)
+    project.triggers[0].picks[0].to = "unknown"
+    assert (try registry.publish(move project)) is .Err(.MissingInput)
+}

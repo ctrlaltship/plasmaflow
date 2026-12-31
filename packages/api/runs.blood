@@ -16,7 +16,12 @@ pub struct Limits {
     pub items: u32 = 4096,
     pub parallelism: u32 = 32,
     pub signals: u32 = 1024,
+    pub administrative_bytes: Option<u64> = .None,
 }
+
+/// Finite restricts accepted wire values. Only catalog evidence certifies a program.
+@derive(Copy, Eq, std.Json)
+pub enum Profile { General, Finite }
 
 @derive(Eq, std.Json)
 pub struct Start {
@@ -25,12 +30,14 @@ pub struct Start {
     pub version: str,
     pub input: str,
     pub limits: Limits = .{},
+    pub profile: Profile = .General,
 }
 
 @derive(Eq, std.Json)
 pub struct View {
     pub fence: plasmaflow.types.Fence,
     pub status: Status,
+    pub paused: bool = false,
     pub steps: u64,
     pub bytes: u64,
     pub deadline_ms: Option<u64>,
@@ -47,6 +54,7 @@ priv const MAX_ATTEMPTS: u32 = 10000
 priv const MAX_NESTING: u32 = 128
 
 pub fn Limits.valid(limits: Limits) -> bool {
+    if limits.administrative_bytes is .Some(reserved) && reserved > limits.bytes { return false }
     limits.steps != 0 && limits.bytes != 0 && limits.bytes <= MAX_JOURNAL_BYTES
         && limits.attempts != 0 && limits.attempts <= MAX_ATTEMPTS
         && limits.nesting != 0 && limits.nesting <= MAX_NESTING

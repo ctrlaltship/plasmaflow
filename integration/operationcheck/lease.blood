@@ -1,0 +1,54 @@
+namespace operationcheck
+
+priv const LEASE_RUN: u64 = 6207
+priv const WORKER: u64 = 55
+priv const LEASE_MS: u64 = 25
+
+priv service ClockControl {
+    fn move_to(now: u64)
+}
+
+priv layer LiveClock: plasmaflow.api.Clock, ClockControl {
+    let time: std.cell.Cell<u64> = std.cell.Cell.new(START_MS)
+
+    fn now_ms() -> u64 { time.get() }
+    fn move_to(now: u64) { time.set(now) }
+}
+
+priv fn check_lease() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let owner = launch(LEASE_RUN)?
+    defer owner.close()
+    let claim = owner.advance(START_MS, .Lease(.Claim(LEASE_MS)), WORKER)?
+    let _ = plasmaflow.durable.Applied.passive(move claim)?
+    let grant = issue(mut owner, START_MS, call("leased"), WORKER)?
+    let ctx = plasmaflow.operations.Context.new(grant.identity)
+    let expiry = START_MS + LEASE_MS
+    provide { LiveClock, plasmaflow.operationhost.Journal(grant) } {
+        require((try ctx.keep_value("begin", "bool/v1", true)) is .Ok(1), "active lease refused")?
+        ClockControl.move_to(expiry - 1)
+        require((try ctx.assert_active()).is_ok(), "lease expired early")?
+        ClockControl.move_to(expiry)
+        require((try ctx.assert_active()) is .Err(.Stale), "expired lease remained readable")?
+        let write = try ctx.keep_value("begin", "bool/v1", false)
+        require(write is .Err(.Stale), "expired lease wrote state")?
+        ClockControl.move_to(expiry - 1)
+        require((try ctx.assert_active()) is .Err(.Stale), "backward time restored stale authority")?
+    }
+    owner.refresh()?
+    let replacement = WORKER + 1
+    let claimed = owner.advance(expiry, .Lease(.Claim(LEASE_MS)), replacement)?
+    let _ = plasmaflow.durable.Applied.passive(move claimed)?
+    let recovery = plasmaflow.operationhost.Grant.reconcile(owner, grant.identity, expiry, replacement)?
+    provide { Instant(expiry), plasmaflow.operationhost.Journal(recovery) } {
+        let saved = try ctx.read_kept<bool>("begin", "bool/v1")
+        require(saved is .Ok(.Some(true)), "recovery observed a write made after expiry")?
+        require((try ctx.write_receipt("bool/v1", true)).is_ok(), "replacement could not reconcile")?
+    }
+    owner.refresh()?
+    let event = plasmaflow.engine.Event.Observe { identity: grant.identity, outcome: .Confirmed("true") }
+    let report = owner.advance(expiry, move event, replacement)?
+    let _ = plasmaflow.durable.Applied.passive(move report)?
+    let finish = owner.advance(expiry, .Propose(.Complete), replacement)?
+    let _ = plasmaflow.durable.Applied.passive(move finish)?
+    require(owner.status() == .Complete, "reconciled lease did not finish")?
+}

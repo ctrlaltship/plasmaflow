@@ -1,0 +1,141 @@
+namespace plasmaflow.certify
+
+/// The same false return is reachable with one reply and with three. Keep
+/// their lengths distinct so the proof exercises both histories.
+@derive(Copy, Eq, Hash)
+priv enum Phase { Pending, Paused, Waiting, Rejected, Accepted, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct State { priv phase: Phase = .Pending, priv length: u64 = 0 }
+
+@derive(Copy, Eq, std.Name)
+priv enum Response { Yes, No, Elapsed }
+
+@derive(Copy)
+priv struct Contract {}
+
+impl verify.Named<Response> for Contract {
+    fn action_name(_contract: Self, response: Response) -> str { response.name().clone() }
+}
+
+impl verify.Model<State, Response> for Contract {
+    fn init(_contract: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_contract: Self, s: State, mut out: Vec<Response>) {
+        match s.phase {
+            .Pending | .Waiting => { out.push(.Yes); out.push(.No) },
+            .Paused => out.push(.Elapsed),
+            _ => (),
+        }
+    }
+
+    fn step(_contract: Self, s: State, response: Response) -> Option<State> {
+        let phase: Phase = match (s.phase, response) {
+            (.Pending, .Yes) => .Paused,
+            (.Pending, .No) | (.Waiting, .No) => .Rejected,
+            (.Paused, .Elapsed) => .Waiting,
+            (.Waiting, .Yes) => .Accepted,
+            _ => return .None,
+        }
+        .Some(.{ phase, length: s.length + 1 })
+    }
+
+    fn check(_contract: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.length > 3 || (s.length == 3 && !(s.phase is .Rejected | .Accepted)) {
+            broken.push(verify.FailureId.invariant("control", .Custom("termination")))
+        }
+    }
+}
+
+priv fn program() -> Checked fails { Error } {
+    let code: Vec<Instruction> = [
+        Instruction.Call {
+            name: "check", operation: "available", input: .Literal(.Unsigned(9)),
+            resume: .Boolean(.{ yes: 1, no: 3 }),
+        },
+        Instruction.Until { name: "wait", at: .Literal(.Unsigned(500)), next: 2 },
+        Instruction.Signal { name: "answer", channel: "vote", branch: .{ yes: 4, no: 3 } },
+        Instruction.Return(false), Instruction.Return(true),
+    ]
+    let signature = Signature { operations: [
+        Operation { name: "available", version: "1", recovery: .Repeatable, input: .Unsigned, output: .Boolean },
+    ] }
+    check(code, signature, [], local_limits())?
+}
+
+priv fn project(decision: plasmaflow.definition.Decision) -> Phase {
+    match decision {
+        .Request(step) => match step.action {
+            .Call(op) if step.name == "check" && op.name == "available"
+                && op.recovery == .Repeatable && op.input == "9" => .Pending,
+            .SleepUntil(500) if step.name == "wait" => .Paused,
+            .Signal(channel) if step.name == "answer" && channel == "vote" => .Waiting,
+            _ => .Invalid,
+        },
+        .Return(value) if value == "true" => .Accepted,
+        .Return(value) if value == "false" => .Rejected,
+        _ => .Invalid,
+    }
+}
+
+priv struct Worker {
+    priv compiled: Checked,
+    priv history: plasmaflow.history.History,
+}
+
+impl verify.Snapshot<plasmaflow.history.History> for Worker {
+    fn save(worker: Self) -> plasmaflow.history.History { worker.history.clone() }
+    fn restore(mut worker: Self, move saved: plasmaflow.history.History) { worker.history = move saved }
+}
+
+priv fn activation(worker: Worker) -> plasmaflow.definition.Decision {
+    let proposal = plasmaflow.worker.activate_result<bool>(
+        .{ base: .{ run: 44, program: 8 }, history: worker.history },
+        { mut ctx => try worker.compiled.run(mut ctx) },
+    )
+    move proposal.decision
+}
+
+impl verify.Sut<State, Response> for Worker {
+    fn reset(mut worker: Self) { worker.history = plasmaflow.history.History.new() }
+
+    fn apply(mut worker: Self, response: Response) fails { verify.Refused } {
+        let .Request(step) = activation(worker) else { fail verify.Refused {} }
+        let result: plasmaflow.definition.Reply = match response {
+            .Yes => .Value("true"),
+            .No => .Value("false"),
+            .Elapsed => .Elapsed,
+        }
+        let proposed = worker.history.clone()
+        proposed.append(.{ step, result })
+        if observe(worker.compiled.nodes, proposed) is .Reject(_) { fail verify.Refused {} }
+        worker.history = move proposed
+    }
+
+    fn observe(worker: Self) -> State {
+        State { phase: project(activation(worker)), length: worker.history.len() }
+    }
+}
+
+priv fn prove(move compiled: Checked) -> verify.Proof<Response> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, State, Response>(Contract {})
+    let found = spec.try_explore(.{ name: "checked-control" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 6, edges: 5, depth: 3, .. } }
+    let worker = Worker { compiled, history: plasmaflow.history.History.new() }
+    spec.try_refine(found.space, mut worker, .{ name: "checked-worker" }, { state => state })
+}
+
+test "all operation, timer and signal histories refine the terminating reference machine" {
+    let compiled = program()?
+    assert compiled.evidence().prefixes == 6 && compiled.evidence().transitions == 5
+    assert compiled.evidence().maximum.steps == 3 && compiled.evidence().terminals == 3
+    prove(move compiled).assert_proved()
+}
+
+test "a compiler that changes an approval to a refusal has a counterexample" {
+    let compiled = program()?
+    compiled.nodes[4] = .Return(false)
+    verify.breaks("approval", prove(move compiled), kind: .Some(.ConformDrift)).assert_caught()
+}

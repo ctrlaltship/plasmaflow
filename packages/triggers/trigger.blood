@@ -1,0 +1,108 @@
+namespace plasmaflow.triggers
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Error {
+    InvalidDefinition, WrongSource, InvalidIdentity, InvalidPayload, Filtered,
+    MissingField, WrongType, InvalidTick, Limit,
+}
+
+@derive(Eq, std.Json)
+pub enum Source { Event(str), Webhook(str), Schedule(Schedule) }
+
+@derive(Eq, std.Json)
+pub struct Target {
+    pub program: u64,
+    pub workflow: str,
+    pub version: str,
+    pub limits: plasmaflow.api.Limits = .{},
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Kind { String, Integer, Unsigned, Number, Boolean, Array, Object, Any }
+
+/// Each path element denotes one literal JSON object key. An empty path denotes the root.
+@derive(Eq, std.Json)
+pub struct Pick {
+    pub from: Vec<str>,
+    pub to: str,
+    pub kind: Kind,
+    pub fallback: Option<str> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Filter { pub path: Vec<str>, pub equals: str }
+
+@derive(Eq, std.Json)
+pub enum Subject { Trigger, Fixed(str), Field { group: str, path: Vec<str> } }
+
+@derive(Eq, Hash, std.Json)
+pub enum Group { Trigger(str), Fixed(str), Field { group: str, value: str } }
+
+@derive(Copy, Eq, std.Json, std.Variants)
+pub enum Overlap { Allow, Skip, Latest, Replace }
+
+@derive(Copy, Eq, std.Json)
+pub enum Admission { Launch, Skip, Queue, Replace }
+
+/// Latest keeps the active run. Replace also asks it to cancel before promotion.
+pub fn select(policy: Overlap, busy: bool) -> Admission {
+    if !busy { return .Launch }
+    match policy {
+        .Allow => .Launch,
+        .Skip => .Skip,
+        .Latest => .Queue,
+        .Replace => .Replace,
+    }
+}
+
+@derive(Eq, std.Json)
+pub struct Trigger {
+    pub id: str,
+    pub source: Source,
+    pub target: Target,
+    pub title: str = "",
+    pub description: str = "",
+    pub picks: Vec<Pick> = [],
+    pub filters: Vec<Filter> = [],
+    pub subject: Subject = .Trigger,
+    pub overlap: Overlap = .Allow,
+}
+
+/// The ingress adapter authenticates the source before constructing an event.
+@derive(Eq, std.Json)
+pub enum Event {
+    Event { source: str, key: str, body: str },
+    Webhook { source: str, key: str, body: str },
+    Tick(Tick),
+}
+
+@derive(Eq, Hash, std.Json)
+pub struct Identity { pub trigger: str, pub key: str }
+
+@derive(Eq, std.Json)
+pub struct Delivery {
+    pub trigger: Trigger,
+    pub event: Event,
+    pub run: u64,
+    pub admitted: Option<plasmaflow.api.Start> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Preview { pub input: str, pub subject: Group }
+
+pub fn Delivery.identity(delivery: Delivery) -> Identity fails { Error } {
+    let key = match delivery.event {
+        .Event { key, .. } | .Webhook { key, .. } => key.clone(),
+        .Tick(tick) => "${tick.due_ms}",
+    }
+    if !plasmaflow.api.valid_pin(delivery.trigger.id) || !plasmaflow.api.valid_pin(key) { fail .InvalidIdentity }
+    Identity { trigger: delivery.trigger.id.clone(), key }
+}
+
+pub fn Preview.start(preview: Preview, target: Target, run: u64) -> plasmaflow.api.Start {
+    plasmaflow.api.Start {
+        handle: .{ run, program: target.program },
+        workflow: target.workflow.clone(), version: target.version.clone(),
+        input: preview.input.clone(), limits: target.limits,
+    }
+}

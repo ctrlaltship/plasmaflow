@@ -1,0 +1,58 @@
+namespace plasmaflow.coordination
+
+priv fn row(entry: Entry) -> plasmaflow.store.Record fails { Error } {
+    plasmaflow.store.Record {
+        prior: fence(entry.prior), committed: fence(entry.prior + 1), command: entry.key,
+        event: encode(entry)?, wake_at: .None,
+    }
+}
+
+/// Drive the same validation, canonical frame and recovery fold as a committed journal change.
+priv fn replay(mut session: Session, entry: Entry) -> Ack fails { Error } {
+    let _ = prepare(session, entry)?
+    restore(mut session, row(entry)?)?
+    Ack { revision: session.revision(), duplicate: false }
+}
+
+priv fn apply(mut session: Session, move request: Command) -> Ack fails { Error } {
+    replay(mut session, .{
+        prior: session.revision, key: request.key, at_ms: request.at_ms, fact: .Submit(move request.action),
+    })?
+}
+
+priv fn observed(mut session: Session, move fact: Fact) fails { Error } {
+    let entry = Entry {
+        prior: session.revision, key: plasmaflow.api.RUNNER_KEY_BASE + session.revision, at_ms: session.clock, fact,
+    }
+    let _ = replay(mut session, entry)?
+}
+
+test "fold refuses corrupted frames, metadata, unexplained acknowledgement and stale time" {
+    let session = empty()
+    let entry = Entry { prior: 0, key: 1, at_ms: 10, fact: .Submit(.Acquire(claim(1))) }
+    for variant in 0..6 {
+        let wrong = row(entry)?
+        match variant {
+            0 => wrong.event.push(" "),
+            1 => wrong.command += 1,
+            2 => wrong.prior.program += 1,
+            3 => wrong.committed.revision += 1,
+            4 => wrong.wake_at = .Some(0),
+            _ => wrong.committed.epoch += 1,
+        }
+        assert (try restore(mut session, wrong)) is .Err(.Corrupt)
+        assert session.revision() == 0 && session.deadline().is_none()
+    }
+    let future = row(entry)?
+    future.event = future.event.replace("pfc1:", "pfc2:")
+    assert (try restore(mut session, future)) is .Err(.UnsupportedVersion)
+    restore(mut session, row(entry)?)?
+    assert (try restore(mut session, row(entry)?)) is .Err(.Corrupt)
+    let early = Entry { prior: 1, key: 2, at_ms: 9, fact: .Submit(.Advance) }
+    assert (try restore(mut session, row(early)?)) is .Err(.Corrupt)
+    let bogus = Entry {
+        prior: 1, key: plasmaflow.api.RUNNER_KEY_BASE + 1, at_ms: 10, fact: .Authorize(owner(1).handle),
+    }
+    assert (try restore(mut session, row(bogus)?)) is .Err(.Corrupt)
+    assert session.revision() == 1 && session.now() == 10
+}

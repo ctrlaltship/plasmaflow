@@ -4,6 +4,8 @@ namespace plasmaflow.api
 pub enum Command {
     Signal { channel: str, payload: str },
     Inbox(plasmaflow.inbox.Command),
+    Pause,
+    Resume,
     Cancel,
 }
 

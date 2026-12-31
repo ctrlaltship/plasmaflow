@@ -1,0 +1,135 @@
+namespace plasmaflow.coordination
+
+pub const MAX_DEPTH: u32 = 32
+pub const MAX_DESCENDANTS: u64 = 4096
+
+priv fn check_start(session: Session, start: plasmaflow.api.Start) fails { Error } {
+    check_handle(start.handle)?
+    if session.runs.contains(start.handle.run) { fail .RunInUse }
+    if !start.valid() { fail .Invalid }
+    plasmaflow.codec.validate(start.input) catch { _ => fail .Invalid }
+}
+
+priv fn check_owner(session: Session, owner: Owner) fails { Error } {
+    check_handle(owner.handle)?
+    let .Some(run) = session.runs.get_view(owner.handle.run) else { return }
+    if run.state.owner != owner { fail .WrongOwner }
+    let phase = run.state.phase
+    if run.state.sealed || run.state.cancellation_ms.is_some() || (phase != .External && phase != .Running) { fail .Closed }
+}
+
+priv fn check_spawn(session: Session, child: Child) fails { Error } {
+    check_owner(session, child.parent)?
+    if !plasmaflow.api.valid_pin(child.address) || child.parent.handle.run == child.start.handle.run { fail .Invalid }
+    check_start(session, child.start)?
+    let .Some(parent) = session.runs.get_view(child.parent.handle.run) else { return }
+    if parent.children.contains(child.address) { fail .KeyReuse }
+    if parent.state.depth >= MAX_DEPTH { fail .Limit }
+    let .Some(root) = session.runs.get_view(parent.state.root.run) else { fail .Corrupt }
+    if root.descendants >= MAX_DESCENDANTS { fail .Limit }
+}
+
+priv fn check_join(session: Session, parent: Owner, address: str, at_ms: u64) fails { Error } {
+    check_owner(session, parent)?
+    let .Some(child) = session.child(parent.handle, address) else { fail .Missing }
+    let .Some(run) = session.runs.get_view(parent.handle.run) else { fail .Missing }
+    if run.state.joining.is_some() && run.state.joining != .Some(child) { fail .Waiting }
+    if has_live_claim(session.locks, parent.handle.run, at_ms) { fail .Deadlock }
+}
+
+priv fn register(mut session: Session, owner: Owner) {
+    if !session.runs.contains(owner.handle.run) {
+        session.runs.insert(owner.handle.run, Run {
+            state: .{ owner, root: owner.handle }, children: Map.new(),
+        })
+    }
+}
+
+priv fn track(mut session: Session, state: State, start: plasmaflow.api.Start, group: Option<plasmaflow.triggers.Group>) {
+    if state.phase == .Ready { session.active.insert(start.handle.run, true) }
+    session.runs.insert(start.handle.run, Run {
+        state: state.clone(), request: .Some(start.clone()), group: group.clone(), children: Map.new(),
+    })
+}
+
+priv fn spawn_child(mut session: Session, child: Child) {
+    register(mut session, child.parent)
+    let handle = child.start.handle
+    let link = Link { parent: child.parent.handle, address: child.address.clone(), policy: child.policy }
+    let state = State { owner: .{ handle, epoch: 0 }, root: handle, phase: .Ready, parent: .Some(move link) }
+    let _ = session.runs.modify(child.parent.handle.run, { mut parent =>
+        state.depth = parent.state.depth + 1
+        state.root = parent.state.root
+        parent.children.insert(child.address.clone(), handle)
+        if child.policy == .Owned { parent.state.owned += 1 }
+    })
+    let _ = session.runs.modify(state.root.run, { mut root => root.descendants += 1 })
+    track(mut session, state, child.start, .None)
+}
+
+priv fn join_child(mut session: Session, parent: Owner, address: str) {
+    let .Some(child) = session.child(parent.handle, address) else { return }
+    let .Some(target) = session.runs.get_view(child.run) else { return }
+    if target.state.phase != .Terminal {
+        let _ = session.runs.modify(parent.handle.run, { mut run => run.state.joining = .Some(child) })
+    }
+}
+
+priv fn revoke(mut session: Session, owner: Owner) {
+    register(mut session, owner)
+    release_run(mut session.locks, owner.handle.run)
+    let _ = session.runs.modify(owner.handle.run, { mut run => run.state.owner.epoch += 1 })
+}
+
+priv fn owned_children(session: Session, id: u64) -> Vec<u64> {
+    let .Some(parent) = session.runs.get_view(id) else { return [] }
+    let children: Vec<u64> = []
+    for child in parent.children.values_view() {
+        let .Some(target) = session.runs.get_view(child.run) else { continue }
+        if target.state.parent is .Some(link) && link.policy == .Owned { children.push(child.run) }
+    }
+    move children
+}
+
+/// Mark admission closed before unwinding owned descendants. A launch in flight needs reconciliation.
+priv fn cancel(mut session: Session, id: u64) {
+    let .Some(run) = session.runs.get_view(id) else { return }
+    if run.state.phase == .Terminal || run.state.cancellation_ms.is_some() { return }
+    let withdraw = run.state.phase == .Queued || run.state.phase == .Ready
+    let at = session.clock
+    let _ = session.runs.modify(id, { mut target =>
+        target.state.cancellation_ms = .Some(at)
+        target.state.joining = .None
+    })
+    release_run(mut session.locks, id)
+    for child in owned_children(session, id) { cancel(mut session, child) }
+    if withdraw { finish_run(mut session, id, .Withdrawn) }
+}
+
+priv fn finish_run(mut session: Session, id: u64, result: Outcome) {
+    let _ = session.active.remove(id)
+    release_run(mut session.locks, id)
+    let _ = session.runs.modify(id, { mut run =>
+        run.state.phase = .Draining
+        run.result = .Some(result.clone())
+        run.request = .None
+    })
+    close_if_drained(mut session, id)
+}
+
+priv fn close_if_drained(mut session: Session, id: u64) {
+    let .Some(run) = session.runs.get_view(id) else { return }
+    if run.state.phase != .Draining || run.state.owned > 0 || run.state.joining.is_some() { return }
+    let handle = run.state.owner.handle
+    let link = run.state.parent.clone()
+    let group = run.group.clone()
+    let _ = session.runs.modify(id, { mut current => current.state.phase = .Terminal })
+    if group is .Some(key) { advance_subject(mut session, key, handle) }
+    if link is .Some(origin) {
+        let _ = session.runs.modify(origin.parent.run, { mut parent =>
+            if origin.policy == .Owned { parent.state.owned -= 1 }
+            if parent.state.joining == .Some(handle) { parent.state.joining = .None }
+        })
+        close_if_drained(mut session, origin.parent.run)
+    }
+}

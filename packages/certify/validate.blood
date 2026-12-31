@@ -1,0 +1,102 @@
+namespace plasmaflow.certify
+
+priv fn unique(mut seen: Set<str>, move name: str) fails { Error } {
+    if !valid_name(name) { fail .InvalidName }
+    if !seen.insert(move name) { fail .DuplicateName }
+}
+
+pub fn Signature.validate(signature: Signature) fails { Error } {
+    if signature.inputs.len() > MAX_PARAMETERS || signature.operations.len() > MAX_INSTRUCTIONS {
+        fail .Limit
+    }
+    let inputs: Set<str> = Set.new()
+    for parameter in signature.inputs { unique(mut inputs, parameter.name.clone())? }
+    let operations: Set<str> = Set.new()
+    for operation in signature.operations {
+        unique(mut operations, operation.name.clone())?
+        if !valid_name(operation.version) { fail .InvalidName }
+        if operation.codec != FORMAT { fail .Codec }
+    }
+}
+
+pub fn Condition.validate(condition: Condition, signature: Signature) fails { Error } {
+    if !condition.equals.fits() { fail .Limit }
+    if signature.kind(condition.input)? != condition.equals.kind() { fail .BadInput }
+}
+
+priv fn operand_kind(operand: Operand, signature: Signature) -> Kind fails { Error } {
+    match operand {
+        .Input(name) => signature.kind(name)?,
+        .Literal(value) => {
+            if !value.fits() { fail .Limit }
+            value.kind()
+        },
+    }
+}
+
+priv fn check_types(instruction: Instruction, signature: Signature) fails { Error } {
+    match instruction {
+        .Call { operation, input, resume, .. } => {
+            let contract = signature.operation(operation)?
+            let output: Output = if resume is .Unit(_) { .Unit } else { .Boolean }
+            if contract.input != operand_kind(input, signature)? || contract.output != output { fail .Codec }
+        },
+        .Signal { channel, .. } => if !valid_name(channel) { fail .InvalidName },
+        .Until { at, .. } => if operand_kind(at, signature)? != .Unsigned { fail .BadInput },
+        .Choose { condition, .. } => condition.validate(signature)?,
+        .Record { value, .. } => { let _ = operand_kind(value, signature)? },
+        .Return(_) => (),
+    }
+}
+
+priv fn destination(mut reachable: Set<u64>, pc: u64, next: u64, size: u64) fails { Error } {
+    if next <= pc || next >= size { fail .InvalidTarget }
+    let _ = reachable.insert(next)
+}
+
+priv fn edges(mut reachable: Set<u64>, pc: u64, instruction: Instruction, size: u64) fails { Error } {
+    match instruction {
+        .Call { resume: .Unit(next), .. } | .Until { next, .. } | .Record { next, .. } =>
+            destination(mut reachable, pc, next, size)?,
+        .Call { resume: .Boolean(branch), .. } | .Choose { branch, .. } | .Signal { branch, .. } => {
+            destination(mut reachable, pc, branch.yes, size)?
+            destination(mut reachable, pc, branch.no, size)?
+        },
+        .Return(_) => (),
+    }
+}
+
+priv fn address(instruction: Instruction) -> Option<view str> {
+    match instruction {
+        .Call { name, .. } | .Until { name, .. } | .Record { name, .. }
+        | .Signal { name, .. } | .Choose { name, .. } => .Some(name),
+        .Return(_) => .None,
+    }
+}
+
+/// Strictly increasing destinations give a decreasing rank of code.len() - pc.
+/// Check both arms even when today's input makes one arm impossible.
+pub fn validate(code: Vec<Instruction>, signature: Signature) fails { Error } {
+    signature.validate()?
+    if code.is_empty() || code.len() > MAX_INSTRUCTIONS { fail .Limit }
+    let reachable: Set<u64> = Set.new()
+    let names: Set<str> = Set.new()
+    let _ = reachable.insert(0)
+    for pc in 0..code.len() {
+        let instruction = code[pc]
+        if !reachable.contains(pc) { fail .Unreachable }
+        if address(code[pc]) is .Some(name) { unique(mut names, name.to_owned())? }
+        check_types(instruction, signature)?
+        edges(mut reachable, pc, instruction, code.len())?
+    }
+}
+
+priv fn validate_arguments(signature: Signature, inputs: Vec<Argument>) fails { Error } {
+    if signature.inputs.len() != inputs.len() { fail .BadInput }
+    let names: Set<str> = Set.new()
+    for input in inputs {
+        unique(mut names, input.name.clone())?
+        if !input.value.fits() { fail .Limit }
+        if input.value.kind() != signature.kind(input.name)? { fail .BadInput }
+    }
+}

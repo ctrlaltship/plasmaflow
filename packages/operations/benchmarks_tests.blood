@@ -1,0 +1,12 @@
+namespace plasmaflow.operations
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn all_retries() -> u64 fails { Error } { retry_series()? }
+
+test "operation benchmarks verify the stored slot, waiter release and allocation-free retry schedule" {
+    let state = populated(16)?
+    assert read_amount(state, 15)? == 2
+    assert wait_cycle(mut state, 15)?
+    assert state.waiting(benchmark_id(15)).is_none()
+    assert all_retries()? == 223330
+}

@@ -1,0 +1,32 @@
+namespace catalogcheck
+
+priv fn check_bounds(admission: plasmaflow.catalog.Admission, session: plasmaflow.durable.Session)
+    fails { Failure } {
+    let .Some(summary) = admission.evidence() else { return }
+    let status = session.query()
+    let maximum = summary.maximum
+    let upper = plasmaflow.durable.frame_size(admission.start_request()) + maximum.bytes
+    require(status.steps <= maximum.steps && status.bytes <= upper, "observations exceeded the checked bound")?
+    require(upper <= admission.start_request().limits.bytes, "admitted a path outside the journal policy")?
+}
+
+priv fn passive(mut session: plasmaflow.durable.Session, move mutation: plasmaflow.durable.Mutation)
+    -> plasmaflow.store.Commit needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let update = session.apply(move mutation)?
+    plasmaflow.durable.Applied.passive(move update)?
+}
+
+priv fn vote(mut session: plasmaflow.durable.Session) needs { plasmaflow.store.Journal } fails { Failure } {
+    let expected = session.fence()
+    let handoff = try passive(mut session, .{ expected, command: 4, at_ms: 41, event: .Handoff })
+    require(handoff is .Err(.Limit), "handoff crossed the administrative allowance")?
+    let invalid = try passive(mut session, .{
+        expected, command: 4, at_ms: 41, event: .Control(.Signal { channel: "vote", payload: "1" }),
+    })
+    require(invalid is .Err(.InvalidPayload), "accepted an unchecked signal type")?
+    require(session.fence() == expected && session.status() == .Waiting, "refusal mutated a waiting run")?
+    let accepted = try passive(mut session, .{
+        expected, command: 4, at_ms: 41, event: .Control(.Signal { channel: "vote", payload: "true" }),
+    })
+    require(accepted is .Ok(.Fresh(_)) && session.status() == .Ready, "typed signal failed after two refusals")?
+}

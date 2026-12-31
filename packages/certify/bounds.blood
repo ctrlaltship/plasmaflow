@@ -1,0 +1,89 @@
+namespace plasmaflow.certify
+
+/// A local checked program permits no out-of-band writes by default.
+pub fn local_limits() -> plasmaflow.api.Limits { .{ administrative_bytes: .Some(0) } }
+
+@derive(Copy, Eq, std.Json)
+pub struct Usage {
+    pub steps: u64 = 0,
+    pub signals: u64 = 0,
+    pub attempts: u64 = 0,
+    pub bytes: u64 = 0,
+}
+
+/// Maximum numeric fields bound every identifier and timestamp encoding.
+priv fn frame(move event: plasmaflow.engine.Event) -> u64 fails { Error } {
+    let high = std.u64.MAX
+    let size = plasmaflow.durable.frame_size(plasmaflow.durable.Mutation {
+        expected: .{ run: high, program: high, revision: high, epoch: high },
+        command: high, at_ms: high, worker: high, event,
+    })
+    if size > plasmaflow.store.MAX_EVENT_BYTES { fail .Limit }
+    size
+}
+
+@derive(Copy)
+priv struct Costs {
+    priv observation: u64,
+    priv wake: u64,
+    priv reserve: u64,
+}
+
+/// Reserve cancellation and the complete sublimit for administrative events
+/// even on the longest successful path through this program.
+priv fn costs(limits: plasmaflow.api.Limits) -> Costs fails { Error } {
+    if !limits.valid() { fail .Limit }
+    let .Some(administrative) = limits.administrative_bytes else { fail .Limit }
+    let high = std.u64.MAX
+    let absent = frame(.Observe {
+        identity: .{ run: high, step: high, attempt: std.u32.MAX, execution: high }, outcome: .FencedAbsent,
+    })?
+    let confirmed = frame(.Observe {
+        identity: .{ run: high, step: high, attempt: std.u32.MAX, execution: high }, outcome: .Confirmed("false"),
+    })?
+    let reserve = frame(.Control(.Cancel))? + administrative
+    if reserve > limits.bytes { fail .Limit }
+    Costs { observation: std.num.max(absent, confirmed), wake: frame(.Wake)?, reserve }
+}
+
+priv fn price(decision: plasmaflow.definition.Decision, costs: Costs, attempts: u32) -> Usage fails { Error } {
+    let cost = Usage { bytes: frame(.Propose(decision.clone()))? }
+    let .Request(step) = decision else { return cost }
+    cost.steps = 1
+    match step.action {
+        .Call(_) => {
+            cost.attempts = attempts.to_u64()
+            cost.bytes += costs.observation * cost.attempts
+            // A paused or delayed retry may need one separate wake.
+            cost.bytes += costs.wake * (cost.attempts - 1)
+        },
+        .Signal(channel) => {
+            cost.signals = 1
+            cost.bytes += frame(.Control(.Signal { channel: channel.clone(), payload: "false" }))?
+        },
+        .SleepUntil(_) => cost.bytes += costs.wake,
+        .Record(_) => (),
+        _ => fail .Divergence,
+    }
+    cost
+}
+
+/// The hard instruction and frame caps keep even the unchecked sum well
+/// inside u64. Enforce each run's stricter limits before extending a prefix.
+priv fn spend(used: Usage, cost: Usage, limits: plasmaflow.api.Limits) -> Usage fails { Error } {
+    let total = Usage {
+        steps: used.steps + cost.steps, signals: used.signals + cost.signals,
+        attempts: used.attempts + cost.attempts, bytes: used.bytes + cost.bytes,
+    }
+    if total.steps > limits.steps || total.signals > limits.signals.to_u64() || total.bytes > limits.bytes {
+        fail .Limit
+    }
+    total
+}
+
+priv fn maxima(left: Usage, right: Usage) -> Usage {
+    Usage {
+        steps: std.num.max(left.steps, right.steps), signals: std.num.max(left.signals, right.signals),
+        attempts: std.num.max(left.attempts, right.attempts), bytes: std.num.max(left.bytes, right.bytes),
+    }
+}

@@ -1,0 +1,161 @@
+namespace plasmaflow.catalog
+
+/// An empty list of environments means unrestricted. Two restrictions must intersect.
+@derive(Eq, std.Json)
+pub struct Placement {
+    pub environments: Vec<str> = [],
+    pub labels: Vec<str> = [],
+    pub pool: Option<str> = .None,
+}
+
+@derive(Eq, std.Json)
+pub enum Capability {
+    Service(str),
+    Setting { service: str, key: str },
+    Participant(str),
+}
+
+@derive(Eq, std.Json)
+pub enum Demand { Access(Capability), Place(Placement) }
+
+@derive(Eq, std.Json)
+pub struct Requirement {
+    pub demand: Demand,
+    pub when: Option<plasmaflow.certify.Condition> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Needs {
+    pub placement: Placement,
+    pub capabilities: Vec<Capability> = [],
+    pub operations: Vec<plasmaflow.certify.Operation> = [],
+}
+
+/// A fresh worker inventory. Only capability names appear in the pinned manifest.
+pub struct Authority {
+    pub binding: plasmaflow.runner.Binding,
+    pub environment: str,
+    pub pool: str,
+    pub labels: Vec<str> = [],
+    pub capabilities: Vec<Capability> = [],
+    pub operations: Vec<plasmaflow.certify.Operation> = [],
+    pub slots: u32 = 1,
+}
+
+priv fn check_names(names: Vec<str>) fails { Error } {
+    if names.len() > MAX_REQUIREMENTS { fail .Limit }
+    let seen: Set<str> = Set.new()
+    for item in names { unique(mut seen, item)? }
+}
+
+priv fn validate_placement(placement: Placement) fails { Error } {
+    check_names(placement.labels)?
+    check_names(placement.environments)?
+    if placement.pool is .Some(pool) { name(pool)? }
+}
+
+priv fn validate_requirements(requirements: Vec<Requirement>, signature: plasmaflow.certify.Signature)
+    fails { Error } {
+    if requirements.len() > MAX_REQUIREMENTS { fail .Limit }
+    for requirement in requirements {
+        if requirement.when is .Some(condition) {
+            condition.validate(signature) catch { reason => fail .Proof(reason) }
+        }
+        match requirement.demand {
+            .Access(.Service(id)) | .Access(.Participant(id)) => name(id)?,
+            .Access(.Setting { service, key }) => { name(service)?; name(key)? },
+            .Place(placement) => validate_placement(placement)?,
+        }
+    }
+}
+
+priv fn intersect(left: Vec<str>, right: Vec<str>) -> Vec<str> fails { Error } {
+    if left.is_empty() { return right.clone() }
+    let common: Vec<str> = []
+    for item in left {
+        if right.contains(item) { common.push(item.clone()) }
+    }
+    if common.is_empty() { fail .InvalidPlacement }
+    move common
+}
+
+priv fn restrict(mut placement: Placement, extra: Placement) fails { Error } {
+    if extra.pool is .Some(pool) {
+        if placement.pool is .Some(current) && current != pool { fail .InvalidPlacement }
+        placement.pool = .Some(pool.clone())
+    }
+    if !extra.environments.is_empty() {
+        placement.environments = intersect(placement.environments, extra.environments)?
+    }
+    for label in extra.labels {
+        if !placement.labels.contains(label) {
+            if placement.labels.len() >= MAX_REQUIREMENTS { fail .Limit }
+            placement.labels.push(label.clone())
+        }
+    }
+}
+
+priv fn require(mut grants: Vec<Capability>, capability: Capability) fails { Error } {
+    if grants.contains(capability) { return }
+    if grants.len() >= MAX_REQUIREMENTS { fail .Limit }
+    grants.push(capability.clone())
+}
+
+priv fn apply(mut needs: Needs, requirements: Vec<Requirement>, values: Vec<plasmaflow.certify.Argument>)
+    fails { Error } {
+    for requirement in requirements {
+        if requirement.when is .Some(condition) {
+            let active = condition.matches(values) catch { reason => fail .Proof(reason) }
+            if !active { continue }
+        }
+        match requirement.demand {
+            .Place(extra) => restrict(mut needs.placement, extra)?,
+            .Access(access) => {
+                if access is .Setting { service, .. } {
+                    require(mut needs.capabilities, .Service(service.clone()))?
+                }
+                require(mut needs.capabilities, access)?
+            },
+        }
+    }
+}
+
+priv fn resolve_needs(project: Project, workflow: Workflow, values: Vec<plasmaflow.certify.Argument>,
+    reachable: Vec<str>) -> Needs fails { Error } {
+    let needs = Needs { placement: project.placement.clone() }
+    apply(mut needs, workflow.needs, values)?
+    for id in reachable {
+        let operation = project.operation(id)?
+        apply(mut needs, operation.needs, values)?
+        needs.operations.push(operation.contract.clone())
+    }
+    move needs
+}
+
+priv fn installed(authority: Authority, required: plasmaflow.certify.Operation) -> bool {
+    let found = false
+    for operation in authority.operations {
+        if operation.name != required.name { continue }
+        if found || operation != required { return false }
+        found = true
+    }
+    found
+}
+
+pub fn Needs.permit(needs: Needs, authority: Authority) -> bool {
+    if authority.slots == 0 || !plasmaflow.certify.valid_name(authority.environment)
+        || !plasmaflow.certify.valid_name(authority.pool) { return false }
+    let allowed = needs.placement.environments
+    if !allowed.is_empty() && !allowed.contains(authority.environment) { return false }
+    if needs.placement.pool is .Some(pool) && pool != authority.pool { return false }
+    for label in needs.placement.labels {
+        if !authority.labels.contains(label) { return false }
+    }
+    for grant in needs.capabilities {
+        if !authority.capabilities.contains(grant) { return false }
+    }
+    for operation in needs.operations {
+        if !installed(authority, operation) { return false }
+    }
+    true
+}

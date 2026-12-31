@@ -1,0 +1,144 @@
+namespace operationcheck
+
+priv const DRIVER_RUN: u64 = 6203
+priv const CANCEL_BEFORE: u64 = 6204
+priv const CANCEL_WAIT: u64 = 6205
+priv const CANCEL_AFTER: u64 = 6206
+
+@derive(Copy, Eq)
+priv enum Interrupt { None, BeforeWrite, AfterReceipt }
+
+priv fn binding() -> plasmaflow.runner.Binding {
+    .{ program: PROGRAM, workflow: "await-quantity", version: "await-quantity/v1" }
+}
+
+priv fn workflow(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let result: u64 = ctx.step("check", plasmaflow.operation<u64, u64>("quantity", .Reconcile, input))?
+    result
+}
+
+priv fn request_cancellation(id: u64, now: u64)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(id))?
+    defer session.close()
+    passive(mut session, now, .Control(.Cancel))?
+}
+
+priv fn record_or_resume(ctx: plasmaflow.operations.Context)
+    -> plasmaflow.activation.Outcome needs { plasmaflow.operations.ContextPort } fails { plasmaflow.operations.Error } {
+    let prior = ctx.read_kept<plasmaflow.activation.Identity>("owner", "owner/v1")?
+    if prior is .Some(original) {
+        if original != ctx.identity() { fail .Stale }
+        ctx.write_receipt(QUANTITY_SCHEMA, 42u64)?
+        return .Confirmed("42")
+    }
+    let _ = ctx.keep_value("owner", "owner/v1", ctx.identity())?
+    let _ = ctx.r#defer(.{ until_ms: .Some(DUE_MS) })?
+    .Inconclusive
+}
+
+priv fn execute(request: plasmaflow.activation.Pending, at_ms: u64, interrupt: Interrupt)
+    -> Result<plasmaflow.activation.Outcome, plasmaflow.operations.Error>
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let .Ok(grant) = try plasmaflow.operationhost.Grant.execution(request, at_ms) else { return .Err(.Denied) }
+    let ctx = plasmaflow.operations.Context.new(request.identity)
+    provide { Instant(at_ms), plasmaflow.operationhost.Journal(grant) } {
+        if interrupt == .BeforeWrite {
+            request_cancellation(ctx.run_id(), at_ms)?
+            let result = try ctx.keep_value("owner", "owner/v1", ctx.identity())
+            if !(result is .Err(.Cancelled)) { return .Err(.Corrupt) }
+            return .Ok(.FencedAbsent)
+        }
+        let outcome = try record_or_resume(ctx)
+        if interrupt == .AfterReceipt && outcome is .Ok(.Confirmed(_)) {
+            request_cancellation(ctx.run_id(), at_ms)?
+            if !((try ctx.assert_active()) is .Err(.Cancelled)) { return .Err(.Corrupt) }
+        }
+        move outcome
+    }
+}
+
+priv layer Driver(at_ms: u64, interrupt: Interrupt): plasmaflow.worker.Operations
+    needs { plasmaflow.store.Journal } {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let .Ok(.Ok(result)) = try operationcheck.execute(request, at_ms, interrupt) else {
+            return .Inconclusive
+        }
+        move result
+    }
+
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+}
+
+priv fn drive(mut session: plasmaflow.durable.Session, now: u64, interrupt: Interrupt)
+    -> plasmaflow.runner.Progress needs { plasmaflow.store.Journal } fails { Failure } {
+    provide { Driver(now, interrupt) } {
+        plasmaflow.runner.drive<u64, u64>(mut session, binding(), now, 4,
+            { mut ctx, input => try workflow(mut ctx, input) }) catch { reason =>
+                fail Failure { rule: "runner failed with $reason" }
+            }
+    }
+}
+
+priv fn start_driver(id: u64, interrupt: Interrupt)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let workflow_binding = binding()
+    let started = plasmaflow.durable.start(.{
+        handle: handle(id), workflow: move workflow_binding.workflow,
+        version: move workflow_binding.version, input: "42",
+    })?
+    require(started is .Fresh(_), "runner start was not fresh")?
+    let session = plasmaflow.durable.open(handle(id))?
+    defer session.close()
+    let progress = drive(mut session, START_MS, interrupt)?
+    require(progress.dispatches == 1, "runner issued the wrong number of invocations")?
+    if interrupt == .BeforeWrite {
+        require(session.status() == .Cancelled && session.query().steps == 0, "pre-write cancellation lost")?
+        return
+    }
+    require(progress.reason == .Blocked && session.deadline() == .Some(DUE_MS), "runner failed to park")?
+    let .Some(pending) = session.pending() else { fail Failure { rule: "missing parked request" } }
+    let replayed = try plasmaflow.operationhost.Grant.execution(pending, START_MS)
+    require(replayed is .Err(.Denied), "restored request created a fresh grant")?
+}
+
+priv fn before_driver_restart() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    start_driver(DRIVER_RUN, .None)?
+    start_driver(CANCEL_BEFORE, .BeforeWrite)?
+    start_driver(CANCEL_WAIT, .None)?
+    start_driver(CANCEL_AFTER, .None)?
+}
+
+priv fn restart_driver(id: u64, interrupt: Interrupt)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(id))?
+    defer session.close()
+    let original = session.fence()
+    let early = drive(mut session, DUE_MS - 1, interrupt)?
+    require(early.dispatches == 0 && session.fence() == original, "early invocation after recovery")?
+    let ready = drive(mut session, DUE_MS, interrupt)?
+    require(ready.dispatches == 1 && ready.reason == .Terminal, "resume did not commit exactly once")?
+    let result = session.query()
+    require(result.steps == 1, "runner discarded committed observation")?
+    if interrupt == .AfterReceipt {
+        require(result.status == .Cancelled, "cancellation after receipt not settled")?
+    } else {
+        require(result.status == .Complete && result.output == .Some("42"), "missing post-restart output")?
+    }
+    let reopened = plasmaflow.durable.open(handle(id))?
+    defer reopened.close()
+    let passive = drive(mut reopened, DUE_MS + 1, .None)?
+    require(passive.dispatches == 0 && reopened.query() == result, "closed worker dispatched replay")?
+}
+
+priv fn after_driver_restart() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    restart_driver(DRIVER_RUN, .None)?
+    restart_driver(CANCEL_AFTER, .AfterReceipt)?
+    request_cancellation(CANCEL_WAIT, NEWS_MS)?
+    for id in [CANCEL_BEFORE, CANCEL_WAIT] {
+        let session = plasmaflow.durable.open(handle(id))?
+        defer session.close()
+        let status = drive(mut session, DUE_MS, .None)?
+        require(status.dispatches == 0 && session.status() == .Cancelled, "cancelled operation resumed")?
+    }
+}

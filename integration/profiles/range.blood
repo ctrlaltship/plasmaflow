@@ -1,0 +1,55 @@
+namespace profiles
+
+/// Keep contract run IDs stable while allowing repeated suites in the same test
+/// database. The test namespace also owns its coordinator stream at logical zero.
+priv const RANGE_SIZE: u64 = 10000
+
+priv fn physical(base: u64, run: u64) -> u64 fails { plasmaflow.store.Fault } {
+    if run >= RANGE_SIZE || base > std.i64.MAX.to_u64() - RANGE_SIZE { fail .OutOfRange }
+    base + run
+}
+
+priv fn local(base: u64, move row: plasmaflow.store.Record) -> plasmaflow.store.Record
+    fails { plasmaflow.store.Fault } {
+    let run = row.prior.run
+    if run < base || row.committed.run != run || run - base >= RANGE_SIZE { fail .InvalidData }
+    row.prior.run = run - base
+    row.committed.run = run - base
+    move row
+}
+
+priv layer Range(base: u64): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        let id = physical(base, run)?
+        let .Some(head) = plasmaflow.store.Journal.head(id)? else { return .None }
+        if head.run != id { fail .InvalidData }
+        .Some(.{ run, ..head })
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        let rows = plasmaflow.store.Journal.page(physical(base, run)?, after)?
+        let entries = Vec.with_capacity<plasmaflow.store.Record>(rows.len())
+        for row in move rows { entries.push(local(base, move row)?) }
+        move entries
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        let row = plasmaflow.store.Journal.lookup(physical(base, run)?, command)?
+        let .Some(record) = move row else { return .None }
+        .Some(local(base, move record)?)
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        let run = change.expected.run
+        let mapped = plasmaflow.store.Change {
+            expected: .{ run: physical(base, run)?, ..change.expected }, ..change.clone()
+        }
+        let receipt = plasmaflow.store.Journal.append(mapped, create)?
+        match receipt {
+            .Fresh(fence) => .Fresh(.{ run, ..fence }),
+            .Duplicate(fence) => .Duplicate(.{ run, ..fence }),
+            _ => receipt,
+        }
+    }
+}

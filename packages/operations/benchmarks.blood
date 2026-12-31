@@ -1,0 +1,79 @@
+namespace plasmaflow.operations
+
+priv fn benchmark_id(step: u64) -> plasmaflow.activation.Identity {
+    plasmaflow.activation.Identity { run: 1, step, attempt: 1, execution: step + 1 }
+}
+
+priv fn install(mut state: State, id: plasmaflow.activation.Identity, move command: Command) fails { Error } {
+    let candidate = state.prepare(id, false, 1, .{ identity: id, command })?
+    state.apply(move candidate)
+}
+
+priv fn populated(count: u64) -> State fails { Error } {
+    let state = State.new()
+    for step in 0..count {
+        let value = Value { schema: "number/v1", json: "$step" }
+        install(mut state, benchmark_id(step), .KeepValue { key: "cursor", value })?
+    }
+    move state
+}
+
+priv fn read_amount(state: State, step: u64) -> u64 fails { Error } {
+    let answer = state.read(benchmark_id(step), .Kept("cursor"))?
+    let .Kept(.Some(item)) = answer else { fail .Corrupt }
+    item.value.json.len()
+}
+
+/// Retrieve a committed typed slot including key construction and owned response.
+pub fn bench_operation_kept_4096(mut b: std.perf.Bencher) -> u64 {
+    let count = 4096u64
+    let .Ok(state) = try populated(count) else { return 0 }
+    let total: u64 = 0
+    let index: u64 = 0
+    while b.step() {
+        let .Ok(size) = try read_amount(state, index.black_box()) else { return 0 }
+        total = total.wrapping_add(size.black_box())
+        index = (index + 1) % count
+    }
+    total
+}
+
+priv fn wait_cycle(mut state: State, step: u64) -> bool fails { Error } {
+    let id = benchmark_id(step)
+    install(mut state, id, .Defer(.{ until_ms: .Some(1) }))?
+    let update = state.prepare(id, false, 1, .{ identity: id, command: .Resume })?
+    let resumed = update.resumes()
+    state.apply(move update)
+    resumed && state.waiting(id).is_none()
+}
+
+/// Register and release one timed continuation without cloning the indexed prefix.
+pub fn bench_operation_defer_resume(mut b: std.perf.Bencher) -> u64 {
+    let state = State.new()
+    let total: u64 = 0
+    while b.step() {
+        let .Ok(true) = try wait_cycle(mut state, 1u64.black_box()) else { return 0 }
+        total = total.wrapping_add(1)
+    }
+    total
+}
+
+priv fn retry_series() -> u64 fails { Error } {
+    let policy = Backoff { initial_ms: 10, maximum_ms: 10000 }
+    let sum: u64 = 0
+    for attempt in 1u32..=32u32 {
+        let scheduled = retry_at(100, attempt.black_box(), 32, policy)?
+        if scheduled is .Some(at) { sum += at }
+    }
+    sum
+}
+
+/// Include exponential growth, the saturated interval and final exhaustion.
+pub fn bench_operation_retry_32(mut b: std.perf.Bencher) -> u64 {
+    let total: u64 = 0
+    while b.step() {
+        let .Ok(sum) = try retry_series() else { return 0 }
+        total = total.wrapping_add(sum.black_box())
+    }
+    total
+}

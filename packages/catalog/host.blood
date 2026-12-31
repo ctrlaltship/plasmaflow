@@ -1,0 +1,99 @@
+namespace plasmaflow.catalog
+
+pub fn Admission.permits(admission: Admission, authority: Authority) -> bool {
+    authority.binding.matches(admission.start) && admission.needs.permit(authority)
+}
+
+priv fn check_session(admission: Admission, session: plasmaflow.durable.Session, authority: Authority)
+    fails { plasmaflow.api.Error } {
+    if session.start_request() != admission.start { fail .WrongVersion }
+    if !admission.permits(authority) { fail .Denied }
+}
+
+priv fn invoke(entry: Executable, mut ctx: plasmaflow.Context, input: Pin) -> Result<bool, plasmaflow.Exit> {
+    match entry {
+        .Development(callback) => { let run = callback.run; run(mut ctx, input.values) },
+        .Checked(program) => try program.run(mut ctx),
+    }
+}
+
+/// The caller retains the session, including on refusal or suspension.
+pub fn Admission.drive(admission: Admission, mut session: plasmaflow.durable.Session, authority: Authority,
+    now_ms: u64, budget: u64) -> plasmaflow.runner.Progress
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    check_session(admission, session, authority)?
+    provide { Guard(admission, authority) } {
+        plasmaflow.runner.drive<Pin, bool>(mut session, authority.binding, now_ms, budget,
+            { mut ctx, input => invoke(admission.executable, mut ctx, input) })?
+    }
+}
+
+pub fn Admission.reconcile(admission: Admission, mut session: plasmaflow.durable.Session, authority: Authority,
+    now_ms: u64) -> u64 needs { plasmaflow.store.Journal, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    check_session(admission, session, authority)?
+    provide { Guard(admission, authority) } {
+        plasmaflow.runner.reconcile(mut session, authority.binding, now_ms)?
+    }
+}
+
+priv fn accepts(kind: plasmaflow.certify.Kind, text: str) -> bool {
+    match kind {
+        .Boolean => text == "true" || text == "false",
+        .Unsigned => (try plasmaflow.codec.decode<u64>(text, plasmaflow.codec.MAX_PAYLOAD_BYTES)).is_ok(),
+        .String => {
+            let .Ok(value) = try plasmaflow.codec.decode<str>(text, plasmaflow.codec.MAX_PAYLOAD_BYTES) else {
+                return false
+            }
+            value.len() <= plasmaflow.certify.MAX_STRING_BYTES
+        },
+    }
+}
+
+priv fn output(admission: Admission, authority: Authority, pending: plasmaflow.activation.Pending)
+    -> Option<plasmaflow.certify.Output> {
+    let identity = pending.identity
+    let limits = admission.start.limits
+    if !admission.permits(authority) || identity.run != admission.start.handle.run
+        || identity.attempt == 0 || identity.attempt > limits.attempts || identity.step >= limits.steps {
+        return .None
+    }
+    let op = pending.operation
+    if admission.executable is .Checked(program) && !program.accepts(identity.step, op) { return .None }
+    for contract in admission.needs.operations {
+        if contract.name == op.name && contract.recovery == op.recovery && accepts(contract.input, op.input) {
+            return .Some(contract.output)
+        }
+    }
+    .None
+}
+
+/// A malformed external receipt leaves the permission unresolved. It never
+/// becomes a negative observation and cannot authorize retransmission.
+priv fn validated(expected: plasmaflow.certify.Output, move result: plasmaflow.activation.Outcome)
+    -> plasmaflow.activation.Outcome {
+    if result is .Confirmed(value) {
+        let valid = match expected {
+            .Unit => value == "null",
+            .Boolean => accepts(.Boolean, value),
+        }
+        if !valid { return .Inconclusive }
+    }
+    move result
+}
+
+priv layer Guard(admission: view Admission, authority: view Authority): plasmaflow.worker.Operations
+    needs { plasmaflow.worker.Operations } {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let .Some(kind) = output(admission, authority, request) else { return .Inconclusive }
+        let .Some(base) = request.dispatch else { return .Inconclusive }
+        if request.cancelling || !admission.start.handle.matches(base) { return .Inconclusive }
+        validated(kind, plasmaflow.worker.Operations.execute(request))
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let .Some(kind) = output(admission, authority, request) else { return .Inconclusive }
+        if request.dispatch.is_some() { return .Inconclusive }
+        validated(kind, plasmaflow.worker.Operations.reconcile(request))
+    }
+}

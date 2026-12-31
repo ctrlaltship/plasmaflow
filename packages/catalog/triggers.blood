@@ -1,0 +1,57 @@
+namespace plasmaflow.catalog
+
+priv fn compatible(kind: plasmaflow.triggers.Kind, field: plasmaflow.certify.Kind) -> bool {
+    match kind {
+        .String => field == .String,
+        .Unsigned => field == .Unsigned,
+        .Boolean => field == .Boolean,
+        _ => false,
+    }
+}
+
+priv fn check_mapping(trigger: plasmaflow.triggers.Trigger, workflow: Workflow) fails { Error } {
+    let mapped: u64 = 0
+    for field in workflow.inputs {
+        let found = false
+        if field.origin is .Input {
+            if trigger.picks.is_empty() { continue }
+            for pick in trigger.picks {
+                if pick.to != field.name { continue }
+                if !compatible(pick.kind, field.kind) { fail .BadInput }
+                found = true
+                mapped += 1
+            }
+        }
+        if !found && field.fallback.is_none() { fail .MissingInput }
+    }
+    if mapped != trigger.picks.len() { fail .UnknownInput }
+}
+
+priv fn validate_triggers(project: Project) fails { Error } {
+    let seen: Set<str> = Set.new()
+    for trigger in project.triggers {
+        unique(mut seen, trigger.id)?
+        trigger.validate() catch { reason => fail .Trigger(reason) }
+        let target = trigger.target
+        let workflow = project.workflow(target.workflow)?
+        if workflow.program != target.program || workflow.version != target.version
+            || workflow.limits != target.limits { fail .IncompatibleVersion }
+        check_mapping(trigger, workflow)?
+    }
+}
+
+/// Resolve only registered trigger declarations. A caller-supplied override
+/// must equal the result of evaluating and admitting this very delivery.
+pub fn Registry.trigger(registry: Registry, release: Release, delivery: plasmaflow.triggers.Delivery,
+    profile: Profile) -> Admission fails { Error } {
+    let project = registry.project(release)?
+    if !project.triggers.contains(delivery.trigger) { fail .ChangedPin }
+    let preview = delivery.trigger.evaluate(delivery.event) catch { reason => fail .Trigger(reason) }
+    let submission = Submission.from_json(preview.input)?
+    let selector = Selector {
+        project: release.clone(), workflow: .Some(delivery.trigger.target.workflow.clone()),
+    }
+    let admission = registry.admit(selector, submission, delivery.run, profile)?
+    if delivery.admitted is .Some(start) && start != admission.start_request() { fail .ChangedPin }
+    move admission
+}

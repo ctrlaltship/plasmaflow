@@ -1,6 +1,7 @@
 namespace plasmaflow.operations
 
 pub const MAX_PAGE_SIZE: u32 = 64
+pub const MAX_PAGE_BYTES: u64 = 1048576
 
 @derive(Copy, Eq, std.Json)
 pub struct Cursor {
@@ -29,12 +30,19 @@ pub fn results_page(history: plasmaflow.history.History, fence: plasmaflow.types
         fail .InvalidCursor
     }
     let count = std.num.min(size.to_u64(), history.len() - offset)
-    let end = offset + count
+    let start_bytes = history.bytes_through(offset)
     let page = Page { entries: Vec.with_capacity(count) }
-    for index in offset..end {
+    for index in offset..(offset + count) {
+        let bytes = history.bytes_through(index + 1)
+        if bytes < start_bytes { fail .Corrupt }
+        if bytes - start_bytes > MAX_PAGE_BYTES {
+            if page.entries.is_empty() { fail .Limit }
+            break
+        }
         let .Some(entry) = history.at(index) else { fail .Corrupt }
         page.entries.push(entry.to_owned())
     }
+    let end = offset + page.entries.len()
     if end < history.len() { page.next = .Some(.{ offset: end, ..bound }) }
     move page
 }

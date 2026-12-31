@@ -1,0 +1,95 @@
+namespace plasmaflow.coordination
+
+priv fn owner(id: u64) -> Owner { .{ handle: .{ run: id, program: 8 }, epoch: 0 } }
+
+priv fn claim(id: u64) -> Claim {
+    .{ owner: owner(id), scope: .Shared, name: "printer", expires_ms: 100 }
+}
+
+priv fn command(key: u64, move action: Action) -> Command { .{ key, action, at_ms: 1 } }
+
+priv fn take(mut session: Session, key: u64, request: Claim) -> Token
+    fails { Error } {
+    let ack = apply(mut session, command(key, .Acquire(request.clone())))?
+    Token { owner: request.owner, ticket: ack.revision }
+}
+
+test "FIFO transfer, expiry, refusals and fencing survive reconstruction" {
+    let session = empty()
+    let first = take(mut session, 1, claim(1))?
+    let delayed = claim(2)
+    delayed.expires_ms = 9
+    let second = take(mut session, 2, delayed)?
+    let third = take(mut session, 3, claim(3))?
+    assert session.position(first) == .Some(.Held)
+    assert session.position(second) == .Some(.Waiting)
+    assert session.position(third) == .Some(.Waiting)
+    assert session.deadline() == .Some(9)
+    assert live_position(session.locks, first, 1) == .Some(.Held)
+    assert live_position(session.locks, first, 100) == .None
+    assert (try apply(mut session, command(1, .Acquire(claim(3))))) is .Err(.KeyReuse)
+    assert (try apply(mut session, command(4, .Write { token: second, value: "1" }))) is .Err(.WrongOwner)
+    let _ = apply(mut session, command(4, .Write { token: first, value: "2" }))?
+    let _ = apply(mut session, command(5, .Release(first)))?
+    assert session.position(first) == .None
+    assert session.position(second) == .Some(.Held)
+    assert session.read(owner(1), .Shared, "printer") == .Some("2")
+    let _ = apply(mut session, .{ key: 6, at_ms: 9, action: .Advance })?
+    assert session.position(second) == .None
+    assert session.position(third) == .Some(.Held)
+    assert session.deadline() == .Some(100)
+    assert (try apply(mut session, .{ key: 7, at_ms: 9, action: .Write { token: second, value: "3" } }))
+        is .Err(.WrongOwner)
+    assert (try apply(mut session, .{ key: 7, at_ms: 8, action: .Advance })) is .Err(.Stale)
+    assert session.revision() == 6
+}
+
+test "run-local scopes, lock order and worker revocation invalidate every prior claim" {
+    let session = empty()
+    let local = claim(1)
+    local.scope = .Run
+    let a = take(mut session, 1, local)?
+    local.address = "second"
+    let b = take(mut session, 2, local)?
+    local.owner = owner(2)
+    let c = take(mut session, 3, local)?
+    assert session.position(a) == .Some(.Held)
+    assert session.position(b) == .Some(.Waiting)
+    assert session.position(c) == .Some(.Held)
+    assert (try take(mut session, 4, claim(1))) is .Err(.Deadlock)
+    let _ = apply(mut session, command(4, .Revoke(owner(1))))?
+    assert session.position(a).is_none() && session.position(b).is_none()
+    assert session.position(c) == .Some(.Held)
+    assert (try take(mut session, 5, claim(1))) is .Err(.WrongOwner)
+    let fresh = claim(1)
+    fresh.owner.epoch = 1
+    let replacement = take(mut session, 5, fresh)?
+    assert replacement.ticket > b.ticket
+    let _ = apply(mut session, command(6, .Renew { token: replacement, expires_ms: 150 }))?
+    let _ = apply(mut session, command(7, .Cancel(owner(2).handle)))?
+    assert session.deadline() == .Some(150)
+    assert session.position(c).is_none()
+    assert (try take(mut session, 8, claim(2))) is .Err(.Closed)
+    assert (try apply(mut session, .{ key: 8, at_ms: 150, action: .Renew { token: replacement, expires_ms: 160 } }))
+        is .Err(.WrongOwner)
+}
+
+test "bounded pool preserves FIFO when a waiter withdraws and capacity is pinned" {
+    let session = empty()
+    let tokens: Vec<Token> = []
+    for id in 1..10 {
+        let request = claim(id)
+        request.capacity = 3
+        tokens.push(take(mut session, id, request)?)
+    }
+    assert (try take(mut session, 10, claim(10))) is .Err(.CapacityMismatch)
+    let _ = apply(mut session, command(10, .Release(tokens[4])))?
+    let _ = apply(mut session, command(11, .Release(tokens[0])))?
+    let _ = apply(mut session, command(12, .Release(tokens[1])))?
+    for id in [2u64, 3, 5] { assert session.position(tokens[id]) == .Some(.Held) }
+    assert session.position(tokens[4]).is_none()
+    assert session.position(tokens[6]) == .Some(.Waiting)
+    let _ = apply(mut session, .{ key: 13, at_ms: 100, action: .Advance })?
+    for token in tokens { assert session.position(token).is_none() }
+    assert session.deadline().is_none()
+}

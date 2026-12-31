@@ -1,0 +1,47 @@
+namespace plasmaflow.coordination
+
+priv fn contender(ticket: u64) -> Claim {
+    .{
+        owner: .{ handle: .{ run: ticket, program: 1 }, epoch: 0 },
+        name: "shared", scope: .Shared, capacity: 4, expires_ms: 100,
+    }
+}
+
+/// Includes all queue, ticket, owner and deadline index mutations for a contended pool.
+pub fn bench_pool_96(mut b: std.perf.Bencher) -> u64 {
+    let completed: u64 = 0
+    while b.step() {
+        let locks = empty_locks()
+        for id in 1..97 {
+            let request = contender(id)
+            if (try check_claim(locks, request, 0)).is_ok() { acquire(mut locks, request, id) }
+        }
+        for id in 1..97 {
+            let holder = Token { owner: contender(id).owner, ticket: id }
+            if can_write(locks, holder, 1).black_box() { completed = completed.wrapping_add(1) }
+            release(mut locks, id)
+        }
+    }
+    completed
+}
+
+/// Includes a live grant, a queued ticket and two mismatched identities per group.
+pub fn bench_grants_256(mut b: std.perf.Bencher) -> u64 {
+    let locks = empty_locks()
+    for id in 1..9 { acquire(mut locks, contender(id), id) }
+    let checks: Vec<Token> = []
+    for id in 1..9 {
+        let actor = contender(id).owner
+        checks.push(.{ owner: actor, ticket: id })
+        checks.push(.{ owner: actor, ticket: 9 - id })
+    }
+    let accepted: u64 = 0
+    while b.step() {
+        for _ in 0..16 {
+            for candidate in checks {
+                if can_write(locks, candidate, 1).black_box() { accepted = accepted.wrapping_add(1) }
+            }
+        }
+    }
+    accepted
+}

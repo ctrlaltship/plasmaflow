@@ -1,0 +1,96 @@
+namespace plasmaflow.catalog
+
+priv fn validate_display(display: Display) fails { Error } {
+    if display.title.len() > plasmaflow.certify.MAX_NAME_BYTES
+        || display.description.len() > plasmaflow.certify.MAX_STRING_BYTES { fail .Limit }
+}
+
+priv fn annotations(items: Vec<Annotation>) fails { Error } {
+    if items.len() > MAX_ANNOTATIONS { fail .Limit }
+    let seen: Set<str> = Set.new()
+    for item in items {
+        unique(mut seen, item.id)?
+        validate_display(item.display)?
+    }
+}
+
+priv fn validate_field(field: Field, mut tasks: Set<str>) fails { Error } {
+    name(field.name)?
+    validate_display(field.display)?
+    if field.origin is .Task(key) { unique(mut tasks, key)? }
+    if field.fallback is .Some(value) {
+        if value.kind() != field.kind || !value.fits() { fail .BadDefault }
+    }
+}
+
+priv fn signature(project: Project, workflow: Workflow) -> plasmaflow.certify.Signature fails { Error } {
+    let result = plasmaflow.certify.Signature {}
+    for field in workflow.inputs { result.inputs.push(.{ name: field.name.clone(), kind: field.kind }) }
+    for id in workflow.operations { result.operations.push(project.operation(id)?.contract.clone()) }
+    move result
+}
+
+priv fn validate_workflow(project: Project, workflow: Workflow) fails { Error } {
+    name(workflow.version)?
+    if !valid_id(workflow.program) || !workflow.limits.valid() {
+        fail .InvalidPolicy
+    }
+    if workflow.inputs.len() > plasmaflow.certify.MAX_PARAMETERS
+        || workflow.operations.len() > plasmaflow.certify.MAX_INSTRUCTIONS { fail .Limit }
+    validate_display(workflow.display)?
+    annotations(workflow.stages)?
+    annotations(workflow.scenarios)?
+    annotations(workflow.reports)?
+    let tasks: Set<str> = Set.new()
+    for field in workflow.inputs { validate_field(field, mut tasks)? }
+    let schema = signature(project, workflow)?
+    match workflow.entry {
+        .Callback(release) => {
+            valid_release(release)?
+            schema.validate() catch { reason => fail .Proof(reason) }
+        },
+        .Finite(code) => {
+            if workflow.limits.administrative_bytes.is_none() { fail .InvalidPolicy }
+            plasmaflow.certify.validate(code, schema) catch { reason => fail .Proof(reason) }
+        },
+    }
+    if workflow.subject is .Some(key) {
+        let kind = schema.kind(key) catch { _ => fail .InvalidSubject }
+        if kind != .String { fail .InvalidSubject }
+    }
+    validate_requirements(workflow.needs, schema)?
+    for id in workflow.operations { validate_requirements(project.operation(id)?.needs, schema)? }
+}
+
+priv fn validate_operations(project: Project) fails { Error } {
+    let names: Set<str> = Set.new()
+    for operation in project.operations {
+        let contract = operation.contract
+        unique(mut names, contract.name)?
+        name(contract.version)?
+        if contract.codec != plasmaflow.certify.FORMAT { fail .Proof(.Codec) }
+        let referenced = for workflow in project.workflows {
+            if workflow.operations.contains(contract.name) { break true }
+        } else { false }
+        if !referenced { validate_requirements(operation.needs, .{})? }
+    }
+}
+
+priv fn validate_project(project: Project) fails { Error } {
+    valid_release(project.release)?
+    name(project.default_workflow)?
+    if project.workflows.is_empty() || project.workflows.len() > MAX_WORKFLOWS
+        || project.operations.len() > plasmaflow.certify.MAX_INSTRUCTIONS
+        || project.triggers.len() > MAX_TRIGGERS { fail .Limit }
+    validate_placement(project.placement)?
+    validate_operations(project)?
+    let workflows: Set<str> = Set.new()
+    let programs: Set<u64> = Set.new()
+    for workflow in project.workflows {
+        unique(mut workflows, workflow.id)?
+        if !programs.insert(workflow.program) { fail .Duplicate }
+        validate_workflow(project, workflow)?
+    }
+    if !workflows.contains(project.default_workflow) { fail .UnknownWorkflow }
+    validate_triggers(project)?
+}

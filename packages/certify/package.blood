@@ -1,0 +1,18 @@
+Package {
+    name: "plasmaflow.certify"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.engine" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.worker" }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

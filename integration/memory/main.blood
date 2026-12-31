@@ -1,8 +1,8 @@
 namespace memorycheck
 
-pub fn main() fails { recovery.Failure } {
+pub fn main() fails { profiles.Failure } {
     provide { plasmaflow.memory.Journal } {
-        recovery.before_reopen(77)?
-        recovery.after_reopen(77)?
+        profiles.before_reopen(0)?
+        profiles.after_reopen(0)?
     }
 }

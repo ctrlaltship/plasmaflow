@@ -71,18 +71,16 @@ test "bad payloads, duplicate object fields and oversized requests leave no rece
 }
 
 test "cleanup remains available at both retained-byte and record boundaries" {
-    let inbox = State.new(1)
-    let _ = inbox.commit(1, request(.Some(2)))?
-    inbox.retained = MAX_RETAINED_BYTES - CLEANUP_BYTES
-    assert (try inbox.commit(1, delivery("arrive", 0))) is .Err(.Limit)
-    assert inbox.commit(2, .Wake)?.reply == .Some(.Timeout)
-    let _ = inbox.commit(3, .Cancel)?
-    assert inbox.closed() && inbox.retained <= MAX_RETAINED_BYTES
-    let full = State.new(1)
-    full.records = Vec.filled(MAX_RECORDS - CLEANUP_RECORDS, Frame { at_ms: 0, event: .Wake })
-    assert (try full.commit(1, request(.None))) is .Err(.Limit)
-    let _ = full.commit(1, .Cancel)?
-    assert full.closed()
+    let count = MAX_RECORDS - CLEANUP_RECORDS
+    let retained = MAX_RETAINED_BYTES - CLEANUP_BYTES
+    let wake = frame_size(Frame { at_ms: std.u64.MAX, event: .Wake })?
+    let cancel = frame_size(Frame { at_ms: std.u64.MAX, event: .Cancel })?
+    assert (try check_capacity(count, 0, request(.None), 1)) is .Err(.Limit)
+    assert (try check_capacity(0, retained, request(.None), 1)) is .Err(.Limit)
+    check_capacity(count, retained, .Wake, wake)?
+    check_capacity(count + 1, retained + wake, .Cancel, cancel)?
+    assert (try check_capacity(MAX_RECORDS, 0, .Cancel, cancel)) is .Err(.Limit)
+    assert (try check_capacity(0, MAX_RETAINED_BYTES, .Cancel, cancel)) is .Err(.Limit)
 }
 
 test "backward timestamps cannot reopen elapsed waits or schedule deliveries in the past" {

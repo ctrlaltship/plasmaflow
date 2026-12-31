@@ -1,0 +1,142 @@
+namespace plasmaflow.leases
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Kind { Claim, Renew, Release, Send, Observe }
+
+@derive(Copy, Eq)
+priv struct Event { priv kind: Kind, priv worker: u64, priv at: u64 }
+
+@derive(Copy, Eq, std.Hash)
+priv struct Model { priv clock: u64 = 0, priv holder: u64 = 0, priv until: u64 = 0 }
+
+priv fn allowed(prior: Model, event: Event) -> bool {
+    let now = std.num.max(prior.clock, event.at)
+    let held = prior.holder == event.worker && now < prior.until
+    match event.kind {
+        .Observe => true,
+        .Claim => prior.holder == 0 || now >= prior.until,
+        .Renew => held && now + 2 > prior.until,
+        .Release | .Send => held,
+    }
+}
+
+@derive(Copy)
+priv struct Spec {}
+
+impl verify.Model<Model, Event> for Spec {
+    fn init(_spec: Self, mut out: Vec<Model>) { out.push(.{}) }
+
+    fn actions(_spec: Self, _s: Model, mut out: Vec<Event>) {
+        for worker in [1u64, 2u64] {
+            for at in 0..3 {
+                for kind in Kind.values() { out.push(.{ kind, worker, at }) }
+            }
+        }
+    }
+
+    fn step(_spec: Self, prior: Model, event: Event) -> Option<Model> {
+        if !allowed(prior, event) || event.kind == .Send { return .Some(prior) }
+        let clock = std.num.max(prior.clock, event.at)
+        match event.kind {
+            .Claim | .Renew => .Some(.{ clock, holder: event.worker, until: clock + 2 }),
+            .Release => .Some(.{ clock }),
+            _ => .Some(.{ clock, ..prior }),
+        }
+    }
+
+    fn check(_spec: Self, _s: Model, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Event> for Spec {
+    fn action_name(_spec: Self, event: Event) -> str {
+        "${event.kind} worker ${event.worker} at ${event.at}"
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Mutation { None, AllowPeer, ExpiryInclusive, Revive }
+
+@derive(Copy)
+priv struct Machine {
+    priv state: State,
+    priv accepted: bool = false,
+    priv mutation: Mutation,
+}
+
+impl verify.Snapshot<State> for Machine {
+    fn save(sut: Self) -> State { sut.state }
+    fn restore(mut sut: Self, move saved: State) { sut.state = saved; sut.accepted = false }
+}
+
+impl verify.Sut<Model, Event> for Machine {
+    fn reset(mut sut: Self) { sut.state = State.new(); sut.accepted = false }
+
+    fn apply(mut sut: Self, event: Event) fails { verify.Refused } {
+        sut.accepted = false
+        if event.kind == .Observe {
+            sut.state = sut.state.observe(event.at)
+            sut.accepted = true
+            return
+        }
+        if event.kind == .Send {
+            sut.accepted = (try sut.state.authorize(event.at, event.worker)).is_ok()
+            if sut.state.lease() is .Some(lease) {
+                if sut.mutation == .AllowPeer && event.worker != lease.worker { sut.accepted = true }
+                if sut.mutation == .ExpiryInclusive && event.at == lease.expires_ms { sut.accepted = true }
+                if sut.mutation == .Revive && event.worker == lease.worker && event.at < lease.expires_ms {
+                    sut.accepted = true
+                }
+            }
+            return
+        }
+        let action: Action = match event.kind {
+            .Claim => .Claim(2),
+            .Renew => .Renew(2),
+            .Release => .Release,
+            _ => fail verify.Refused {},
+        }
+        if (try sut.state.transition(event.at, event.worker, action)) is .Ok(next) {
+            sut.accepted = true
+            sut.state = next
+        }
+    }
+
+    fn observe(sut: Self) -> Model {
+        let clock = sut.state.high_water_ms
+        if sut.state.lease() is .Some(lease) { return Model { clock, holder: lease.worker, until: lease.expires_ms } }
+        Model { clock }
+    }
+}
+
+priv fn check(mutation: Mutation) -> verify.Proof<Event> needs { std.test.Asserts } {
+    let spec = verify.spec<Spec, Model, Event>(Spec {})
+    let found = spec.try_explore(.{ name: "two lease holders" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 15, edges: 450, .. } }
+    let machine = Machine { state: State.new(), mutation }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "lease ownership" },
+        { state => state },
+        { prior, event, sut => sut.accepted == allowed(prior, event) },
+    )
+}
+
+test "only a live lease holder may send, renew or release" {
+    check(.None).assert_proved()
+}
+
+test "a peer, an inclusive expiry and a rollback revival all violate ownership" {
+    for mutation in [Mutation.AllowPeer, Mutation.ExpiryInclusive, Mutation.Revive] {
+        assert check(mutation) is .Violated { .. }
+    }
+}
+
+test "invalid durations and nonportable deadlines fail before issuing a lease" {
+    let state = State.new()
+    assert (try state.transition(0, 0, .Claim(2))) is .Err(.Invalid)
+    assert (try state.transition(0, 1, .Claim(0))) is .Err(.Invalid)
+    assert (try state.transition(0, 1, .Claim(MAX_TTL_MS + 1))) is .Err(.Invalid)
+    assert (try state.transition(std.i64.MAX.to_u64(), 1, .Claim(1))) is .Err(.Overflow)
+    state.authorize(0, LOCAL)?
+}
