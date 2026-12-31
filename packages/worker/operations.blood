@@ -1,0 +1,16 @@
+namespace plasmaflow.worker
+
+/// The host is trusted to dispatch only through the fresh permit path.
+pub service Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome
+}
+
+/// Consuming the permit precedes the provider call. A trap leaves a recoverable obligation.
+pub fn dispatch(move permit: plasmaflow.activation.Permit) -> plasmaflow.activation.Observation
+    needs { Operations } {
+    let base = permit.base
+    let work = plasmaflow.activation.Permit.into_request(move permit)
+    let outcome = Operations.execute(work)
+    plasmaflow.activation.Observation { base, outcome }
+}

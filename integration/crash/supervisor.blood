@@ -1,0 +1,59 @@
+namespace crash
+
+priv const CHILD: str = "--restart-probe"
+priv const CUT_EXIT: u8 = 86
+priv const WRITE_COUNT: u64 = 8
+priv const TIMEOUT_NS: u64 = 30000000000
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+@derive(Copy, Eq, std.Json)
+priv enum Point { Before, After, Provider, Resume }
+
+@derive(std.Json)
+pub struct Job {
+    pub path: str,
+    priv run: u64,
+    priv revision: u64,
+    priv point: Point,
+}
+
+pub fn child() -> Option<Job> needs { std.sys.Env } fails { Failure } {
+    let args = std.os.args()
+    if args.is_empty() { return .None }
+    if args.len() != 2 || args[0] != CHILD { fail Failure { rule: "unexpected probe arguments" } }
+    let job = std.json.decode<Job>(args[1]) catch { _ => fail Failure { rule: "invalid restart probe" } }
+    .Some(move job)
+}
+
+priv fn launch(job: Job, expected: u8) needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let executable = std.sys.Process.self_path()?
+    let cmd = std.sys.command(executable)
+    std.sys.arg(mut cmd, CHILD)
+    std.sys.arg(mut cmd, std.json.encode(job))
+    cmd.timeout_ns = TIMEOUT_NS
+    let response = std.sys.Process.run_status(cmd)?
+    if response.status != (std.sys.Exit.Code { code: expected }) || response.timed_out {
+        fail Failure { rule: "revision ${job.revision}, expected exit $expected: ${response.stderr}" }
+    }
+}
+
+/// Each child is a new process and owns all of its connections. No database URL travels in argv.
+pub fn sweep(path: str, first: u64) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Failure } {
+    let id = first
+    for revision in 1..(WRITE_COUNT + 1) {
+        for point in [Point.Before, Point.After] {
+            let job = Job { path: path.clone(), run: id, revision, point }
+            launch(job, CUT_EXIT)?
+            job.point = .Resume
+            launch(job, 0)?
+            id += 1
+        }
+    }
+    let probe = Job { path: path.clone(), run: id, revision: 0, point: .Provider }
+    launch(probe, CUT_EXIT)?
+    probe.point = .Resume
+    launch(probe, 0)?
+    std.sys.Stdio.write_out("Recovery passed · 17 process interruptions, one effect per workflow\n")?
+}

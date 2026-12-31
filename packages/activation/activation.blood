@@ -53,3 +53,10 @@ pub fn Permit.consume(move permit: Permit, move outcome: Outcome) -> Observation
     let Permit { base, .. } = move permit
     Observation { base, outcome }
 }
+
+/// Transfer an authorization to its operation host. A recovered Pending value
+/// only describes work and is never accepted by the execution entry point.
+pub fn Permit.into_request(move permit: Permit) -> Pending {
+    let Permit { identity, operation, .. } = move permit
+    Pending { identity, operation, cancelling: false }
+}

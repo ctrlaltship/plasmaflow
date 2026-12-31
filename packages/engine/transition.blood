@@ -53,6 +53,10 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
         .Control(command) => control(run, move command)?,
         .Wake => wake(run, at)?,
         .Handoff => {
+            match run.phase {
+                .Complete(_) | .Cancelled | .Failed | .Rejected(_) => fail .WrongState,
+                _ => (),
+            }
             if target.epoch == std.u64.MAX { fail .Conflict(.Overflow) }
             target.epoch += 1
             Change { phase: run.phase.clone() }

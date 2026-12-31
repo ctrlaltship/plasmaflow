@@ -1,0 +1,15 @@
+Package {
+    name: "plasmaflow.runner"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.codec" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.engine" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.worker" }
+    ]
+}

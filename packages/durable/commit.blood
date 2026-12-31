@@ -57,3 +57,13 @@ pub fn Applied.take(move answer: Applied) -> Option<plasmaflow.activation.Permit
     let Applied { permit, .. } = move answer
     move permit
 }
+
+/// For control calls which must never create a new send.
+pub fn Applied.passive(move answer: Applied) -> plasmaflow.store.Commit fails { Error } {
+    let Applied { receipt, permit } = move answer
+    if move permit is .Some(work) {
+        let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+        fail .UnexpectedPermit
+    }
+    receipt
+}

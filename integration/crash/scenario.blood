@@ -1,0 +1,57 @@
+namespace crash
+
+priv const DUE: u64 = 7001
+priv const BUDGET: u64 = 16
+
+priv fn publish(mut ctx: plasmaflow.Context, value: u64) -> u64 fails { plasmaflow.Exit } {
+    let output = ctx.step("upload", plasmaflow.operation<u64, u64>("publish", .Reconcile, value))?
+    ctx.sleep_until("window", DUE)?
+    if ctx.signal<bool>("gate", "approved")? { return output }
+    0
+}
+
+pub fn execute(job: Job) needs { sql.Db, std.sys.Process, std.sys.Stdio } fails { sql.Error, Failure } {
+    plasmaflow.sql.initialize()?
+    let _ = sql"CREATE TABLE IF NOT EXISTS pf_probe_writes (run_id BIGINT NOT NULL)".exec()?
+    provide { plasmaflow.sql.Journal, Cut(job.revision, job.point), plasmaflow.durable.Gateway, Provider(job.point) } {
+        scenario(job.run) catch { reason => fail Failure { rule: "workflow stopped: $reason" } }
+    }
+    if job.point != .Resume { fail Failure { rule: "probe never reached the requested transition" } }
+    if writes(job.run)? != 1 { fail Failure { rule: "wrong provider write count after recovery" } }
+}
+
+priv fn scenario(id: u64)
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    let binding = plasmaflow.runner.Binding { program: 8, workflow: "publication", version: "v1" }
+    let start = plasmaflow.client.start(.{ run: id, program: binding.program }, binding.workflow, binding.version, 42u64)
+    let handle = plasmaflow.client.launch(start)?
+    let view = advance(handle, binding, 0)?
+    if view.status == .Sleeping {
+        if view.deadline_ms != .Some(DUE) { fail .Corrupt }
+        view = advance(handle, binding, DUE)?
+    }
+    if view.status == .Waiting {
+        let signal = plasmaflow.client.signal(view.fence, "approved", true)
+        let _ = plasmaflow.client.send(1, DUE, move signal)?
+        view = advance(handle, binding, DUE)?
+    }
+    let completed = plasmaflow.client.inspect(handle)?
+    if completed != view || completed.steps != 3 { fail .Corrupt }
+    let value = plasmaflow.client.result<u64>(handle, completed) catch { _ => fail .Corrupt }
+    if value != 43 { fail .Corrupt }
+}
+
+priv fn advance(handle: plasmaflow.api.Handle, binding: plasmaflow.runner.Binding, now: u64)
+    -> plasmaflow.api.View needs { plasmaflow.store.Journal, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    let session = plasmaflow.durable.open(handle) catch { reason => fail plasmaflow.durable.public_error(reason) }
+    defer session.close()
+    if session.status() == .Executing {
+        let _ = plasmaflow.runner.reconcile(mut session, binding, now)?
+    }
+    let _ = plasmaflow.runner.drive<u64, u64>(
+        mut session, binding, now, BUDGET, { mut ctx, value => try publish(mut ctx, value) },
+    )?
+    session.query()
+}

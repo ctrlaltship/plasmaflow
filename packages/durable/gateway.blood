@@ -1,0 +1,52 @@
+namespace plasmaflow.durable
+
+pub layer Gateway: plasmaflow.api.Gateway needs { plasmaflow.store.Journal } {
+    fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        let result = start(request) catch { reason => fail public_error(reason) }
+        acknowledge(result)?
+    }
+
+    fn inspect(handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+        query(handle) catch { reason => fail public_error(reason) }
+    }
+
+    fn send(control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        let result = deliver(control) catch { reason => fail public_error(reason) }
+        acknowledge(result)?
+    }
+}
+
+priv fn deliver(control: plasmaflow.api.Control) -> plasmaflow.store.Commit
+    needs { plasmaflow.store.Journal } fails { Error } {
+    if control.key == 0 || control.key >= plasmaflow.api.RUNNER_KEY_BASE { fail .InvalidKey }
+    let base = control.request.expected
+    let session = open(.{ run: base.run, program: base.program })?
+    defer session.close()
+    let applied = session.apply(.{
+        expected: base, command: control.key, at_ms: control.at_ms, event: .Control(control.request.command.clone()),
+    })?
+    Applied.passive(move applied)?
+}
+
+priv fn acknowledge(result: plasmaflow.store.Commit) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+    match result {
+        .Fresh(fence) => plasmaflow.api.Ack { fence, duplicate: false },
+        .Duplicate(fence) => plasmaflow.api.Ack { fence, duplicate: true },
+        .UnknownRun => fail .Missing,
+        .KeyReuse => fail .Conflict,
+        .Refused(_) => fail .Stale,
+    }
+}
+
+pub fn public_error(error: Error) -> plasmaflow.api.Error {
+    match error {
+        .UnknownRun => .Missing,
+        .WrongProgram | .UnsupportedVersion => .WrongVersion,
+        .Corrupt | .UnexpectedPermit | .Storage(.InvalidData) => .Corrupt,
+        .Storage(.Unavailable) => .Unavailable,
+        .Storage(.AmbiguousCommit) => .UnknownCommit,
+        .Storage(.OutOfRange) | .Limit | .Rejected(.StepLimit) => .Limit,
+        .Rejected(.Conflict(_)) | .Rejected(.WrongExecution) => .Stale,
+        .Rejected(_) | .InvalidStart | .InvalidPayload | .InvalidKey => .Invalid,
+    }
+}

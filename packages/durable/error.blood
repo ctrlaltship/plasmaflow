@@ -12,4 +12,5 @@ pub enum Error {
     UnsupportedVersion,
     Corrupt,
     Limit,
+    UnexpectedPermit,
 }

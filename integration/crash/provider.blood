@@ -1,0 +1,41 @@
+namespace crash
+
+@derive(Copy, sql.Row)
+priv struct Count { priv total: u64 }
+
+priv fn writes(id: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT COUNT(*) AS total FROM pf_probe_writes WHERE run_id = $id".query_one<Count>()?
+    row.total
+}
+
+/// This receipt table is independent of the workflow transaction and allows duplicate inserts.
+/// A missing receipt is definitive here only after the previous synchronous child has exited.
+priv layer Provider(point: Point): plasmaflow.worker.Operations needs { sql.Db, std.sys.Process, std.sys.Stdio } {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let id = request.identity.run
+        if request.operation.name != "publish" || request.operation.input != "42" { return .Inconclusive }
+        let rows = sql"INSERT INTO pf_probe_writes(run_id) VALUES ($id)".exec() catch {
+            error => {
+                std.sys.Stdio.eprintln("Provider probe failed: $error")
+                return .Inconclusive
+            },
+        }
+        if rows != 1 { return .Inconclusive }
+        if point == .Provider { std.sys.Process.exit(CUT_EXIT) }
+        .Confirmed("43")
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let count = writes(request.identity.run) catch {
+            error => {
+                std.sys.Stdio.eprintln("Provider probe failed: $error")
+                return .Inconclusive
+            },
+        }
+        match count {
+            0 => .FencedAbsent,
+            1 => .Confirmed("43"),
+            _ => .Inconclusive,
+        }
+    }
+}

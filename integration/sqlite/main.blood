@@ -1,7 +1,14 @@
 namespace sqlitecheck
 
-pub fn main() fails { std.sys.IoError, sql.Error, conformance.Failure } {
+pub fn main() fails { std.sys.IoError, sql.Error, conformance.Failure, crash.Failure } {
     provide { std.sys.Host } {
+        if crash.child()? is .Some(job) {
+            provide { sql.sqlite.Open(job.path, .{}) } {
+                sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+                crash.execute(job)?
+            }
+            return
+        }
         let temp = std.r#test.TempDir.with_prefix("plasmaflow")?
         defer temp.close_quiet()
         let path = temp.join("workflows.db")?
@@ -15,5 +22,6 @@ pub fn main() fails { std.sys.IoError, sql.Error, conformance.Failure } {
             let result = conformance.measure(2)?
             std.sys.Stdio.write_out("SQLite contract passed · $result\n")?
         }
+        crash.sweep(path, 100)?
     }
 }

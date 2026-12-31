@@ -1,10 +1,11 @@
 Package {
     name: "sqlitecheck"
     entry: "sqlitecheck.main"
-    caps: [.Clock, .Fs, .Random, .Stdio, .Env]
+    caps: [.Process, .Clock, .Fs, .Random, .Stdio, .Env]
     test_caps: []
     deps: [
         Dep { name: "conformance", caps: [.Clock] }
+        Dep { name: "crash", caps: [.Clock, .Env, .Process, .Stdio] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]

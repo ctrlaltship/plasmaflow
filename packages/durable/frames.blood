@@ -28,3 +28,9 @@ priv fn decode<T: std.Json>(frame: str) -> T fails { Error } {
     if frame[FRAME_PREFIX.len()..split] != "$checksum" { fail .Corrupt }
     plasmaflow.codec.decode<T>(body, plasmaflow.store.MAX_EVENT_BYTES) catch { _ => fail .Corrupt }
 }
+
+/// Maximum physical length with the longest decimal CRC32C and the frame delimiters.
+pub fn frame_size<T: std.Json>(value: T) -> u64 {
+    let checksum_digits: u64 = 10
+    FRAME_PREFIX.len() + checksum_digits + 1 + std.json.encode(value).len()
+}

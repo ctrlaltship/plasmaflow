@@ -1,0 +1,26 @@
+namespace plasmaflow.api
+
+/// Client and runner keys occupy separate halves of the signed database domain.
+pub const RUNNER_KEY_BASE: u64 = 4611686018427387904
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Error { Missing, WrongVersion, Stale, Invalid, Conflict, Unavailable, UnknownCommit, Limit, Corrupt, Denied }
+
+@derive(Copy, Eq, std.Json)
+pub struct Ack {
+    pub fence: plasmaflow.types.Fence,
+    pub duplicate: bool,
+}
+
+@derive(Eq, std.Json)
+pub struct Control {
+    pub key: u64,
+    pub at_ms: u64,
+    pub request: Request,
+}
+
+pub service Gateway {
+    fn launch(request: Start) -> Ack fails { Error }
+    fn inspect(handle: Handle) -> View fails { Error }
+    fn send(control: Control) -> Ack fails { Error }
+}

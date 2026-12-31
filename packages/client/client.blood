@@ -35,3 +35,27 @@ pub fn result<T: std.Json>(handle: plasmaflow.api.Handle, status: plasmaflow.api
         _ => fail .Pending,
     }
 }
+
+pub fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Handle
+    needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let accepted = plasmaflow.api.Gateway.launch(request)?
+    if !request.handle.matches(accepted.fence) { fail .Corrupt }
+    request.handle
+}
+
+pub fn inspect(handle: plasmaflow.api.Handle) -> plasmaflow.api.View
+    needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let status = plasmaflow.api.Gateway.inspect(handle)?
+    if !handle.matches(status.fence) { fail .Corrupt }
+    move status
+}
+
+pub fn send(key: u64, at_ms: u64, move request: plasmaflow.api.Request) -> plasmaflow.api.Ack
+    needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let base = request.expected
+    let received = plasmaflow.api.Gateway.send(.{ key, at_ms, request })?
+    if received.fence.run != base.run || received.fence.program != base.program
+        || base.revision == std.u64.MAX || received.fence.revision != base.revision + 1
+        || received.fence.epoch != base.epoch { fail .Corrupt }
+    received
+}
