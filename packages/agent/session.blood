@@ -54,7 +54,7 @@ priv fn open(config: Config, handle: plasmaflow.api.Handle, move receipt: plasma
     if !start.valid() || start.handle != handle { fail .Corrupt }
     if start.workflow != config.workflow || start.version != config.version { fail .WrongVersion }
     plasmaflow.codec.validate(start.input) catch { _ => fail .Corrupt }
-    validate_state(receipt.state, start.limits)?
+    validate_state(receipt.state, start)?
     let now = std.num.max(plasmaflow.api.Clock.now_ms(), receipt.state.now_ms)
     validate_owner(receipt.state, config.worker, now)?
     Session {

@@ -1,0 +1,9 @@
+namespace plasmaflow.engine
+
+/// The previous attempt is closed. This descriptor binds a later wake to
+/// the same operation and deliberately carries no dispatch authority.
+pub fn Run.retry(run: Run) -> Option<plasmaflow.activation.Pending> {
+    let .Retrying { step, identity, .. } = run.phase else { return .None }
+    let .Call(operation) = step.action else { return .None }
+    .Some(.{ identity, operation: operation.clone(), cancelling: false })
+}

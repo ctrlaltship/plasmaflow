@@ -1,0 +1,45 @@
+namespace agentcheck
+
+/// Move only the workflow clock. Socket deadlines still use monotonic host time.
+priv layer Time(clock: view std.sync.Mutex<u64>): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { clock.with({ mut now => now }) }
+}
+
+priv fn tick(clock: std.sync.Mutex<u64>, delay: u64) {
+    clock.with({ mut now => { now += delay } })
+}
+
+priv fn busy() -> plasmaflow.activation.Outcome {
+    .Failed(.{ disposition: .Retryable, reason: "busy", partial: .Some("42") })
+}
+
+priv layer Evidence(counts: view std.sync.Mutex<Counts>): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        counts.with({ mut value => { value.sends += 1 } })
+        let .Some(grant) = request.dispatch else { return .Confirmed("0") }
+        let id = request.identity
+        if id.execution != grant.revision || id.run != grant.run || request.cancelling
+            || request.operation.input != "21" { return .Confirmed("0") }
+        match request.operation.name {
+            "transient" | "bounded" => if id.attempt == 1 { busy() } else { .Confirmed("42") },
+            "scale" => if id.attempt < 3 { busy() } else { .Confirmed("42") },
+            "settled" | "lost-wake" => busy(),
+            "absent" => .FencedAbsent,
+            "refuse" => .Failed(.{ disposition: .Refused, reason: "declined", partial: .Some("21") }),
+            _ => .Confirmed("0"),
+        }
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        counts.with({ mut value => { value.lookups += 1 } })
+        if request.dispatch.is_some() { return .Inconclusive }
+        if request.operation.name == "bounded" && request.identity.attempt == 1 { return busy() }
+        if request.operation.name == "lost-wake" && request.identity.attempt == 2 { return .FencedAbsent }
+        .Inconclusive
+    }
+}
+
+priv fn verify_calls(counts: std.sync.Mutex<Counts>, sends: u64, lookups: u64 = 0) fails { Failure } {
+    let actual = counts.with({ mut value => std.mem.replace(mut value, Counts {}) })
+    require(actual == Counts { sends, lookups }, "wrong provider activity")?
+}

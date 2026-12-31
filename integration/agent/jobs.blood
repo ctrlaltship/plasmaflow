@@ -1,0 +1,85 @@
+namespace agentcheck
+
+priv const RETRY_PROGRAM: u64 = 42
+priv const START_MS: u64 = 1000
+
+@derive(Copy, Eq, std.Json, std.Variants)
+priv enum Job { Immediate, Bounded, Settled, Refusal, Absent, LostWake, Scheduled }
+
+priv fn job_handle(job: Job) -> plasmaflow.api.Handle {
+    let run: u64 = match job {
+        .Immediate => 10, .Bounded => 11, .Settled => 12, .Refusal => 13,
+        .Absent => 14, .LostWake => 15, .Scheduled => 16,
+    }
+    .{ run, program: RETRY_PROGRAM }
+}
+
+priv fn retry_config() -> plasmaflow.agent.Config {
+    .{ program: RETRY_PROGRAM, workflow: "scale", ..config() }
+}
+
+priv fn operation(job: Job) -> plasmaflow.dispatch.Operation {
+    let descriptor = plasmaflow.dispatch.Operation { name: "scale", recovery: .Reconcile }
+    match job {
+        .Immediate => { descriptor.name = "transient" },
+        .Bounded => { descriptor.name = "bounded" },
+        .Settled => {
+            descriptor.name = "settled"
+            descriptor.settle = true
+            descriptor.retry = .Some(.{ attempts: 1 })
+        },
+        .Refusal => { descriptor.name = "refuse" },
+        .Absent => { descriptor.name = "absent" },
+        .LostWake => {
+            descriptor.name = "lost-wake"
+            descriptor.settle = true
+            descriptor.retry = .Some(.{ attempts: 2, initial_ms: 10, maximum_ms: 16 })
+        },
+        .Scheduled => { descriptor.retry = .Some(.{ attempts: 3, initial_ms: 10, maximum_ms: 16 }) },
+    }
+    move descriptor
+}
+
+priv fn launch_jobs() -> plasmaflow.dispatch.Program needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let operations: Vec<plasmaflow.dispatch.Operation> = []
+    for job in Job.values() {
+        operations.push(operation(job))
+        let attempts: u32 = if job == .Absent { 1 } else { 3 }
+        let _ = plasmaflow.api.Gateway.launch(.{
+            handle: job_handle(job), workflow: "scale", version: "v1", input: std.json.encode(job),
+            limits: .{ attempts },
+        })?
+    }
+    .{ worker: WORKER, program: RETRY_PROGRAM, workflow: "scale", version: "v1", operations }
+}
+
+priv fn failure(job: Job) -> plasmaflow.definition.Failure {
+    let cause: plasmaflow.definition.Cause = match job {
+        .Refusal => .{ disposition: .Refused, reason: "declined", partial: .Some("21") },
+        .Settled => .{ disposition: .Exhausted, reason: "busy", partial: .Some("42") },
+        _ => .{ disposition: .Exhausted, reason: "fenced absence" },
+    }
+    .{ ordinal: 0, address: "s5:scale@0/", cause }
+}
+
+priv fn scale(mut ctx: plasmaflow.Context, job: Job) -> u64 fails { plasmaflow.Exit } {
+    let descriptor = operation(job)
+    let call = plasmaflow.operation<u64, u64>(descriptor.name, descriptor.recovery, 21u64)
+    if !descriptor.settle { return ctx.step("scale", move call, descriptor.retry)? }
+    let result = ctx.settle("scale", move call, descriptor.retry)?
+    if result == .Err(failure(job)) { return 42 }
+    0
+}
+
+priv fn verify_jobs() needs { plasmaflow.api.Gateway } fails { Failure, plasmaflow.api.Error } {
+    for job in Job.values() {
+        let view = plasmaflow.api.Gateway.inspect(job_handle(job))?
+        if job is .Refusal | .Absent {
+            require(view.status == .Failed && view.failure == .Some(failure(job)), "terminal failure changed")?
+            let count = if job == .Absent { 0u64 } else { 1u64 }
+            require(view.steps == count && view.output.is_none(), "wrong failure history")?
+        } else {
+            require(view.status == .Complete && view.output == .Some("42") && view.failure.is_none(), "typed result")?
+        }
+    }
+}

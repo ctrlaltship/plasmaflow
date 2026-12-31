@@ -42,6 +42,10 @@ pub struct State {
     pub pending: Option<plasmaflow.activation.Pending>,
     pub deferred: bool,
     pub now_ms: u64,
+    /// Previous attempt while waiting for a retry. Only a later wake can
+    /// authorize the next attempt. An ordinary timer omits this field.
+    @std.Json(omit_empty)
+    pub retry: Option<plasmaflow.activation.Pending> = .None,
 }
 
 /// Only a successful claim or a leased read includes the immutable start.

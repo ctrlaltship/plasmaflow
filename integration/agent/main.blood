@@ -35,7 +35,20 @@ priv fn register(mut registry: plasmaflow.transport.Registry, keys: std.sync.Cha
 }
 
 pub fn main() fails { plasmaflow.api.Error, std.sys.IoError, Failure } {
-    provide { std.sys.Host, std.tasks.PoolTasks, plasmaflow.memory.Journal, plasmaflow.loopback.Clock,
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        run_contract() catch {
+            Failure { rule } => { std.sys.Stdio.eprintln(rule); fail Failure { rule } },
+            error => fail error,
+        }
+    }
+}
+
+priv fn run_contract()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { plasmaflow.api.Error, std.sys.IoError, Failure } {
+    let clock = std.sync.Mutex.new(START_MS)
+    defer { let _ = std.sync.Mutex.into_inner(move clock) }
+    provide { plasmaflow.memory.Journal, Time(clock),
         plasmaflow.durable.TimedGateway } {
         launch(HANDOFF)?
         launch(UNCERTAIN)?
@@ -43,6 +56,7 @@ pub fn main() fails { plasmaflow.api.Error, std.sys.IoError, Failure } {
             worker: WORKER, program: PROGRAM, workflow: "calculate", version: "v1",
             operations: [.{ name: "twice", recovery: .Reconcile }],
         }
+        let jobs = launch_jobs()?
         let registry = plasmaflow.transport.Registry.new()
         defer registry.close()
         let keys = std.sync.Channel.new<plasmaflow.transport.Credential>(1)
@@ -50,16 +64,17 @@ pub fn main() fails { plasmaflow.api.Error, std.sys.IoError, Failure } {
         register(mut registry, keys)?
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
-        let stats = provide { plasmaflow.dispatch.Registered([grant]), plasmaflow.dispatch.CachedHost(.{}) } {
+        let stats = provide { plasmaflow.dispatch.Registered([grant, jobs]), plasmaflow.dispatch.CachedHost(.{}) } {
             let listener = plasmaflow.loopback.listen(.{ backlog: 2, timeout_ms: 5000 })?
             let port = listener.port()
             scope {
-                let client = fork { exercise(port, keys, stop)? }
+                let client = fork { exercise(port, keys, stop, clock)? }
                 let served = try listener.serve(registry, stop)
                 std.tasks.Task.join(move client)?
                 served?
             }
         }
+        verify_jobs()?
         for run in [HANDOFF, UNCERTAIN] {
             let state = plasmaflow.api.Gateway.inspect(handle(run))?
             require(state.status == .Complete && state.output == .Some("42"), "missing committed result")?
@@ -68,7 +83,8 @@ pub fn main() fails { plasmaflow.api.Error, std.sys.IoError, Failure } {
     }
 }
 
-priv fn exercise(port: u16, keys: std.sync.Channel<plasmaflow.transport.Credential>, stop: std.tasks.CancelSource)
+priv fn exercise(port: u16, keys: std.sync.Channel<plasmaflow.transport.Credential>,
+    stop: std.tasks.CancelSource, clock: std.sync.Mutex<u64>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
     defer stop.cancel()
     let key = keys.recv() catch { _ => fail Failure { rule: "missing worker key" } }
@@ -76,11 +92,15 @@ priv fn exercise(port: u16, keys: std.sync.Channel<plasmaflow.transport.Credenti
     let endpoint = plasmaflow.loopback.Endpoint { port, timeout_ms: 10000 }
     let counts = std.sync.Mutex.new(Counts {})
     defer { let _ = std.sync.Mutex.into_inner(move counts) }
-    provide { plasmaflow.loopback.Clock, plasmaflow.agent.Watch(stop), Provider(counts),
+    provide { Time(clock), plasmaflow.agent.Watch(stop), Provider(counts),
         plasmaflow.loopback.Workers(endpoint, key) } {
         scenarios(endpoint, key) catch {
             Failure { rule } => fail Failure { rule },
             error => fail Failure { rule: "worker RPC failed $error" },
+        }
+        typed_scenarios(endpoint, key, clock) catch {
+            Failure { rule } => fail Failure { rule },
+            error => fail Failure { rule: "typed worker RPC failed $error" },
         }
     }
     let actual = counts.with({ mut value => value })

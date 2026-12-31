@@ -1,0 +1,135 @@
+namespace plasmaflow.agent
+
+priv fn negative(cause: plasmaflow.definition.Disposition) -> plasmaflow.definition.Failure {
+    .{ ordinal: 0, address: "s5:scale@0/", cause: .{ disposition: cause, reason: "refused", partial: .Some("21") } }
+}
+
+priv fn failed_entry(move result: plasmaflow.definition.Failure) -> plasmaflow.history.Entry {
+    .{ step: .{ name: "scale", action: .Call(work().operation.clone()) }, result: .Failed(move result) }
+}
+
+test "a remote failure is valid only for the exact call, ordinal, scope and terminal disposition" {
+    provide { At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        let failure = negative(.Final)
+        let wrong = failure.clone()
+        wrong.ordinal = 1
+        assert (try append_entries(mut session, [failed_entry(move wrong)])) is .Err(.Corrupt)
+        let scoped = failure.clone()
+        scoped.address = "s5:other@0/"
+        assert (try append_entries(mut session, [failed_entry(move scoped)])) is .Err(.Corrupt)
+        let invalid = failure.clone()
+        invalid.cause.partial = .Some("bad")
+        assert (try append_entries(mut session, [failed_entry(move invalid)])) is .Err(.Corrupt)
+        assert (try append_entries(mut session, [failed_entry(negative(.Retryable))])) is .Err(.Corrupt)
+        session.start.profile = .Finite
+        assert (try append_entries(mut session, [failed_entry(failure.clone())])) is .Err(.Corrupt)
+        session.start.profile = .General
+        append_entries(mut session, [failed_entry(failure.clone())])?
+        assert session.history.proves(failure)
+        assert (try append_entries(mut session, [recorded(1)])) is .Err(.Corrupt)
+    }
+}
+
+test "terminal receipts bind the exact recorded failure and allow immediate fenced exhaustion" {
+    provide { At(100) } {
+        let state = ready()
+        state.view.steps = 1
+        let session = owner(move state)?
+        defer session.close()
+        append_entries(mut session, [failed_entry(negative(.Final))])?
+        let target = successor(session.state.view.fence, false)?
+        let next = ready()
+        next.view.fence = target
+        next.view.steps = 1
+        next.lease = .None
+        next.view.status = .Failed
+        next.view.failure = .Some(negative(.Final))
+        validate_successor(session, .Fail, target, .{ state: next.clone() })?
+        next.view.failure = .Some(negative(.Refused))
+        assert (try validate_successor(session, .Fail, target, .{ state: next.clone() })) is .Err(.Corrupt)
+        next.view.steps = 2
+        assert (try validate_state(next, session.start)) is .Err(.Corrupt)
+        next.view.steps = 0
+        assert (try validate_state(next, session.start)) is .Err(.Corrupt)
+        next.view.failure = .Some(negative(.Exhausted))
+        validate_state(next, session.start)?
+        next.view.status = .Ready
+        assert (try validate_state(next, session.start)) is .Err(.Corrupt)
+    }
+}
+
+test "scheduled metadata describes a closed attempt with remaining capacity and no authority" {
+    let previous = scheduled(70)
+    validate_state(previous, request())?
+    let .Some(descriptor) = previous.retry else { fail plasmaflow.api.Error.Corrupt }
+    let invalid = descriptor.clone()
+    invalid.dispatch = .Some(fence())
+    previous.retry = .Some(move invalid)
+    assert (try validate_state(previous, request())) is .Err(.Corrupt)
+    let exhausted = descriptor.clone()
+    exhausted.identity.attempt = 2
+    previous.retry = .Some(move exhausted)
+    assert (try validate_state(previous, request())) is .Err(.Corrupt)
+    previous.retry = .Some(descriptor.clone())
+    previous.view.deadline_ms = .None
+    assert (try validate_state(previous, request())) is .Err(.Corrupt)
+    previous.view.deadline_ms = .Some(0)
+    assert (try validate_state(previous, request())) is .Err(.Corrupt)
+    let immediate = descriptor.clone()
+    immediate.operation.retry = .None
+    previous.retry = .Some(move immediate)
+    validate_state(previous, request())?
+    previous.view.status = .Ready
+    assert (try validate_state(previous, request())) is .Err(.Corrupt)
+}
+
+test "a scheduled receipt cannot substitute a retry policy or change it on renewal" {
+    provide { At(100) } {
+        let session = owner(prior(.Delayed))?
+        defer session.close()
+        let accepted = scheduled(110)
+        accepted.view.fence.revision += 1
+        accepted.retry = .Some(delayed())
+        let expected = expectation(action(.Delayed))
+        validate_schedule(session, expected, accepted)?
+        let changed = accepted.clone()
+        let descriptor = delayed()
+        descriptor.operation.retry = .Some(.{ attempts: 2, initial_ms: 20 })
+        changed.retry = .Some(move descriptor)
+        assert (try validate_schedule(session, expected, changed)) is .Err(.Corrupt)
+        changed.lease = .Some(.{ worker: WORKER, expires_ms: EXPIRES + 1 })
+        assert (try validate_lease(accepted, changed, .Renew(100))) is .Err(.Corrupt)
+    }
+}
+
+test "the retry descriptor is absent on ordinary receipts and round trips exactly when scheduled" {
+    let plain = std.json.encode(ready())
+    assert !plain.contains("retry")
+    assert plasmaflow.codec.decode<plasmaflow.tasks.State>(plain, 2048)? == ready()
+    let wire = std.json.encode(scheduled(110))
+    assert wire.contains("retry")
+    assert plasmaflow.codec.decode<plasmaflow.tasks.State>(wire, 2048)? == scheduled(110)
+}
+
+test "a withheld grant cannot substitute the target of an explicit provider lookup" {
+    provide { At(100) } {
+        for intent in [Intent.First, .Retryable, .Absent, .Resume, .Wake] {
+            let session = owner(prior(intent))?
+            defer session.close()
+            let target = successor(session.state.view.fence, false)?
+            let expected = expectation(action(intent))
+            let clean = candidate(.{ intent, fault: .NoGrant })
+            validate_successor(session, expected, target, clean)?
+            for fault in [Fault.SubstitutedOperation, .ChangedPolicy, .WrongAttempt, .WrongExecution] {
+                let forged = candidate(.{ intent, fault })
+                forged.fresh = .None
+                assert (try validate_successor(session, expected, target, forged)) is .Err(.Corrupt)
+            }
+            let omitted = ready()
+            omitted.view.fence = target
+            assert (try validate_successor(session, expected, target, .{ state: move omitted })) is .Err(.Corrupt)
+        }
+    }
+}

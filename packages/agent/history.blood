@@ -29,11 +29,13 @@ priv fn load_history(mut session: Session)
 priv fn append_entries(mut session: Session, move entries: Vec<plasmaflow.history.Entry>)
     fails { plasmaflow.api.Error } {
     for entry in move entries {
+        if session.history.unhandled().is_some() { fail .Corrupt }
         if !entry.step.valid() || entry.step.depth > session.start.limits.nesting { fail .Corrupt }
         let timer = entry.step.action is .Sleep(_) | .SleepUntil(_)
         if timer != (entry.result is .Elapsed) { fail .Corrupt }
-        if entry.result is .Failed(failure) && !failure.valid_for(entry.step, session.history.len()) {
-            fail .Corrupt
+        if entry.step.action is .Call(operation) { validate_operation(operation, session.start.profile)? }
+        if entry.result is .Failed(failure) {
+            if session.start.profile == .Finite || !failure.valid_for(entry.step, session.history.len()) { fail .Corrupt }
         }
         // Aggregate replies can contain multiple individually bounded payloads.
         let aggregate = entry.step.action is .Inbox(_)

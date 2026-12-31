@@ -1,0 +1,4 @@
+namespace plasmaflow.durable
+
+/// A replayed retry is a scheduled deadline with an immutable predecessor.
+pub fn Session.retry(session: Session) -> Option<plasmaflow.activation.Pending> { session.run.retry() }

@@ -7,20 +7,22 @@ The worker takes one bounded queue snapshot, competes for a lease and submits de
 ## Run the contract
 
 ```sh
-blood test packages/agent --engine vm --frozen
-blood test packages/agent --engine native --release --frozen
+blood test packages/agent packages/dispatch --engine vm --frozen
+blood test packages/agent packages/dispatch --engine native --release --frozen
 blood run agentcheck.main --release --frozen
 ```
 
-The [host](../integration/agent/main.blood) launches two runs in a shared memory journal and binds a private loopback listener. A scoped client task receives its own worker credential. The first run renews, rejects a stale release, changes owner epoch and reconstructs three entries one page at a time. The second deliberately drops a successful reply between the authenticated adapter and the worker. A read finds an outstanding operation. A provider lookup proves the first execution absent, a new attempt gives an inconclusive outcome and a final lookup confirms its result. The contract checks both final outputs and counts provider invocations.
+The [host](../integration/agent/main.blood) launches nine runs in a shared memory journal and binds a private loopback listener. A scoped client task receives its own worker credential. The first run renews, rejects a stale release, changes owner epoch and reconstructs three entries one page at a time. The second deliberately drops a successful reply between the authenticated adapter and the worker. A read finds an outstanding operation. A provider lookup proves the first execution absent, a new attempt gives an inconclusive outcome and a final lookup confirms its result. The contract checks final outputs and counts provider invocations.
+
+Seven more [runs of a typed workflow](../integration/agent/jobs.blood) exercise immediate replacement, a full provider budget, settlement after exhaustion, refusal, fenced absence, a lost wake reply and capped backoff. The [wake scenarios](../integration/agent/wakes.blood) release and reclaim a scheduled retry, then discard the session and resume from a leased read. The fixture advances its shared workflow clock deterministically while socket deadlines use the host's monotonic clock.
 
 ## Bind the two endpoints
 
 Use the [authenticated transport](transport.md) profile. Bind a distinct credential to `.Worker` and grant its numeric identity the exact program, workflow, version and operation policies on the server. The server recovers that identity from the authenticated channel. The task message contains no worker ID or caller-selected timestamp.
 
-The host binds a journal and queue, an `api.Clock`, a gateway and `dispatch.Access`. The [registered policy](../packages/dispatch/registered.blood) trusts a general workflow implementation under its pin. It checks allowed operation names and recovery modes. This policy excludes finite programs and the parallel and coordination instructions. Applications requiring stricter admission should supply an access policy that validates their decisions and evidence. Use the same authorization on every host that serves a namespace.
+The host binds a journal and queue, an `api.Clock`, a gateway and `dispatch.Access`. The [registered policy](../packages/dispatch/registered.blood) trusts a general workflow implementation under its pin. It checks each operation's name, recovery mode, settlement flag and complete retry policy. An ordinary grant leaves `settle` false and `retry` empty. A grant for `ctx.settle` must set `settle` true. A grant for explicit backoff must match the workflow's attempt limit, initial delay, maximum delay and multiplier. The host checks these restrictions again on recovered operations and retries. This policy excludes finite programs, runs with manual retries enabled, and the parallel and coordination instructions. Applications requiring stricter admission should supply an access policy that validates their decisions and evidence. Use the same authorization on every host that serves a namespace.
 
-The agent needs `transport.Workers`, `api.Clock`, `worker.Operations` and `agent.Halt`. The [client task](../integration/agent/main.blood) binds these to `loopback.Workers(endpoint, key)`, `loopback.Clock`, a provider and `agent.Watch(stop)`. For hosts with no cancellation signal use `agent.Running`. Keep the credential and stop source alive until their borrowers finish. Cross-host links need an authenticated encrypted route and synchronized clocks.
+The agent needs `transport.Workers`, `api.Clock`, `worker.Operations` and `agent.Halt`. The [client task](../integration/agent/main.blood) binds these to `loopback.Workers(endpoint, key)`, a shared test clock, a provider and `agent.Watch(stop)`. For a live wall clock bind `loopback.Clock`. For hosts with no cancellation signal use `agent.Running`. Keep the credential and stop source alive until their borrowers finish. Cross-host links need an authenticated encrypted route and synchronized clocks.
 
 ## Take one bounded turn
 
@@ -52,7 +54,7 @@ The [full workflow](../integration/agent/provider.blood) and [recovery path](../
 | `poll(config, limit)` | Observe up to 256 ordered candidates for one program. Each candidate can lose the race to claim. |
 | `claim(config, candidate, ttl_ms)` | Compare the candidate fence, advance the epoch and check the returned immutable pin. The lease lifetime is 1 through 86,400,000 ms. |
 | `read(config, handle)` | Recover the latest state of a run still leased to this worker. The reply never grants execution. |
-| `session.state()` | Borrow the last accepted state. Its pending request contains no dispatch authority. |
+| `session.state()` | Borrow the last accepted state. Its pending request and scheduled retry carry no dispatch authority. |
 | `session.renew(ttl_ms)` | Extend a live lease from host time. The new expiry must strictly exceed its predecessor. |
 | `drive(mut session, budget, workflow)` | Spend at most `budget` activations and at most `budget` provider executions. Return immediately on an unresolved wait. |
 | `reconcile(mut session, budget)` | With positive budget, perform one explicit provider lookup and at most `budget` freshly authorized executions. The returned count excludes the lookup. |
@@ -68,20 +70,32 @@ The default history limits are 100,000 entries and 64 MiB of canonical entry dat
 | `.Yielded` | Ready work remains after the budget. The owner may take another bounded turn. |
 | `.Blocked` | A timer, pause, deferred operation or other external dependency prevents progress. Wait for a notification or due time. |
 | `.NeedsEvidence` | A serial operation is outstanding. Use `reconcile` to look up evidence. |
-| `.Terminal` | The run has completed, failed or been cancelled. Read the status and output from the receipt. |
+| `.Terminal` | The run has completed, failed or been cancelled. Read the status, output and optional typed failure from the receipt. |
 | `.Halted` | The host requested stop. No new work starts. A stop inside an RPC sequence can instead return `.Unavailable`. |
 
 A provider receives the exact operation, attempt and execution identity. Fresh calls additionally carry the acknowledged dispatch fence. The agent checks that grant against the prior action and the new pending obligation, reads the exact acknowledged state again, checks local expiry and consumes a linear permit through `worker.dispatch`. A changed revision stops the call. A lease can still be lost after the final check. Providers must enforce their own idempotency, fencing and reconciliation guarantees across that boundary.
 
 A lost reply can represent a committed mutation. The agent invalidates the session before sending each mutation and restores it only after validation. On uncertainty, close it and use a new leased read or wait for a later claim. A stale release or expired lease cannot be renewed through the invalid session. The agent never replays an uncertain action.
 
-Use `.Confirmed` for durable evidence, `.FencedAbsent` only when the old execution cannot later take effect and `.Inconclusive` when evidence is unavailable. A missing lookup alone gives no authority. Confirmed evidence can complete a pending call. Fenced absence can authorize a different execution under the attempt limit. When the final allowed provider call reports absence and another attempt is possible, the agent leaves the existing obligation for lookup on a subsequent turn. This avoids spending an attempt that the current turn cannot send.
+## Report an operation outcome
+
+Use `.Confirmed` for durable evidence, `.FencedAbsent` only when the old execution cannot later take effect and `.Inconclusive` when evidence is unavailable. A missing lookup alone gives no authority. Use `.Failed(cause)` for a definitive negative outcome. Providers can report `.Final`, `.Refused` or `.Retryable`, with a reason and an optional canonical JSON partial result. The host reserves `.Exhausted` and `.Child` for its own conclusions.
+
+The first execution counts toward both attempt ceilings. The smaller attempt ceiling applies. A retryable failure or fenced absence can authorize another attempt while room remains. Without an explicit delay policy, that replacement can be immediate. If the current turn has already spent its provider budget, the agent leaves the previous obligation pending for an explicit lookup. It still reports evidence that schedules a delay or exhausts the ceiling.
+
+A delayed retry appears as `.Sleeping` with a deadline, an empty `pending` and a `retry` descriptor for the closed attempt. A later wake can grant only the next attempt of that exact operation at the acknowledged revision. A timer without the descriptor cannot grant an operation. After a lost wake reply, recover by reading the leased run. If it is executing, use `reconcile` to obtain evidence instead of sending again.
+
+On exhaustion, a typed retryable failure retains its reason and partial result. A workflow using `ctx.settle` can handle the recorded failure. An unhandled failure must match the history ordinal, scoped step address and cause before the host accepts a terminal failure proposal. An ordinary unsettled call that exhausts through fenced absence fails immediately without appending a workflow reply.
+
+## Observe time and shutdown
 
 The agent uses the greatest observed local and server time for expiry checks. Expiry is exclusive. No local clock rollback can revive an expired session. Renew before the next bounded turn if necessary. Workflow and provider callbacks are synchronous and must bound their own duration. A stop request cannot preempt arbitrary callback code or a blocking application service.
 
 ## Verification scope
 
-The [authority refinement](../packages/agent/refinement_tests.blood) explores one state and 112 edges at depth one. It crosses seven intents with sixteen delivery and state classes. The implementation path includes typed RPC decoding, successor validation, lease checks, revalidation and the provider dispatch boundary. A mutation that restores a missing grant must violate the specification.
+The [authority refinement](../packages/agent/refinement_tests.blood) explores one state and 247 edges at depth one. It crosses thirteen intents with nineteen delivery and state classes. The implementation path includes typed RPC decoding, successor validation, lease checks, revalidation and the provider dispatch boundary. Mutations that restore a missing grant, issue an operation on an ordinary timer or ignore changed retry policy must violate the specification.
+
+The [reporting refinement](../packages/agent/budget_refinement_tests.blood) checks 70 edges across five attempt configurations, seven evidence classes and both possible budget states. It compares reporting, holding or rejecting evidence against a transport that deliberately loses the response. A mutation that ignores the provider budget must fail. The [failure regressions](../packages/agent/failure_tests.blood) check history entries, terminal receipts, scheduled metadata and the ordinary wire format.
 
 The [lease lifecycle refinement](../packages/agent/session_refinement_tests.blood) exhausts 13 states and 104 edges. Its eight actions cover a clock rollback, both sides of the original expiry, extended expiry, stop, changed ownership, renewal and a lost renewal. It compares the exact error, high-water time, lease extension and ability to continue after each transition. A mutation that retains a session after a lost renewal must violate the model. The [lifecycle](../packages/agent/lifecycle_tests.blood) and [paging](../packages/agent/history_tests.blood) regressions separately exercise budget exhaustion, cancellation and bounded reconstruction.
 

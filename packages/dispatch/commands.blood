@@ -53,7 +53,7 @@ priv fn receipt(session: plasmaflow.durable.Session, now_ms: u64, include_start:
     if include_start { start = .Some(session.start_request().to_owned()) }
     let state = plasmaflow.tasks.State {
         view: session.query(), lease: session.lease(), pending: session.pending(),
-        deferred: session.deferral().is_some(), now_ms,
+        deferred: session.deferral().is_some(), now_ms, retry: session.retry(),
     }
     plasmaflow.tasks.Receipt { state, start, fresh }
 }

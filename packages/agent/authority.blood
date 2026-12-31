@@ -6,9 +6,10 @@ priv enum Expected {
     None,
     Lease(plasmaflow.leases.Action),
     First(plasmaflow.definition.Operation),
-    Retry,
+    Retry(plasmaflow.activation.Identity),
     Wake,
-    Resume,
+    Resume(plasmaflow.activation.Identity),
+    Fail,
 }
 
 priv fn expectation(action: plasmaflow.tasks.Action) -> Expected {
@@ -17,47 +18,60 @@ priv fn expectation(action: plasmaflow.tasks.Action) -> Expected {
             if step.action is .Call(operation) { return .First(operation.clone()) }
             .None
         },
-        .Observe { outcome: .FencedAbsent, .. } => .Retry,
-        .Observe { outcome: .Failed(cause), .. } => if cause.disposition == .Retryable { .Retry } else { .None },
+        .Propose(.Fail(_)) => .Fail,
+        .Observe { identity, outcome } => if retryable(outcome) { .Retry(identity) } else { .None },
         .Wake => .Wake,
-        .Resume(_) => .Resume,
+        .Resume(identity) => .Resume(identity),
         .Lease(change) => .Lease(change),
         _ => .None,
     }
 }
 
-priv fn permits(expected: Expected, previous: plasmaflow.tasks.State,
-    target: plasmaflow.types.Fence, work: plasmaflow.activation.Pending) -> bool {
-    if work.dispatch != .Some(target) || work.cancelling || previous.view.paused { return false }
+priv fn matches_attempt(expected: Expected, previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State,
+    work: plasmaflow.activation.Pending) -> bool {
     let identity = work.identity
-    if identity.run != target.run || identity.step != previous.view.steps { return false }
-    let new_execution = identity.execution == target.revision
+    if previous.view.paused || identity.step != previous.view.steps { return false }
+    let new_execution = identity.execution == current.view.fence.revision
     match expected {
         .First(operation) => previous.view.status == .Ready && new_execution
             && identity.attempt == 1 && operation == work.operation,
-        .Retry => {
+        .Retry(reported) => {
             let .Some(prior) = previous.pending else { return false }
-            previous.view.status == .Executing && !previous.deferred && new_execution && prior.operation.retry.is_none()
-                && identity.attempt > 1 && identity.attempt - 1 == prior.identity.attempt
-                && prior.operation == work.operation
+            previous.view.status == .Executing && !previous.deferred && new_execution
+                && reported == prior.identity && prior.operation.retry.is_none() && follows(work, prior)
         },
-        .Wake => previous.view.status == .Sleeping && new_execution && identity.attempt > 1,
-        .Resume => {
+        .Wake => {
+            let .Some(prior) = previous.retry else { return false }
+            let .Some(deadline) = previous.view.deadline_ms else { return false }
+            deadline <= current.now_ms && new_execution && follows(work, prior)
+        },
+        .Resume(reported) => {
             let .Some(prior) = previous.pending else { return false }
-            previous.deferred && identity == prior.identity && work.operation == prior.operation
+            previous.deferred && identity == reported && identity == prior.identity && work.operation == prior.operation
         },
-        .Lease(_) | .None => false,
+        .Lease(_) | .Fail | .None => false,
     }
 }
 
+/// Even without a fresh grant, the pending operation could become a lookup
+/// target. Bind the obligation to this action before accepting either value.
 priv fn validate_dispatch(expected: Expected, previous: plasmaflow.tasks.State, receipt: plasmaflow.tasks.Receipt)
     fails { plasmaflow.api.Error } {
-    let .Some(work) = receipt.fresh else { return }
+    if expected is .Lease(_) {
+        if receipt.fresh.is_some() { fail .Corrupt }
+        return
+    }
     let current = receipt.state
-    let .Some(pending) = current.pending else { fail .Corrupt }
+    let .Some(pending) = current.pending else {
+        if receipt.fresh.is_some() || expected is .First(_) | .Resume(_)
+            || (expected is .Wake && previous.retry.is_some()) { fail .Corrupt }
+        return
+    }
     if current.view.status != .Executing || current.view.paused || current.deferred
-        || work.identity != pending.identity || work.operation != pending.operation
-        || !permits(expected, previous, current.view.fence, work) { fail .Corrupt }
+        || !matches_attempt(expected, previous, current, pending) { fail .Corrupt }
+    let .Some(grant) = receipt.fresh else { return }
+    if grant.dispatch != .Some(current.view.fence) || grant.cancelling
+        || grant.identity != pending.identity || grant.operation != pending.operation { fail .Corrupt }
 }
 
 priv fn authorize(move fresh: Option<plasmaflow.activation.Pending>, target: plasmaflow.types.Fence)

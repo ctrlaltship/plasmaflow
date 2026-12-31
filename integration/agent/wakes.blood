@@ -1,0 +1,68 @@
+namespace agentcheck
+
+priv fn schedule(mut session: plasmaflow.agent.Session, job: Job, attempt: u32)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let now = plasmaflow.api.Clock.now_ms()
+    let progress = run_job(mut session, 1)?
+    require(progress.reason == .Blocked && progress.dispatches == 1, "retry was not durably scheduled")?
+    let state = session.state()
+    let .Some(prior) = state.retry else { fail Failure { rule: "missing scheduled metadata" } }
+    let delay = if attempt == 1 { 10u64 } else { 16u64 }
+    require(state.view.deadline_ms == .Some(now + delay) && state.pending.is_none(), "wrong retry deadline")?
+    require(prior.identity.attempt == attempt && prior.identity.execution + 1 == state.view.fence.revision,
+        "retry predecessor changed")?
+    require(prior.operation.retry == operation(job).retry && prior.dispatch.is_none(), "retry policy or authority")?
+    require(run_job(mut session, 1)?.reason == .Blocked, "early wake")?
+    require((try plasmaflow.agent.reconcile(mut session, 1)) is .Err(.Invalid), "lookup on a closed attempt")?
+}
+
+priv fn lose_wake(endpoint: plasmaflow.loopback.Endpoint, key: plasmaflow.transport.Credential)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, plasmaflow.transport.Workers,
+        plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let session = plasmaflow.agent.read(retry_config(), job_handle(.LostWake))?
+    defer session.close()
+    let lost = provide { LoseReply(endpoint, key) } { try run_job(mut session, 1) }
+    require(lost is .Err(.UnknownCommit), "lost wake response was misclassified")?
+    require((try run_job(mut session, 1)) is .Err(.Stale), "retried a lost wake")?
+}
+
+priv fn lost_wake(endpoint: plasmaflow.loopback.Endpoint, key: plasmaflow.transport.Credential,
+    clock: std.sync.Mutex<u64>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, plasmaflow.transport.Workers,
+        plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let first = claim_job(.LostWake)?
+    schedule(mut first, .LostWake, 1) catch { error => { first.close(); fail error } }
+    first.close()
+    tick(clock, 10)
+    lose_wake(endpoint, key)?
+    let recovered = plasmaflow.agent.read(retry_config(), job_handle(.LostWake))?
+    defer recovered.close()
+    let .Some(work) = recovered.state().pending else { fail Failure { rule: "missing recovered attempt" } }
+    require(work.identity.attempt == 2 && work.dispatch.is_none(), "recovered a wake permission")?
+    require(run_job(mut recovered, 1)?.reason == .NeedsEvidence, "repeated an unacknowledged wake")?
+    require(plasmaflow.agent.reconcile(mut recovered, 1)? == 0, "exhaustion minted another attempt")?
+    require(run_job(mut recovered, 1)?.reason == .Terminal, "missing exhaustion settlement")?
+}
+
+priv fn scheduled_retry(clock: std.sync.Mutex<u64>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let first = claim_job(.Scheduled)?
+    schedule(mut first, .Scheduled, 1) catch { error => { first.close(); fail error } }
+    first.renew(TTL_MS * 2) catch { error => { first.close(); fail error } }
+    first.release()?
+    tick(clock, 9)
+    require(plasmaflow.agent.poll(retry_config(), 1)?.is_empty(), "schedule was visible early")?
+    tick(clock, 1)
+    let second = claim_job(.Scheduled)?
+    schedule(mut second, .Scheduled, 2) catch { error => { second.close(); fail error } }
+    second.close()
+    tick(clock, 16)
+    let restored = plasmaflow.agent.read(retry_config(), job_handle(.Scheduled))?
+    defer restored.close()
+    let result = run_job(mut restored, 3)?
+    require(result.reason == .Terminal && result.dispatches == 1, "restarted scheduled retry")?
+}

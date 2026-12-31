@@ -33,7 +33,12 @@ priv fn validate_successor(session: Session, expected: Expected, target: plasmaf
     if next.view.fence != target { fail .Stale }
     if receipt.start.is_some() || next.view.steps < session.state.view.steps
         || next.view.steps - session.state.view.steps > 1 { fail .Corrupt }
-    validate_state(next, session.start.limits)?
+    validate_state(next, session.start)?
+    validate_schedule(session, expected, next)?
+    if expected is .Fail {
+        let .Some(failure) = next.view.failure else { fail .Corrupt }
+        if !session.history.proves(failure) { fail .Corrupt }
+    }
     validate_dispatch(expected, session.state, receipt)?
     if expected is .Lease(action) {
         validate_lease(session.state, next, action)?
@@ -46,7 +51,8 @@ priv fn validate_lease(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.
     action: plasmaflow.leases.Action) fails { plasmaflow.api.Error } {
     if next.view.status != previous.view.status || next.view.steps != previous.view.steps
         || next.view.paused != previous.view.paused || next.view.deadline_ms != previous.view.deadline_ms
-        || next.pending != previous.pending || next.deferred != previous.deferred { fail .Corrupt }
+        || next.pending != previous.pending || next.deferred != previous.deferred
+        || next.retry != previous.retry { fail .Corrupt }
     if action is .Release {
         if next.lease.is_some() { fail .Corrupt }
         return

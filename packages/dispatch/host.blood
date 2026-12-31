@@ -92,6 +92,7 @@ priv fn load(worker: u64, handle: plasmaflow.api.Handle) -> plasmaflow.durable.S
     errdefer session.close()
     Access.admit(worker, session.start_request())?
     if session.pending() is .Some(pending) { Access.operation(worker, session.start_request(), pending)? }
+    if session.retry() is .Some(retry) { Access.operation(worker, session.start_request(), retry)? }
     move session
 }
 

@@ -1,21 +1,56 @@
 namespace plasmaflow.agent
 
 @derive(Copy, Eq, Show, std.Variants)
-priv enum Intent { First, Absent, Resume, Wake, Renew, Record, Confirmed }
+priv enum Intent {
+    First, Absent, Retryable, Final, Delayed, Resume, Wake, EarlyWake, Timer,
+    Cancelling, Renew, Record, Confirmed,
+}
 
 @derive(Copy, Eq, Show, std.Variants)
 priv enum Fault {
     Clean, Lost, NoGrant, WrongEpoch, WrongTarget, WrongExecution, WrongStep, WrongAttempt,
     ChangedInput, RestoredAuthority, Cancelled, Paused, Deferred, Peer, Expired, ChangedRead,
+    ChangedPolicy, ChangedSettlement, SubstitutedOperation,
 }
 
 @derive(Copy, Eq)
 priv struct Case { priv intent: Intent, priv fault: Fault }
 
+priv fn delayed() -> plasmaflow.activation.Pending {
+    let descriptor = work()
+    descriptor.operation.retry = .Some(.{ attempts: 2, initial_ms: 10 })
+    move descriptor
+}
+
+priv fn scheduled(deadline: u64) -> plasmaflow.tasks.State {
+    let prior = delayed()
+    prior.identity.execution -= 1
+    let state = ready()
+    state.view.status = .Sleeping
+    state.view.deadline_ms = .Some(deadline)
+    state.retry = .Some(move prior)
+    move state
+}
+
 priv fn prior(intent: Intent) -> plasmaflow.tasks.State {
     match intent {
-        .Absent | .Confirmed => pending(),
-        .Wake => {
+        .Absent | .Retryable | .Final | .Confirmed => pending(),
+        .Delayed => {
+            let state = pending()
+            state.pending = .Some(delayed())
+            move state
+        },
+        .Cancelling => {
+            let state = pending()
+            state.view.status = .Cancelling
+            let current = work()
+            current.cancelling = true
+            state.pending = .Some(move current)
+            move state
+        },
+        .Wake => scheduled(70),
+        .EarlyWake => scheduled(101),
+        .Timer => {
             let state = ready()
             state.view.status = .Sleeping
             state.view.deadline_ms = .Some(70)
@@ -35,9 +70,13 @@ priv fn action(intent: Intent) -> plasmaflow.tasks.Action {
     let identity = work().identity
     match intent {
         .First => .Propose(.Request(.{ name: "scale", action: .Call(work().operation.clone()) })),
-        .Absent => .Observe { identity, outcome: .FencedAbsent },
+        .Absent | .Cancelling => .Observe { identity, outcome: .FencedAbsent },
+        .Retryable | .Delayed => .Observe {
+            identity, outcome: .Failed(.{ disposition: .Retryable, reason: "busy" }),
+        },
+        .Final => .Observe { identity, outcome: .Failed(.{ disposition: .Final, reason: "rejected" }) },
         .Resume => .Resume(identity),
-        .Wake => .Wake,
+        .Wake | .EarlyWake | .Timer => .Wake,
         .Renew => .Lease(.Renew(200)),
         .Record => .Propose(.Request(.{ name: "record", action: .Record("1") })),
         .Confirmed => .Observe { identity, outcome: .Confirmed("42") },
@@ -47,9 +86,14 @@ priv fn action(intent: Intent) -> plasmaflow.tasks.Action {
 priv fn candidate(item: Case) -> plasmaflow.tasks.Receipt {
     let state = pending()
     state.view.fence.revision += 1
-    let grant = work()
+    let grant = if item.intent is .Delayed | .Wake | .EarlyWake | .Timer { delayed() } else { work() }
     if item.intent != .Resume { grant.identity.execution = state.view.fence.revision }
-    if item.intent is .Absent | .Wake { grant.identity.attempt = 2 }
+    if item.intent is .Absent | .Retryable | .Final | .Delayed | .Wake | .EarlyWake | .Timer | .Cancelling {
+        grant.identity.attempt = 2
+    }
+    if item.fault == .SubstitutedOperation { grant.operation.input = "22" }
+    if item.fault == .ChangedPolicy { grant.operation.retry = .Some(.{ attempts: 2, initial_ms: 20 }) }
+    if item.fault == .ChangedSettlement { grant.operation.settle = .Some(true) }
     if item.fault == .WrongStep { grant.identity.step += 1; state.view.steps += 1 }
     if item.fault == .WrongExecution { grant.identity.execution -= 1 }
     if item.fault == .WrongAttempt { grant.identity.attempt = 3 - grant.identity.attempt }

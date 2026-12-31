@@ -4,6 +4,8 @@ namespace plasmaflow.dispatch
 pub struct Operation {
     pub name: str,
     pub recovery: plasmaflow.definition.Recovery,
+    pub settle: bool = false,
+    pub retry: Option<plasmaflow.definition.Retry> = .None,
 }
 
 /// A registration authorizes a trusted general workflow implementation.
@@ -39,8 +41,10 @@ priv fn registered(programs: Vec<Program>, worker: u64, start: plasmaflow.api.St
 }
 
 priv fn permitted(registered: Program, operation: plasmaflow.definition.Operation) fails { plasmaflow.api.Error } {
+    if !operation.valid() { fail .Invalid }
     for listed in registered.operations {
-        if listed.name == operation.name && listed.recovery == operation.recovery { return }
+        if listed.name == operation.name && listed.recovery == operation.recovery
+            && listed.settle == operation.settles() && listed.retry == operation.retry { return }
     }
     fail .Denied
 }
@@ -58,6 +62,7 @@ pub layer Registered(programs: view Vec<Program>): Access {
         decision: plasmaflow.definition.Decision) fails { plasmaflow.api.Error } {
         let program = registered(programs, worker, start)?
         if !start.handle.matches(snapshot.base) { fail .WrongVersion }
+        if decision is .Fail(claimed) && !snapshot.history.proves(claimed) { fail .Denied }
         if decision is .Request(step) {
             if step.action is .Parallel(_) | .Coordinate(_) { fail .Denied }
             if step.action is .Call(operation) { permitted(program, operation)? }
@@ -72,6 +77,7 @@ pub layer Registered(programs: view Vec<Program>): Access {
     fn reply(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending,
         outcome: plasmaflow.activation.Outcome) fails { plasmaflow.api.Error } {
         permitted(registered(programs, worker, start)?, pending.operation)?
+        if outcome is .Failed(cause) && !cause.reportable() { fail .Invalid }
         if outcome is .Confirmed(value) {
             plasmaflow.codec.validate(value) catch { _ => fail .Invalid }
         }

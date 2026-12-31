@@ -1,0 +1,130 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Attempts { Immediate, Last, Backoff, OperationLimit, RunLimit }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Evidence { Confirmed, Absent, Retryable, Final, Refused, Reserved, Unknown }
+
+@derive(Copy, Eq)
+priv struct BudgetCase { priv attempts: Attempts, priv evidence: Evidence, priv room: bool }
+
+@derive(Copy, Eq)
+priv enum Report { Submit, Hold, Reject, Unexpected }
+
+@derive(Copy)
+priv struct BudgetModel {}
+
+impl verify.Model<bool, BudgetCase> for BudgetModel {
+    fn init(_spec: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_spec: Self, _prior: bool, mut out: Vec<BudgetCase>) {
+        for attempts in Attempts.values() {
+            for evidence in Evidence.values() {
+                for room in [true, false] { out.push(.{ attempts, evidence, room }) }
+            }
+        }
+    }
+
+    fn step(_spec: Self, prior: bool, _item: BudgetCase) -> Option<bool> { .Some(prior) }
+
+    fn check(_spec: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<BudgetCase> for BudgetModel {
+    fn action_name(_spec: Self, item: BudgetCase) -> str { "${item.attempts} ${item.evidence} ${item.room}" }
+}
+
+priv fn expected_report(item: BudgetCase) -> Report {
+    if item.evidence == .Reserved { return .Reject }
+    if item.evidence == .Unknown { return .Hold }
+    if item.attempts == .Immediate && !item.room && item.evidence is .Absent | .Retryable { return .Hold }
+    .Submit
+}
+
+priv fn outstanding(attempts: Attempts) -> plasmaflow.activation.Pending {
+    let request = work()
+    if attempts is .Last | .OperationLimit | .RunLimit { request.identity.attempt = 2 }
+    if attempts is .Backoff | .OperationLimit | .RunLimit {
+        let ceiling = if attempts == .RunLimit { 3u32 } else { 2u32 }
+        request.operation.retry = .Some(.{ attempts: ceiling })
+    }
+    move request
+}
+
+priv fn outcome(evidence: Evidence) -> plasmaflow.activation.Outcome {
+    match evidence {
+        .Confirmed => .Confirmed("42"),
+        .Absent => .FencedAbsent,
+        .Retryable => .Failed(.{ disposition: .Retryable, reason: "busy" }),
+        .Final => .Failed(.{ disposition: .Final, reason: "closed" }),
+        .Refused => .Failed(.{ disposition: .Refused, reason: "declined" }),
+        .Reserved => .Failed(.{ disposition: .Exhausted, reason: "forged" }),
+        .Unknown => .Inconclusive,
+    }
+}
+
+/// A deliberately lost response makes every transmitted mutation observable
+/// through the one-way invalidation of the real agent session.
+priv fn report(item: BudgetCase) -> Report fails { plasmaflow.api.Error } {
+    provide { Running, At(100), Lost } {
+        let state = pending()
+        let request = outstanding(item.attempts)
+        let identity = request.identity
+        state.pending = .Some(move request)
+        let session = owner(move state)?
+        defer session.close()
+        if item.attempts == .OperationLimit { session.start.limits.attempts = 3 }
+        let response = try observe(mut session, identity, outcome(item.evidence), item.room)
+        match move response {
+            .Err(.UnknownCommit) => if session.usable { Report.Unexpected } else { Report.Submit },
+            .Err(.Invalid) => if session.usable { Report.Reject } else { Report.Unexpected },
+            .Ok(.None) => if session.usable { Report.Hold } else { Report.Unexpected },
+            .Ok(.Some(permit)) => {
+                let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+                .Unexpected
+            },
+            .Err(_) => .Unexpected,
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Reporter { priv overspend: bool, priv result: Report = .Unexpected }
+
+impl verify.Sut<bool, BudgetCase> for Reporter {
+    fn reset(mut sut: Self) { sut.result = .Unexpected }
+    fn observe(_sut: Self) -> bool { false }
+    fn apply(mut sut: Self, item: BudgetCase) fails { verify.Refused } {
+        let actual = item
+        if sut.overspend { actual.room = true }
+        sut.result = report(actual) catch { _ => fail verify.Refused {} }
+    }
+}
+
+impl verify.Snapshot<bool> for Reporter {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.result = .Unexpected }
+}
+
+priv fn prove_budget(overspend: bool) -> verify.Proof<BudgetCase> needs { std.test.Asserts } {
+    let spec = verify.spec<BudgetModel, bool, BudgetCase>(BudgetModel {})
+    let found = spec.try_explore(.{ name: "bounded retry admission" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 70, depth: 1, .. } }
+    let reporter = Reporter { overspend }
+    spec.try_refine_out(
+        found.space, mut reporter, .{ name: "reporting provider evidence" },
+        { state => state },
+        { _prior, item, sut => sut.result == expected_report(item) },
+    )
+}
+
+test "only immediate replacements are withheld when a send budget is full" {
+    prove_budget(false).assert_proved()
+}
+
+test "ignoring the final provider slot violates the retry contract" {
+    assert prove_budget(true) is .Violated { .. }
+}

@@ -22,12 +22,15 @@ impl verify.Named<Case> for Contract {
 }
 
 priv fn should_execute(item: Case) -> bool {
-    item.fault == .Clean && (item.intent is .First | .Absent | .Resume | .Wake)
+    item.fault == .Clean && (item.intent is .First | .Absent | .Retryable | .Resume | .Wake)
 }
+
+@derive(Copy, Eq)
+priv enum Mutation { None, RestoreGrant, TimerGrants, IgnorePolicy }
 
 @derive(Copy)
 priv struct Worker {
-    priv restore_grant: bool,
+    priv mutation: Mutation,
     priv executed: bool = false,
 }
 
@@ -35,7 +38,9 @@ impl verify.Sut<bool, Case> for Worker {
     fn reset(mut sut: Self) { sut.executed = false }
     fn apply(mut sut: Self, item: Case) fails { verify.Refused } {
         let delivered = item
-        if sut.restore_grant && delivered.fault == .NoGrant { delivered.fault = .Clean }
+        if sut.mutation == .RestoreGrant && delivered.fault == .NoGrant { delivered.fault = .Clean }
+        if sut.mutation == .TimerGrants && delivered.intent == .Timer { delivered.intent = .Wake }
+        if sut.mutation == .IgnorePolicy && delivered.fault == .ChangedPolicy { delivered.fault = .Clean }
         sut.executed = (try execute_once(delivered)) is .Ok(true)
     }
     fn observe(_sut: Self) -> bool { false }
@@ -46,13 +51,13 @@ impl verify.Snapshot<bool> for Worker {
     fn restore(mut sut: Self, move _snap: bool) { sut.executed = false }
 }
 
-priv fn prove(restore_grant: bool) -> verify.Proof<Case> needs { std.test.Asserts } {
+priv fn prove(mutation: Mutation) -> verify.Proof<Case> needs { std.test.Asserts } {
     let spec = verify.spec<Contract, bool, Case>(Contract {})
     let found = spec.try_explore(.{ name: "worker execution rights" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
-    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 112, depth: 1, .. } }
-    let worker = Worker { restore_grant }
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 247, depth: 1, .. } }
+    let worker = Worker { mutation }
     spec.try_refine_out(
         found.space, mut worker, .{ name: "remote worker" },
         { state => state },
@@ -61,9 +66,11 @@ priv fn prove(restore_grant: bool) -> verify.Proof<Case> needs { std.test.Assert
 }
 
 test "only current fresh commitments authorize provider execution" {
-    prove(false).assert_proved()
+    prove(.None).assert_proved()
 }
 
-test "restoring lost authority from pending state violates the worker contract" {
-    assert prove(true) is .Violated { .. }
+test "restored authority, timer grants and changed retry policies violate the worker contract" {
+    for mutation in [Mutation.RestoreGrant, .TimerGrants, .IgnorePolicy] {
+        assert prove(mutation) is .Violated { .. }
+    }
 }
