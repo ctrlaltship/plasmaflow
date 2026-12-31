@@ -338,9 +338,15 @@ priv fn policy() -> Vec<Rule> {
             deps: ["plasmaflow.api", "plasmaflow.durable", "plasmaflow.engine", "plasmaflow.store"],
         },
         .{
+            name: "journalfaults",
+            path: "integration/journalfaults",
+            deps: ["plasmaflow.store", "plasmaflow.types"],
+        },
+        .{
             name: "operationcheck",
             path: "integration/operationcheck",
             deps: [
+                "journalfaults",
                 "plasmaflow",
                 "plasmaflow.activation",
                 "plasmaflow.api",
@@ -350,7 +356,6 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.operations",
                 "plasmaflow.runner",
                 "plasmaflow.store",
-                "plasmaflow.types",
                 "plasmaflow.worker",
             ],
         },
@@ -358,6 +363,7 @@ priv fn policy() -> Vec<Rule> {
             name: "coordinationcheck",
             path: "integration/coordination",
             deps: [
+                "journalfaults",
                 "plasmaflow.api",
                 "plasmaflow.bridge",
                 "plasmaflow.coordination",
@@ -531,6 +537,7 @@ priv fn policy() -> Vec<Rule> {
             name: "fanoutcheck",
             path: "integration/fanout",
             deps: [
+                "journalfaults",
                 "plasmaflow",
                 "plasmaflow.activation",
                 "plasmaflow.api",
@@ -549,6 +556,7 @@ priv fn policy() -> Vec<Rule> {
             name: "relationscheck",
             path: "integration/relations",
             deps: [
+                "journalfaults",
                 "plasmaflow",
                 "plasmaflow.activation",
                 "plasmaflow.api",
@@ -670,6 +678,7 @@ priv fn policy() -> Vec<Rule> {
             name: "resolutioncheck",
             path: "integration/resolution",
             deps: [
+                "journalfaults",
                 "plasmaflow.activation",
                 "plasmaflow.api",
                 "plasmaflow.definition",

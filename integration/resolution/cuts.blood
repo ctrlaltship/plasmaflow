@@ -5,45 +5,16 @@ priv const PAUSE_RACE: u64 = 8506
 priv const SAME_RACE: u64 = 8507
 priv const CLIENT_KEY: u64 = 9
 
-@derive(Eq)
-priv enum Intervention { Before, After, Compete(plasmaflow.store.Change) }
-
-/// Keep the actual storage CAS, including the race between lookup and append.
-priv layer Interrupted(move point: Intervention): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
-    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.head(run)?
-    }
-
-    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.lookup(run, command)?
-    }
-
-    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.page(run, after)?
-    }
-
-    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
-        fails { plasmaflow.store.Fault } {
-        if point is .Before { fail .Unavailable }
-        if point is .Compete(winner) {
-            if !(plasmaflow.store.Journal.append(winner, false)? is .Fresh(_)) { fail .InvalidData }
-        }
-        let answer = plasmaflow.store.Journal.append(change, create)?
-        if point is .After && answer is .Fresh(_) { fail .AmbiguousCommit }
-        answer
-    }
-}
-
 priv fn lose_reply() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
     let run = ambiguous(LOST)?
     defer run.close()
     let record = proof(run.fence(), pending(run)?, .Confirmed(confirmed()))
-    provide { Interrupted(.Before) } {
+    provide { journalfaults.Interrupt(.Any, .Before) } {
         let failed = try review(record, REVIEW_MS)
         require(failed is .Err(.Rejected(.Unavailable)), "write failure looked decisive")?
     }
     require(plasmaflow.durable.query(handle(LOST))? == run.query(), "rejected evidence changed the run")?
-    provide { Interrupted(.After) } {
+    provide { journalfaults.Interrupt(.Any, .After) } {
         let uncertain = try review(record, REVIEW_MS)
         require(uncertain is .Err(.Rejected(.UnknownCommit)), "lost evidence receipt appeared definitive")?
     }
@@ -88,7 +59,7 @@ priv fn race(id: u64, same: bool) needs { plasmaflow.store.Journal } fails { Fai
     let change = plasmaflow.store.Change {
         expected, command, event: plasmaflow.durable.encode(winner)?, wake_at: if same { .Some(0) } else { .None },
     }
-    provide { Interrupted(.Compete(move change)) } {
+    provide { journalfaults.Interrupt(.Any, .Compete(move change)) } {
         let response = try review(record, REVIEW_MS + 1)
         if same {
             require(response is .Ok(ack) && ack.duplicate, "simultaneous review did not reuse the original receipt")?

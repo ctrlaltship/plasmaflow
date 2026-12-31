@@ -12,7 +12,7 @@ priv fn interrupt_launch() needs { plasmaflow.store.Journal } fails { Failure } 
     require(blocked(drive(mut parent, START_MS)?), "join did not await launch authorization")?
     let log = coordinator()?
     let child = handle(UNCERTAIN_CHILD)
-    provide { Interrupted(UNCERTAIN_CHILD, .After), plasmaflow.durable.Gateway } {
+    provide { journalfaults.Interrupt(.Run(UNCERTAIN_CHILD), .After), plasmaflow.durable.Gateway } {
         let launched = try log.dispatch(child, START_MS)
         require(launched is .Err(.Gateway(.UnknownCommit)), "lost launch receipt appeared definitive")?
     }

@@ -107,6 +107,7 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`measure`](../tools/measure/package.blood) | Time checks, proofs and tests with cached verdicts disabled | Env, Process, Stdio |
 | [`profiles`](../integration/profiles/package.blood) | Run the shared behavior suite with disjoint journal namespaces | None |
 | [`recovery`](../integration/recovery/package.blood) | Replace an owner during a call, timer and signal | None |
+| [`journalfaults`](../integration/journalfaults/package.blood) | Interrupt a real journal before or after a write, or race a competing writer | None |
 | [`catalogcheck`](../integration/catalog/package.blood) | Restore admission pins and enforce hosted grants | None |
 | [`operationcheck`](../integration/operationcheck/package.blood) | Resume durable operations, receipts and deferrals | None |
 | [`settlementcheck`](../integration/settlement/package.blood) | Distinguish typed failure, exhaustion, backoff and cancellation | None |

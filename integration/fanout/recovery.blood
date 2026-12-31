@@ -2,34 +2,13 @@ namespace fanoutcheck
 
 priv const LOST_REPLY_RUN: u64 = 8106
 
-priv layer LostReply: plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
-    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.head(run)?
-    }
-
-    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.lookup(run, command)?
-    }
-
-    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.page(run, after)?
-    }
-
-    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
-        fails { plasmaflow.store.Fault } {
-        let result = plasmaflow.store.Journal.append(change, create)?
-        if result is .Fresh(_) { fail .AmbiguousCommit }
-        result
-    }
-}
-
 priv fn lose_claim_reply() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
     let session = begin(LOST_REPLY_RUN)?
     defer session.close()
     issue(mut session, "start", .Start(operation(41)))?
     issue(mut session, "answer", .Join([1]))?
     let previous = session.fence()
-    provide { LostReply } {
+    provide { journalfaults.Interrupt(.Any, .After) } {
         let result = try passive(mut session, .Parallel(.Claim(1)))
         require(result is .Err(.Storage(.AmbiguousCommit)), "lost claim reply yielded a grant")?
     }

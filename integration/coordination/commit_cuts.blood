@@ -1,30 +1,5 @@
 namespace coordinationcheck
 
-@derive(Copy, Eq)
-priv enum Cut { Before, After }
-
-priv layer Interrupted(move point: Cut): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
-    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.head(run)?
-    }
-
-    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.lookup(run, command)?
-    }
-
-    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.page(run, after)?
-    }
-
-    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
-        fails { plasmaflow.store.Fault } {
-        if point == .Before { fail .Unavailable }
-        let result = plasmaflow.store.Journal.append(change, create)?
-        if result is .Fresh(_) { fail .AmbiguousCommit }
-        result
-    }
-}
-
 priv fn commit_cuts(mut session: plasmaflow.coordination.Session)
     needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
     let claim = plasmaflow.coordination.Claim {
@@ -33,11 +8,11 @@ priv fn commit_cuts(mut session: plasmaflow.coordination.Session)
     let request = plasmaflow.coordination.Command { key: 601, at_ms: 101, action: .Acquire(move claim) }
     let prior = session.revision()
     let ticket = plasmaflow.coordination.Token { owner: owner(601), ticket: prior + 1 }
-    provide { Interrupted(.Before) } {
+    provide { journalfaults.Interrupt(.Any, .Before) } {
         require((try session.submit(request)) is .Err(.Storage(.Unavailable)), "write failure disappeared")?
     }
     require(session.revision() == prior && session.position(ticket).is_none(), "pre-commit change escaped")?
-    provide { Interrupted(.After) } {
+    provide { journalfaults.Interrupt(.Any, .After) } {
         require((try session.submit(request)) is .Err(.Storage(.AmbiguousCommit)), "lost commit appeared fresh")?
     }
     require(session.revision() == prior && session.position(ticket).is_none(), "uncertain change escaped")?
@@ -73,7 +48,7 @@ priv fn replacement_cuts(mut session: plasmaflow.coordination.Session)
     let next = replace_twice(workflow.handle) catch { _ => fail Failure { rule: "parent handoff failed" } }
     let forged = plasmaflow.types.Fence { epoch: next.epoch + 1, ..next }
     require((try session.follow(forged, 103)) is .Err(.Stale), "accepted an invented epoch")?
-    provide { Interrupted(.After) } {
+    provide { journalfaults.Interrupt(.Any, .After) } {
         require((try session.follow(next, 103)) is .Err(.Storage(.AmbiguousCommit)), "lost transfer appeared fresh")?
     }
     session.refresh()?

@@ -3,28 +3,6 @@ namespace operationcheck
 priv const LOST_ACK_RUN: u64 = 6208
 priv const REVOKED_RUN: u64 = 6209
 
-/// The inner journal commits. Only the acknowledgment disappears.
-priv layer LostAck: plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
-    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.head(run)?
-    }
-
-    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.page(run, after)?
-    }
-
-    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.lookup(run, command)?
-    }
-
-    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
-        fails { plasmaflow.store.Fault } {
-        let result = plasmaflow.store.Journal.append(change, create)?
-        if result is .Fresh(_) { fail .AmbiguousCommit }
-        result
-    }
-}
-
 priv layer Revoked: plasmaflow.operations.ServicePort needs { plasmaflow.operations.ContextPort } {
     fn resolve(identity: plasmaflow.activation.Identity, name: str) -> plasmaflow.operations.ServiceGrant
         fails { plasmaflow.operations.Error } {
@@ -51,7 +29,7 @@ priv fn check_uncertain_send() needs { plasmaflow.store.Journal } fails { Failur
     defer session.close()
     let grant = issue(mut session, START_MS, call("uncertain"))?
     let ctx = plasmaflow.operations.Context.new(grant.identity)
-    provide { LostAck, Instant(START_MS), plasmaflow.operationhost.Journal(grant), Documents } {
+    provide { journalfaults.Interrupt(.Any, .After), Instant(START_MS), plasmaflow.operationhost.Journal(grant), Documents } {
         require((try attempt_upload(ctx)) is .Err(.UnknownCommit), "lost acknowledgment exposed a send")?
         require((try ctx.assert_active()) is .Err(.UnknownCommit), "uncertain binding kept authority")?
     }

@@ -1,0 +1,38 @@
+namespace journalfaults
+
+@derive(Copy, Eq)
+pub enum Stream { Any, Run(u64) }
+
+@derive(Eq)
+pub enum Point { Before, After, Compete(plasmaflow.store.Change) }
+
+/// Keep the real journal, including duplicate detection and compare-and-swap.
+/// The selected interruption applies only within this provider's scope.
+pub layer Interrupt(stream: Stream, move point: Point): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        if stream is .Run(id) && change.expected.run != id {
+            return plasmaflow.store.Journal.append(change, create)?
+        }
+        if point is .Before { fail .Unavailable }
+        if point is .Compete(winner) {
+            if winner.expected.run != change.expected.run { fail .InvalidData }
+            if !(plasmaflow.store.Journal.append(winner, false)? is .Fresh(_)) { fail .InvalidData }
+        }
+        let receipt = plasmaflow.store.Journal.append(change, create)?
+        if point is .After && receipt is .Fresh(_) { fail .AmbiguousCommit }
+        receipt
+    }
+}

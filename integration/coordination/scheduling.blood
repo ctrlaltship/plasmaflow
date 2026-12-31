@@ -13,11 +13,11 @@ priv fn scheduling_claim(mut session: plasmaflow.coordination.Session, id: u64, 
 priv fn interrupt_expiry(mut session: plasmaflow.coordination.Session, at_ms: u64)
     needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
     let prior = session.revision()
-    provide { Interrupted(.Before) } {
+    provide { journalfaults.Interrupt(.Any, .Before) } {
         require((try session.expire(at_ms)) is .Err(.Storage(.Unavailable)), "expiry ignored failed append")?
     }
     require(session.revision() == prior && session.deadline() == .Some(at_ms), "early expiry escaped")?
-    provide { Interrupted(.After) } {
+    provide { journalfaults.Interrupt(.Any, .After) } {
         require((try session.expire(at_ms)) is .Err(.Storage(.AmbiguousCommit)), "lost expiry appeared fresh")?
     }
     require(session.revision() == prior && session.deadline() == .Some(at_ms), "uncertain expiry escaped")?

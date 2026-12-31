@@ -7,9 +7,6 @@ priv enum Stage { Acquire, Write, Close }
 priv enum Target { Coordinator, Parent }
 
 @derive(Copy, Eq)
-priv enum Cut { Before, After }
-
-@derive(Copy, Eq)
 priv struct Checkpoint { pub id: u64, pub stage: Stage, pub target: Target }
 
 priv fn checkpoints() -> Vec<Checkpoint> {
@@ -21,30 +18,6 @@ priv fn checkpoints() -> Vec<Checkpoint> {
         .{ id: 8334, stage: .Close, target: .Coordinator },
         .{ id: 8335, stage: .Close, target: .Parent },
     ]
-}
-
-/// Forward the other journal unchanged, including reads used to recover an earlier coordinator receipt.
-priv layer Interrupted(stream: u64, cut: Cut): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
-    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.head(run)?
-    }
-
-    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.lookup(run, command)?
-    }
-
-    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
-        plasmaflow.store.Journal.page(run, after)?
-    }
-
-    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
-        fails { plasmaflow.store.Fault } {
-        if change.expected.run != stream { return plasmaflow.store.Journal.append(change, create)? }
-        if cut == .Before { fail .Unavailable }
-        let result = plasmaflow.store.Journal.append(change, create)?
-        if result is .Fresh(_) { fail .AmbiguousCommit }
-        result
-    }
 }
 
 priv fn resource(id: u64) -> str { "cut-$id" }
@@ -68,11 +41,11 @@ priv fn reach(mut session: plasmaflow.durable.Session, stage: Stage)
         "driver did not stop at the intended request")?
 }
 
-priv fn interrupt(mut session: plasmaflow.durable.Session, stream: u64, cut: Cut)
+priv fn interrupt(mut session: plasmaflow.durable.Session, stream: u64, move cut: journalfaults.Point)
     needs { plasmaflow.store.Journal } fails { Failure } {
     let prior = session.query()
     let expected = if cut == .Before { plasmaflow.api.Error.Unavailable } else { plasmaflow.api.Error.UnknownCommit }
-    provide { Interrupted(stream, cut) } {
+    provide { journalfaults.Interrupt(.Run(stream), move cut) } {
         let run = try run_slice(mut session, START_MS, 1)
         require(run is .Err(reason) && reason == expected, "driver lost the boundary failure")?
     }

@@ -3,6 +3,7 @@ Package {
     caps: []
     test_caps: []
     deps: [
+        Dep { name: "journalfaults" }
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.bridge" }
         Dep { name: "plasmaflow.coordination" }
