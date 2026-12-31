@@ -5,25 +5,26 @@ priv const MAX_SCOPE_DEPTH: u32 = 128
 priv struct Location {
     priv path: str,
     priv depth: u32,
-    priv steps: Map<str, u64>,
-    priv children: Map<str, u64>,
+    priv counters: ReplayBuffers,
 }
 
 priv fn root_location() -> Location {
-    Location { path: "", depth: 0, steps: Map.new(), children: Map.new() }
+    Location { path: "", depth: 0, counters: ReplayBuffers.new() }
 }
 
 priv fn next_occurrence(mut counts: Map<str, u64>, name: str) -> u64 {
     let index = counts.ensure_str(name, 0)
-    let values = counts.values_view_mut()
-    let occurrence = values[index]
-    values[index] += 1
+    let occurrence: u64 = 0
+    counts.with_value_mut(index, { mut count =>
+        occurrence = count
+        count += 1
+    })
     occurrence
 }
 
 priv fn consume(mut ctx: Context, move step: plasmaflow.definition.Step)
     -> view plasmaflow.definition.Reply from { ctx } fails { Exit } {
-    step.occurrence = next_occurrence(mut ctx.location.steps, step.name)
+    step.occurrence = next_occurrence(mut ctx.location.counters.steps, step.name)
     step.scope = ctx.location.path.clone()
     step.depth = ctx.location.depth
     let .Some(reply) = ctx.replay.next(move step) else { fail Exit {} }
@@ -48,13 +49,13 @@ priv fn within<T>(mut ctx: Context, name: str, move title: Option<str>,
         ctx.replay.reject(.InvalidStep)
         fail Exit {}
     }
-    let ordinal = next_occurrence(mut ctx.location.children, name)
+    let ordinal = next_occurrence(mut ctx.location.counters.children, name)
     let path = plasmaflow.definition.segment(ctx.location.path, "c", name, ordinal)
     if path.len() > plasmaflow.reports.MAX_ADDRESS_BYTES {
         ctx.replay.reject(.InvalidStep)
         fail Exit {}
     }
-    let nested = Location { path, depth: ctx.location.depth + 1, steps: Map.new(), children: Map.new() }
+    let nested = Location { path, depth: ctx.location.depth + 1, counters: ReplayBuffers.new() }
     let parent = std.mem.replace(mut ctx.location, move nested)
     let result = try enter(mut ctx, title, body)
     ctx.location = move parent

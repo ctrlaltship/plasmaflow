@@ -125,11 +125,12 @@ test "malformed replies and extra suffixes cannot produce a successful result" {
     let step = plasmaflow.definition.Step { name: "vote", action: .Signal("room") }
     let history = plasmaflow.history.History.new()
     history.append(.{ step: step.clone(), result: .Value("null") })
-    assert observe(checked.nodes, history) is .Reject(.InvalidResult)
+    let worker = plasmaflow.worker.Activator.new()
+    assert observe(mut worker, checked.nodes, history) is .Reject(.InvalidResult)
     let extra = plasmaflow.history.History.new()
     extra.append(.{ step: step.clone(), result: .Value("true") })
     extra.append(.{ step, result: .Value("true") })
-    assert observe(checked.nodes, extra) is .Reject(.UnreadHistory)
+    assert observe(mut worker, checked.nodes, extra) is .Reject(.UnreadHistory)
 }
 
 test "recovered work must match the exact reachable operation bytes and position" {

@@ -100,8 +100,9 @@ priv fn root(depth: u64, track: bool) -> Prefix {
     }
 }
 
-priv fn observe(nodes: Vec<Node>, history: plasmaflow.history.History) -> plasmaflow.definition.Decision {
-    let proposal = plasmaflow.worker.activate_result<bool>(
+priv fn observe(mut worker: plasmaflow.worker.Activator, nodes: Vec<Node>, history: plasmaflow.history.History)
+    -> plasmaflow.definition.Decision {
+    let proposal = worker.activate_result<bool>(
         .{ base: .{ run: 0, program: 0 }, history },
         { mut ctx => try execute(nodes, mut ctx) },
     )
@@ -178,13 +179,13 @@ priv fn refine(nodes: Vec<Node>, rules: Vec<Transition>, expected: Evidence, mut
     let depth = expected.maximum.steps
     let prefix = root(depth, track)
     let pending = Vec.with_capacity<Alternative>(depth)
+    let worker = plasmaflow.worker.Activator.new()
     let terminals: u64 = 0
     loop {
         position.instruction = .Some(prefix.pc)
         let .Some(rule) = rules.get_view(prefix.pc) else { fail .Divergence }
-        if position.checked_prefixes >= expected.prefixes || observe(nodes, prefix.trail.history()) != rule.expected {
-            fail .Divergence
-        }
+        if position.checked_prefixes >= expected.prefixes { fail .Divergence }
+        if observe(mut worker, nodes, prefix.trail.history()) != rule.expected { fail .Divergence }
         position.checked_prefixes += 1
         if track { evaluate(mut review, rules, prefix.pc, prefix.path)? }
         if rule.expected is .Return(_) { terminals += 1 }

@@ -1,0 +1,42 @@
+namespace plasmaflow.worker
+
+/// One sequential series of activations. Only empty buffer capacity survives
+/// a proposal. Each activation borrows the new snapshot and owns a new cursor.
+pub struct Activator {
+    priv buffers: plasmaflow.ReplayBuffers,
+}
+
+pub fn Activator.new() -> Activator {
+    Activator { buffers: plasmaflow.ReplayBuffers.new() }
+}
+
+pub fn Activator.activate(
+    mut worker: Activator,
+    move snapshot: plasmaflow.activation.Snapshot,
+    workflow: (mut plasmaflow.Context) -> Result<(), plasmaflow.Exit>,
+) -> plasmaflow.activation.Proposal {
+    let replay = plasmaflow.runtime.Replay.new(snapshot.history)
+    let decision = worker.buffers.evaluate(move replay, workflow)
+    plasmaflow.activation.Proposal { base: snapshot.base, decision }
+}
+
+/// Publish the encoded return only after the replay cursor accepted the whole history.
+pub fn Activator.activate_result<T: std.Json>(
+    mut worker: Activator,
+    move snapshot: plasmaflow.activation.Snapshot,
+    workflow: (mut plasmaflow.Context) -> Result<T, plasmaflow.Exit>,
+) -> plasmaflow.activation.Proposal {
+    let output: Option<str> = .None
+    let proposal = worker.activate(move snapshot, { mut ctx =>
+        let value = workflow(mut ctx)?
+        output = .Some(std.json.encode(value))
+        .Ok(())
+    })
+    if proposal.decision is .Complete {
+        let .Some(value) = move output else {
+            return plasmaflow.activation.Proposal { base: proposal.base, decision: .Reject(.InvalidExit) }
+        }
+        proposal.decision = .Return(move value)
+    }
+    move proposal
+}

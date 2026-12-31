@@ -63,6 +63,12 @@ A worker must present the current epoch, pinned program and base revision. Only 
 
 This model permits an epoch change without a revision change. It exercises why the epoch comparison matters even if a particular backend also advances the revision. Model actions are abstract transactions. Real isolation, transport and session behavior remain obligations.
 
+### Activation isolation
+
+The [SDK refinement](../../packages/sdk/buffer_refinement_tests.blood) exercises all 100 ordered pairs of ten activation scenarios. They include repeated steps and scopes, completion, history disagreement, an unread suffix, a swallowed exit, a malformed reply and a recorded failure. The two calls share [counter capacity](../../packages/sdk/buffers.blood). Each must agree with the independently specified decision, including step names, scope paths and occurrence numbers. The proof detects a retained step counter after an invalid exit and a retained child counter after a suspension.
+
+The [worker tests](../../packages/worker/activator_tests.blood) also check replacement fences and typed return values. This claim covers sequential reuse. Each concurrent worker has a separate owner. The [allocation budget](../performance.md#finite-workflow-checks) covers prepared activation under a fixed history.
+
 ### Engine fold and permissions
 
 The [serial engine refinement](../../verification/fold_tests.blood) independently specifies a workflow with a provider request and an absolute timer. The checker drives `Run.prepare`, `Run.accept` and `Run.restore` through the entire model. It rebuilds each accepted prefix under a new owner and compares the run phase, completed step count, attempt and revision. It checks the pending deadline, refusal of early wakes and concurrent proposals, and exactly which transitions issue a permission. A negative control that reports a grant after a lost acknowledgment must produce a violation.

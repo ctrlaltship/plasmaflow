@@ -1,0 +1,145 @@
+namespace plasmaflow
+
+/// Each case identifies an entire callback and the history it receives.
+/// The second activation may follow any exit of the first one.
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum ReplayCase {
+    FirstStep, NextStep, FirstScope, NextScope, Complete,
+    Changed, Unread, Swallowed, InvalidReply, Failed,
+}
+
+@derive(Copy, Eq)
+priv struct ReplayPair { priv first: ReplayCase, priv second: ReplayCase }
+
+@derive(Copy)
+priv struct Isolation {}
+
+impl verify.Named<ReplayPair> for Isolation {
+    fn action_name(_model: Self, pair: ReplayPair) -> str {
+        "${pair.first.name()}-${pair.second.name()}"
+    }
+}
+
+impl verify.Model<bool, ReplayPair> for Isolation {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<ReplayPair>) {
+        for first in ReplayCase.values() {
+            for second in ReplayCase.values() { out.push(.{ first, second }) }
+        }
+    }
+
+    fn step(_model: Self, s: bool, _pair: ReplayPair) -> Option<bool> { .Some(s) }
+    fn check(_model: Self, _s: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+priv fn root_timer(occurrence: u64) -> plasmaflow.definition.Step {
+    .{ name: "check", occurrence, action: .SleepUntil(20) }
+}
+
+priv fn scoped_timer(index: u64) -> plasmaflow.definition.Step {
+    .{ name: "check", scope: "c5:group@$index/", depth: 1, action: .SleepUntil(20) }
+}
+
+priv fn expected_decision(case: ReplayCase) -> plasmaflow.definition.Decision {
+    match case {
+        .FirstStep => .Request(root_timer(0)),
+        .NextStep => .Request(root_timer(1)),
+        .FirstScope => .Request(scoped_timer(0)),
+        .NextScope => .Request(scoped_timer(1)),
+        .Complete => .Complete,
+        .Changed => .Reject(.ChangedStep),
+        .Unread => .Reject(.UnreadHistory),
+        .Swallowed => .Reject(.InvalidExit),
+        .InvalidReply => .Reject(.InvalidResult),
+        .Failed => .Fail(stock_failure(stock_step(false), 0, .Final)),
+    }
+}
+
+priv fn replay_fixture(case: ReplayCase) -> plasmaflow.history.History {
+    if case == .Failed { return failed_history(false, .Final) }
+    let history = plasmaflow.history.History.new()
+    if case is .NextStep | .Changed | .Unread | .Complete {
+        history.append(.{ step: root_timer(0), result: .Elapsed })
+    }
+    if case is .NextScope | .Complete {
+        history.append(.{ step: scoped_timer(0), result: .Elapsed })
+    }
+    if case == .InvalidReply { history.append(.{ step: root_timer(0), result: .Value("null") }) }
+    move history
+}
+
+priv fn group_timer(mut ctx: Context) fails { Exit } {
+    ctx.scope("group", { mut nested => try nested.sleep_until("check", 20) })?
+}
+
+priv fn replay_action(mut ctx: Context, case: ReplayCase) fails { Exit } {
+    match case {
+        .FirstScope | .NextScope => { group_timer(mut ctx)?; group_timer(mut ctx)? },
+        .FirstStep | .NextStep | .InvalidReply => { ctx.sleep_until("check", 20)?; ctx.sleep_until("check", 20)? },
+        .Complete => { ctx.sleep_until("check", 20)?; group_timer(mut ctx)? },
+        .Changed => ctx.sleep_until("check", 21)?,
+        .Unread => (),
+        .Swallowed => { let _ = try ctx.sleep_until("check", 20) },
+        .Failed => { let _ = ctx.step("inspect", stock())? },
+    }
+}
+
+priv fn evaluate_case(mut buffers: ReplayBuffers, case: ReplayCase) -> plasmaflow.definition.Decision {
+    let history = replay_fixture(case)
+    buffers.evaluate(plasmaflow.runtime.Replay.new(history), { mut ctx => try replay_action(mut ctx, case) })
+}
+
+@derive(Copy, Eq)
+priv enum Leak { None, Step, Scope }
+
+priv struct ReuseSut {
+    priv leak: Leak,
+    priv decisions: Vec<plasmaflow.definition.Decision> = [],
+}
+
+/// The result belongs to one edge. No state persists across independent trials.
+impl verify.Snapshot<bool> for ReuseSut {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.decisions = [] }
+}
+
+impl verify.Sut<bool, ReplayPair> for ReuseSut {
+    fn reset(mut sut: Self) { sut.decisions = [] }
+
+    fn apply(mut sut: Self, pair: ReplayPair) fails { verify.Refused } {
+        let buffers = ReplayBuffers.new()
+        let first = evaluate_case(mut buffers, pair.first)
+        if sut.leak == .Step && pair.first == .Swallowed { let _ = next_occurrence(mut buffers.steps, "check") }
+        if sut.leak == .Scope && pair.first == .NextScope { let _ = next_occurrence(mut buffers.children, "group") }
+        let second = evaluate_case(mut buffers, pair.second)
+        if !buffers.steps.is_empty() || !buffers.children.is_empty() { fail verify.Refused {} }
+        sut.decisions = [move first, move second]
+    }
+
+    fn observe(_sut: Self) -> bool { false }
+}
+
+priv fn prove_isolation(leak: Leak) -> verify.Proof<ReplayPair> needs { std.test.Asserts } {
+    let spec = verify.spec<Isolation, bool, ReplayPair>(Isolation {})
+    let found = spec.try_explore(.{ name: "adjacent activations" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 100, depth: 1, .. } }
+    let sut = ReuseSut { leak }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "empty counters at each activation" },
+        { state => state }, { _state, pair, actual =>
+            actual.decisions == [expected_decision(pair.first), expected_decision(pair.second)]
+        },
+    )
+}
+
+test "all pairs of callback exits restart their step and scope counters" {
+    prove_isolation(.None).assert_proved()
+}
+
+test "a stale root step or scope changes the next activation" {
+    verify.breaks("step-counter", prove_isolation(.Step), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("scope-counter", prove_isolation(.Scope), kind: .Some(.ConformOutput)).assert_caught()
+}

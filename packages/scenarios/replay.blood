@@ -41,8 +41,9 @@ priv fn restore(transcript: Transcript,
 pub fn Transcript.replay<I: std.Json>(transcript: Transcript,
     workflow: (mut plasmaflow.Context, I) -> Result<(), plasmaflow.Exit>) fails { Error } {
     let input = decode<I>(transcript.start)?
+    let worker = plasmaflow.worker.Activator.new()
     let run = restore(transcript, { move snapshot, recorded =>
-        let next = plasmaflow.worker.activate(move snapshot, { mut ctx => workflow(mut ctx, input) })
+        let next = worker.activate(move snapshot, { mut ctx => workflow(mut ctx, input) })
         next.decision == recorded
     })?
     run.close()
@@ -51,8 +52,9 @@ pub fn Transcript.replay<I: std.Json>(transcript: Transcript,
 pub fn Transcript.replay_result<I: std.Json, O: std.Json>(transcript: Transcript,
     workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>) fails { Error } {
     let input = decode<I>(transcript.start)?
+    let worker = plasmaflow.worker.Activator.new()
     let run = restore(transcript, { move snapshot, recorded =>
-        let next = plasmaflow.worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
+        let next = worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
         next.decision == recorded
     })?
     run.close()

@@ -21,6 +21,7 @@ pub fn drive<I: std.Json, O: std.Json>(
     let input = plasmaflow.codec.decode<I>(session.start.input, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
         _ => fail .Invalid,
     }
+    let worker = plasmaflow.worker.Activator.new()
     let activated: u64 = 0
     let dispatched: u64 = 0
     while activated < budget && dispatched < budget && !Halt.requested() {
@@ -31,7 +32,7 @@ pub fn drive<I: std.Json, O: std.Json>(
             let snapshot = plasmaflow.activation.Snapshot {
                 base: session.state.view.fence, history: session.history,
             }
-            let proposal = plasmaflow.worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
+            let proposal = worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
             .Propose(move proposal.decision)
         } else {
             let .Some(next) = due_action(session) else { break }

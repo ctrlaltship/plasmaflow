@@ -63,16 +63,18 @@ blood bench packages/certify --frozen --samples 9 --warmup-ms 100 --min-ms 100 -
 
 The [checker workloads](../packages/certify/bench.blood) visit the same continuation with distinct Boolean reply histories. Five requests produce 63 prefixes. Eleven produce 4,095, just below the limit of 4,096. A [comparison](../packages/certify/compatibility_bench.blood) checks both releases before matching decisions. The following measurements count cumulative heap bytes and buffer copies per invocation. Peak live memory is a different quantity.
 
-| Workload | Bytes with cloned histories | Bytes with a reusable path | Buffer copies before → after |
-| :--- | ---: | ---: | ---: |
-| 63 prefixes | 205,560 | 52,264 | 60 → 0 |
-| 4,095 prefixes | 13,938,096 | 2,834,784 | 4,092 → 0 |
-| 160 preconditions over 63 prefixes | 214,992 | 54,312 | 90 → 0 |
-| Diagnose a violation and replay it | 226,750 | 63,502 | 90 → 0 |
-| Compare equivalent releases | 413,488 | 106,896 | 120 → 0 |
-| Compare and replay a difference | 431,936 | 120,208 | 120 → 0 |
+| Workload | Cloned histories (B) | Reusable path (B) | Reusable path and worker (B) | Buffer copies before → after |
+| :--- | ---: | ---: | ---: | ---: |
+| 63 prefixes | 205,560 | 52,264 | 9,608 | 60 → 0 |
+| 4,095 prefixes | 13,938,096 | 2,834,784 | 18,112 | 4,092 → 0 |
+| 160 preconditions over 63 prefixes | 214,992 | 54,312 | 11,656 | 90 → 0 |
+| Diagnose a violation and replay it | 226,750 | 63,502 | 17,406 | 90 → 0 |
+| Compare equivalent releases | 413,488 | 106,896 | 21,584 | 120 → 0 |
+| Compare and replay a difference | 431,936 | 120,208 | 28,016 | 120 → 0 |
 
-The [traversal](../packages/certify/check.blood) keeps one synthetic history and saves an instruction and depth at each fork. It still runs the worker for every prefix. The [refinement check](../packages/certify/traversal_refinement_tests.blood) rebuilds the expected histories independently. The [path budget](../packages/history/path_tests.blood) requires zero new allocations and copies when switching a prepared reply. All six output checksums matched across implementations. Shared-host timing varied too much to attribute a latency change to this optimization.
+The [traversal](../packages/certify/check.blood) keeps one synthetic history and saves an instruction and depth at each fork. It still runs the worker for every prefix. The [refinement check](../packages/certify/traversal_refinement_tests.blood) rebuilds the expected histories independently. The [path budget](../packages/history/path_tests.blood) requires zero new allocations and copies when switching a prepared reply.
+
+The [worker](../packages/worker/activator.blood) reuses the storage for empty occurrence counters while building a fresh replay cursor for each activation. The largest workload went from 25,963 heap allocations to 33. A [regression test](../packages/worker/activator_tests.blood) checks a prepared activation with 1,000 occurrences of one timer name. It permits no heap allocations and no buffer copies within the loop. The VM counts one copy when clearing the map at the end of the activation. All six output checksums matched across implementations. Shared-host timing varied too much to attribute a latency change to this optimization.
 
 ## Development checks
 

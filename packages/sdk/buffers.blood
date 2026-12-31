@@ -1,0 +1,25 @@
+namespace plasmaflow
+
+/// Empty root counters for a sequence of activations. A buffer never holds
+/// a history, a borrowed context, a replay position or a pending decision.
+pub struct ReplayBuffers {
+    priv steps: Map<str, u64>,
+    priv children: Map<str, u64>,
+}
+
+pub fn ReplayBuffers.new() -> ReplayBuffers {
+    ReplayBuffers { steps: Map.new(), children: Map.new() }
+}
+
+/// Move only empty capacity across the activation boundary. The callback
+/// returns its exit as data, so every path clears both maps before sealing.
+pub fn ReplayBuffers.evaluate(mut buffers: ReplayBuffers, move replay: plasmaflow.runtime.Replay,
+    workflow: (mut Context) -> Result<(), Exit>) -> plasmaflow.definition.Decision {
+    let ctx = Context.new(move replay)
+    std.mem.swap(mut ctx.location.counters, mut buffers)
+    let result = workflow(mut ctx)
+    ctx.location.counters.steps.clear()
+    ctx.location.counters.children.clear()
+    std.mem.swap(mut ctx.location.counters, mut buffers)
+    Context.finish(move ctx, result)
+}

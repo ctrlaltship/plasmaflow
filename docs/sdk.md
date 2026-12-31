@@ -63,6 +63,12 @@ A handler can be a database read, a provider request or an in-memory stand-in. T
 
 A non-repeatable write requires evidence that distinguishes a completed operation from a definitively absent one. [Read the recovery rules](protocol.md#interrupted-operations) before introducing an external handler. Both recovery policies park an inconclusive operation pending evidence. See [operation contexts](operations.md), [operator resolution](resolution.md) and [manual retry eligibility](lineage.md).
 
+### Worker activation
+
+Use `plasmaflow.worker.activate` or `activate_result` for one snapshot. For a sequence of snapshots, create a local [`plasmaflow.worker.Activator`](../packages/worker/activator.blood) with `Activator.new()` and call its corresponding methods. Give each concurrent worker its own instance. Drop it at the end of a bounded slice to release the retained capacity.
+
+Each call uses the supplied history and fence, starts its own replay cursor, and returns a fresh proposal. The only reusable storage holds empty maps for step and scope counters. A successful return, suspension, rejection or recorded failure clears both maps. The activator has no operation permit and never commits the proposal.
+
 ## Absolute deadlines
 
 ```blood

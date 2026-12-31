@@ -132,15 +132,17 @@ priv fn decode<I: std.Json>(start: plasmaflow.api.Start) -> I fails { Error } {
 pub fn Script.rehearse<I: std.Json>(script: Script,
     workflow: (mut plasmaflow.Context, I) -> Result<(), plasmaflow.Exit>) -> Transcript fails { Error } {
     let input = decode<I>(script.scenario.start)?
+    let worker = plasmaflow.worker.Activator.new()
     play(script, { move snapshot =>
-        plasmaflow.worker.activate(move snapshot, { mut ctx => workflow(mut ctx, input) })
+        worker.activate(move snapshot, { mut ctx => workflow(mut ctx, input) })
     })?
 }
 
 pub fn Script.rehearse_result<I: std.Json, O: std.Json>(script: Script,
     workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>) -> Transcript fails { Error } {
     let input = decode<I>(script.scenario.start)?
+    let worker = plasmaflow.worker.Activator.new()
     play(script, { move snapshot =>
-        plasmaflow.worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
+        worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
     })?
 }

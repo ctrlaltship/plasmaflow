@@ -108,7 +108,8 @@ impl verify.Sut<State, Response> for Worker {
         }
         let proposed = worker.history.clone()
         proposed.append(.{ step, result })
-        if observe(worker.compiled.nodes, proposed) is .Reject(_) { fail verify.Refused {} }
+        let instance = plasmaflow.worker.Activator.new()
+        if observe(mut instance, worker.compiled.nodes, proposed) is .Reject(_) { fail verify.Refused {} }
         worker.history = move proposed
     }
 

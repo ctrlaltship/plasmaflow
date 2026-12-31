@@ -69,13 +69,14 @@ priv fn run_slice<I: std.Json, O: std.Json>(
     let input = plasmaflow.codec.decode<I>(session.start_request().input, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
         _ => fail .Invalid,
     }
+    let worker = plasmaflow.worker.Activator.new()
     let slices: u64 = 0
     let sends: u64 = 0
     while slices < budget && !session.paused() {
         if host_cancelled(mode) { break }
         let next = if session.status() == .Ready {
             let snapshot = session.snapshot() catch { reason => fail plasmaflow.durable.public_error(reason) }
-            let proposal = plasmaflow.worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
+            let proposal = worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
             plasmaflow.engine.Event.Propose(move proposal.decision)
         } else {
             let .Some(event) = resume(session, mut coordinator, now_ms)? else { break }

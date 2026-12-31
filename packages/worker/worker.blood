@@ -5,11 +5,17 @@ pub fn activate(
     move snapshot: plasmaflow.activation.Snapshot,
     workflow: (mut plasmaflow.Context) -> Result<(), plasmaflow.Exit>,
 ) -> plasmaflow.activation.Proposal {
-    let replay = plasmaflow.runtime.Replay.new(snapshot.history)
-    let ctx = plasmaflow.Context.new(move replay)
-    let result = workflow(mut ctx)
-    let decision = plasmaflow.Context.finish(move ctx, result)
-    plasmaflow.activation.Proposal { base: snapshot.base, decision }
+    let worker = Activator.new()
+    worker.activate(move snapshot, workflow)
+}
+
+/// A single typed activation owns its buffers for the duration of this call.
+pub fn activate_result<T: std.Json>(
+    move snapshot: plasmaflow.activation.Snapshot,
+    workflow: (mut plasmaflow.Context) -> Result<T, plasmaflow.Exit>,
+) -> plasmaflow.activation.Proposal {
+    let worker = Activator.new()
+    worker.activate_result<T>(move snapshot, workflow)
 }
 
 /// Execute only after the submitting transaction has released its locks.
@@ -19,24 +25,4 @@ pub fn execute(
 ) -> plasmaflow.activation.Observation {
     let outcome = invoke(permit.operation.name, permit.operation.input)
     plasmaflow.activation.Permit.consume(move permit, move outcome)
-}
-
-/// Publish the encoded return only after the replay cursor accepted the whole history.
-pub fn activate_result<T: std.Json>(
-    move snapshot: plasmaflow.activation.Snapshot,
-    workflow: (mut plasmaflow.Context) -> Result<T, plasmaflow.Exit>,
-) -> plasmaflow.activation.Proposal {
-    let output: Option<str> = .None
-    let proposal = activate(move snapshot, { mut ctx =>
-        let value = workflow(mut ctx)?
-        output = .Some(std.json.encode(value))
-        .Ok(())
-    })
-    if proposal.decision is .Complete {
-        let .Some(value) = move output else {
-            return plasmaflow.activation.Proposal { base: proposal.base, decision: .Reject(.InvalidExit) }
-        }
-        proposal.decision = .Return(move value)
-    }
-    move proposal
 }

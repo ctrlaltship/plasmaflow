@@ -1,0 +1,51 @@
+namespace plasmaflow.worker
+
+@budget(max_buffer_copies: 0)
+priv fn timer_series(mut ctx: plasmaflow.Context, count: u64) fails { plasmaflow.Exit } {
+    for index in 0..count { ctx.sleep_until("tick", index)? }
+}
+
+priv fn timers(count: u64) -> plasmaflow.history.History {
+    let history = plasmaflow.history.History.new()
+    for occurrence in 0..count {
+        history.append(.{ step: .{ name: "tick", occurrence, action: .SleepUntil(occurrence) }, result: .Elapsed })
+    }
+    move history
+}
+
+/// The history and counter capacity already exist. This still starts a fresh
+/// context, checks every occurrence, seals the cursor and returns a proposal.
+/// The VM charges one buffer copy for Map.clear after the loop, regardless
+/// of the number of occurrences. The loop itself has a separate zero cap.
+@budget(max_heap_allocs: 0, max_buffer_copies: 1)
+priv fn replay_timers(mut worker: Activator, snapshot: plasmaflow.activation.Snapshot) -> bool {
+    let count = snapshot.history.len()
+    let result = worker.activate(snapshot, { mut ctx => try timer_series(mut ctx, count) })
+    result.base == snapshot.base && result.decision == .Complete
+}
+
+test "a prepared worker handles a thousand timer occurrences without allocating" {
+    let history = timers(1000)
+    let worker = Activator.new()
+    let snapshot = activation(history)
+    let first = worker.activate(snapshot, { mut ctx => try timer_series(mut ctx, 1001) })
+    assert first.decision is .Request(step) && step.occurrence == 1000 && step.action == .SleepUntil(1000)
+    assert replay_timers(mut worker, snapshot)
+    assert replay_timers(mut worker, snapshot)
+}
+
+test "a reused worker carries no prior decision, return value, failure or fence" {
+    let worker = Activator.new()
+    let history = declined(false)
+    let failure = worker.activate_result<u64>(activation(history), { mut ctx => try total(mut ctx) })
+    assert failure.decision is .Fail(reason) && history.proves(reason)
+    let unread = worker.activate_result<u64>(activation(history), { mut _ctx => .Ok(42) })
+    assert unread.decision == .Reject(.UnreadHistory)
+    let empty = plasmaflow.history.History.new()
+    let next = plasmaflow.activation.Snapshot { base: .{ run: 13, program: 8, revision: 1, epoch: 5 }, history: empty }
+    let pending = worker.activate_result<u64>(next, { mut ctx => try total(mut ctx) })
+    assert pending.base == next.base && pending.decision is .Request(step) && step.occurrence == 0
+    let returned = worker.activate_result<u64>(next, { mut _ctx => .Ok(7) })
+    assert returned.base == next.base && returned.decision == .Return("7")
+    assert worker.activate(next, { mut _ctx => .Ok(()) }).decision == .Complete
+}
