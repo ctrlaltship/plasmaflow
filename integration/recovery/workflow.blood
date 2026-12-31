@@ -1,0 +1,67 @@
+namespace recovery
+
+priv const VERSION: str = "publish/1"
+priv const PROGRAM: u64 = 27
+priv const START_MS: u64 = 1800000000111
+priv const DUE_MS: u64 = START_MS + 1300
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle(id: u64) -> plasmaflow.api.Handle { .{ run: id, program: PROGRAM } }
+
+priv fn workflow(mut ctx: plasmaflow.Context, input: str) -> u64 fails { plasmaflow.Exit } {
+    let index: u64 = ctx.step("upload", plasmaflow.operation<u64, str>("put", .Reconcile, input))?
+    ctx.sleep_until("window", DUE_MS)?
+    let approved = ctx.signal<bool>("gate", "approved")?
+    if approved { ctx.step("publish", plasmaflow.command("release", .Reconcile, index))? }
+    42
+}
+
+priv fn propose(session: plasmaflow.durable.Session, command: u64, now: u64)
+    -> plasmaflow.durable.Mutation fails { plasmaflow.durable.Error, Failure } {
+    let request = session.start_request()
+    require(request.version == VERSION && request.workflow == "publish", "wrong workflow selected")?
+    let input = std.json.decode<str>(request.input) catch { _ => fail Failure { rule: "wrong pinned input" } }
+    let proposal = plasmaflow.worker.activate_result<u64>(session.snapshot()?, { mut ctx => try workflow(mut ctx, input) })
+    plasmaflow.durable.Mutation {
+        expected: proposal.base, command, at_ms: now, event: .Propose(move proposal.decision),
+    }
+}
+
+priv fn passive(move applied: plasmaflow.durable.Applied) -> plasmaflow.store.Commit fails { Failure } {
+    let receipt = applied.receipt
+    let permit = plasmaflow.durable.Applied.take(move applied)
+    if move permit is .Some(work) {
+        let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+        fail Failure { rule: "unexpected dispatch" }
+    }
+    receipt
+}
+
+priv fn issue(move applied: plasmaflow.durable.Applied, name: str, expected_input: str)
+    -> plasmaflow.activation.Identity fails { Failure } {
+    let receipt = applied.receipt
+    let permit = plasmaflow.durable.Applied.take(move applied)
+    let .Some(work) = move permit else { fail Failure { rule: "missing authorized operation" } }
+    let fresh = receipt == .Fresh(work.base)
+    let matching = work.operation.name == name && work.operation.input == expected_input
+    let identity = work.identity
+    let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+    require(fresh && matching, "incorrect operation or authorization")?
+    identity
+}
+
+priv fn record_result(mut session: plasmaflow.durable.Session, key: u64, id: plasmaflow.activation.Identity, body: str)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let base = session.fence()
+    let receipt = passive(session.apply(.{
+        expected: base, command: key, at_ms: START_MS,
+        event: .Observe { identity: id, outcome: .Confirmed(body.clone()) },
+    })?)?
+    require(receipt == .Fresh(session.fence()), "report was not committed")?
+}

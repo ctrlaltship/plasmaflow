@@ -1,12 +1,13 @@
 namespace plasmaflow.history
 
 /// A slot is addressed by its ordinal in a single run.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Entry {
     pub step: plasmaflow.definition.Step,
     pub result: plasmaflow.definition.Reply,
 }
 
+@derive(Eq, std.Json)
 pub struct History {
     priv entries: Vec<Entry> = [],
 }

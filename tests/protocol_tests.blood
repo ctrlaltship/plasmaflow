@@ -81,7 +81,8 @@ test "cancelling an unresolved call waits for evidence and retains a late receip
     let closing = run.fence()
     assert no_permit(run.observe(.{ base: closing, outcome: .Inconclusive })?)
     assert run.status() == .Cancelling
-    assert no_permit(run.observe(.{ base: closing, outcome: .Confirmed("null") })?)
+    let latest = run.fence()
+    assert no_permit(run.observe(.{ base: latest, outcome: .Confirmed("null") })?)
     assert run.status() == .Cancelled
     assert run.completed_steps() == 1
     assert (try run.snapshot()) is .Err(.WrongState)

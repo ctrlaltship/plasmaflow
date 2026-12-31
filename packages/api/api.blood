@@ -12,5 +12,5 @@ pub struct Request {
     pub command: Command,
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Status { Ready, Executing, Sleeping, Waiting, Cancelling, Complete, Cancelled, Failed }

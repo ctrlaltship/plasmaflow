@@ -1,13 +1,12 @@
 namespace plasmaflow.engine
 
-priv const ATTEMPT_LIMIT: u8 = 2
+priv fn authorize(move step: plasmaflow.definition.Step, identity: plasmaflow.activation.Identity) -> Change {
+    Change { phase: .Calling { step, identity, cancelling: false }, dispatch: true }
+}
 
-priv fn authorize(mut run: Run, next: plasmaflow.types.Fence, move step: plasmaflow.definition.Step, attempts: u8)
-    -> plasmaflow.activation.Permit fails { Error } {
-    let .Call(operation) = step.action else { fail .InvalidStep }
-    let permit = plasmaflow.activation.Permit.issue(next, operation.clone())
-    commit(mut run, next, .Calling { step, attempts, cancelling: false })
-    move permit
+priv fn identity_for(run: Run) -> plasmaflow.activation.Identity fails { Error } {
+    let .Calling { identity, .. } = run.phase else { fail .WrongState }
+    identity
 }
 
 priv fn evidence(outcome: plasmaflow.activation.Outcome) -> plasmaflow.effects.Evidence {
@@ -18,26 +17,26 @@ priv fn evidence(outcome: plasmaflow.activation.Outcome) -> plasmaflow.effects.E
     }
 }
 
-pub fn Run.observe(mut run: Run, move report: plasmaflow.activation.Observation)
-    -> Option<plasmaflow.activation.Permit> fails { Error } {
-    let next = checked_next(run, report.base)?
-    let .Calling { step, attempts, cancelling } = run.phase else { fail .WrongState }
-    let policy = plasmaflow.effects.Policy { cancelling, retry_available: attempts < ATTEMPT_LIMIT }
-    let decision = plasmaflow.effects.resolve(evidence(report.outcome), policy)
+priv fn observe(run: Run, target: plasmaflow.types.Fence, reported: plasmaflow.activation.Identity,
+    move outcome: plasmaflow.activation.Outcome) -> Change fails { Error } {
+    let .Calling { step, identity, cancelling } = run.phase else { fail .WrongState }
+    if identity != reported { fail .WrongExecution }
+    let policy = plasmaflow.effects.Policy { cancelling, retry_available: identity.attempt < run.limits.attempts }
+    let decision = plasmaflow.effects.resolve(evidence(outcome), policy)
     match decision {
-        .Wait => (),
+        .Wait => Change { phase: run.phase.clone() },
         .Retry => {
-            let request = step.clone()
-            return .Some(authorize(mut run, next, move request, attempts + 1)?)
+            let retry = plasmaflow.activation.Identity {
+                attempt: identity.attempt + 1, execution: target.revision, ..identity
+            }
+            authorize(step.clone(), retry)
         },
-        .Cancel => commit(mut run, next, .Cancelled),
-        .Exhausted => commit(mut run, next, .Failed),
+        .Cancel => Change { phase: .Cancelled },
+        .Exhausted => Change { phase: .Failed },
         .Complete | .CancelWithReceipt => {
-            let .Confirmed(value) = move report.outcome else { fail .WrongState }
+            let .Confirmed(value) = move outcome else { fail .WrongState }
             let phase: Phase = if decision == .Complete { .Ready } else { .Cancelled }
-            let request = step.clone()
-            record(mut run, next, move request, .Value(move value), move phase)
+            record(step.clone(), .Value(move value), move phase)
         },
     }
-    .None
 }

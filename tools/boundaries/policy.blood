@@ -11,7 +11,16 @@ priv fn policy() -> Vec<Rule> {
         .{ name: "plasmaflow.definition", path: "packages/definition" },
         .{ name: "plasmaflow.effects", path: "packages/effects" },
         .{ name: "plasmaflow.scheduler", path: "packages/scheduler" },
+        .{
+            name: "plasmaflow.codec",
+            path: "packages/codec",
+        },
         .{ name: "plasmaflow.store", path: "packages/store", deps: ["plasmaflow.types"] },
+        .{
+            name: "plasmaflow.memory",
+            path: "packages/memory",
+            deps: ["plasmaflow.store", "plasmaflow.types"],
+        },
         .{
             name: "plasmaflow.history",
             path: "packages/history",
@@ -48,6 +57,19 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.effects",
                 "plasmaflow.history",
                 "plasmaflow.scheduler",
+                "plasmaflow.store",
+                "plasmaflow.types",
+            ],
+        },
+        .{
+            name: "plasmaflow.durable",
+            path: "packages/durable",
+            deps: [
+                "plasmaflow.activation",
+                "plasmaflow.api",
+                "plasmaflow.codec",
+                "plasmaflow.definition",
+                "plasmaflow.engine",
                 "plasmaflow.store",
                 "plasmaflow.types",
             ],
@@ -113,9 +135,27 @@ priv fn policy() -> Vec<Rule> {
             ],
         },
         .{
+            name: "recovery",
+            path: "integration/recovery",
+            deps: [
+                "plasmaflow",
+                "plasmaflow.activation",
+                "plasmaflow.api",
+                "plasmaflow.client",
+                "plasmaflow.durable",
+                "plasmaflow.store",
+                "plasmaflow.worker",
+            ],
+        },
+        .{
+            name: "memorycheck",
+            path: "integration/memory",
+            deps: ["plasmaflow.memory", "recovery"],
+        },
+        .{
             name: "conformance",
             path: "integration/conformance",
-            deps: ["plasmaflow.sql", "plasmaflow.store", "plasmaflow.types", "sql"],
+            deps: ["plasmaflow.sql", "plasmaflow.store", "plasmaflow.types", "recovery", "sql"],
             caps: ["Clock"],
         },
         .{

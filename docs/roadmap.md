@@ -8,7 +8,7 @@ The first target is a durable executor that can stop after **any** committed tra
 
 - A [Blood workflow](../examples/onboarding) runs in a local rehearsal with named steps, recorded results, virtual time and a data-dependent branch.
 - The serial owner handles pending operations, timer and registered-signal waits, interruption evidence, cancellation, stale commands and replay refusal.
-- A [transactional journal](storage.md) stores conditional changes and durable command receipts on SQLite and PostgreSQL. The live checks exercise both drivers. Integration with the complete run state remains open.
+- A [transactional journal](storage.md) stores conditional changes and durable command receipts on SQLite and PostgreSQL. The live checks exercise both drivers. The serial engine restores a pinned workflow and its complete decision prefix on both backends. Shared resources, child runs and worker sessions need additional recovery evidence.
 - The first protocol models, implementation refinement, [package checks](packages.md#enforcement) and [benchmarks](performance.md) run independently.
 
 ## 1 · Persist and resume one run

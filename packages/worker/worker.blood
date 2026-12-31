@@ -20,3 +20,23 @@ pub fn execute(
     let outcome = invoke(permit.operation.name, permit.operation.input)
     plasmaflow.activation.Permit.consume(move permit, move outcome)
 }
+
+/// Publish the encoded return only after the replay cursor accepted the whole history.
+pub fn activate_result<T: std.Json>(
+    move snapshot: plasmaflow.activation.Snapshot,
+    workflow: (mut plasmaflow.Context) -> Result<T, plasmaflow.Exit>,
+) -> plasmaflow.activation.Proposal {
+    let output: Option<str> = .None
+    let proposal = activate(move snapshot, { mut ctx =>
+        let value = workflow(mut ctx)?
+        output = .Some(std.json.encode(value))
+        .Ok(())
+    })
+    if proposal.decision is .Complete {
+        let .Some(value) = move output else {
+            return plasmaflow.activation.Proposal { base: proposal.base, decision: .Reject(.InvalidExit) }
+        }
+        proposal.decision = .Return(move value)
+    }
+    move proposal
+}

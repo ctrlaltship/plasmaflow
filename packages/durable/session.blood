@@ -1,0 +1,52 @@
+namespace plasmaflow.durable
+
+/// A session owns one consistent local prefix. Another writer can always win the next CAS.
+pub linear struct Session {
+    priv run: plasmaflow.engine.Run,
+    priv request: plasmaflow.api.Start,
+    priv bytes: u64,
+}
+
+pub fn Session.close(move session: Session) {
+    let Session { run, .. } = move session
+    plasmaflow.engine.Run.close(move run)
+}
+
+pub fn Session.fence(session: Session) -> plasmaflow.types.Fence { session.run.fence() }
+pub fn Session.start_request(session: Session) -> view plasmaflow.api.Start { session.request }
+pub fn Session.status(session: Session) -> plasmaflow.api.Status { session.run.status() }
+pub fn Session.deadline(session: Session) -> Option<u64> { session.run.deadline() }
+pub fn Session.pending(session: Session) -> Option<plasmaflow.activation.Pending> { session.run.pending() }
+
+pub fn Session.snapshot(session: Session) -> plasmaflow.activation.Snapshot fails { Error } {
+    session.run.snapshot() catch { reason => fail .Rejected(reason) }
+}
+
+pub fn Session.query(session: Session) -> plasmaflow.api.View {
+    let output: Option<str> = .None
+    if session.run.output() is .Some(value) { output = .Some(value.to_owned()) }
+    plasmaflow.api.View {
+        fence: session.fence(), status: session.status(), steps: session.run.completed_steps(),
+        bytes: session.bytes, deadline_ms: session.deadline(), output,
+    }
+}
+
+/// The start key and initial event are written atomically. Retrying never changes the pin.
+pub fn start(request: plasmaflow.api.Start) -> plasmaflow.store.Commit
+    needs { plasmaflow.store.Journal } fails { Error } {
+    validate_start(request)?
+    let event = encode(request)?
+    if event.len() > request.limits.bytes { fail .Limit }
+    let change = plasmaflow.store.Change {
+        expected: .{ run: request.handle.run, program: request.handle.program },
+        command: 0, event, wake_at: .Some(0),
+    }
+    write(change, true)?
+}
+
+pub fn query(handle: plasmaflow.api.Handle) -> plasmaflow.api.View
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let session = open(handle)?
+    defer session.close()
+    session.query()
+}

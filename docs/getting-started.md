@@ -55,6 +55,6 @@ Use `plasmaflow.operation` for a typed result and `plasmaflow.command` for a suc
 | Remote control | Bounded control frames for cancellation and signals, dispatched in-process |
 | Formal checks | [Three protocol models and one implementation refinement](proofs/index.md), with explicit limits |
 
-The executable example keeps the run in memory. Persisting and reconstructing the complete engine state, remote worker transport, concurrent workflow primitives and admission proofs are [delivery milestones](roadmap.md). The journal tests exercise real databases independently of the rehearsal. Use the current code for development and evaluation.
+The executable example keeps the run in memory. Remote worker transport, concurrent workflow primitives and admission proofs are [delivery milestones](roadmap.md). The [recovery test](../integration/recovery) resumes a workflow through a pending operation, a timer and a signal on both databases. Use the current code for development and evaluation.
 
 [Architecture](architecture.md) · [Run all checks](testing.md) · [Performance](performance.md) · [MIT license](../LICENSE)

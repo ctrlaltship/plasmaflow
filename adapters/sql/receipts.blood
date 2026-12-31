@@ -2,6 +2,8 @@ namespace plasmaflow.sql
 
 @derive(sql.Row)
 pub struct Entry {
+    pub run_id: u64,
+    pub program: u64,
     pub revision: u64,
     pub epoch: u64,
     pub prior_epoch: u64,
@@ -10,27 +12,37 @@ pub struct Entry {
     pub wake_at: Option<u64>,
 }
 
-priv fn receipt(head: Head, entry: Entry) -> plasmaflow.store.Receipt from { entry } fails { sql.Error } {
-    if entry.revision == 0 { fail .Decode }
+priv fn into_record(move entry: Entry) -> plasmaflow.store.Record fails { sql.Error } {
+    if entry.revision == 0 || entry.event_data.len() > plasmaflow.store.MAX_EVENT_BYTES { fail .Decode }
     let prior = plasmaflow.types.Fence {
-        run: head.run_id,
-        program: head.program,
-        revision: entry.revision - 1,
-        epoch: entry.prior_epoch,
+        run: entry.run_id, program: entry.program, revision: entry.revision - 1, epoch: entry.prior_epoch,
     }
-    plasmaflow.store.Receipt {
+    plasmaflow.store.Record {
         prior,
         committed: .{ revision: entry.revision, epoch: entry.epoch, ..prior },
-        command: entry.command_id,
-        event: entry.event_data,
-        wake_at: entry.wake_at,
+        command: entry.command_id, event: move entry.event_data, wake_at: entry.wake_at,
     }
 }
 
 pub fn read_after(run: u64, revision: u64, limit: u32) -> Vec<Entry> needs { sql.Db } fails { sql.Error } {
     check_integer(run)?
     check_integer(revision)?
-    sql"SELECT revision, epoch, prior_epoch, command_id, event_data, wake_at
-        FROM pf_events WHERE run_id = $run AND revision > $revision
-        ORDER BY revision LIMIT $limit".query_as<Entry>()?
+    let max_chars = plasmaflow.store.MAX_EVENT_BYTES
+    sql"SELECT e.run_id, r.program, e.revision, e.epoch, e.prior_epoch, e.command_id,
+        CASE WHEN length(e.event_data) <= $max_chars THEN e.event_data END AS event_data, e.wake_at
+        FROM pf_events e INNER JOIN pf_runs r ON r.run_id = e.run_id
+        WHERE e.run_id = $run AND e.revision > $revision
+        ORDER BY e.revision LIMIT $limit".query_as<Entry>()?
+}
+
+priv fn by_key(run: u64, key: u64) -> Option<plasmaflow.store.Record> needs { sql.Db } fails { sql.Error } {
+    check_integer(run)?
+    check_integer(key)?
+    let max_chars = plasmaflow.store.MAX_EVENT_BYTES
+    let row = sql"SELECT e.run_id, r.program, e.revision, e.epoch, e.prior_epoch, e.command_id,
+        CASE WHEN length(e.event_data) <= $max_chars THEN e.event_data END AS event_data, e.wake_at
+        FROM pf_events e INNER JOIN pf_runs r ON r.run_id = e.run_id
+        WHERE e.run_id = $run AND e.command_id = $key".query_opt<Entry>()?
+    let .Some(entry) = move row else { return .None }
+    .Some(into_record(move entry)?)
 }

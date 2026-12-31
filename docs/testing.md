@@ -43,6 +43,7 @@ blood test verification --engine native --release --frozen
 ## Live databases
 
 ```sh
+blood run memorycheck.main --release --frozen
 blood run sqlitecheck.main --release --frozen
 blood run pgcheck.main --release --frozen
 ```

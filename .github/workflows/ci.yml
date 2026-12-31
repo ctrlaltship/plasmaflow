@@ -58,6 +58,9 @@ jobs:
           sed -n '/^pub fn onboard/,$p' examples/onboarding/workflow.blood | diff -u "$RUNNER_TEMP/readme.blood" -
           blood run onboarding.main --frozen
 
+      - name: Check the in-memory journal across owner replacement
+        run: blood run memorycheck.main --release --frozen
+
       - name: Check SQLite across reopen
         run: blood run sqlitecheck.main --release --frozen
 

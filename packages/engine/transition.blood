@@ -1,0 +1,101 @@
+namespace plasmaflow.engine
+
+/// The engine accepts observations and decisions. No event contains a send permission.
+@derive(Eq, std.Json)
+pub enum Event {
+    Propose(plasmaflow.definition.Decision),
+    Observe { identity: plasmaflow.activation.Identity, outcome: plasmaflow.activation.Outcome },
+    Control(plasmaflow.api.Command),
+    Wake,
+    Handoff,
+}
+
+priv struct Change {
+    priv phase: Phase,
+    priv append: Option<plasmaflow.history.Entry> = .None,
+    priv dispatch: bool = false,
+}
+
+/// A candidate owns the change only. It never clones the history or borrows the run.
+pub struct Update {
+    priv base: plasmaflow.types.Fence,
+    priv target: plasmaflow.types.Fence,
+    priv change: Change,
+}
+
+priv fn record(move step: plasmaflow.definition.Step, move result: plasmaflow.definition.Reply,
+    move phase: Phase) -> Change {
+    Change { phase, append: .Some(.{ step, result }) }
+}
+
+pub fn Update.target(update: Update) -> plasmaflow.types.Fence { update.target }
+
+pub fn Update.wake_at(update: Update) -> Option<u64> {
+    wake_time(update.change.phase)
+}
+
+pub fn Run.wake_at(run: Run) -> Option<u64> { wake_time(run.phase) }
+
+priv fn wake_time(phase: Phase) -> Option<u64> {
+    match phase {
+        .Ready => .Some(0),
+        .Sleeping { timer, .. } => .Some(timer.due_at()),
+        _ => .None,
+    }
+}
+
+pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: Event)
+    -> Update fails { Error } {
+    let target = plasmaflow.store.advance(run.fence, base) catch { reason => fail .Conflict(reason) }
+    let change = match move event {
+        .Propose(decision) => propose(run, target, at, move decision)?,
+        .Observe { identity, outcome } => observe(run, target, identity, move outcome)?,
+        .Control(command) => control(run, move command)?,
+        .Wake => wake(run, at)?,
+        .Handoff => {
+            if target.epoch == std.u64.MAX { fail .Conflict(.Overflow) }
+            target.epoch += 1
+            Change { phase: run.phase.clone() }
+        },
+    }
+    Update { base, target, change }
+}
+
+priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision: plasmaflow.definition.Decision)
+    -> Change fails { Error } {
+    if !(run.phase is .Ready) { fail .WrongState }
+    match move decision {
+        .Request(step) => schedule(run, target, move step, at)?,
+        .Return(value) => Change { phase: .Complete(move value) },
+        .Complete => Change { phase: .Complete("null") },
+        .Reject(reason) => Change { phase: .Rejected(reason) },
+    }
+}
+
+priv fn install(mut run: Run, move update: Update) fails { Error } {
+    if run.fence != update.base { fail .InvalidCommit }
+    let Change { phase, append, .. } = move update.change
+    if move append is .Some(entry) { run.history.append(move entry) }
+    run.fence = update.target
+    run.phase = move phase
+}
+
+/// Replay deliberately has no code path returning a permit.
+pub fn Run.restore(mut run: Run, move update: Update, recorded: plasmaflow.types.Fence) fails { Error } {
+    if update.target != recorded { fail .InvalidCommit }
+    install(mut run, move update)?
+}
+
+pub fn Run.accept(mut run: Run, move update: Update, ack: plasmaflow.store.Commit)
+    -> Option<plasmaflow.activation.Permit> fails { Error } {
+    if ack != .Fresh(update.target) { fail .InvalidCommit }
+    publish(mut run, move update)?
+}
+
+priv fn publish(mut run: Run, move update: Update) -> Option<plasmaflow.activation.Permit> fails { Error } {
+    let dispatch = update.change.dispatch
+    install(mut run, move update)?
+    if !dispatch { return .None }
+    let .Some(work) = run.pending() else { fail .InvalidCommit }
+    .Some(plasmaflow.activation.Permit.issue(run.fence, work.identity, move work.operation))
+}

@@ -1,0 +1,22 @@
+namespace plasmaflow.codec
+
+@derive(Copy, Eq, std.Json)
+priv struct Packet { priv value: u64 }
+
+test "strict frames reject alternate representations and unrecognized fields" {
+    let text = std.json.encode(Packet { value: 42 })
+    assert decode<Packet>(text, text.len())?.value == 42
+    assert (try decode<Packet>(text, text.len() - 1)) is .Err(.TooLarge)
+    assert (try decode<Packet>(r#"{"value":42,"other":0}"#, 128)).is_err()
+    assert (try decode<Packet>(" $text", 128)) is .Err(.NonCanonical)
+}
+
+test "opaque payloads reject nested duplicate keys, lone surrogates and excess depth" {
+    validate(r#"{"value":[1,true,"ok",null]}"#)?
+    assert (try validate(r#"[{"a":1,"\u0061":2}]"#)) is .Err(.DuplicateField)
+    assert (try validate(r#""\uD800""#)) is .Err(.Malformed)
+    assert (try validate("1 2")).is_err()
+    let nested = "0"
+    for _ in 0..(MAX_DEPTH + 1) { nested = "[$nested]" }
+    assert (try validate(nested)).is_err()
+}

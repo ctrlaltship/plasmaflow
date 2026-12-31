@@ -21,6 +21,7 @@ The SDK uses the pure replay library. The client can be used without the SDK, wo
 
 | Package | Owns | Direct dependencies |
 | :--- | :--- | :--- |
+| [`codec`](../packages/codec/package.blood) | Bounded JSON documents, exact typed encodings and duplicate key checks | None |
 | [`types`](../packages/types/package.blood) | Run, program, revision and lease identity | None |
 | [`definition`](../packages/definition/package.blood) | Step identity, delay units, policy, replies and decisions | None |
 | [`history`](../packages/history/package.blood) | Append-only result prefix and borrowed entries | definition |
@@ -28,6 +29,8 @@ The SDK uses the pure replay library. The client can be used without the SDK, wo
 | [`scheduler`](../packages/scheduler/package.blood) | Deadline arithmetic and due checks | None |
 | [`store`](../packages/store/package.blood) | Conditional write, commit outcomes and counter overflow | types |
 | [`engine`](../packages/engine/package.blood) | Run lifecycle and validation of proposed transitions | activation, api, definition, effects, history, scheduler, store, types |
+| [`durable`](../packages/durable/package.blood) | Versioned frames, admission, conditional journal writes and checked state reconstruction | activation, api, codec, definition, engine, store, types |
+| [`memory`](../packages/memory/package.blood) | Atomic in-process implementation of the journal port | store, types |
 | [`plasmaflow.sql`](../adapters/sql/package.blood) | Transactional event journal and immutable receipts | store, types, first-party `sql` |
 
 The engine and SQL adapter both consume the store contract. The SQL implementation does not need workflow types. Only a host that opens an actual database selects `sql.sqlite` or `sql.pg`.
@@ -53,6 +56,8 @@ The hosting packages currently have no ambient host permissions. A future listen
 | [`onboarding`](../examples/onboarding/package.blood) | Runnable SDK example | Standard I/O |
 | [`boundaries`](../tools/boundaries/package.blood) | Inspect resolved manifests and compiler edges | Filesystem, processes and standard I/O |
 | [`measure`](../tools/measure/package.blood) | Time checks, proof runs and full tests with cached verdicts disabled | Environment, processes and standard I/O |
+| [`recovery`](../integration/recovery/package.blood) | Workflow ownership replacement contract on a supplied journal | None |
+| [`memorycheck`](../integration/memory/package.blood) | Run the recovery contract against memory | None |
 | [`conformance`](../integration/conformance/package.blood) | Common contract and benchmark operating on a provided `sql.Db` | Clock, as required by `sql` |
 | [`sqlitecheck`](../integration/sqlite/package.blood) | Own and reopen a temporary SQLite file | Clock, environment, filesystem, randomness and standard I/O |
 | [`pgcheck`](../integration/postgres/package.blood) | Own and reopen a PostgreSQL connection pool for the test database | Same as SQLite, plus network |

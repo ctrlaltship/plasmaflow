@@ -1,0 +1,15 @@
+namespace plasmaflow.durable
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Storage(plasmaflow.store.Fault),
+    Rejected(plasmaflow.engine.Error),
+    UnknownRun,
+    WrongProgram,
+    InvalidStart,
+    InvalidPayload,
+    InvalidKey,
+    UnsupportedVersion,
+    Corrupt,
+    Limit,
+}

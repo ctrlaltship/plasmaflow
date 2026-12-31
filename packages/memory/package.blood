@@ -1,0 +1,9 @@
+Package {
+    name: "plasmaflow.memory"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.types" }
+    ]
+}

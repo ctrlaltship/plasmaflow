@@ -1,0 +1,10 @@
+Package {
+    name: "memorycheck"
+    entry: "memorycheck.main"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.memory" }
+        Dep { name: "recovery" }
+    ]
+}

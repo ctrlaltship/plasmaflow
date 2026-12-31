@@ -1,6 +1,6 @@
 namespace plasmaflow.engine
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Error {
     Conflict(plasmaflow.store.Conflict),
     WrongState,
@@ -8,14 +8,18 @@ pub enum Error {
     DeadlineOverflow,
     NotDue,
     InvalidStep,
+    InvalidCommit,
+    WrongExecution,
+    StepLimit,
 }
 
+@derive(Eq, std.Json)
 priv enum Phase {
     Ready,
-    Calling { step: plasmaflow.definition.Step, attempts: u8, cancelling: bool },
+    Calling { step: plasmaflow.definition.Step, identity: plasmaflow.activation.Identity, cancelling: bool },
     Sleeping { step: plasmaflow.definition.Step, timer: plasmaflow.scheduler.Timer },
     Waiting(plasmaflow.definition.Step),
-    Complete,
+    Complete(str),
     Cancelled,
     Failed,
     Rejected(plasmaflow.definition.Refusal),
@@ -26,6 +30,7 @@ pub linear struct Run {
     priv fence: plasmaflow.types.Fence,
     priv history: plasmaflow.history.History,
     priv phase: Phase = .Ready,
+    priv limits: plasmaflow.api.Limits = .{},
 }
 
 pub fn Run.new(id: u64, program: u64) -> Run {
@@ -47,7 +52,7 @@ pub fn Run.status(run: Run) -> plasmaflow.api.Status {
         .Calling { cancelling, .. } => if cancelling { .Cancelling } else { .Executing },
         .Sleeping { .. } => .Sleeping,
         .Waiting(_) => .Waiting,
-        .Complete => .Complete,
+        .Complete(_) => .Complete,
         .Cancelled => .Cancelled,
         .Rejected(_) | .Failed => .Failed,
     }
@@ -63,29 +68,42 @@ pub fn Run.snapshot(run: Run) -> plasmaflow.activation.Snapshot fails { Error } 
     plasmaflow.activation.Snapshot { base: run.fence, history: run.history }
 }
 
-priv fn checked_next(run: Run, expected: plasmaflow.types.Fence) -> plasmaflow.types.Fence fails { Error } {
-    plasmaflow.store.advance(run.fence, expected) catch { reason => fail .Conflict(reason) }
+
+pub fn Run.output(run: Run) -> Option<view str> {
+    if run.phase is .Complete(value) { return .Some(value) }
+    .None
 }
 
-priv fn commit(mut run: Run, next: plasmaflow.types.Fence, move phase: Phase) {
-    run.fence = next
-    run.phase = move phase
+pub fn Run.pending(run: Run) -> Option<plasmaflow.activation.Pending> {
+    let .Calling { step, identity, cancelling } = run.phase else { return .None }
+    let .Call(op) = step.action else { return .None }
+    .Some(.{ identity, cancelling, operation: op.clone() })
 }
 
-priv fn record(mut run: Run, next: plasmaflow.types.Fence, move step: plasmaflow.definition.Step,
-    move result: plasmaflow.definition.Reply, move phase: Phase) {
-    run.history.append(.{ step, result })
-    commit(mut run, next, move phase)
+/// A durable owner has already recorded the immutable start at revision one.
+pub fn Run.admitted(id: u64, program: u64, limits: plasmaflow.api.Limits) -> Run {
+    Run { limits, fence: .{ run: id, program, revision: 1 }, history: plasmaflow.history.History.new() }
 }
 
 pub fn Run.submit(mut run: Run, move proposal: plasmaflow.activation.Proposal, now: u64)
     -> Option<plasmaflow.activation.Permit> fails { Error } {
-    let next = checked_next(run, proposal.base)?
-    if !(run.phase is .Ready) { fail .WrongState }
-    match move proposal.decision {
-        .Request(step) => return schedule(mut run, next, move step, now)?,
-        .Complete => commit(mut run, next, .Complete),
-        .Reject(reason) => commit(mut run, next, .Rejected(reason)),
-    }
-    .None
+    let update = run.prepare(proposal.base, now, .Propose(move proposal.decision))?
+    publish(mut run, move update)?
+}
+
+pub fn Run.observe(mut run: Run, move report: plasmaflow.activation.Observation)
+    -> Option<plasmaflow.activation.Permit> fails { Error } {
+    let identity = identity_for(run)?
+    let update = run.prepare(report.base, 0, .Observe { identity, outcome: move report.outcome })?
+    publish(mut run, move update)?
+}
+
+pub fn Run.wake(mut run: Run, expected: plasmaflow.types.Fence, now: u64) fails { Error } {
+    let update = run.prepare(expected, now, .Wake)?
+    install(mut run, move update)?
+}
+
+pub fn Run.control(mut run: Run, move request: plasmaflow.api.Request) fails { Error } {
+    let update = run.prepare(request.expected, 0, .Control(move request.command))?
+    install(mut run, move update)?
 }

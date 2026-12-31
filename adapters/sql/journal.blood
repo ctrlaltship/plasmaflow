@@ -41,9 +41,8 @@ priv fn append(tx: sql.Tx, change: plasmaflow.store.Change) -> plasmaflow.store.
     needs { sql.Db } fails { sql.Error } {
     let run = change.expected.run
     let .Some(head) = lock_run(tx, run)? else { return .UnknownRun }
-    let prior = tx.query_opt<Entry>(sql"SELECT revision, epoch, prior_epoch, command_id, event_data, wake_at
-        FROM pf_events WHERE run_id = $run AND command_id = ${change.command}")?
-    if prior is .Some(entry) { return receipt(head, entry)?.replay(change) }
+    let prior = provide { sql.InTx(tx.id()) } { by_key(run, change.command)? }
+    if prior is .Some(row) { return row.receipt().replay(change) }
     let target = plasmaflow.store.next(head.fence(), change) catch { conflict => return .Refused(conflict) }
     check_integer(target.revision)?
     check_integer(target.epoch)?

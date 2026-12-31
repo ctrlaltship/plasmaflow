@@ -1,6 +1,6 @@
 namespace plasmaflow.store
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Conflict { WrongRun, WrongProgram, StaleEpoch, StaleRevision, Overflow }
 
 /// Compare inside the same transaction that installs the next revision.

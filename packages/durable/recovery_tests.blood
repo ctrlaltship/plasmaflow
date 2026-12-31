@@ -1,0 +1,86 @@
+namespace plasmaflow.durable
+
+priv fn initial() -> plasmaflow.api.Start {
+    .{ handle: .{ run: 3, program: 8 }, workflow: "payments", version: "v1", input: "23" }
+}
+
+priv fn open_row() -> plasmaflow.store.Record fails { Error } {
+    let base = plasmaflow.types.Fence { run: 3, program: 8 }
+    plasmaflow.store.Record {
+        prior: base, committed: .{ revision: 1, ..base }, command: 0, event: encode(initial())?, wake_at: .Some(0),
+    }
+}
+
+priv fn entry(base: plasmaflow.types.Fence, at: u64, move event: plasmaflow.engine.Event,
+    due: Option<u64>) -> plasmaflow.store.Record fails { Error } {
+    let payload = Mutation { expected: base, command: base.revision, at_ms: at, event }
+    plasmaflow.store.Record {
+        prior: base, committed: .{ revision: base.revision + 1, ..base },
+        command: base.revision, event: encode(payload)?, wake_at: due,
+    }
+}
+
+test "fold rejects corrupted, incompatible and noncanonical frames without advancing" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let base = session.fence()
+    let row = entry(base, 0, .Propose(.Complete), .None)?
+    row.event = row.event.replace("pf1:", "pf2:")
+    assert (try restore(mut session, row)) is .Err(.UnsupportedVersion)
+    row.event = row.event.replace("pf2:", "pf1:")
+    row.event.push(" ")
+    assert (try restore(mut session, row)) is .Err(.Corrupt)
+    let body = Mutation { expected: base, command: 1, at_ms: 0, event: .Propose(.Complete) }
+    let malformed = " ${std.json.encode(body)}"
+    let checksum = std.hash.crc32c(malformed)
+    row.event = "pf1:$checksum:$malformed"
+    assert (try restore(mut session, row)) is .Err(.Corrupt)
+    assert session.fence() == base
+    assert session.status() == .Ready
+}
+
+test "journal metadata cannot substitute an epoch, command, revision or deadline" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let base = session.fence()
+    let timer = entry(base, 100, .Propose(.Request(.{ name: "due", action: .Sleep(.Seconds(1)) })), .Some(1100))?
+    for choice in 0..5 {
+        let wrong = timer.clone()
+        match choice {
+            0 => wrong.prior.program += 1,
+            1 => wrong.committed.revision += 1,
+            2 => wrong.committed.epoch += 1,
+            3 => wrong.command += 1,
+            _ => wrong.wake_at = .Some(1101),
+        }
+        assert (try restore(mut session, wrong)) is .Err(.Corrupt)
+        assert session.fence() == base
+    }
+    restore(mut session, timer)?
+    assert session.deadline() == .Some(1100)
+    assert (try restore(mut session, timer)) is .Err(.Corrupt)
+    let early = entry(session.fence(), 1099, .Wake, .Some(0))?
+    assert (try restore(mut session, early)) is .Err(.Rejected(.NotDue))
+    let due = entry(session.fence(), 1100, .Wake, .Some(0))?
+    restore(mut session, due)?
+    assert session.status() == .Ready
+}
+
+test "pending attempts must match the original execution before accepting evidence" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let op = plasmaflow.definition.Operation { name: "charge", input: "1", recovery: .Reconcile }
+    let step = plasmaflow.definition.Step { name: "sale", action: .Call(move op) }
+    let send = entry(session.fence(), 5, .Propose(.Request(move step)), .None)?
+    restore(mut session, send)?
+    let .Some(first) = session.pending() else { assert false; return }
+    let absent = entry(session.fence(), 7, .Observe { identity: first.identity, outcome: .FencedAbsent }, .None)?
+    restore(mut session, absent)?
+    let .Some(second) = session.pending() else { assert false; return }
+    assert first.identity.step == second.identity.step
+    assert first.identity.execution != second.identity.execution
+    assert second.identity.attempt == 2
+    let stale = entry(session.fence(), 9, .Observe { identity: first.identity, outcome: .Confirmed("1") }, .Some(0))?
+    assert (try restore(mut session, stale)) is .Err(.Rejected(.WrongExecution))
+    assert session.pending() == .Some(second)
+}

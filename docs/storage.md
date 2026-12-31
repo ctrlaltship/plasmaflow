@@ -91,7 +91,11 @@ Both executables use [one contract suite](../integration/conformance/contracts.b
 
 ## Connecting full workflow recovery
 
-The present adapter implements the transactional journal primitive. The example uses an in-memory run owner. The next integration step must persist a complete versioned run transition and rehydrate its state from history.
+[Durable sessions](../packages/durable) store an immutable start as command zero and append one checked mutation per revision. The start includes the program ID, workflow, version, typed input bytes and limits. A versioned frame carries a CRC32C checksum for accidental corruption. A strict decode must reproduce the original bytes. Database permissions and infrastructure are trusted to prevent unauthorized changes.
+
+A session captures a head and restores the ordered prefix through it in pages of 32 records. The engine reconstructs the pending request, operation identity, attempts, cancellation status, timer or signal wait, history and result. It checks the prior and committed fences, command key and projected wake time against the decision before advancing. An invalid, truncated or unsupported record stops recovery. A concurrent append can make the session stale. The next commit must still compare the whole fence.
+
+The [same workflow contract](../integration/recovery) runs against memory and both databases. A replacement owner recovers a pending upload, records its outcome, waits until the original millisecond deadline, receives a signal and returns a typed result. The contract also tests two competing owners, a lost reply and a changed start key. A restart cannot create a fresh send permission.
 
 The required persistent state extends beyond the current schema. It includes immutable input, definition and codec identities, step outcomes, attempts, pending effect requests, receipts, wait registrations, ordered deliveries, reservations, child links, lock owners, cancellations and a transactional outbox. A materialized view is rebuildable. A pending effect and its authorization evidence are authoritative. Validate replay after every crash cut before enabling automatic external dispatch from a reopened run.
 

@@ -1,0 +1,50 @@
+namespace plasmaflow.durable
+
+priv const MAX_PIN_BYTES: u64 = 512
+priv const MAX_JOURNAL_BYTES: u64 = 4294967296
+priv const MAX_ATTEMPTS: u32 = 10000
+priv const MAX_NESTING: u32 = 128
+
+priv fn validate_start(request: plasmaflow.api.Start) fails { Error } {
+    if !valid_pin(request.workflow) || !valid_pin(request.version) { fail .InvalidStart }
+    let limits = request.limits
+    if limits.steps == 0 || limits.bytes == 0 || limits.bytes > MAX_JOURNAL_BYTES
+        || limits.attempts == 0 || limits.attempts > MAX_ATTEMPTS
+        || limits.nesting == 0 || limits.nesting > MAX_NESTING
+        || limits.parallelism == 0 || limits.items == 0 || limits.signals == 0 { fail .InvalidStart }
+    payload(request.input)?
+}
+
+priv fn valid_pin(value: str) -> bool {
+    value.len() <= MAX_PIN_BYTES && !value.trim().is_empty() && !value.contains("\0")
+}
+
+priv fn payload(value: str) fails { Error } {
+    plasmaflow.codec.validate(value) catch { _ => fail .InvalidPayload }
+}
+
+priv fn validate_event(event: plasmaflow.engine.Event) fails { Error } {
+    match event {
+        .Propose(.Request(step)) => validate_step(step)?,
+        .Propose(.Return(value)) => payload(value)?,
+        .Observe { outcome: .Confirmed(value), .. } => payload(value)?,
+        .Control(.Signal { channel, payload: value }) => {
+            if !valid_pin(channel) { fail .InvalidPayload }
+            payload(value)?
+        },
+        _ => (),
+    }
+}
+
+priv fn validate_step(step: plasmaflow.definition.Step) fails { Error } {
+    if !valid_pin(step.name) { fail .InvalidPayload }
+    match step.action {
+        .Call(operation) => {
+            if !valid_pin(operation.name) { fail .InvalidPayload }
+            payload(operation.input)?
+        },
+        .Record(value) => payload(value)?,
+        .Signal(channel) => if !valid_pin(channel) { fail .InvalidPayload },
+        _ => (),
+    }
+}

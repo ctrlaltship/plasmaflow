@@ -1,0 +1,49 @@
+namespace plasmaflow.store
+
+/// A single event must be safe to read before the workflow policy is known.
+pub const MAX_EVENT_BYTES: u64 = 1048576
+pub const PAGE_SIZE: u32 = 32
+
+@derive(Copy, Eq, Show)
+pub enum Fault {
+    Unavailable,
+    AmbiguousCommit,
+    InvalidData,
+    OutOfRange,
+}
+
+/// A row returned by the journal. Both fences must be checked before folding.
+@derive(Eq)
+pub struct Record {
+    pub prior: plasmaflow.types.Fence,
+    pub committed: plasmaflow.types.Fence,
+    pub command: u64,
+    pub event: str,
+    pub wake_at: Option<u64>,
+}
+
+pub fn Record.receipt(row: Record) -> Receipt {
+    Receipt {
+        prior: row.prior, committed: row.committed,
+        command: row.command, event: row.event, wake_at: row.wake_at,
+    }
+}
+
+/// Each append owns its transaction. A lost commit reply never conveys authority.
+pub service Journal {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { Fault }
+    fn page(run: u64, after: u64) -> Vec<Record> fails { Fault }
+    fn lookup(run: u64, command: u64) -> Option<Record> fails { Fault }
+    fn append(change: Change, create: bool) -> Commit fails { Fault }
+}
+
+pub fn validate(change: Change, create: bool) fails { Fault } {
+    let base = change.expected
+    let limit = std.i64.MAX.to_u64()
+    if base.run > limit || base.program > limit || base.revision >= limit
+        || base.epoch > limit || change.command > limit { fail .OutOfRange }
+    if change.replace_worker && base.epoch == limit { fail .OutOfRange }
+    if change.wake_at is .Some(at) && at > limit { fail .OutOfRange }
+    if change.event.len() > MAX_EVENT_BYTES || change.event.contains("\0") { fail .InvalidData }
+    if create && (base.revision != 0 || base.epoch != 0 || change.replace_worker) { fail .InvalidData }
+}

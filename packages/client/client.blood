@@ -11,3 +11,27 @@ pub fn signal<T: std.Json>(expected: plasmaflow.types.Fence, channel: str, value
 pub fn cancel(expected: plasmaflow.types.Fence) -> plasmaflow.api.Request {
     plasmaflow.api.Request { expected, command: .Cancel }
 }
+
+pub fn start<T: std.Json>(handle: plasmaflow.api.Handle, workflow: str, version: str, input: T)
+    -> plasmaflow.api.Start {
+    plasmaflow.api.Start {
+        handle, workflow: workflow.clone(), version: version.clone(), input: std.json.encode(input),
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ResultError { WrongRun, Pending, Cancelled, Failed, IncompatibleOutput }
+
+pub fn result<T: std.Json>(handle: plasmaflow.api.Handle, status: plasmaflow.api.View)
+    -> T fails { ResultError } {
+    if !handle.matches(status.fence) { fail .WrongRun }
+    match status.status {
+        .Complete => {
+            let .Some(encoded) = status.output else { fail .IncompatibleOutput }
+            std.json.decode<T>(encoded) catch { _ => fail .IncompatibleOutput }
+        },
+        .Failed => fail .Failed,
+        .Cancelled => fail .Cancelled,
+        _ => fail .Pending,
+    }
+}

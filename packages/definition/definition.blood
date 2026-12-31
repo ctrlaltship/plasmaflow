@@ -43,7 +43,7 @@ pub fn Step.valid(step: Step) -> bool {
 pub enum Refusal { InvalidStep, ChangedStep, UnreadHistory, InvalidResult, InvalidExit }
 
 @derive(Eq, std.Json)
-pub enum Decision { Complete, Request(Step), Reject(Refusal) }
+pub enum Decision { Complete, Return(str), Request(Step), Reject(Refusal) }
 
 @derive(Eq, std.Json)
 pub enum Reply { Value(str), Elapsed }

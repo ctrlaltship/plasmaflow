@@ -1,0 +1,44 @@
+namespace plasmaflow.codec
+
+pub const MAX_DEPTH: u64 = 48
+pub const MAX_PAYLOAD_BYTES: u64 = 262144
+pub const MAX_FIELDS: u64 = 4096
+
+@derive(Copy, Eq, Show)
+pub enum Error { TooLarge, Malformed, DuplicateField, NonCanonical }
+
+/// The canonical form of a typed frame is its exact Blood encoder output.
+/// Unknown fields, alternate encodings and implicitly filled defaults cannot change its identity.
+pub fn decode<T: std.Json>(text: str, limit: u64) -> T fails { Error } {
+    let doc = parse(text, limit)?
+    let value = doc.decode<T>() catch { _ => fail .Malformed }
+    if std.json.encode(value) != text { fail .NonCanonical }
+    move value
+}
+
+pub fn validate(text: str) fails { Error } {
+    let doc = parse(text, MAX_PAYLOAD_BYTES)?
+    unique_members(doc.root())?
+    if doc.encode() != text { fail .NonCanonical }
+}
+
+priv fn parse(text: str, limit: u64) -> std.json.Doc fails { Error } {
+    if text.len() > limit { fail .TooLarge }
+    std.json.Doc.parse_with(text, .{ max_depth: MAX_DEPTH, surrogates: .Reject }) catch { _ => fail .Malformed }
+}
+
+/// An opaque JSON body preserves object order and the exact spelling of numbers.
+priv fn unique_members(node: std.json.DocNode) fails { Error } {
+    if node.is_object() {
+        if node.len() > MAX_FIELDS { fail .TooLarge }
+        let fields = node.fields()
+        let seen: Set<str> = Set.new()
+        while fields.next(node) is .Some(field) {
+            if !seen.insert(field.key_str()) { fail .DuplicateField }
+            unique_members(field.value)?
+        }
+    } else if node.is_array() {
+        let items = node.elems()
+        while items.next(node) is .Some(item) { unique_members(item)? }
+    }
+}

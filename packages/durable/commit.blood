@@ -1,0 +1,59 @@
+namespace plasmaflow.durable
+
+pub linear struct Applied {
+    pub receipt: plasmaflow.store.Commit,
+    pub permit: Option<plasmaflow.activation.Permit>,
+}
+
+priv fn write(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+    needs { plasmaflow.store.Journal } fails { Error } {
+    plasmaflow.store.Journal.append(change, create) catch { reason => fail .Storage(reason) }
+}
+
+/// The exact prior request is recoverable even after a later transition. This never grants a send.
+pub fn resolve(request: Mutation) -> Option<plasmaflow.store.Commit>
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let prior = plasmaflow.store.Journal.lookup(request.expected.run, request.command) catch {
+        reason => fail .Storage(reason),
+    }
+    let .Some(row) = prior else { return .None }
+    let change = plasmaflow.store.Change {
+        expected: request.expected, command: request.command, event: encode(request)?,
+        wake_at: row.wake_at, replace_worker: request.event is .Handoff,
+    }
+    .Some(row.receipt().replay(change))
+}
+
+priv fn prepare(session: Session, move request: Mutation, size: u64) -> plasmaflow.engine.Update fails { Error } {
+    if request.command == 0 { fail .InvalidKey }
+    let limits = session.request.limits
+    if session.bytes > limits.bytes || size > limits.bytes - session.bytes { fail .Limit }
+    validate_event(request.event)?
+    session.run.prepare(request.expected, request.at_ms, move request.event) catch { reason => fail .Rejected(reason) }
+}
+
+pub fn Session.apply(mut session: Session, move request: Mutation) -> Applied
+    needs { plasmaflow.store.Journal } fails { Error } {
+    if request.expected.run != session.fence().run { fail .UnknownRun }
+    if request.expected != session.fence() {
+        if resolve(request)? is .Some(receipt) { return Applied { receipt, permit: .None } }
+    }
+    let event = encode(request)?
+    let replace_worker = request.event is .Handoff
+    let command = request.command
+    let size = event.len()
+    let update = prepare(session, move request, size)?
+    let change = plasmaflow.store.Change {
+        expected: session.fence(), command, event, wake_at: update.wake_at(), replace_worker,
+    }
+    let receipt = write(change, false)?
+    if !(receipt is .Fresh(_)) { return Applied { receipt, permit: .None } }
+    let permit = session.run.accept(move update, receipt) catch { _ => fail .Corrupt }
+    session.bytes += size
+    Applied { receipt, permit }
+}
+
+pub fn Applied.take(move answer: Applied) -> Option<plasmaflow.activation.Permit> {
+    let Applied { permit, .. } = move answer
+    move permit
+}

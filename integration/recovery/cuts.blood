@@ -1,0 +1,85 @@
+namespace recovery
+
+/// Leave a live operation outstanding, as after a process died while reporting the result.
+pub fn before_reopen(id: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    issue_upload(id) catch { Failure { rule } => fail Failure { rule }, reason => fail Failure { rule: "opening: $reason" } }
+}
+
+priv fn issue_upload(id: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let start = plasmaflow.client.start(handle(id), "publish", VERSION, "draft")
+    let first = plasmaflow.durable.start(start)?
+    let .Fresh(initial) = first else { fail Failure { rule: "start failed" } }
+    require(plasmaflow.durable.start(start)? == .Duplicate(initial), "duplicate start")?
+    start.input = std.json.encode("other")
+    require(plasmaflow.durable.start(start)? == .KeyReuse, "changed input accepted")?
+    let session = plasmaflow.durable.open(handle(id))?
+    defer session.close()
+    let other = plasmaflow.durable.open(handle(id))?
+    defer other.close()
+    let request = propose(session, 1, START_MS)?
+    let sent = issue(session.apply(request.clone())?, "put", std.json.encode("draft"))?
+    require(sent.attempt == 1 && sent.step == 0, "initial operation identity")?
+    let duplicate = passive(other.apply(request.clone())?)?
+    require(duplicate == .Duplicate(session.fence()), "duplicate dispatch from a competing owner")?
+    let stale = propose(other, 2, START_MS)?
+    let lost = passive(other.apply(move stale)?)?
+    require(lost == .Refused(.StaleRevision) && other.fence() == initial, "stale writer advanced")?
+    require(plasmaflow.durable.resolve(request)? == .Some(duplicate), "uncertain reply")?
+}
+
+pub fn after_reopen(id: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    resume_workflow(id) catch { Failure { rule } => fail Failure { rule }, reason => fail Failure { rule: "recovery: $reason" } }
+}
+
+priv fn resume_workflow(id: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    reconcile(id)?
+    wait_for_signal(id)?
+    release(id)?
+    let view = plasmaflow.durable.query(handle(id))?
+    require(view.status == .Complete && view.steps == 4, "incomplete reopened workflow")?
+    let output = plasmaflow.client.result<u64>(handle(id), view) catch {
+        _ => fail Failure { rule: "missing typed output" },
+    }
+    require(output == 42, "wrong typed result")?
+}
+
+priv fn reconcile(id: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(id))?
+    defer session.close()
+    let .Some(work) = session.pending() else { fail Failure { rule: "lost pending call" } }
+    require(work.operation.input == std.json.encode("draft") && !work.cancelling, "changed request")?
+    let base = session.fence()
+    let transferred = passive(session.apply(.{
+        expected: base, at_ms: START_MS, command: 3, event: .Handoff,
+    })?)?
+    require(transferred == .Fresh(session.fence()) && session.fence().epoch == 1, "handoff")?
+    record_result(mut session, 4, work.identity, "9")?
+    let timer = propose(session, 5, START_MS)?
+    let _ = passive(session.apply(move timer)?)?
+    require(session.deadline() == .Some(DUE_MS), "missing initial timer")?
+}
+
+priv fn wait_for_signal(id: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(id))?
+    defer session.close()
+    require(session.deadline() == .Some(DUE_MS), "recomputed deadline")?
+    let expected = session.fence()
+    let _ = passive(session.apply(.{ expected, at_ms: DUE_MS, command: 6, event: .Wake })?)?
+    let signal = propose(session, 7, DUE_MS)?
+    let _ = passive(session.apply(move signal)?)?
+    require(session.status() == .Waiting, "lost signal wait")?
+}
+
+priv fn release(id: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(id))?
+    defer session.close()
+    let gate = plasmaflow.client.signal(session.fence(), "approved", true)
+    let _ = passive(session.apply(.{
+        expected: gate.expected, at_ms: DUE_MS, command: 8, event: .Control(move gate.command),
+    })?)?
+    let publish = propose(session, 9, DUE_MS)?
+    let identity = issue(session.apply(move publish)?, "release", "9")?
+    record_result(mut session, 10, identity, "null")?
+    let done = propose(session, 11, DUE_MS)?
+    let _ = passive(session.apply(move done)?)?
+}

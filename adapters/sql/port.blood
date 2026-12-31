@@ -1,0 +1,52 @@
+namespace plasmaflow.sql
+
+/// Bind to the host's outer database layer so a successful append is durable at return.
+pub layer Journal: plasmaflow.store.Journal needs { sql.Db } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        load(run) catch { error => fail read_fault(error) }
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        read_page(run, after) catch { error => fail read_fault(error) }
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        by_key(run, command) catch { error => fail read_fault(error) }
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate(change, create)?
+        persist(change, create) catch {
+            sql.Error.Decode => fail .InvalidData,
+            sql.Error.Usage => fail .OutOfRange,
+            _ => fail .AmbiguousCommit,
+        }
+    }
+}
+
+priv fn read_fault(error: sql.Error) -> plasmaflow.store.Fault {
+    match error {
+        .Decode => .InvalidData,
+        .Usage => .OutOfRange,
+        _ => .Unavailable,
+    }
+}
+
+priv fn read_page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> needs { sql.Db } fails { sql.Error } {
+    let rows = read_after(run, after, plasmaflow.store.PAGE_SIZE)?
+    let result: Vec<plasmaflow.store.Record> = Vec.with_capacity(rows.len())
+    for entry in move rows { result.push(into_record(move entry)?) }
+    move result
+}
+
+priv fn persist(change: plasmaflow.store.Change, opening: bool)
+    -> plasmaflow.store.Commit needs { sql.Db } fails { sql.Error } {
+    if !opening { return commit(change)? }
+    sql.tx_write({ mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = create(change.expected.run, change.expected.program)?
+        }
+        append(tx, change)?
+    })?
+}

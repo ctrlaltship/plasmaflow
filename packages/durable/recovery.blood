@@ -1,0 +1,57 @@
+namespace plasmaflow.durable
+
+/// Capture a high-water mark once. Concurrent appends belong to the next read.
+pub fn open(handle: plasmaflow.api.Handle) -> Session needs { plasmaflow.store.Journal } fails { Error } {
+    let found = plasmaflow.store.Journal.head(handle.run) catch { reason => fail .Storage(reason) }
+    let .Some(head) = found else { fail .UnknownRun }
+    if !handle.matches(head) { fail .WrongProgram }
+    if head.revision == 0 { fail .Corrupt }
+    let first = page(handle.run, 0)?
+    let .Some(admission) = first.get_view(0) else { fail .Corrupt }
+    let session = restore_start(handle, admission)?
+    errdefer session.close()
+    fold(mut session, first, 1, head.revision)?
+    while session.fence().revision < head.revision {
+        let suffix = page(handle.run, session.fence().revision)?
+        fold(mut session, suffix, 0, head.revision)?
+    }
+    if session.fence() != head { fail .Corrupt }
+    move session
+}
+
+priv fn page(id: u64, after: u64) -> Vec<plasmaflow.store.Record>
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let records = plasmaflow.store.Journal.page(id, after) catch { reason => fail .Storage(reason) }
+    if records.is_empty() || records.len() > plasmaflow.store.PAGE_SIZE.to_u64() { fail .Corrupt }
+    move records
+}
+
+priv fn restore_start(handle: plasmaflow.api.Handle, row: plasmaflow.store.Record) -> Session fails { Error } {
+    let base = plasmaflow.types.Fence { run: handle.run, program: handle.program }
+    let expected = plasmaflow.types.Fence { revision: 1, ..base }
+    if row.prior != base || row.committed != expected || row.command != 0 || row.wake_at != .Some(0) {
+        fail .Corrupt
+    }
+    let request = decode<plasmaflow.api.Start>(row.event)?
+    validate_start(request)?
+    if request.handle != handle || row.event.len() > request.limits.bytes { fail .Corrupt }
+    let run = plasmaflow.engine.Run.admitted(handle.run, handle.program, request.limits)
+    Session { run, request, bytes: row.event.len() }
+}
+
+priv fn fold(mut session: Session, records: Vec<plasmaflow.store.Record>, offset: u64, through: u64) fails { Error } {
+    for index in offset..records.len() {
+        if session.fence().revision == through { break }
+        restore(mut session, records[index])?
+    }
+}
+
+priv fn restore(mut session: Session, row: plasmaflow.store.Record) fails { Error } {
+    if row.prior != session.fence() || row.command == 0 { fail .Corrupt }
+    let request = decode<Mutation>(row.event)?
+    if request.expected != row.prior || request.command != row.command { fail .Corrupt }
+    let update = prepare(session, move request, row.event.len())?
+    if update.wake_at() != row.wake_at { fail .Corrupt }
+    session.run.restore(move update, row.committed) catch { _ => fail .Corrupt }
+    session.bytes += row.event.len()
+}

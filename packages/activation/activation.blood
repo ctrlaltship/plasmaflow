@@ -6,27 +6,47 @@ pub struct Snapshot {
     pub history: view plasmaflow.history.History,
 }
 
+@derive(Eq, std.Json)
 pub struct Proposal {
     pub base: plasmaflow.types.Fence,
     pub decision: plasmaflow.definition.Decision,
 }
 
+/// The step key stays stable across retries. An attempt can have a replacement execution.
+@derive(Copy, Eq, std.Json)
+pub struct Identity {
+    pub run: u64,
+    pub step: u64,
+    pub attempt: u32,
+    pub execution: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct Pending {
+    pub identity: Identity,
+    pub operation: plasmaflow.definition.Operation,
+    pub cancelling: bool,
+}
+
 /// Only the trusted host constructs this token after a fresh authorization.
 pub linear struct Permit {
+    pub identity: Identity,
     pub base: plasmaflow.types.Fence,
     pub operation: plasmaflow.definition.Operation,
 }
 
-@derive(Eq)
+@derive(Eq, std.Json)
 pub enum Outcome { Confirmed(str), FencedAbsent, Inconclusive }
 
+@derive(Eq, std.Json)
 pub struct Observation {
     pub base: plasmaflow.types.Fence,
     pub outcome: Outcome,
 }
 
-pub fn Permit.issue(base: plasmaflow.types.Fence, move operation: plasmaflow.definition.Operation) -> Permit {
-    Permit { base, operation }
+pub fn Permit.issue(base: plasmaflow.types.Fence, identity: Identity,
+    move operation: plasmaflow.definition.Operation) -> Permit {
+    Permit { base, identity, operation }
 }
 
 pub fn Permit.consume(move permit: Permit, move outcome: Outcome) -> Observation {

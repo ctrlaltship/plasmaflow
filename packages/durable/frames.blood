@@ -1,0 +1,30 @@
+namespace plasmaflow.durable
+
+priv const FRAME_PREFIX: str = "pf1:"
+
+@derive(Eq, std.Json)
+pub struct Mutation {
+    pub expected: plasmaflow.types.Fence,
+    pub command: u64,
+    pub at_ms: u64,
+    pub event: plasmaflow.engine.Event,
+}
+
+/// Checksums detect accidental corruption. The host still owns database integrity.
+priv fn encode<T: std.Json>(value: T) -> str fails { Error } {
+    let body = std.json.encode(value)
+    let sum = std.hash.crc32c(body)
+    let frame = "$FRAME_PREFIX$sum:$body"
+    if frame.len() > plasmaflow.store.MAX_EVENT_BYTES { fail .Limit }
+    move frame
+}
+
+priv fn decode<T: std.Json>(frame: str) -> T fails { Error } {
+    if frame.len() > plasmaflow.store.MAX_EVENT_BYTES { fail .Corrupt }
+    if !frame.starts_with(FRAME_PREFIX) { fail .UnsupportedVersion }
+    let split = frame.find_from(":", FRAME_PREFIX.len()) catch { _ => fail .Corrupt }
+    let body = frame[(split + 1)..frame.len()]
+    let checksum = std.hash.crc32c(body)
+    if frame[FRAME_PREFIX.len()..split] != "$checksum" { fail .Corrupt }
+    plasmaflow.codec.decode<T>(body, plasmaflow.store.MAX_EVENT_BYTES) catch { _ => fail .Corrupt }
+}

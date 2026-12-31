@@ -1,0 +1,42 @@
+namespace plasmaflow.api
+
+/// A run ID is also the immutable start key in its database namespace.
+@derive(Copy, Eq, std.Json)
+pub struct Handle {
+    pub run: u64,
+    pub program: u64,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Limits {
+    pub steps: u64 = 100000,
+    pub bytes: u64 = 67108864,
+    pub attempts: u32 = 2,
+    pub nesting: u32 = 32,
+    pub items: u32 = 4096,
+    pub parallelism: u32 = 32,
+    pub signals: u32 = 1024,
+}
+
+@derive(Eq, std.Json)
+pub struct Start {
+    pub handle: Handle,
+    pub workflow: str,
+    pub version: str,
+    pub input: str,
+    pub limits: Limits = .{},
+}
+
+@derive(Eq, std.Json)
+pub struct View {
+    pub fence: plasmaflow.types.Fence,
+    pub status: Status,
+    pub steps: u64,
+    pub bytes: u64,
+    pub deadline_ms: Option<u64>,
+    pub output: Option<str>,
+}
+
+pub fn Handle.matches(handle: Handle, fence: plasmaflow.types.Fence) -> bool {
+    handle.run == fence.run && handle.program == fence.program
+}
