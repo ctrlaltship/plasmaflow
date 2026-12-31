@@ -101,7 +101,8 @@ test "failed searches and unvisited triggers never yield a partial suite" {
 test "a negative fixture and explicit replay require room for the final admission pin" {
     let workflow = review(true)
     let baseline = load(fixture(workflow.clone()), .None)?
-    let report = complete_report(baseline)?
+    let inspection = completed(baseline)?
+    let report = inspection.report()
     let .Some(evidence) = report.evidence else { assert false; return }
     workflow.limits.bytes = evidence.maximum.bytes
     let files = Documents { definition: fixture(move workflow), trace: .Some(r#"{"steps":[]}"#) }

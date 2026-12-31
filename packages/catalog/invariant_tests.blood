@@ -92,6 +92,10 @@ test "a proof that fits the program but exceeds the final start budget stays inc
     assert !report.proved() && report.error == .Some(.Limit) && report.coverage.is_empty()
     assert report.findings[0].verdict == .Inconclusive(.Limit)
     assert (try constrained.admit(selector, submission, 1, .Checked)) is .Err(.Limit)
+    let stopped = constrained.inspect_with_replay(selector, submission, 1)?
+    assert (try stopped.replay(.{})) is .Err(.Limit)
+    assert (try stopped.replay_all(baseline.coverage)) is .Err(.Limit)
+    assert (try constrained.replay(selector, submission, .{}, 1)) is .Err(.Proof(.Limit))
 }
 
 test "an unreached trigger cannot bypass the final pin budget" {
@@ -109,4 +113,24 @@ test "an unreached trigger cannot bypass the final pin budget" {
     let report = registry.inspect(example_selector(), submission)?
     assert report.error == .Some(.Limit) && report.evidence.is_none() && report.coverage.is_empty()
     for finding in report.findings { assert finding.verdict == .Inconclusive(.Limit) }
+}
+
+test "replaying a prepared inspection pins inputs and cannot issue admission" {
+    let registry = Registry.new()
+    registry.publish(guarded_project())?
+    let selector = example_selector()
+    let inputs = example_input()
+    let active = registry.inspect_with_replay(selector, inputs, 52)?
+    assert active.report().proved()
+    inputs.values.push(.{ name: "active", value: .Boolean(false) })
+    let inactive = registry.inspect_with_replay(selector, inputs, 52)?
+    assert !inactive.report().proved()
+    let routes = active.report().coverage
+    let expected: Vec<plasmaflow.certify.Endpoint> = [.Before("query"), .Return(false), .Return(true)]
+    assert active.replay_all(routes)? == expected
+    assert (try inactive.replay_all(routes)) is .Err(.InvalidTrace)
+    assert inactive.replay_all(inactive.report().coverage)? == [.Return(false)]
+    assert (try registry.admit(selector, inputs, 52, .Checked)) is .Err(.Proof(.Inconclusive))
+    assert active.replay_all(routes)? == expected
+    assert active.into_report().proved()
 }

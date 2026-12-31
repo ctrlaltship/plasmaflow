@@ -34,60 +34,59 @@ priv fn shortest(findings: Vec<plasmaflow.certify.Finding>) -> Option<u64> fails
     best
 }
 
-priv fn play(source: Source, move trace: plasmaflow.certify.Trace) -> Playback fails { Fault } {
-    let endpoint = source.registry.replay(source.selector, source.submission, trace) catch {
-        plasmaflow.catalog.Error.Proof(.InvalidTrace) => fail .Catalog(.Proof(.InvalidTrace)),
-        plasmaflow.catalog.Error.Proof(error) => fail .Incomplete(error),
-        reason => fail .Catalog(reason),
+priv fn endpoint(inspection: plasmaflow.certify.Inspection, trace: plasmaflow.certify.Trace)
+    -> plasmaflow.certify.Endpoint fails { Fault } {
+    inspection.replay(trace) catch {
+        plasmaflow.certify.Error.InvalidTrace => fail .Catalog(.Proof(.InvalidTrace)),
+        reason => fail .Incomplete(reason),
     }
-    Playback { trace, endpoint }
 }
 
-priv fn confirm(source: Source, finding: plasmaflow.certify.Finding) -> Playback fails { Fault } {
+priv fn play(inspection: plasmaflow.certify.Inspection, move trace: plasmaflow.certify.Trace) -> Playback fails { Fault } {
+    let reached = endpoint(inspection, trace)?
+    Playback { trace, endpoint: move reached }
+}
+
+priv fn confirm(inspection: plasmaflow.certify.Inspection, finding: plasmaflow.certify.Finding)
+    -> Playback fails { Fault } {
     if finding.verdict is .Inconclusive(_) { fail .Unreached }
     if finding.verdict != .Violated { fail .MissingWitness }
     let .Some(trace) = finding.witness else { fail .InvalidWitness }
-    let result = play(source, trace.clone()) catch { _ => fail .InvalidWitness }
+    let result = play(inspection, trace.clone()) catch { _ => fail .InvalidWitness }
     result.property = .Some(finding.name.clone())
     move result
 }
 
-priv fn complete_report(source: Source) -> plasmaflow.certify.Report fails { Fault } {
-    let report = inspect(source)?
-    if report.error is .Some(reason) { fail .Incomplete(reason) }
-    if report.evidence.is_none() { fail .Incomplete(.Divergence) }
-    move report
+priv fn completed(source: Source) -> plasmaflow.certify.Inspection fails { Fault } {
+    let inspection = inspect(source)?
+    if inspection.report().error is .Some(reason) { fail .Incomplete(reason) }
+    if inspection.report().evidence.is_none() { fail .Incomplete(.Divergence) }
+    move inspection
 }
 
 priv fn replay(source: Source, selection: Selection, document: Option<str>) -> Playback fails { Fault } {
-    match selection {
-        .Path(index) => {
-            let report = complete_report(source)?
-            if index == 0 || index > report.coverage.len() { fail .BadIndex }
-            let result = play(source, report.coverage[index - 1].clone())?
-            result.path = .Some(index)
-            move result
-        },
-        .Property(name) => {
-            let report = complete_report(source)?
-            for finding in report.findings {
-                if finding.name == name { return confirm(source, finding)? }
-            }
-            fail .UnknownProperty
-        },
-        .Shortest => {
-            let report = complete_report(source)?
-            let .Some(index) = shortest(report.findings)? else {
-                if !report.proved() { fail .Unreached }
-                fail .MissingWitness
-            }
-            confirm(source, report.findings[index])?
-        },
-        .Trace(_) => {
-            let .Some(text) = document else { fail .ReadFile }
-            let trace = parse_trace(text)?
-            let _ = complete_report(source)?
-            play(source, move trace)?
-        },
+    if selection is .Trace(_) {
+        let .Some(text) = document else { fail .ReadFile }
+        let trace = parse_trace(text)?
+        return play(completed(source)?, move trace)?
     }
+    let inspection = completed(source)?
+    let report = inspection.report()
+    if selection is .Path(index) {
+        if index == 0 || index > report.coverage.len() { fail .BadIndex }
+        let result = play(inspection, report.coverage[index - 1].clone())?
+        result.path = .Some(index)
+        return move result
+    }
+    if selection is .Property(name) {
+        for finding in report.findings {
+            if finding.name == name { return confirm(inspection, finding)? }
+        }
+        fail .UnknownProperty
+    }
+    let .Some(index) = shortest(report.findings)? else {
+        if !report.proved() { fail .Unreached }
+        fail .MissingWitness
+    }
+    confirm(inspection, report.findings[index])?
 }

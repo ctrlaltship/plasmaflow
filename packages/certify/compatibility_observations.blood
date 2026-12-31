@@ -30,8 +30,8 @@ priv fn compare_steps(left: VerifiedRelease, right: VerifiedRelease,
 
 priv fn compare_decisions(left: VerifiedRelease, right: VerifiedRelease, at: Pair)
     -> Option<Mismatch> fails { Error } {
-    let before = left.plan.rules[at.original]
-    let after = right.plan.rules[at.candidate]
+    let before = left.plan.player.rules[at.original]
+    let after = right.plan.player.rules[at.candidate]
     match (before.expected, after.expected) {
         (.Request(a), .Request(b)) => {
             if compare_steps(left, right, a, b)? is .Some(reason) { return .Some(reason) }

@@ -1,0 +1,70 @@
+namespace plasmaflow.certify
+
+@derive(Eq)
+priv struct Prefix {
+    priv pc: u64 = 0,
+    priv trail: plasmaflow.history.ReplayPath,
+    priv path: Vec<Visit>,
+    priv track: bool,
+}
+
+priv fn root(depth: u64, track: bool) -> Prefix {
+    Prefix {
+        track, trail: plasmaflow.history.ReplayPath.new(depth),
+        path: Vec.with_capacity<Visit>(if track { depth } else { 0 }),
+    }
+}
+
+priv fn observe(mut worker: plasmaflow.worker.Activator, nodes: Vec<Node>, history: plasmaflow.history.History)
+    -> plasmaflow.definition.Decision {
+    let proposal = worker.activate_result<bool>(
+        .{ base: .{ run: 0, program: 0 }, history },
+        { mut ctx => try execute(nodes, mut ctx) },
+    )
+    move proposal.decision
+}
+
+priv fn follow(mut prefix: Prefix, step: plasmaflow.definition.Step, edge: Edge) {
+    if prefix.track { prefix.path.push(.{ pc: prefix.pc, branch: edge.branch }) }
+    prefix.trail.push(.{ step: step.clone(), result: edge.reply.clone() })
+    prefix.pc = edge.next
+}
+
+@derive(Copy, Eq)
+priv struct Alternative { priv pc: u64, priv depth: u64 }
+
+/// The finite language has at most two outcomes. Visit the first immediately
+/// and save only a source position for a possible sibling.
+priv fn descend(mut prefix: Prefix, mut pending: Vec<Alternative>, rule: Transition) fails { Error } {
+    let .Request(step) = rule.expected else { fail .Divergence }
+    if rule.edges.is_empty() || rule.edges.len() > 2 { fail .Divergence }
+    if rule.edges.len() == 2 {
+        pending.push(.{ pc: prefix.pc, depth: prefix.trail.history().len() })
+    }
+    follow(mut prefix, step, rule.edges[0])
+}
+
+priv fn backtrack(mut prefix: Prefix, prior: Alternative, rules: Vec<Transition>) fails { Error } {
+    let .Some(rule) = rules.get_view(prior.pc) else { fail .Divergence }
+    let .Request(step) = rule.expected else { fail .Divergence }
+    if rule.edges.len() != 2 || !prefix.trail.rewind(prior.depth) { fail .Divergence }
+    if prefix.track { prefix.path.truncate(prior.depth) }
+    prefix.pc = prior.pc
+    follow(mut prefix, step, rule.edges[1])
+}
+
+/// The saved alternatives form a stack of ancestors. A return resumes
+/// exactly the nearest unvisited sibling, preserving false-first order.
+priv fn next_prefix(mut prefix: Prefix, mut pending: Vec<Alternative>, rules: Vec<Transition>)
+    -> bool fails { Error } {
+    let .Some(rule) = rules.get_view(prefix.pc) else { fail .Divergence }
+    if rule.expected is .Return(_) {
+        if !rule.edges.is_empty() { fail .Divergence }
+        if pending.is_empty() { return false }
+        let prior = pending.pop() catch { _ => fail .Divergence }
+        backtrack(mut prefix, prior, rules)?
+    } else {
+        descend(mut prefix, mut pending, rule)?
+    }
+    true
+}

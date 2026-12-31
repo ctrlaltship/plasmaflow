@@ -9,10 +9,17 @@ priv fn endpoint(decision: plasmaflow.definition.Decision) -> Endpoint fails { E
     }
 }
 
-priv fn verified_transition(mut worker: plasmaflow.worker.Activator, plan: Plan, prefix: Prefix)
-    -> view Transition from { plan } fails { Error } {
-    let .Some(rule) = plan.rules.get_view(prefix.pc) else { fail .Divergence }
-    if observe(mut worker, plan.nodes, prefix.trail.history()) != rule.expected { fail .Divergence }
+/// An immutable reference model and its lowered instructions for the exact
+/// submission. It can only replay typed traces through an offline worker.
+priv struct Replayer {
+    priv nodes: Vec<Node>,
+    priv rules: Vec<Transition>,
+}
+
+priv fn verified_transition(mut worker: plasmaflow.worker.Activator, player: Replayer, prefix: Prefix)
+    -> view Transition from { player } fails { Error } {
+    let .Some(rule) = player.rules.get_view(prefix.pc) else { fail .Divergence }
+    if observe(mut worker, player.nodes, prefix.trail.history()) != rule.expected { fail .Divergence }
     rule
 }
 
@@ -21,22 +28,49 @@ priv fn advance(mut prefix: Prefix, rule: Transition, hop: Hop) fails { Error } 
     if hop.name != step.name { fail .InvalidTrace }
     for edge in rule.edges {
         if edge.branch == hop.branch {
-            follow(mut prefix, step, edge, false)
+            follow(mut prefix, step, edge)
             return
         }
     }
     fail .InvalidTrace
 }
 
-priv fn replay_plan(plan: Plan, trace: Trace) -> Endpoint fails { Error } {
-    if trace.steps.len() >= plan.nodes.len() { fail .InvalidTrace }
-    let worker = plasmaflow.worker.Activator.new()
-    let prefix = root(trace.steps.len(), false)
+/// Retain capacity only for the lifetime of a single batch.
+priv struct Playback {
+    priv worker: plasmaflow.worker.Activator,
+    priv prefix: Prefix,
+}
+
+priv fn playback(depth: u64) -> Playback {
+    Playback { worker: plasmaflow.worker.Activator.new(), prefix: root(depth, false) }
+}
+
+priv fn play(mut scratch: Playback, player: Replayer, trace: Trace) -> Endpoint fails { Error } {
+    if trace.steps.len() >= player.nodes.len() { fail .InvalidTrace }
+    if !scratch.prefix.trail.rewind(0) { fail .Divergence }
+    scratch.prefix.pc = 0
     for hop in trace.steps {
-        let rule = verified_transition(mut worker, plan, prefix)?
-        advance(mut prefix, rule, hop)?
+        let rule = verified_transition(mut scratch.worker, player, scratch.prefix)?
+        advance(mut scratch.prefix, rule, hop)?
     }
-    endpoint(verified_transition(mut worker, plan, prefix)?.expected)?
+    endpoint(verified_transition(mut scratch.worker, player, scratch.prefix)?.expected)?
+}
+
+priv fn replay_trace(player: Replayer, trace: Trace) -> Endpoint fails { Error } {
+    let scratch = playback(std.num.min(trace.steps.len(), player.nodes.len()))
+    play(mut scratch, player, trace)?
+}
+
+/// A suite is atomic. Reuse empty storage between traces, start every worker
+/// at the root and discard the entire result if any recipe fails.
+pub fn Inspection.replay_all(inspection: Inspection, traces: Vec<Trace>) -> Vec<Endpoint> fails { Error } {
+    if traces.is_empty() || traces.len() > MAX_CASES { fail .Limit }
+    let player = prepared(inspection)?
+    let .Some(evidence) = inspection.report.evidence else { fail .Divergence }
+    let scratch = playback(evidence.maximum.steps)
+    let endpoints = Vec.with_capacity<Endpoint>(traces.len())
+    for trace in traces { endpoints.push(play(mut scratch, player, trace)?) }
+    move endpoints
 }
 
 /// Replay a legal prefix through the real worker, including the final cursor.
@@ -45,5 +79,5 @@ pub fn replay(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument
     limits: plasmaflow.api.Limits, trace: Trace) -> Endpoint fails { Error } {
     let position = SearchPosition {}
     let plan = prepare(code, signature, inputs, limits, mut position)?
-    replay_plan(plan, trace)?
+    replay_trace(plan.player, trace)?
 }

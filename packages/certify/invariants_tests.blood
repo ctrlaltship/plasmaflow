@@ -188,12 +188,12 @@ test "replaying a trace at the correct endpoint cannot hide a different prior fa
     let plan = prepare(merged(), .{}, [], local_limits(), mut position)?
     let policy = approval()
     let trace = Trace { steps: [Hop { name: "approval", branch: .Some(true) }] }
-    assert replay_plan(plan, trace)? == .Before("ship")
+    assert replay_trace(plan.player, trace)? == .Before("ship")
     let wrong = Finding { name: policy.name.clone(), checks: 2, verdict: .Violated, witness: .Some(trace) }
     assert !witnessed(plan, policy, wrong)
-    plan.nodes[1] = .Return(true)
+    plan.player.nodes[1] = .Return(true)
     let denied = Trace { steps: [Hop { name: "approval", branch: .Some(false) }] }
-    assert (try replay_plan(plan, denied)) is .Err(.Divergence)
+    assert (try replay_trace(plan.player, denied)) is .Err(.Divergence)
 }
 
 test "all sixty-four obligations can trigger at one prefix without truncation" {
@@ -251,4 +251,32 @@ test "coverage rejects a missing path and an invented visit before exposing diag
     let relabeled = analysis.review.paths.clone()
     relabeled[1] = .Some(.{ steps: [.{ name: "enabled", branch: .Some(false) }] })
     assert (try partition(code, inputs, analysis.plan.evidence, move relabeled)) is .Err(.Divergence)
+}
+
+test "offline replays are bounded and unavailable on a truncated search" {
+    let inspection = inspect_with_replay([.Return(false)], .{}, [], local_limits())
+    assert (try inspection.replay_all([])) is .Err(.Limit)
+    let traces = Vec.filled<Trace>(MAX_CASES, Trace {})
+    let reached = inspection.replay_all(traces)?
+    assert reached.len() == MAX_CASES
+    for result in reached { assert result == .Return(false) }
+    traces.push(.{})
+    assert (try inspection.replay_all(traces)) is .Err(.Limit)
+    let stopped = inspect_with_replay(gates(12), .{}, [], local_limits())
+    assert stopped.report().error == .Some(.SearchLimit)
+    assert (try stopped.replay(.{})) is .Err(.SearchLimit)
+    assert (try stopped.replay_all([.{}])) is .Err(.SearchLimit)
+}
+
+test "a rejected recipe leaves the witness and the next replay intact" {
+    let inspection = inspect_with_replay(merged(), .{}, [], local_limits(), [approval()])
+    let report = inspection.report()
+    assert !report.proved() && report.findings[0].verdict == .Violated
+    let .Some(witness) = report.findings[0].witness else { assert false; return }
+    let invalid = witness.clone()
+    invalid.steps[0].branch = .None
+    assert (try inspection.replay_all([witness.clone(), invalid])) is .Err(.InvalidTrace)
+    assert inspection.replay(witness)? == .Before("ship")
+    assert inspection.replay_all(report.coverage)? == [.Before("ship"), .Before("ship"), .Return(true)]
+    assert inspection.replay(.{})? == .Before("approval")
 }

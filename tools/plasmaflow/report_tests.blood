@@ -83,7 +83,7 @@ test "run limits fail closed without invented coverage or partial successes" {
     for property in result.properties {
         assert property.verdict == "inconclusive" && property.checks == 0 && property.reason == .Some(.Limit)
     }
-    assert (try complete_report(source)) is .Err(.Incomplete(.Limit))
+    assert (try completed(source)) is .Err(.Incomplete(.Limit))
 }
 
 test "independent outcomes exceeding the prefix cap cannot produce a certificate" {

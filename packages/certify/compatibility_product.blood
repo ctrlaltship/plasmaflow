@@ -49,8 +49,8 @@ priv fn compare_product(move left: VerifiedRelease, move right: VerifiedRelease,
         if compare_decisions(left, right, pair)? is .Some(reason) {
             return difference(left.plan, right.plan, search.queue, index, reason)?
         }
-        let before = left.plan.rules[pair.original]
-        let after = right.plan.rules[pair.candidate]
+        let before = left.plan.player.rules[pair.original]
+        let after = right.plan.player.rules[pair.candidate]
         if !expand_pair(mut search, index, before, after)? {
             return difference(left.plan, right.plan, search.queue, index, .Deliveries)?
         }

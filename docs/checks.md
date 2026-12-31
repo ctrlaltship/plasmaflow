@@ -128,6 +128,27 @@ The worker must request each named step in order with the matching branch kind. 
 
 Reports exclude input and task values, request payloads, operation replies and source file paths. Treat identifiers, branch choices, coverage, return bits, and size bounds as observable. They can reveal information about sensitive submissions. Keep secrets out of names, and protect the source files and reports accordingly.
 
+## Reuse a check from Blood
+
+Call [`Registry.inspect_with_replay`](../packages/catalog/diagnostics.blood) when several traces refer to the same workflow and submission. For example, with a registered workflow, a selected run ID and a submission, an application can replay its coverage paths.
+
+```blood
+let inspection = registry.inspect_with_replay(selector, submission, run)?
+let report = inspection.report()
+if report.proved() && !report.coverage.is_empty() {
+    let endpoints = inspection.replay_all(report.coverage)?
+    assert endpoints.len() == report.coverage.len()
+}
+```
+
+`report()` borrows the diagnostic data. `into_report()` consumes the inspection and returns the serializable report. Keep the inspection itself local. Its private worker instructions include normalized input and request values.
+
+- `inspection.replay(trace)` checks one legal prefix, including the empty prefix. A complete search with a violated property can replay its witness.
+- `inspection.replay_all(traces)` checks 1 through 256 recipes in order. Each starts at the root with an empty history. The first invalid recipe fails the entire batch. An earlier error cannot affect another call.
+- A stopped search, including one that exceeds the final pin budget, supplies no replay capability. Both methods return the underlying check error. The registry reports selection and input failures as `plasmaflow.catalog.Error`. Replay on a prepared inspection uses `plasmaflow.certify.Error`.
+
+Replaying a trace checks the worker’s decisions for that trace. To confirm the status of an author property, also inspect its verdict and witness. The inspection cannot grant execution authority. The [replay proof](proofs/index.md#workflow-verification-for-authors) and [benchmarks](performance.md#finite-workflow-checks) cover independent starts, refusal and resource use.
+
 ## Save and replay regression cases
 
 Export a passing workflow’s complete set of representative edge paths. Keep the fixture separate from the source and preserve a previous baseline until export succeeds.

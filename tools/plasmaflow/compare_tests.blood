@@ -148,7 +148,8 @@ test "limits and failed invariants identify the affected side without a partial 
 
 test "a mismatch at entry still requires enough bytes for the complete candidate pin" {
     let source = load(fixture(review(false)), .None)?
-    let report = inspect(source)?
+    let inspection = inspect(source)?
+    let report = inspection.report()
     let .Some(summary) = report.evidence else { assert false; return }
     let candidate = next_review()
     candidate.entry = .Finite([

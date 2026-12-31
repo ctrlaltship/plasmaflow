@@ -166,7 +166,7 @@ test "the reply alphabet compares delivered bytes before pairing destinations" {
     let original = FiniteRelease { code: gates(1) }
     let left = verified_release(original, [])?
     let right = verified_release(original, [])?
-    right.plan.rules[0].edges[0].reply = .Value("null")
+    right.plan.player.rules[0].edges[0].reply = .Value("null")
     let result = compare_product(move left, move right, MAX_PREFIXES)?
     assert result is .Different(found) && found.reason == .Deliveries && found.original.prefix.steps.is_empty()
 }

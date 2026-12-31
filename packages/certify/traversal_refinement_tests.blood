@@ -73,7 +73,7 @@ impl verify.Sut<u64, Move> for Walker {
         if sut.skip_sibling && sut.walk.current.pc == 3 && !sut.walk.pending.is_empty() {
             let _ = sut.walk.pending.pop() catch { _ => fail verify.Refused {} }
         }
-        let more = next_prefix(mut sut.walk.current, mut sut.walk.pending, sut.rules, sut.track) catch {
+        let more = next_prefix(mut sut.walk.current, mut sut.walk.pending, sut.rules) catch {
             _ => fail verify.Refused {},
         }
         sut.walk.done = !more

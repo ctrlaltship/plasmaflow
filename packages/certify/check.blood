@@ -42,118 +42,6 @@ pub fn Checked.accepts(program: Checked, position: u64, operation: plasmaflow.de
     false
 }
 
-@derive(Copy)
-priv struct Reach {
-    priv paths: u64 = 0,
-    priv maximum: Usage = .{},
-}
-
-/// Count the unfolded prefix tree before allocating a single history. Merged
-/// continuations retain the multiplicity of their distinct incoming replies.
-priv fn reachable(rules: Vec<Transition>, limits: plasmaflow.api.Limits, reserve: u64, mut position: SearchPosition)
-    -> Evidence fails { Error } {
-    position = .{ phase: .Bounds, counted_prefixes: 1 }
-    let states = Vec.filled<Reach>(rules.len(), Reach {})
-    states[0].paths = 1
-    states[0].maximum.bytes = reserve
-    let result = Evidence {}
-    for pc in 0..rules.len() {
-        let rule = rules[pc]
-        let paths = states[pc].paths
-        if paths == 0 {
-            result.unreachable.push(pc)
-            continue
-        }
-        position.instruction = .Some(pc)
-        let total = spend(states[pc].maximum, rule.cost, limits)?
-        result.maximum = maxima(result.maximum, total)
-        if rule.expected is .Request(step) {
-            if step.action is .Call(operation) && !result.operations.contains(operation.name) {
-                result.operations.push(operation.name.clone())
-            }
-        }
-        if rule.edges.is_empty() { result.terminals += paths }
-        for edge in rule.edges {
-            if paths > MAX_PREFIXES - position.counted_prefixes { fail .SearchLimit }
-            if edge.next <= pc || edge.next >= rules.len() { fail .InvalidTarget }
-            position.counted_prefixes += paths
-            result.transitions += paths
-            states[edge.next].paths += paths
-            states[edge.next].maximum = maxima(states[edge.next].maximum, total)
-        }
-    }
-    result.prefixes = position.counted_prefixes
-    move result
-}
-
-@derive(Eq)
-priv struct Prefix {
-    priv pc: u64 = 0,
-    priv trail: plasmaflow.history.ReplayPath,
-    priv path: Vec<Visit>,
-}
-
-priv fn root(depth: u64, track: bool) -> Prefix {
-    Prefix {
-        trail: plasmaflow.history.ReplayPath.new(depth),
-        path: Vec.with_capacity<Visit>(if track { depth } else { 0 }),
-    }
-}
-
-priv fn observe(mut worker: plasmaflow.worker.Activator, nodes: Vec<Node>, history: plasmaflow.history.History)
-    -> plasmaflow.definition.Decision {
-    let proposal = worker.activate_result<bool>(
-        .{ base: .{ run: 0, program: 0 }, history },
-        { mut ctx => try execute(nodes, mut ctx) },
-    )
-    move proposal.decision
-}
-
-priv fn follow(mut prefix: Prefix, step: plasmaflow.definition.Step, edge: Edge, track: bool) {
-    if track { prefix.path.push(.{ pc: prefix.pc, branch: edge.branch }) }
-    prefix.trail.push(.{ step: step.clone(), result: edge.reply.clone() })
-    prefix.pc = edge.next
-}
-
-@derive(Copy, Eq)
-priv struct Alternative { priv pc: u64, priv depth: u64 }
-
-/// The finite language has at most two outcomes. Visit the first immediately
-/// and save only a source position for a possible sibling.
-priv fn descend(mut prefix: Prefix, mut pending: Vec<Alternative>, rule: Transition, track: bool) fails { Error } {
-    let .Request(step) = rule.expected else { fail .Divergence }
-    if rule.edges.is_empty() || rule.edges.len() > 2 { fail .Divergence }
-    if rule.edges.len() == 2 {
-        pending.push(.{ pc: prefix.pc, depth: prefix.trail.history().len() })
-    }
-    follow(mut prefix, step, rule.edges[0], track)
-}
-
-priv fn backtrack(mut prefix: Prefix, prior: Alternative, rules: Vec<Transition>, track: bool) fails { Error } {
-    let .Some(rule) = rules.get_view(prior.pc) else { fail .Divergence }
-    let .Request(step) = rule.expected else { fail .Divergence }
-    if rule.edges.len() != 2 || !prefix.trail.rewind(prior.depth) { fail .Divergence }
-    if track { prefix.path.truncate(prior.depth) }
-    prefix.pc = prior.pc
-    follow(mut prefix, step, rule.edges[1], track)
-}
-
-/// The saved alternatives form a stack of ancestors. A return resumes
-/// exactly the nearest unvisited sibling, preserving false-first order.
-priv fn next_prefix(mut prefix: Prefix, mut pending: Vec<Alternative>, rules: Vec<Transition>, track: bool)
-    -> bool fails { Error } {
-    let .Some(rule) = rules.get_view(prefix.pc) else { fail .Divergence }
-    if rule.expected is .Return(_) {
-        if !rule.edges.is_empty() { fail .Divergence }
-        if pending.is_empty() { return false }
-        let prior = pending.pop() catch { _ => fail .Divergence }
-        backtrack(mut prefix, prior, rules, track)?
-    } else {
-        descend(mut prefix, mut pending, rule, track)?
-    }
-    true
-}
-
 priv fn call_sites(rules: Vec<Transition>, move positions: Vec<Vec<u64>>) -> Vec<CallSite> fails { Error } {
     let calls: Vec<CallSite> = []
     let index: u64 = 0
@@ -193,7 +81,7 @@ priv fn refine(nodes: Vec<Node>, rules: Vec<Transition>, expected: Evidence, mut
             let ordinal = prefix.trail.history().len()
             if !positions[prefix.pc].contains(ordinal) { positions[prefix.pc].push(ordinal) }
         }
-        if !next_prefix(mut prefix, mut pending, rules, track)? { break }
+        if !next_prefix(mut prefix, mut pending, rules)? { break }
     }
     position.instruction = .None
     if position.checked_prefixes != expected.prefixes || terminals == 0 || terminals != expected.terminals {
@@ -201,35 +89,6 @@ priv fn refine(nodes: Vec<Node>, rules: Vec<Transition>, expected: Evidence, mut
     }
     position.phase = .Diagnostics
     call_sites(rules, move positions)?
-}
-
-priv struct Plan {
-    priv nodes: Vec<Node>,
-    priv rules: Vec<Transition>,
-    priv evidence: Evidence,
-}
-
-priv fn prepare(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>, limits: plasmaflow.api.Limits,
-    mut position: SearchPosition) -> Plan fails { Error } {
-    position = .{}
-    validate(code, signature)?
-    validate_arguments(signature, inputs)?
-    position.phase = .Planning
-    let charges = costs(limits)?
-    let rules: Vec<Transition> = Vec.with_capacity(code.len())
-    let nodes: Vec<Node> = Vec.with_capacity(code.len())
-    let edges: u64 = 0
-    for instruction in code {
-        position.instruction = .Some(rules.len())
-        edges += edge_count(targets(instruction))
-        let rule = specification(instruction, signature, inputs)?
-        rule.cost = price(rule.expected, charges, limits.attempts)?
-        rules.push(move rule)
-        nodes.push(lower(instruction, signature, inputs)?)
-    }
-    let evidence = reachable(rules, limits, charges.reserve, mut position)?
-    evidence.edges = edges
-    Plan { nodes, rules, evidence }
 }
 
 priv struct Analysis {
@@ -244,7 +103,7 @@ priv fn analyze(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argume
     position.phase = .Validation
     position.instruction = .None
     let assessment = review(code, invariants, coverage)?
-    let calls = refine(plan.nodes, plan.rules, plan.evidence, mut assessment, mut position)?
+    let calls = refine(plan.player.nodes, plan.player.rules, plan.evidence, mut assessment, mut position)?
     for finding in assessment.findings {
         if finding.verdict == .Proved {
             plan.evidence.confirmations.push(.{ name: finding.name.clone(), checks: finding.checks })
@@ -265,5 +124,5 @@ priv fn verified(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argum
 pub fn check(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>, limits: plasmaflow.api.Limits,
     invariants: Vec<Invariant> = []) -> Checked fails { Error } {
     let result = verified(code, signature, inputs, limits, invariants)?
-    Checked { nodes: move result.plan.nodes, evidence: move result.plan.evidence, calls: move result.calls }
+    Checked { nodes: move result.plan.player.nodes, evidence: move result.plan.evidence, calls: move result.calls }
 }

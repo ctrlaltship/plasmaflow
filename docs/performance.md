@@ -72,9 +72,11 @@ The [checker workloads](../packages/certify/bench.blood) visit the same continua
 | Compare equivalent releases | 413,488 | 106,896 | 21,584 | 120 → 0 |
 | Compare and replay a difference | 431,936 | 120,208 | 28,016 | 120 → 0 |
 
-The [traversal](../packages/certify/check.blood) keeps one synthetic history and saves an instruction and depth at each fork. It still runs the worker for every prefix. The [refinement check](../packages/certify/traversal_refinement_tests.blood) rebuilds the expected histories independently. The [path budget](../packages/history/path_tests.blood) requires zero new allocations and copies when switching a prepared reply.
+The [traversal](../packages/certify/traversal.blood) keeps one synthetic history and saves an instruction and depth at each fork. It still runs the worker for every prefix. The [refinement check](../packages/certify/traversal_refinement_tests.blood) rebuilds the expected histories independently. The [path budget](../packages/history/path_tests.blood) requires zero new allocations and copies when switching a prepared reply.
 
 The [worker](../packages/worker/activator.blood) reuses the storage for empty occurrence counters while building a fresh replay cursor for each activation. The largest workload went from 25,963 heap allocations to 33. A [regression test](../packages/worker/activator_tests.blood) checks a prepared activation with 1,000 occurrences of one timer name. It permits no heap allocations and no buffer copies within the loop. The VM counts one copy when clearing the map at the end of the activation. All six output checksums matched across implementations. Shared-host timing varied too much to attribute a latency change to this optimization.
+
+The [64-case replay workload](../packages/certify/replay_bench.blood) performs the initial check and replays every edge of a chain of deadlines. It validates 2,080 trace steps and 64 endpoints. Preparing a fresh plan for each trace used 7,325 allocations and 5,903,385 bytes. [Reusing the inspection](checks.md#reuse-a-check-from-blood) and clearing the scratch history between cases used 217 allocations and 222,281 bytes. Both implementations returned the same checksum. This workload excludes CLI parsing, file access and fixture serialization.
 
 ## Development checks
 

@@ -1,0 +1,73 @@
+namespace plasmaflow.certify
+
+@derive(Copy)
+priv struct Reach {
+    priv paths: u64 = 0,
+    priv maximum: Usage = .{},
+}
+
+/// Count the unfolded prefix tree before allocating a single history. Merged
+/// continuations retain the multiplicity of their distinct incoming replies.
+priv fn reachable(rules: Vec<Transition>, limits: plasmaflow.api.Limits, reserve: u64, mut position: SearchPosition)
+    -> Evidence fails { Error } {
+    position = .{ phase: .Bounds, counted_prefixes: 1 }
+    let states = Vec.filled<Reach>(rules.len(), Reach {})
+    states[0].paths = 1
+    states[0].maximum.bytes = reserve
+    let result = Evidence {}
+    for pc in 0..rules.len() {
+        let rule = rules[pc]
+        let paths = states[pc].paths
+        if paths == 0 {
+            result.unreachable.push(pc)
+            continue
+        }
+        position.instruction = .Some(pc)
+        let total = spend(states[pc].maximum, rule.cost, limits)?
+        result.maximum = maxima(result.maximum, total)
+        if rule.expected is .Request(step) {
+            if step.action is .Call(operation) && !result.operations.contains(operation.name) {
+                result.operations.push(operation.name.clone())
+            }
+        }
+        if rule.edges.is_empty() { result.terminals += paths }
+        for edge in rule.edges {
+            if paths > MAX_PREFIXES - position.counted_prefixes { fail .SearchLimit }
+            if edge.next <= pc || edge.next >= rules.len() { fail .InvalidTarget }
+            position.counted_prefixes += paths
+            result.transitions += paths
+            states[edge.next].paths += paths
+            states[edge.next].maximum = maxima(states[edge.next].maximum, total)
+        }
+    }
+    result.prefixes = position.counted_prefixes
+    move result
+}
+
+priv struct Plan {
+    priv player: Replayer,
+    priv evidence: Evidence,
+}
+
+priv fn prepare(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>, limits: plasmaflow.api.Limits,
+    mut position: SearchPosition) -> Plan fails { Error } {
+    position = .{}
+    validate(code, signature)?
+    validate_arguments(signature, inputs)?
+    position.phase = .Planning
+    let charges = costs(limits)?
+    let rules: Vec<Transition> = Vec.with_capacity(code.len())
+    let nodes: Vec<Node> = Vec.with_capacity(code.len())
+    let edges: u64 = 0
+    for instruction in code {
+        position.instruction = .Some(rules.len())
+        edges += edge_count(targets(instruction))
+        let rule = specification(instruction, signature, inputs)?
+        rule.cost = price(rule.expected, charges, limits.attempts)?
+        rules.push(move rule)
+        nodes.push(lower(instruction, signature, inputs)?)
+    }
+    let evidence = reachable(rules, limits, charges.reserve, mut position)?
+    evidence.edges = edges
+    Plan { player: .{ nodes, rules }, evidence }
+}

@@ -1,6 +1,6 @@
 namespace plasmaflow.cli
 
-priv const MAX_CASES: u64 = 2 * plasmaflow.certify.MAX_INSTRUCTIONS
+priv const MAX_CASES: u64 = plasmaflow.certify.MAX_CASES
 
 @derive(Eq, std.Json)
 priv enum Expectation { Proved, Violation(str) }

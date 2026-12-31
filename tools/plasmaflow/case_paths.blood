@@ -29,7 +29,7 @@ priv fn violation_trace(report: plasmaflow.certify.Report, name: str) -> plasmaf
     fail .UnknownProperty
 }
 
-priv fn proved_traces(move report: plasmaflow.certify.Report) -> Vec<plasmaflow.certify.Trace> fails { Fault } {
+priv fn proved_traces(report: plasmaflow.certify.Report) -> Vec<plasmaflow.certify.Trace> fails { Fault } {
     if !report.proved() {
         for finding in report.findings {
             if finding.verdict == .Violated { fail .Cases(.Violated) }
@@ -37,17 +37,16 @@ priv fn proved_traces(move report: plasmaflow.certify.Report) -> Vec<plasmaflow.
         fail .Unreached
     }
     if report.coverage.is_empty() { return [.{ steps: [] }] }
-    move report.coverage
+    report.coverage.clone()
 }
 
 /// Generate from full review data, independent of check's display limit.
-priv fn required_paths(source: Source, property: Option<str>) -> Paths fails { Fault } {
-    let report = complete_report(source)?
+priv fn required_paths(report: plasmaflow.certify.Report, property: Option<str>) -> Paths fails { Fault } {
     let edges = covered_edges(report)?
 
     let traces: Vec<plasmaflow.certify.Trace> = if property is .Some(name) {
         [violation_trace(report, name)?]
-    } else { proved_traces(move report)? }
+    } else { proved_traces(report)? }
     if traces.len() > MAX_CASES || plasmaflow.codec.encoded_size(traces) >= plasmaflow.codec.MAX_PAYLOAD_BYTES {
         fail .Cases(.Limit)
     }

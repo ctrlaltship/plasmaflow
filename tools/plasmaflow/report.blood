@@ -88,8 +88,8 @@ priv fn bounds(source: Source) -> Bounds fails { Fault } {
     }
 }
 
-priv fn inspect(source: Source) -> plasmaflow.certify.Report fails { Fault } {
-    source.registry.inspect(source.selector, source.submission) catch { reason => fail .Catalog(reason) }
+priv fn inspect(source: Source) -> plasmaflow.certify.Inspection fails { Fault } {
+    source.registry.inspect_with_replay(source.selector, source.submission) catch { reason => fail .Catalog(reason) }
 }
 
 priv fn properties(findings: Vec<plasmaflow.certify.Finding>) -> Vec<Property> {
@@ -111,13 +111,12 @@ priv fn properties(findings: Vec<plasmaflow.certify.Finding>) -> Vec<Property> {
 
 /// This limit affects display only. The checker has already searched every
 /// reachable prefix, or returned no evidence and an explicit diagnostic.
-priv fn coverage(paths: Vec<plasmaflow.certify.Trace>, move excluded: Vec<plasmaflow.certify.ExcludedEdge>,
+priv fn coverage(move paths: Vec<plasmaflow.certify.Trace>, move excluded: Vec<plasmaflow.certify.ExcludedEdge>,
     limit: u64) -> Coverage {
     let total = paths.len()
     let shown = std.num.min(limit, total)
-    let visible = Coverage { total, shown, omitted: total - shown, truncated: shown < total, excluded }
-    for i in 0..shown { visible.paths.push(paths[i].clone()) }
-    move visible
+    paths.truncate(shown)
+    Coverage { total, shown, omitted: total - shown, truncated: shown < total, excluded, paths }
 }
 
 priv fn outcome(exit: u8) -> str {
@@ -125,20 +124,21 @@ priv fn outcome(exit: u8) -> str {
 }
 
 priv fn check(source: Source, limit: u64, gate: ProgressGate = .{}) -> Check fails { Fault } {
-    let report = inspect(source)?
-    let witness = shortest(report.findings)?
+    let inspection = inspect(source)?
+    let witness = shortest(inspection.report().findings)?
+    let counterexample: Option<Playback> = if witness is .Some(index) {
+        .Some(confirm(inspection, inspection.report().findings[index])?)
+    } else { .None }
+    let report = inspection.into_report()
     let safety = if witness.is_some() { VIOLATED } else if report.proved() { OK } else { INCONCLUSIVE }
     let progress = report.progress(gate.assumptions)
     let exit = combined_exit(safety, gate.required, progress)
-    let counterexample: Option<Playback> = if witness is .Some(index) {
-        .Some(confirm(source, report.findings[index])?)
-    } else { .None }
     let exhausted = report.evidence.is_some() && report.error.is_none()
     Check {
         target: target(source)?, status: outcome(exit), safety: outcome(safety), exit, limits: bounds(source)?, exhausted,
         progress_required: gate.required, progress,
         error: report.error, stopped: report.stopped, evidence: move report.evidence,
         properties: properties(report.findings), counterexample,
-        coverage: coverage(report.coverage, move report.excluded, limit),
+        coverage: coverage(move report.coverage, move report.excluded, limit),
     }
 }

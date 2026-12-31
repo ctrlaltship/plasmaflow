@@ -4,6 +4,14 @@ namespace plasmaflow.catalog
 /// This operation grants no worker authority, even when every finding passes.
 pub fn Registry.inspect(registry: Registry, selector: Selector, submission: Submission, run: u64 = 1)
     -> plasmaflow.certify.Report fails { Error } {
+    let inspection = registry.inspect_with_replay(selector, submission, run)?
+    inspection.into_report()
+}
+
+/// Keep the prepared worker and reference semantics only for a complete search
+/// on an exact normalized submission whose pin fits the selected run.
+pub fn Registry.inspect_with_replay(registry: Registry, selector: Selector, submission: Submission, run: u64 = 1)
+    -> plasmaflow.certify.Inspection fails { Error } {
     if !valid_id(run) { fail .InvalidPolicy }
     let .Some(release) = registry.releases.get_view(selector.project) else { fail .Missing }
     let workflow = select_workflow(release.project, selector)?
@@ -11,27 +19,24 @@ pub fn Registry.inspect(registry: Registry, selector: Selector, submission: Subm
     let values = normalize(workflow, submission)?
     let selected = subject(workflow, values)?
     let schema = signature(release.project, workflow)?
-    let report = plasmaflow.certify.inspect(code, schema, values, workflow.limits, workflow.invariants)
-    // A counterexample or unreachable trigger also needs a pin that fits.
-    if report.evidence is .Some(proof) {
-        let _ = seal(release, workflow, run, .Checked, move values, move selected, report.evidence.clone()) catch {
-            Error.Limit => return plasmaflow.certify.inconclusive(workflow.invariants, .Limit, .Some(.{
+    let inspection = plasmaflow.certify.inspect_with_replay(code, schema, values, workflow.limits, workflow.invariants)
+    let .Some(proof) = inspection.report().evidence else { return move inspection }
+    let _ = seal(release, workflow, run, .Checked, move values, move selected, .Some(proof.clone())) catch {
+        Error.Limit => {
+            let at = plasmaflow.certify.SearchPosition {
                 phase: .AdmissionPin, counted_prefixes: proof.prefixes, checked_prefixes: proof.prefixes,
-            })),
-            error => fail error,
-        }
+            }
+            return plasmaflow.certify.Inspection.stopped(workflow.invariants, .Limit, at)
+        },
+        error => fail error,
     }
-    move report
+    move inspection
 }
 
-/// Replay diagnostic traces even for declarations rejected by checked admission.
-pub fn Registry.replay(registry: Registry, selector: Selector, submission: Submission, trace: plasmaflow.certify.Trace)
-    -> plasmaflow.certify.Endpoint fails { Error } {
-    let project = registry.project(selector.project)?
-    let workflow = select_workflow(project, selector)?
-    let .Finite(code) = workflow.entry else { fail .WrongProfile }
-    let values = normalize(workflow, submission)?
-    let _ = subject(workflow, values)?
-    let schema = signature(project, workflow)?
-    plasmaflow.certify.replay(code, schema, values, workflow.limits, trace) catch { reason => fail .Proof(reason) }
+/// A failed invariant is replayable. Incomplete searches and pin failures
+/// return the same error as the inspection that would have supplied the trace.
+pub fn Registry.replay(registry: Registry, selector: Selector, submission: Submission,
+    trace: plasmaflow.certify.Trace, run: u64 = 1) -> plasmaflow.certify.Endpoint fails { Error } {
+    let inspection = registry.inspect_with_replay(selector, submission, run)?
+    inspection.replay(trace) catch { reason => fail .Proof(reason) }
 }

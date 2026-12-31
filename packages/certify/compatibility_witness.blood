@@ -18,9 +18,9 @@ priv fn location(plan: Plan, queue: Vec<Arrival>, index: u64, original: bool) ->
         cursor = parent
     }
     visits.reverse()
-    let prefix = redacted(plan.rules, visits)?
-    let reached = replay_plan(plan, prefix)?
-    if reached != endpoint(plan.rules[pc].expected)? { fail .Divergence }
+    let prefix = redacted(plan.player.rules, visits)?
+    let reached = replay_trace(plan.player, prefix)?
+    if reached != endpoint(plan.player.rules[pc].expected)? { fail .Divergence }
     let step: Option<str> = match move reached { .Before(name) => .Some(name), .Return(_) => .None }
     Location { instruction: pc, step, prefix }
 }

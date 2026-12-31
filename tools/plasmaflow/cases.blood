@@ -12,12 +12,21 @@ priv struct TestResult {
     priv replayed: u64,
 }
 
+priv fn endpoints(inspection: plasmaflow.certify.Inspection, paths: Paths)
+    -> Vec<plasmaflow.certify.Endpoint> fails { Fault } {
+    let results = inspection.replay_all(paths.traces) catch { reason => fail .Incomplete(reason) }
+    if results.len() != paths.traces.len() { fail .Incomplete(.Divergence) }
+    move results
+}
+
 priv fn export_cases(source: Source, property: Option<str>) -> Output fails { Fault } {
-    let paths = required_paths(source, property)?
+    let inspection = completed(source)?
+    let paths = required_paths(inspection.report(), property)?
+    let results = endpoints(inspection, paths)?
     let cases: Vec<Case> = Vec.with_capacity(paths.traces.len())
-    for trace in paths.traces {
-        let observed = play(source, trace.clone())?
-        cases.push(.{ trace: move observed.trace, endpoint: move observed.endpoint })
+    for trace in move paths.traces {
+        let reached = results[cases.len()].clone()
+        cases.push(.{ trace: move trace, endpoint: move reached })
     }
     let suite = Suite {
         format: FORMAT, target: target(source)?, release_blake3: release_id(source)?,
@@ -28,15 +37,14 @@ priv fn export_cases(source: Source, property: Option<str>) -> Output fails { Fa
 
 /// First reject incomplete or reordered recipes. Then replay the submitted
 /// steps through the real worker and compare the resulting endpoint.
-priv fn verify_cases(source: Source, suite: Suite, paths: Paths) fails { Fault } {
+priv fn verify_cases(inspection: plasmaflow.certify.Inspection, suite: Suite, paths: Paths) fails { Fault } {
     if suite.edges != paths.edges || suite.cases.len() != paths.traces.len() { fail .Cases(.Coverage) }
     for i in 0..suite.cases.len() {
         if suite.cases[i].trace != paths.traces[i] { fail .Cases(.Path(i + 1)) }
     }
+    let results = endpoints(inspection, paths)?
     for i in 0..suite.cases.len() {
-        let saved = suite.cases[i]
-        let observed = play(source, saved.trace.clone())?
-        if observed.endpoint != saved.endpoint { fail .Cases(.Endpoint(i + 1)) }
+        if results[i] != suite.cases[i].endpoint { fail .Cases(.Endpoint(i + 1)) }
     }
 }
 
@@ -52,8 +60,9 @@ priv fn run_cases(source: Source, property: Option<str>, file: Option<str>, json
     let .Some(text) = file else { fail .Cases(.Missing) }
     let suite = decode_suite(text)?
     validate_suite(source, suite, property)?
-    let paths = required_paths(source, property)?
-    verify_cases(source, suite, paths)?
+    let inspection = completed(source)?
+    let paths = required_paths(inspection.report(), property)?
+    verify_cases(inspection, suite, paths)?
     let status = if property.is_some() { "reproduced" } else { "passed" }
     let result = TestResult {
         status, target: move suite.target, expectation: move suite.expectation,

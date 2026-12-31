@@ -33,35 +33,69 @@ priv fn violates(rule: Rule, trace: Trace) -> bool {
 priv fn witnessed(plan: Plan, policy: Invariant, finding: Finding) -> bool {
     let .Some(trace) = finding.witness else { return finding.verdict != .Violated }
     if finding.verdict != .Violated || !violates(policy.rule, trace) { return false }
-    let .Ok(reached) = try replay_plan(plan, trace) else { return false }
+    let .Ok(reached) = try replay_trace(plan.player, trace) else { return false }
     match policy.when {
         .Before(name) => reached is .Before(step) && step == name,
         .Success => reached == .Return(true),
     }
 }
 
+/// The report is serializable. The optional replayer remains local and can
+/// contain resolved input values. A stopped inspection returns no replayer.
+pub struct Inspection {
+    priv report: Report,
+    priv player: Option<Replayer> = .None,
+}
+
+pub fn Inspection.report(inspection: Inspection) -> view Report { inspection.report }
+
+pub fn Inspection.into_report(move inspection: Inspection) -> Report { move inspection.report }
+
+priv fn prepared(inspection: Inspection) -> view Replayer fails { Error } {
+    if inspection.report.error is .Some(reason) { fail reason }
+    let .Some(player) = inspection.player else { fail .Divergence }
+    player
+}
+
+pub fn Inspection.replay(inspection: Inspection, trace: Trace) -> Endpoint fails { Error } {
+    replay_trace(prepared(inspection)?, trace)?
+}
+
+pub fn Inspection.stopped(invariants: Vec<Invariant>, error: Error, position: SearchPosition) -> Inspection {
+    Inspection { report: inconclusive(invariants, error, .Some(position)) }
+}
+
 /// Per-policy results and one shortest path per reachable control edge.
 /// Order follows the source, with false before true for Boolean branches.
 pub fn inspect(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>,
     limits: plasmaflow.api.Limits, invariants: Vec<Invariant> = []) -> Report {
+    let inspection = inspect_with_replay(code, signature, inputs, limits, invariants)
+    move inspection.report
+}
+
+/// Prepare once when several traces refer to the same submission. A failed
+/// invariant still has a replayable witness after complete exploration.
+pub fn inspect_with_replay(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>,
+    limits: plasmaflow.api.Limits, invariants: Vec<Invariant> = []) -> Inspection {
     let position = SearchPosition {}
     let result = analyze(code, signature, inputs, limits, invariants, true, mut position) catch {
-        error => return inconclusive(invariants, error, .Some(position)),
+        error => return Inspection.stopped(invariants, error, position),
     }
     for i in 0..invariants.len() {
         if !witnessed(result.plan, invariants[i], result.review.findings[i]) {
-            return inconclusive(invariants, .Divergence, .Some(position))
+            return Inspection.stopped(invariants, .Divergence, position)
         }
     }
     let coverage = partition(code, inputs, result.plan.evidence, move result.review.paths) catch {
-        error => return inconclusive(invariants, error, .Some(position)),
+        error => return Inspection.stopped(invariants, error, position),
     }
     let progress = progress_evidence(result.plan, result.review.waits) catch {
-        error => return inconclusive(invariants, error, .Some(position)),
+        error => return Inspection.stopped(invariants, error, position),
     }
-    Report {
+    let report = Report {
         evidence: .Some(move result.plan.evidence), findings: move result.review.findings,
         coverage: move coverage.paths, excluded: move coverage.excluded,
         progress_evidence: .Some(move progress),
     }
+    Inspection { report, player: .Some(move result.plan.player) }
 }

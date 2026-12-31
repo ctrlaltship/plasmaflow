@@ -2,6 +2,8 @@ namespace plasmaflow.certify
 
 pub const FORMAT: u32 = 1
 pub const MAX_INSTRUCTIONS: u64 = 128
+/// One coverage recipe for each arm of each instruction.
+pub const MAX_CASES: u64 = 2 * MAX_INSTRUCTIONS
 pub const MAX_PREFIXES: u64 = 4096
 pub const MAX_PARAMETERS: u64 = 64
 pub const MAX_NAME_BYTES: u64 = 128

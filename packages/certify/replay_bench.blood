@@ -1,0 +1,40 @@
+namespace plasmaflow.certify
+
+priv fn deadlines(count: u64) -> Vec<Instruction> {
+    let code: Vec<Instruction> = []
+    for pc in 0..count {
+        code.push(.Until { name: "due-$pc", at: .Literal(.Unsigned(pc + 1)), next: pc + 1 })
+    }
+    code.push(.Return(true))
+    move code
+}
+
+/// Include the complete finite check and all 64 coverage replays. The
+/// resulting endpoints must be the next deadline or the single true exit.
+priv fn replay_deadlines(code: Vec<Instruction>) -> u64 fails { Error } {
+    let inspection = inspect_with_replay(code, .{}, [], local_limits())
+    let report = inspection.report()
+    if !report.proved() || report.coverage.len() + 1 != code.len() { fail .Divergence }
+    let results = inspection.replay_all(report.coverage)?
+    if results.len() != report.coverage.len() { fail .Divergence }
+    let consumed: u64 = 0
+    for i in 0..report.coverage.len() {
+        let trace = report.coverage[i]
+        let reached = results[i]
+        if i + 1 == report.coverage.len() {
+            if reached != .Return(true) { fail .Divergence }
+        } else if reached != .Before("due-${i + 1}") { fail .Divergence }
+        consumed += trace.steps.len()
+    }
+    consumed
+}
+
+pub fn bench_replay_64_cases(mut b: std.perf.Bencher) -> u64 {
+    let code = deadlines(64)
+    let steps: u64 = 0
+    while b.step() {
+        let .Ok(count) = try replay_deadlines(code) else { assert false; return 0 }
+        steps = steps.wrapping_add(count.black_box())
+    }
+    steps
+}

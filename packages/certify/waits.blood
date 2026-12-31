@@ -46,7 +46,7 @@ priv fn possible(rules: Vec<Transition>, unreachable: Vec<u64>) -> bool fails { 
 priv fn include_wait(mut waits: Vec<Stall>, plan: Plan, dependency: Dependency, prefix: Option<Trace>)
     fails { Error } {
     let .Some(path) = prefix else { return }
-    let reached = replay_plan(plan, path)?
+    let reached = replay_trace(plan.player, path)?
     if dependency != .Worker && !(reached is .Before(_)) { fail .Divergence }
     waits.push(.{ prefix: path.clone(), endpoint: move reached, waiting_for: dependency })
 }
@@ -57,6 +57,6 @@ priv fn progress_evidence(plan: Plan, witnesses: Waits) -> ProgressEvidence fail
     include_wait(mut waits, plan, .Timer, witnesses.timer)?
     include_wait(mut waits, plan, .Operation, witnesses.operation)?
     include_wait(mut waits, plan, .Signal, witnesses.signal)?
-    let can_finish = possible(plan.rules, plan.evidence.unreachable)?
+    let can_finish = possible(plan.player.rules, plan.evidence.unreachable)?
     ProgressEvidence { can_finish, waits }
 }
