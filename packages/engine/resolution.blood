@@ -1,0 +1,71 @@
+namespace plasmaflow.engine
+
+/// Only provider evidence that settles an execution belongs in an operator record.
+/// A negative must fence every prior sender, including delayed requests.
+@derive(Eq, std.Json)
+pub enum Evidence {
+    Confirmed(plasmaflow.operations.Value),
+    FencedFailure { reason: str, partial: Option<str> },
+}
+
+/// The trusted authority binds the evidence to this exact execution and journal prefix.
+@derive(Eq, std.Json)
+pub struct Attestation {
+    pub expected: plasmaflow.types.Fence,
+    pub identity: plasmaflow.activation.Identity,
+    pub actor: str,
+    pub reference: str,
+    pub evidence: Evidence,
+}
+
+pub fn Attestation.valid(proof: Attestation) -> bool {
+    if !valid_operator_target(proof.expected, proof.identity, proof.reference) || !audit_label(proof.actor) {
+        return false
+    }
+    match proof.evidence {
+        .Confirmed(value) => plasmaflow.api.valid_pin(value.schema) && (try plasmaflow.codec.validate(value.json)).is_ok(),
+        .FencedFailure { reason, partial } => {
+            if !plasmaflow.definition.valid_name(reason) { return false }
+            if partial is .Some(value) { return (try plasmaflow.codec.validate(value)).is_ok() }
+            true
+        },
+    }
+}
+
+priv fn resolution_authority(run: Run, at: u64, worker: u64) -> plasmaflow.leases.State fails { Error } {
+    if worker != plasmaflow.leases.LOCAL { fail .WrongExecution }
+    if at > std.i64.MAX.to_u64() { fail .Lease(.Overflow) }
+    if run.lease() is .Some(owner) && at < owner.expires_ms { fail .Lease(.Busy) }
+    run.authority.observe(at)
+}
+
+/// The original schema and exact JSON bytes are checked by the receipt store.
+/// The receipt and the resolved step are installed by one engine update.
+priv fn confirm(run: Run, target: plasmaflow.types.Fence, at: u64, identity: plasmaflow.activation.Identity,
+    move value: plasmaflow.operations.Value) -> Change fails { Error } {
+    let cancelling = run.cancellation(identity) catch { reason => fail .Operation(reason) }
+    let output = value.json.clone()
+    let receipt = plasmaflow.operations.Request { identity, command: .WriteReceipt(move value) }
+    let update = run.operations.prepare(identity, cancelling, at, move receipt) catch {
+        reason => fail .Operation(reason),
+    }
+    let change = observe(run, target, at, identity, .Confirmed(move output))?
+    change.operation = .Some(move update)
+    move change
+}
+
+priv fn resolve(run: Run, target: plasmaflow.types.Fence, at: u64, move proof: Attestation)
+    -> Change fails { Error } {
+    if proof.expected != run.fence { fail .WrongExecution }
+    if !proof.valid() { fail .InvalidStep }
+    let identity = proof.identity
+    let change = match move proof.evidence {
+        .Confirmed(value) => confirm(run, target, at, identity, move value)?,
+        .FencedFailure { reason, partial } => {
+            let cause = plasmaflow.definition.Cause { disposition: .Final, reason, partial }
+            observe(run, target, at, identity, .Failed(move cause))?
+        },
+    }
+    if change.dispatch || (change.parallel is .Some(update) && update.claim().is_some()) { fail .InvalidCommit }
+    move change
+}

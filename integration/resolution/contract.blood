@@ -1,0 +1,60 @@
+namespace resolutioncheck
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv const PROGRAM: u64 = 85
+priv const START_MS: u64 = 10
+priv const REVIEW_MS: u64 = 20
+priv const RESUME_MS: u64 = 30
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: PROGRAM } }
+
+priv fn begin(id: u64, profile: plasmaflow.api.Profile = .General) -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let request = plasmaflow.api.Start {
+        handle: handle(id), workflow: "pay", version: "pay/v1", input: "true", profile,
+    }
+    require(plasmaflow.durable.start(request)? is .Fresh(_), "run $id already exists")?
+    plasmaflow.durable.open(handle(id))?
+}
+
+pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    prepare() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "resolution setup $reason" },
+    }
+}
+
+pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    recover() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "resolution recovery $reason" },
+    }
+}
+
+priv fn prepare() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    lose_reply()?
+    leave_negative()?
+    leave_receipt()?
+    lease_execution()?
+    leave_tasks()?
+    compete()?
+    reject_finite()?
+    reject_deferred()?
+    for id in [TIMER, NEWS, REMOTE] { leave_waiter(id)? }
+}
+
+priv fn recover() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    replay_receipt()?
+    settle_negative()?
+    drain_receipt()?
+    recover_lease()?
+    settle_tasks()?
+    recover_competitors()?
+    for id in [TIMER, NEWS, REMOTE] { recover_waiter(id)? }
+}

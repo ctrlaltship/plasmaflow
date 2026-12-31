@@ -1,0 +1,153 @@
+namespace plasmaflow.resolution
+
+@derive(Copy, Eq)
+priv enum Fault { None, InventEvidence, ReplaceReceipt, Misattribute, DropConfirmation }
+
+@derive(Copy, Eq)
+priv struct Prefix {
+    priv script: Script = .{},
+    priv state: State = .{},
+}
+
+@derive(Copy)
+priv struct Machine {
+    priv fault: Fault,
+    priv prefix: Prefix = .{},
+    priv reply: Reply = .Unknown,
+}
+
+impl verify.Snapshot<Prefix> for Machine {
+    fn save(sut: Self) -> Prefix { sut.prefix }
+    fn restore(mut sut: Self, move saved: Prefix) { sut.prefix = saved }
+}
+
+priv fn projection(script: Script) -> State fails { plasmaflow.durable.Error, verify.Refused } {
+    provide { Journal(script, .None) } {
+        let run = plasmaflow.durable.open(handle())?
+        defer run.close()
+        let revision = run.fence().revision
+        if run.pending() is .Some(work) {
+            if work.identity != initial_identity() || work.dispatch.is_some() || run.completed_steps() != 0 {
+                fail verify.Refused {}
+            }
+            let read = run.operation_read(work.identity, .Receipt)?
+            let .Value(saved) = read else { fail verify.Refused {} }
+            if saved.is_some() && saved != .Some(value()) { fail verify.Refused {} }
+            return .{ revision, cancelling: work.cancelling, receipt: saved.is_some() }
+        }
+        if run.completed_steps() != 1 || (run.status() != .Ready && run.status() != .Cancelled) {
+            fail verify.Refused {}
+        }
+        let .Some(entry) = run.history().at(0) else { fail verify.Refused {} }
+        let outcome = match entry.result {
+            .Value(body) if body == "42" => Outcome.Paid,
+            .Failed(failure) if failure.cause.disposition == .Final && failure.cause.reason == "closed by provider" =>
+                Outcome.Failed,
+            _ => fail verify.Refused {},
+        }
+        let .Some(saved) = plasmaflow.durable.resolution_receipt(fence(revision - 1))? else { fail verify.Refused {} }
+        let original = witness(review(fence(revision - 1)), outcome == .Paid)
+        if saved.at_ms != REVIEWED || saved.fence != run.fence() || saved.proof != original { fail verify.Refused {} }
+        .{ revision, cancelling: run.status() == .Cancelled, outcome }
+    }
+}
+
+priv fn control(mut prefix: Prefix, action: Action) -> Reply fails { plasmaflow.durable.Error, verify.Refused } {
+    let fact = if action == .Cancel { Fact.Cancel } else { Fact.Receipt }
+    let event = decision(script_head(prefix.script), fact)
+    provide { Journal(prefix.script, .Some(fact)) } {
+        let run = plasmaflow.durable.open(handle())?
+        defer run.close()
+        let applied = run.advance(REVIEWED, move event)?
+        let receipt = plasmaflow.durable.Applied.passive(move applied)?
+        if receipt != .Fresh(fence(prefix.state.revision + 1)) { fail verify.Refused {} }
+    }
+    append_fact(mut prefix.script, fact)?
+    .Applied
+}
+
+priv fn permission(action: Action, fault: Fault) -> Access {
+    if action == .Denied { return .Forbidden }
+    if action == .Misbound { return .WrongExecution }
+    if action == .ChangedActor && fault != .Misattribute { return .OtherActor }
+    if action == .Unknown && fault != .InventEvidence { return .Missing }
+    .Attested
+}
+
+priv fn claim(state: State, action: Action) -> Request {
+    let revision = state.revision
+    if state.outcome != .Pending || action == .OldFence { revision -= 1 }
+    let request = review(fence(revision))
+    if action == .OtherExecution { request.identity.attempt += 1 }
+    move request
+}
+
+priv fn approval(state: State, action: Action, fault: Fault) -> Approval {
+    let positive = if state.outcome == .Pending { action != .Fence } else { state.outcome == .Paid }
+    if action == .Contradiction { positive = !positive }
+    if action == .Fence && state.receipt && fault == .ReplaceReceipt { positive = true }
+    if action == .Confirm && state.cancelling && fault == .DropConfirmation { positive = false }
+    .{ access: permission(action, fault), positive }
+}
+
+priv fn refusal(error: Error) -> Reply fails { verify.Refused } {
+    match error {
+        .Inconclusive => .Unknown,
+        .Rejected(.Denied) => .Denied,
+        .Rejected(.Stale) => .Stale,
+        .Rejected(.Conflict) => .Conflict,
+        .ReceiptConflict => .ReceiptConflict,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn execute(mut prefix: Prefix, action: Action, fault: Fault)
+    -> Reply fails { plasmaflow.durable.Error, verify.Refused } {
+    if action == .Cancel || action == .SaveReceipt { return control(mut prefix, action)? }
+    let state = prefix.state
+    let request = claim(state, action)
+    let choice = approval(state, action, fault)
+    let at = if state.outcome == .Pending { REVIEWED } else { LATER }
+    let ack = submit(prefix.script, request, choice, at) catch { reason => return refusal(reason)? }
+    if ack.fence != fence(request.expected.revision + 1) { fail verify.Refused {} }
+    if ack.duplicate { return .Duplicate }
+    append_fact(mut prefix.script, if choice.positive { .Confirm } else { .Fence })?
+    .Fresh
+}
+
+impl verify.Sut<State, Action> for Machine {
+    fn reset(mut sut: Self) { sut.prefix = Prefix {} }
+
+    fn apply(mut sut: Self, action: Action) fails { verify.Refused } {
+        let reply = execute(mut sut.prefix, action, sut.fault) catch { _ => fail verify.Refused {} }
+        sut.reply = reply
+        sut.prefix.state = projection(sut.prefix.script) catch { _ => fail verify.Refused {} }
+    }
+
+    fn observe(sut: Self) -> State { sut.prefix.state }
+}
+
+priv fn prove(fault: Fault) -> verify.Proof<Action> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, State, Action>(Contract {})
+    let found = spec.try_explore(.{ name: "conclusive operator evidence" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 10, edges: 62, depth: 4, .. } }
+    let sut = Machine { fault }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "operator, audited receipt and replay" },
+        { state => state },
+        { state, action, machine => machine.reply == expected(state, action) },
+    )
+}
+
+test "operator evidence refines confirmation, definitive failure, cancellation and authorized replay" {
+    prove(.None).assert_proved()
+}
+
+test "resolution refinement rejects invented evidence, replaced receipts, changed actors and lost confirmations" {
+    assert prove(.InventEvidence) is .Violated { .. }
+    assert prove(.ReplaceReceipt) is .Violated { .. }
+    assert prove(.Misattribute) is .Violated { .. }
+    assert prove(.DropConfirmation) is .Violated { .. }
+}

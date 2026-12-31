@@ -1,0 +1,16 @@
+namespace plasmaflow.durable
+
+/// A privileged journal reader can inspect the original clock value and attestation.
+@derive(Eq, std.Json)
+pub struct ResolutionReceipt {
+    pub fence: plasmaflow.types.Fence,
+    pub at_ms: u64,
+    pub proof: plasmaflow.engine.Attestation,
+}
+
+pub fn resolution_receipt(expected: plasmaflow.types.Fence) -> Option<ResolutionReceipt>
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let .Some(record) = move recorded_decision(expected)? else { return .None }
+    let .Resolve(proof) = move record.event else { return .None }
+    .Some(.{ fence: record.fence, at_ms: record.at_ms, proof })
+}

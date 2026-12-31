@@ -1,0 +1,49 @@
+namespace plasmaflow.resolution
+
+/// The caller can identify a case. Authority supplies the actor and provider evidence.
+@derive(Eq, std.Json)
+pub struct Request {
+    pub expected: plasmaflow.types.Fence,
+    pub identity: plasmaflow.activation.Identity,
+    pub reference: str,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { Inconclusive, ActiveLease, Deferred, ReceiptConflict, Rejected(plasmaflow.api.Error) }
+
+/// Authenticate every attempt, including a receipt lookup. Return None while
+/// the provider cannot establish completion or permanently fence all senders.
+pub service Authority {
+    fn attest(request: Request) -> Option<plasmaflow.engine.Attestation> fails { plasmaflow.api.Error }
+}
+
+priv fn authorize(request: Request) -> plasmaflow.engine.Attestation needs { Authority } fails { Error } {
+    if !plasmaflow.engine.valid_operator_target(request.expected, request.identity, request.reference) {
+        fail .Rejected(.Invalid)
+    }
+    let result = Authority.attest(request) catch { reason => fail .Rejected(reason) }
+    let .Some(proof) = move result else { fail .Inconclusive }
+    if proof.expected != request.expected || proof.identity != request.identity || proof.reference != request.reference {
+        fail .Rejected(.Denied)
+    }
+    if !proof.valid() { fail .Rejected(.Invalid) }
+    move proof
+}
+
+priv fn classify(error: plasmaflow.durable.Error) -> Error {
+    match error {
+        .Operation(.ReceiptConflict) => .ReceiptConflict,
+        .Operation(.Deferred) => .Deferred,
+        .Rejected(.Lease(.Busy)) => .ActiveLease,
+        .Rejected(.WrongState) | .Rejected(.WrongExecution) => .Rejected(.Stale),
+        _ => .Rejected(plasmaflow.durable.public_error(error)),
+    }
+}
+
+/// Resolve one issued operation without granting any new send or runner lease.
+pub fn resolve(request: Request) -> plasmaflow.api.Ack
+    needs { Authority, plasmaflow.store.Journal, plasmaflow.api.Clock } fails { Error } {
+    let proof = authorize(request)?
+    let receipt = plasmaflow.durable.intervene(.Resolve(move proof)) catch { reason => fail classify(reason) }
+    plasmaflow.durable.acknowledge(receipt) catch { reason => fail .Rejected(reason) }
+}

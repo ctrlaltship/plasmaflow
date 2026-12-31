@@ -33,12 +33,14 @@ test "registration pins every retry field and settlement semantics across handof
     assert (try permitted(program, alias)) is .Err(.Invalid)
 }
 
-test "registration rejects finite starts and ambiguous or mismatched pins" {
+test "registration rejects embedded-only starts and ambiguous or mismatched pins" {
     let programs: Vec<Program> = [registration()]
     let admitted = registered(programs, 3, admission())?
     assert admitted == registration()
     let finite = plasmaflow.api.Start { profile: .Finite, ..admission() }
     assert (try registered(programs, 3, finite)) is .Err(.Denied)
+    let manual = plasmaflow.api.Start { limits: .{ manual_retries: .Some(1) }, ..admission() }
+    assert (try registered(programs, 3, manual)) is .Err(.Denied)
     let changed = plasmaflow.api.Start { version: "v2", ..admission() }
     assert (try registered(programs, 3, changed)) is .Err(.WrongVersion)
     assert (try registered(programs, 4, admission())) is .Err(.Denied)

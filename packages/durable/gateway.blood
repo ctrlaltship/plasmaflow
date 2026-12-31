@@ -88,7 +88,7 @@ priv fn deliver(control: plasmaflow.api.Control) -> plasmaflow.store.Commit
     Applied.passive(move applied)?
 }
 
-priv fn acknowledge(result: plasmaflow.store.Commit) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+pub fn acknowledge(result: plasmaflow.store.Commit) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
     match result {
         .Fresh(fence) => plasmaflow.api.Ack { fence, duplicate: false },
         .Duplicate(fence) => plasmaflow.api.Ack { fence, duplicate: true },

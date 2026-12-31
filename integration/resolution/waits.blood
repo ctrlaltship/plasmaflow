@@ -1,0 +1,66 @@
+namespace resolutioncheck
+
+priv const TIMER: u64 = 8511
+priv const NEWS: u64 = 8512
+priv const REMOTE: u64 = 8513
+priv const TOPIC: str = "invoice-processed"
+
+priv fn check_wake(run: plasmaflow.durable.Session, due: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    let head = run.fence()
+    let command = plasmaflow.api.RUNNER_KEY_BASE + head.revision - 1
+    let row = plasmaflow.store.Journal.lookup(head.run, command) catch { _ => fail Failure { rule: "lookup wake" } }
+    let .Some(saved) = row else { fail Failure { rule: "missing wake record" } }
+    require(saved.committed == head && saved.wake_at == .Some(due) && saved.wake_at == run.wake_at(),
+        "the stored wake differs from the deferred serial execution on run ${head.run}")?
+}
+
+priv fn publish_from_task(mut run: plasmaflow.durable.Session, identity: plasmaflow.activation.Identity,
+    key: str) needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let news = plasmaflow.operations.News { key: key.clone(), position: 1 }
+    let _ = run.operation_write(.{ identity, command: .Publish(move news) }, START_MS)?
+}
+
+priv fn leave_waiter(id: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = begin(id)?
+    defer run.close()
+    group(mut run, "concurrent", .Start(operation()))?
+    claim(mut run, 1)?
+    let .Some(task) = run.task(1) else { fail Failure { rule: "missing concurrent task" } }
+    let identity = call(mut run)?
+    let wait = plasmaflow.operations.Deferral {
+        until_ms: .Some(RESUME_MS), news: .Some(.{ key: TOPIC, position: 0 }),
+    }
+    let _ = run.operation_write(.{ identity, command: .Defer(move wait) }, START_MS)?
+    check_wake(run, RESUME_MS)?
+    if id == NEWS {
+        publish_from_task(mut run, task.identity, "unrelated")?
+        check_wake(run, RESUME_MS)?
+        publish_from_task(mut run, task.identity, TOPIC)?
+        check_wake(run, 0)?
+    }
+    if id == REMOTE {
+        passive(mut run, START_MS, .Lease(.Claim(REVIEW_MS - START_MS)), ORIGINAL)?
+        check_wake(run, REVIEW_MS)?
+    }
+    let record = proof(run.fence(), task.identity, .Confirmed(confirmed()))
+    let _ = settle(record, REVIEW_MS)?
+    run.refresh()?
+    check_wake(run, if id == NEWS { 0 } else { RESUME_MS })?
+}
+
+priv fn recover_waiter(id: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = plasmaflow.durable.open(handle(id))?
+    defer run.close()
+    let identity = pending(run)?
+    let due = if id == NEWS { REVIEW_MS } else { RESUME_MS }
+    check_wake(run, if id == NEWS { 0 } else { RESUME_MS })?
+    require(run.active_tasks() == 0 && run.deferral() is .Some(wait) && wait.ready(due),
+        "task confirmation consumed the serial wait")?
+    let worker = if id == REMOTE { REPLACEMENT } else { 0u64 }
+    if id == REMOTE { passive(mut run, due, .Lease(.Claim(10)), worker)? }
+    let resumed = issue(mut run, .Operation(.{ identity, command: .Resume }), worker, due)?
+    require(resumed == identity && run.deferral().is_none(), "serial resume changed execution")?
+    passive(mut run, due, .Observe { identity, outcome: .Confirmed("true") }, worker)?
+    passive(mut run, due, .Propose(.Complete), worker)?
+    require(run.status() == .Complete, "the deferred sibling failed to finish")?
+}

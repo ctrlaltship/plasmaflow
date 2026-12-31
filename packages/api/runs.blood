@@ -17,6 +17,9 @@ pub struct Limits {
     pub parallelism: u32 = 32,
     pub signals: u32 = 1024,
     pub administrative_bytes: Option<u64> = .None,
+    /// Separate operator budget for independent, embedded runs.
+    @std.Json(omit_empty)
+    pub manual_retries: Option<u32> = .None,
 }
 
 /// Finite restricts accepted wire values. Only catalog evidence certifies a program.
@@ -44,6 +47,9 @@ pub struct View {
     pub output: Option<str>,
     @std.Json(omit_empty)
     pub failure: Option<plasmaflow.definition.Failure> = .None,
+    /// An absent override means the original lineage, identified by the run ID.
+    @std.Json(omit_empty)
+    pub lineage: Option<u64> = .None,
 }
 
 pub fn Handle.matches(handle: Handle, fence: plasmaflow.types.Fence) -> bool {
@@ -56,6 +62,7 @@ priv const MAX_ATTEMPTS: u32 = 10000
 priv const MAX_NESTING: u32 = 128
 
 pub fn Limits.valid(limits: Limits) -> bool {
+    if limits.manual_retries is .Some(count) && (count == 0 || count > MAX_ATTEMPTS) { return false }
     if limits.administrative_bytes is .Some(reserved) && reserved > limits.bytes { return false }
     limits.steps != 0 && limits.steps <= std.i64.MAX.to_u64()
         && limits.bytes != 0 && limits.bytes <= MAX_JOURNAL_BYTES
@@ -69,6 +76,7 @@ pub fn valid_pin(value: str) -> bool {
 }
 
 pub fn Start.valid(request: Start) -> bool {
+    if request.profile == .Finite && request.limits.manual_retries.is_some() { return false }
     request.handle.run != 0 && request.handle.run <= std.i64.MAX.to_u64()
         && request.handle.program <= std.i64.MAX.to_u64()
         && valid_pin(request.workflow) && valid_pin(request.version) && request.limits.valid()

@@ -27,6 +27,7 @@ pub fn resolve(request: Mutation) -> Option<plasmaflow.store.Commit>
 
 priv fn prepare(session: Session, move request: Mutation) -> plasmaflow.engine.Update fails { Error } {
     if request.command == 0 { fail .InvalidKey }
+    if request.event is .Resolve(_) | .Reattempt(_) && request.command != runner_key(request.expected)? { fail .InvalidKey }
     validate_event(session.request.profile, request.event)?
     session.run.prepare(request.expected, request.at_ms, move request.event, request.worker) catch {
         plasmaflow.engine.Error.Operation(reason) => fail .Operation(reason),
@@ -71,15 +72,18 @@ pub fn Applied.passive(move answer: Applied) -> plasmaflow.store.Commit fails { 
     receipt
 }
 
+priv fn runner_key(expected: plasmaflow.types.Fence) -> u64 fails { Error } {
+    if expected.revision >= plasmaflow.api.RUNNER_KEY_BASE { fail .Limit }
+    plasmaflow.api.RUNNER_KEY_BASE + expected.revision
+}
+
 /// Scheduler commands have a unique key at each revision. A stale sender must
 /// reload the committed prefix, even when its proposed bytes were identical.
 pub fn Session.advance(mut session: Session, at_ms: u64, move event: plasmaflow.engine.Event, worker: u64 = 0)
     -> Applied needs { plasmaflow.store.Journal } fails { Error } {
     let expected = session.fence()
-    if expected.revision >= plasmaflow.api.RUNNER_KEY_BASE { fail .Limit }
-    let applied = session.apply(.{
-        expected, command: plasmaflow.api.RUNNER_KEY_BASE + expected.revision, at_ms, event, worker,
-    })?
+    let command = runner_key(expected)?
+    let applied = session.apply(.{ expected, command, at_ms, event, worker })?
     if !(applied.receipt is .Fresh(_)) {
         let _ = Applied.passive(move applied)?
         fail .Rejected(.WrongExecution)

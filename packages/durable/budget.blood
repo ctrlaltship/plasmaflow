@@ -40,7 +40,7 @@ priv fn cleanup(session: Session, event: plasmaflow.engine.Event) -> bool {
     if session.status() != .Cancelling { return false }
     match event {
         .Observe { outcome: .Inconclusive, .. } => false,
-        .Observe { .. } | .Parallel(.Finish { .. }) => true,
+        .Observe { .. } | .Resolve(_) | .Parallel(.Finish { .. }) => true,
         .Operation(request) => request.command is .WriteReceipt(_),
         _ => false,
     }

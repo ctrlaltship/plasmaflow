@@ -36,10 +36,12 @@ pub fn History.append(mut history: History, move entry: Entry) {
 }
 
 /// Publication revisions are one-based workflow ordinals, independent of host writes.
-pub fn History.project(history: History, owner: plasmaflow.reports.Owner, budget: plasmaflow.reports.Budget)
-    -> plasmaflow.reports.Projection fails { plasmaflow.reports.Error } {
+/// An offset selects a suffix without renumbering its retained addresses.
+pub fn History.project(history: History, owner: plasmaflow.reports.Owner, budget: plasmaflow.reports.Budget,
+    offset: u64 = 0) -> plasmaflow.reports.Projection fails { plasmaflow.reports.Error } {
+    if offset > history.len() { fail .Range }
     let index = plasmaflow.reports.Projection.new(owner, budget)
-    for position in 0..history.len() {
+    for position in offset..history.len() {
         let entry = history.entries[position]
         if entry.step.action is .Publish(content) {
             let _ = index.apply(position + 1, .{ address: entry.step.address(), content: content.clone() })?

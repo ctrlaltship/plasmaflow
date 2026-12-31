@@ -1,0 +1,79 @@
+namespace resolutioncheck
+
+priv fn operation() -> plasmaflow.definition.Operation {
+    .{ name: "transfer", input: "true", recovery: .Reconcile }
+}
+
+priv fn passive(mut run: plasmaflow.durable.Session, at: u64, move event: plasmaflow.engine.Event, worker: u64 = 0)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let applied = run.advance(at, move event, worker)?
+    let _ = plasmaflow.durable.Applied.passive(move applied)?
+}
+
+priv fn issue(mut run: plasmaflow.durable.Session, move event: plasmaflow.engine.Event, worker: u64 = 0,
+    at: u64 = START_MS)
+    -> plasmaflow.activation.Identity needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let change = run.advance(at, move event, worker)?
+    let .Some(grant) = plasmaflow.durable.Applied.take(move change) else {
+        fail Failure { rule: "missing initial permission" }
+    }
+    let pending = plasmaflow.activation.Permit.into_request(move grant)
+    require(pending.dispatch == .Some(run.fence()) && pending.operation == operation(), "wrong permission")?
+    pending.identity
+}
+
+priv fn call(mut run: plasmaflow.durable.Session, worker: u64 = 0)
+    -> plasmaflow.activation.Identity needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    issue(mut run, .Propose(.Request(.{ name: "transfer", action: .Call(operation()) })), worker)?
+}
+
+priv fn send(mut run: plasmaflow.durable.Session, identity: plasmaflow.activation.Identity, worker: u64 = 0)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let transfer = plasmaflow.operations.RetainedRequest { provider: "ledger", body: [52u8, 50u8] }
+    let answer = run.operation_write(.{ identity, command: .BeginSend(move transfer) }, START_MS, worker)?
+    require(answer == .Accepted, "send was not retained")?
+    passive(mut run, START_MS, .Observe { identity, outcome: .Inconclusive }, worker)?
+}
+
+priv fn ambiguous(id: u64) -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = begin(id)?
+    errdefer run.close()
+    let identity = call(mut run)?
+    send(mut run, identity)?
+    move run
+}
+
+priv fn pending(run: plasmaflow.durable.Session) -> plasmaflow.activation.Identity fails { Failure } {
+    let .Some(work) = run.pending() else { fail Failure { rule: "pending execution disappeared" } }
+    require(work.dispatch.is_none() && work.operation == operation(), "recovery returned a new permission")?
+    work.identity
+}
+
+priv fn settle(record: plasmaflow.engine.Attestation, at: u64, duplicate: bool = false)
+    -> plasmaflow.api.Ack needs { plasmaflow.store.Journal } fails { Failure } {
+    let ack = review(record, at) catch { reason => fail Failure { rule: "resolution failed ($reason)" } }
+    let after = plasmaflow.types.Fence { revision: record.expected.revision + 1, ..record.expected }
+    require(ack.duplicate == duplicate && ack.fence == after, "wrong resolution receipt")?
+    ack
+}
+
+priv fn audit(record: plasmaflow.engine.Attestation, at: u64)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let receipt = plasmaflow.durable.resolution_receipt(record.expected)?
+    require(receipt is .Some(entry) && entry.at_ms == at && entry.proof == record,
+        "actor, execution, evidence or trusted instant changed")?
+}
+
+priv fn result(run: plasmaflow.durable.Session) fails { Failure } {
+    let .Some(step) = run.history().at(0) else { fail Failure { rule: "missing confirmed result" } }
+    require(step.result == .Value("42") && run.pending().is_none() && run.completed_steps() == 1,
+        "confirmed result did not settle once")?
+}
+
+priv fn complete(mut run: plasmaflow.durable.Session, worker: u64 = 0)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    result(run)?
+    passive(mut run, RESUME_MS, .Propose(.Return("42")), worker)?
+    require(run.status() == .Complete && run.query().output == .Some("42"), "confirmed workflow failed")?
+}

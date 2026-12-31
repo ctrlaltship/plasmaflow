@@ -28,6 +28,18 @@ pub fn Wait.ready(wait: Wait, now_ms: u64) -> bool {
     plasmaflow.scheduler.Timer.at(due).ready(now_ms)
 }
 
+/// A sibling can advance shared news without changing this execution's wait.
+/// Project the same wait that applying the candidate would expose.
+pub fn State.waiting_after(state: State, identity: plasmaflow.activation.Identity, update: Update) -> Option<Wait> {
+    if update.identity == identity { return update.waiting() }
+    let .Some(wait) = state.waiting(identity) else { return .None }
+    if wait.news is .Some(observed) && update.write is .Some(write) && write.record is .Position(position)
+        && position > observed.position && write.key == news_key(observed.key) {
+        wait.triggered = true
+    }
+    .Some(move wait)
+}
+
 priv fn changed(state: State, observed: News) -> bool fails { Error } {
     let current = state.position(observed.key)?
     if observed.position > current { fail .StaleNews }

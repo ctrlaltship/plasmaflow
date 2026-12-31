@@ -1,0 +1,83 @@
+namespace plasmaflow.resolution
+
+priv fn repeated(count: u64) -> str {
+    let label = ""
+    for _index in 0..count { label.push("x") }
+    move label
+}
+
+test "authorization precedes journal inspection and binds the entire target" {
+    let request = review(fence(INITIAL_REVISION))
+    let absent = Script { damage: .Unavailable }
+    for access in [Access.Forbidden, .WrongFence, .WrongExecution, .WrongReference] {
+        assert (try submit(absent, request, .{ access }, REVIEWED)) is .Err(.Rejected(.Denied))
+    }
+    assert (try submit(absent, request, .{ access: .Missing }, REVIEWED)) is .Err(.Inconclusive)
+    assert (try submit(absent, request, .{ access: .Invalid }, REVIEWED)) is .Err(.Rejected(.Invalid))
+    let wrong = request.clone()
+    wrong.identity.run += 1
+    assert (try submit(absent, wrong, .{}, REVIEWED)) is .Err(.Rejected(.Invalid))
+    let future = request.clone()
+    future.identity.execution = future.expected.revision + 1
+    assert (try submit(absent, future, .{}, REVIEWED)) is .Err(.Rejected(.Invalid))
+    assert (try submit(.{}, request, .{}, std.u64.MAX)) is .Err(.Rejected(.Invalid))
+}
+
+test "audit fields and evidence reject ambiguous bytes before commit" {
+    let request = review(fence(INITIAL_REVISION))
+    let proof = witness(request, true)
+    let limit = proof.clone()
+    limit.actor = repeated(512)
+    limit.reference = repeated(512)
+    assert limit.valid()
+    for bad in ["", " actor", "actor ", "line\nfeed", "tab\tfield", "zero\0byte", repeated(513)] {
+        let bad_actor = plasmaflow.engine.Attestation { actor: bad.clone(), ..proof.clone() }
+        let bad_reference = plasmaflow.engine.Attestation { reference: bad.clone(), ..proof.clone() }
+        assert !bad_actor.valid() && !bad_reference.valid()
+    }
+    for evidence in [
+        plasmaflow.engine.Evidence.Confirmed(.{ schema: "", json: "42" }),
+        .Confirmed(.{ schema: "payment/v1", json: " 42" }),
+        .Confirmed(.{ schema: "payment/v1", json: "{\"value\":1,\"value\":2}" }),
+        .FencedFailure { reason: "", partial: .None },
+        .FencedFailure { reason: "closed", partial: .Some("[") },
+    ] {
+        let invalid = plasmaflow.engine.Attestation { evidence: evidence.clone(), ..proof.clone() }
+        assert !invalid.valid()
+        assert (try plasmaflow.durable.validate_event(.General, .Resolve(move invalid))) is .Err(.InvalidPayload)
+    }
+}
+
+priv fn saved(script: Script) -> Option<plasmaflow.durable.ResolutionReceipt> fails { plasmaflow.durable.Error } {
+    provide { Journal(script, .None) } { plasmaflow.durable.resolution_receipt(fence(INITIAL_REVISION))? }
+}
+
+test "receipt lookup checks the original clock, local authority, frame and committed fence" {
+    let script = Script {}
+    append_fact(mut script, .Confirm)?
+    let .Some(receipt) = saved(script)? else { assert false; return }
+    assert receipt.fence == script_head(script) && receipt.at_ms == REVIEWED
+    assert receipt.proof == witness(review(fence(INITIAL_REVISION)), true)
+    for damage in [Damage.Worker, .Clock, .Target, .Committed, .Command, .Checksum] {
+        script.damage = damage
+        assert (try saved(script)) is .Err(.Corrupt)
+    }
+}
+
+test "authorization is repeated after closure and a duplicate retains its original time" {
+    let script = Script {}
+    let request = review(script_head(script))
+    let accepted = submit(script, request, .{}, REVIEWED)?
+    assert !accepted.duplicate
+    append_fact(mut script, .Confirm)?
+    append_fact(mut script, .Return)?
+    assert (try submit(script, request, .{ access: .Forbidden }, LATER)) is .Err(.Rejected(.Denied))
+    let duplicate = submit(script, request, .{}, LATER)?
+    assert duplicate.duplicate && duplicate.fence == accepted.fence
+    let changed = request.clone()
+    changed.reference = "provider/ledger/8"
+    assert (try submit(script, changed, .{}, LATER)) is .Err(.Rejected(.Conflict))
+    let other = request.clone()
+    other.identity.step += 1
+    assert (try submit(script, other, .{}, LATER)) is .Err(.Rejected(.Stale))
+}

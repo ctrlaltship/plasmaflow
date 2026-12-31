@@ -67,7 +67,10 @@ impl verify.Model<WaitView, Interleaving> for WaitContract {
 }
 
 @derive(Copy, Eq)
-priv enum Mutation { None, ForgetObservation, EarlyTimer, OmitCleanup }
+priv enum Mutation { None, ForgetObservation, EarlyTimer, OmitCleanup, DropSiblingWait }
+
+@derive(Copy, Eq)
+priv enum Publisher { Owner, Sibling }
 
 @derive(Eq)
 priv struct WaitSnapshot {
@@ -82,6 +85,8 @@ priv fn initial_wait() -> WaitSnapshot { WaitSnapshot { encoded: std.json.encode
 priv struct WaitMachine {
     priv snapshot: WaitSnapshot,
     priv mutation: Mutation,
+    priv publisher: Publisher,
+    priv wake_matches: bool = true,
     priv resumed: bool = false,
 }
 
@@ -100,9 +105,13 @@ priv fn wait_phase(saved: WaitSnapshot, state: State) -> WaitPhase {
     if saved.observation.is_some() { .Sampling } else { .Running }
 }
 
-priv fn stage_wait(state: State, saved: WaitSnapshot, event: Interleaving, mutation: Mutation)
-    -> Update fails { Error } {
+priv fn stage_wait(state: State, machine: WaitMachine, event: Interleaving) -> Update fails { Error } {
     let identity = owner()
+    if machine.publisher == .Sibling && event is .Publish | .Unrelated {
+        identity.step += 1
+        identity.execution += 1
+    }
+    let mutation = machine.mutation
     let target: plasmaflow.activation.Identity = if event == .Stale {
         .{ execution: 3, ..identity }
     } else { identity }
@@ -111,7 +120,7 @@ priv fn stage_wait(state: State, saved: WaitSnapshot, event: Interleaving, mutat
         .Publish => .Publish(news(1)),
         .Unrelated => .Publish(.{ key: "another", position: 1 }),
         .Register => {
-            let .Some(seen) = saved.observation else { fail .InvalidValue }
+            let .Some(seen) = machine.snapshot.observation else { fail .InvalidValue }
             let mark = if mutation == .ForgetObservation { state.position("catalog")? } else { seen }
             .Defer(.{ until_ms: .Some(10), news: .Some(news(mark)) })
         },
@@ -126,6 +135,7 @@ impl verify.Sut<WaitView, Interleaving> for WaitMachine {
 
     fn apply(mut sut: Self, event: Interleaving) fails { verify.Refused } {
         sut.resumed = false
+        sut.wake_matches = true
         let state = std.json.decode<State>(sut.snapshot.encoded) catch { _ => fail verify.Refused {} }
         match event {
             .Read => {
@@ -138,14 +148,18 @@ impl verify.Sut<WaitView, Interleaving> for WaitMachine {
             },
             .Reopen => (),
             _ => {
-                let update = stage_wait(state, sut.snapshot, event, sut.mutation) catch { reason => {
+                let update = stage_wait(state, sut, event) catch { reason => {
                     if reason == .NotDue && event == .Early { return }
                     if reason == .Stale && event == .Stale { return }
                     fail verify.Refused {}
                 } }
                 sut.resumed = update.resumes()
                 sut.snapshot.continued = sut.resumed
+                let predicted = if sut.mutation == .DropSiblingWait {
+                    update.waiting()
+                } else { state.waiting_after(owner(), update) }
                 state.apply(move update)
+                sut.wake_matches = predicted == state.waiting(owner())
             },
         }
         sut.snapshot.encoded = std.json.encode(state)
@@ -162,18 +176,19 @@ impl verify.Sut<WaitView, Interleaving> for WaitMachine {
     }
 }
 
-priv fn check_news(mutation: Mutation) -> verify.Proof<Interleaving> needs { std.test.Asserts } {
+priv fn check_news(mutation: Mutation, publisher: Publisher = .Owner)
+    -> verify.Proof<Interleaving> needs { std.test.Asserts } {
     let spec = verify.spec<WaitContract, WaitView, Interleaving>(WaitContract {})
     let found = spec.try_explore(.{ name: "operation news and deferral" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
     assert found.verdict is .Proved { stats: .Graph { states: 14, edges: 52, depth: 5, .. } }
-    let machine = WaitMachine { mutation, snapshot: initial_wait() }
+    let machine = WaitMachine { mutation, publisher, snapshot: initial_wait() }
     spec.try_refine_out(
         found.space, mut machine, .{ name: "operation journal fold" },
         { state => state },
         { state, event, sut =>
-            sut.resumed == (event == .Due || (event == .Early && state.phase == .Eligible))
+            sut.wake_matches && sut.resumed == (event == .Due || (event == .Early && state.phase == .Eligible))
         },
     )
 }
@@ -186,4 +201,9 @@ test "lost news, early resume and cancelled reservations each violate wait refin
     for mutation in [Mutation.ForgetObservation, Mutation.EarlyTimer, Mutation.OmitCleanup] {
         assert check_news(mutation) is .Violated { .. }
     }
+}
+
+test "a sibling publication stages the serial wake that replay will observe" {
+    check_news(.None, .Sibling).assert_proved()
+    assert check_news(.DropSiblingWait, .Sibling) is .Violated { .. }
 }

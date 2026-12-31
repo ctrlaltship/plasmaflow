@@ -72,6 +72,7 @@ pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
         reason => fail Failure { rule: "preparing audit $reason" },
     }
     try {
+        before_branch_reopen()?
         interruption()?
         let _ = export_pending()?
     } catch {
@@ -92,12 +93,9 @@ priv fn reconcile() needs { plasmaflow.store.Journal } fails { Failure, plasmafl
     require(session.status() == .Complete, "reconciliation did not close the run")?
 }
 
-priv fn verify_suffix(move prefix: plasmaflow.audit.Checkpoint)
-    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
-    let base = prefix.seal.anchor
-    let head = plasmaflow.audit.pin(owner(), PROGRAM)?
-    require(plasmaflow.audit.capture(base, .{})? == prefix, "a later write changed a pinned prefix")?
-    let image = plasmaflow.audit.verify_checkpoint(base, .{}, prefix)?
+priv fn complete_export(move prefix: plasmaflow.audit.Checkpoint, head: plasmaflow.audit.Anchor)
+    -> plasmaflow.audit.Checkpoint needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
+    let image = plasmaflow.audit.verify_checkpoint(prefix.seal.anchor, .{}, prefix)?
     let seal = plasmaflow.audit.write_suffix(move image, head, { move frame =>
         prefix.frames.push(move frame)
         .Ok(())
@@ -105,7 +103,16 @@ priv fn verify_suffix(move prefix: plasmaflow.audit.Checkpoint)
     prefix.seal = move seal
     let full = plasmaflow.audit.capture(head, .{})?
     require(full == prefix, "suffix export differs from uninterrupted export")?
-    let reopened = plasmaflow.audit.verify_checkpoint(head, .{}, prefix)?
+    move prefix
+}
+
+priv fn verify_suffix(move prefix: plasmaflow.audit.Checkpoint)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
+    let base = prefix.seal.anchor
+    let head = plasmaflow.audit.pin(owner(), PROGRAM)?
+    require(plasmaflow.audit.capture(base, .{})? == prefix, "a later write changed a pinned prefix")?
+    let final_export = complete_export(move prefix, head)?
+    let reopened = plasmaflow.audit.verify_checkpoint(head, .{}, final_export)?
     defer reopened.close()
     let state = reopened.inspect()
     require(state.status == .Complete && state.steps == RECORDS + 1, "wrong reconstructed terminal state")?
@@ -126,6 +133,7 @@ pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
         reason => fail Failure { rule: "resolving audit $reason" },
     }
     try {
+        after_branch_reopen()?
         verify_suffix(move prefix)?
         compare_review(trace)?
     } catch {

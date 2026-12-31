@@ -16,6 +16,7 @@ pub fn validate_event(profile: plasmaflow.api.Profile, event: plasmaflow.engine.
     if profile == .Finite { finite_event(event)? }
     match event {
         .Propose(.Request(step)) => validate_step(step)?,
+        .Resolve(proof) => if !proof.valid() { fail .InvalidPayload },
         .Propose(.Return(value)) => payload(value)?,
         .Observe { outcome: .Confirmed(value), .. } => payload(value)?,
         .Observe { outcome: .Failed(cause), .. } => if !cause.reportable() { fail .InvalidPayload },
@@ -51,7 +52,7 @@ priv fn finite_event(event: plasmaflow.engine.Event) fails { Error } {
             if value != "true" && value != "false" && value != "null" { fail .InvalidPayload }
         },
         .Control(.Inbox(_)) | .Parallel(_) | .Coordinated(_) | .Closed
-        | .Propose(.Fail(_)) | .Observe { outcome: .Failed(_), .. } => fail .InvalidPayload,
+        | .Resolve(_) | .Reattempt(_) | .Propose(.Fail(_)) | .Observe { outcome: .Failed(_), .. } => fail .InvalidPayload,
         .Propose(.Request(step)) => match step.action {
             .Call(operation) => if operation.settle.is_some() || operation.retry.is_some() { fail .InvalidPayload },
             .Signal(_) | .Record(_) | .SleepUntil(_) => (),

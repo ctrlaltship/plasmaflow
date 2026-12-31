@@ -1,0 +1,199 @@
+namespace plasmaflow.resolution
+
+priv const RUN: u64 = 8520
+priv const PROGRAM: u64 = 85
+priv const REVIEWED: u64 = 20
+priv const LATER: u64 = 30
+priv const ATTEMPT: u32 = 1
+priv const EXECUTION: u64 = 2
+priv const INITIAL_REVISION: u64 = 4
+
+priv fn initial_identity() -> plasmaflow.activation.Identity {
+    .{ run: RUN, step: 0, attempt: ATTEMPT, execution: EXECUTION }
+}
+
+priv fn handle() -> plasmaflow.api.Handle { .{ run: RUN, program: PROGRAM } }
+
+priv fn fence(revision: u64) -> plasmaflow.types.Fence { .{ run: RUN, program: PROGRAM, revision } }
+
+priv fn value() -> plasmaflow.operations.Value { .{ schema: "payment/v1", json: "42" } }
+
+priv fn review(expected: plasmaflow.types.Fence) -> Request {
+    .{ expected, identity: initial_identity(), reference: "provider/ledger/7" }
+}
+
+priv fn witness(request: Request, positive: bool) -> plasmaflow.engine.Attestation {
+    let evidence = if positive { plasmaflow.engine.Evidence.Confirmed(value()) } else {
+        plasmaflow.engine.Evidence.FencedFailure { reason: "closed by provider", partial: .None }
+    }
+    .{
+        expected: request.expected, identity: request.identity, actor: "on-call", reference: request.reference.clone(),
+        evidence,
+    }
+}
+
+priv fn frame(prior: plasmaflow.types.Fence, at_ms: u64, move event: plasmaflow.engine.Event,
+    wake_at: Option<u64>) -> plasmaflow.store.Record fails { plasmaflow.durable.Error } {
+    let command = plasmaflow.api.RUNNER_KEY_BASE + prior.revision
+    let mutation = plasmaflow.durable.Mutation { expected: prior, command, at_ms, event }
+    .{
+        prior, committed: .{ revision: prior.revision + 1, ..prior }, command,
+        event: plasmaflow.durable.encode(mutation)?, wake_at,
+    }
+}
+
+/// A real issued operation has retained its outgoing request and obtained no answer.
+priv fn admission() -> Vec<plasmaflow.store.Record> fails { plasmaflow.durable.Error } {
+    let start = plasmaflow.api.Start { handle: handle(), workflow: "pay", version: "pay/v1", input: "true" }
+    let identity = initial_identity()
+    let call = plasmaflow.engine.Event.Propose(.Request(.{
+        name: "charge", action: .Call(.{ name: "pay", input: "42", recovery: .Reconcile }),
+    }))
+    let transfer = plasmaflow.operations.RetainedRequest { provider: "ledger", body: [52u8, 50u8] }
+    let sent = plasmaflow.engine.Event.Operation(.{ identity, command: .BeginSend(move transfer) })
+    [
+        .{ prior: fence(0), committed: fence(1), command: 0, event: plasmaflow.durable.encode(start)?, wake_at: .Some(0) },
+        frame(fence(1), 10, move call, .None)?,
+        frame(fence(2), 11, move sent, .None)?,
+        frame(fence(3), 12, .Observe { identity, outcome: .Inconclusive }, .None)?,
+    ]
+}
+
+@derive(Copy, Eq)
+priv enum Fact { Confirm, Fence, Receipt, Cancel, Return }
+
+@derive(Copy, Eq)
+priv enum Damage { None, Worker, Clock, Target, Committed, Command, Checksum, Unavailable }
+
+/// A bounded script fits in a pure VM layer. The longest prefix has one
+/// receipt, one cancellation, a decision and a later terminal proposal.
+@derive(Copy, Eq)
+priv struct Script {
+    priv facts: [Fact; 4] = [.Return, .Return, .Return, .Return],
+    priv count: u64 = 0,
+    priv damage: Damage = .None,
+}
+
+priv fn append_fact(mut script: Script, fact: Fact) fails { verify.Refused } {
+    if script.count >= script.facts.len() { fail verify.Refused {} }
+    script.facts[script.count] = fact
+    script.count += 1
+}
+
+priv fn script_head(script: Script) -> plasmaflow.types.Fence { fence(INITIAL_REVISION + script.count) }
+
+priv fn decision(prior: plasmaflow.types.Fence, fact: Fact) -> plasmaflow.engine.Event {
+    match fact {
+        .Confirm | .Fence => .Resolve(witness(review(prior), fact == .Confirm)),
+        .Receipt => .Operation(.{ identity: initial_identity(), command: .WriteReceipt(value()) }),
+        .Cancel => .Control(.Cancel),
+        .Return => .Propose(.Return("42")),
+    }
+}
+
+priv fn next_row(script: Script, index: u64, fact: Fact) -> plasmaflow.store.Record
+    fails { plasmaflow.durable.Error } {
+    let prior = fence(INITIAL_REVISION + index)
+    let wake: Option<u64> = if fact == .Confirm || fact == .Fence { .Some(0) } else { .None }
+    for i in 0..index {
+        if script.facts[i] == .Cancel { wake = .None }
+    }
+    let at = if fact == .Return { LATER } else { REVIEWED }
+    frame(prior, at, decision(prior, fact), wake)?
+}
+
+priv fn checked_row(script: Script, index: u64) -> plasmaflow.store.Record fails { plasmaflow.durable.Error } {
+    let fact = script.facts[index]
+    let row = next_row(script, index, fact)?
+    if script.damage == .None { return move row }
+    let mutation = plasmaflow.durable.Mutation {
+        expected: row.prior, command: row.command, at_ms: REVIEWED, event: decision(row.prior, fact),
+    }
+    match script.damage {
+        .Worker => mutation.worker = 17,
+        .Clock => mutation.at_ms = std.u64.MAX,
+        .Target => mutation.expected.epoch += 1,
+        .Committed => row.committed.epoch += 1,
+        .Command => mutation.command += 1,
+        .Checksum => { row.event.push(" "); return move row },
+        .None | .Unavailable => (),
+    }
+    row.event = plasmaflow.durable.encode(mutation)?
+    move row
+}
+
+priv fn records(script: Script) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+    let rows = admission() catch { _ => fail .InvalidData }
+    for index in 0..script.count {
+        let row = checked_row(script, index) catch { _ => fail .InvalidData }
+        rows.push(move row)
+    }
+    move rows
+}
+
+/// Compare the real append against the expected canonical frame and wake.
+/// Only a fresh receipt lets the snapshot owner extend the prefix.
+priv layer Journal(script: Script, allowed: Option<Fact>): plasmaflow.store.Journal {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        if script.damage == .Unavailable { fail .Unavailable }
+        if run == RUN { .Some(script_head(script)) } else { .None }
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if run != RUN || after >= script_head(script).revision { return [] }
+        let rows = records(script)?
+        rows.slice(after, std.num.min(rows.len(), after + plasmaflow.store.PAGE_SIZE.to_u64()))
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if run != RUN { return .None }
+        for row in records(script)? {
+            if row.command == command { return .Some(row.clone()) }
+        }
+        .None
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate(change, create)?
+        if create { fail .InvalidData }
+        let .Some(fact) = allowed else { fail .InvalidData }
+        let target = plasmaflow.store.next(script_head(script), change) catch { reason => return .Refused(reason) }
+        let row = next_row(script, script.count, fact) catch { _ => fail .InvalidData }
+        if row.receipt().replay(change) != .Duplicate(target) { fail .InvalidData }
+        .Fresh(target)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Access { Attested, Missing, Forbidden, WrongFence, WrongExecution, WrongReference, OtherActor, Invalid }
+
+@derive(Copy, Eq)
+priv struct Approval { priv access: Access = .Attested, priv positive: bool = true }
+
+priv layer Archive(approval: Approval): Authority {
+    fn attest(request: Request) -> Option<plasmaflow.engine.Attestation> fails { plasmaflow.api.Error } {
+        let record = witness(request, approval.positive)
+        match approval.access {
+            .Forbidden => fail .Denied,
+            .Missing => return .None,
+            .WrongFence => record.expected.epoch += 1,
+            .WrongExecution => record.identity.execution += 1,
+            .WrongReference => record.reference = "ledger/different",
+            .OtherActor => record.actor = "replacement",
+            .Invalid => record.actor = "",
+            .Attested => (),
+        }
+        .Some(move record)
+    }
+}
+
+priv layer Instant(at: u64): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { at }
+}
+
+priv fn submit(script: Script, request: Request, approval: Approval, at: u64)
+    -> plasmaflow.api.Ack fails { Error } {
+    let allowed = if approval.positive { Fact.Confirm } else { Fact.Fence }
+    provide { Journal(script, .Some(allowed)), Archive(approval), Instant(at) } { resolve(request)? }
+}

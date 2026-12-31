@@ -1,0 +1,75 @@
+namespace plasmaflow.durable
+
+/// Both operator actions are passive. Their exact key is derived from the
+/// selected revision. A retried call must reauthorize the signed-off content.
+priv fn intervention_target(event: plasmaflow.engine.Event) -> plasmaflow.types.Fence fails { Error } {
+    match event {
+        .Resolve(proof) => {
+            if !proof.valid() { fail .InvalidPayload }
+            proof.expected
+        },
+        .Reattempt(branch) => {
+            if !branch.valid() { fail .InvalidPayload }
+            branch.target.expected
+        },
+        _ => fail .InvalidKey,
+    }
+}
+
+priv struct DecisionRecord {
+    priv fence: plasmaflow.types.Fence,
+    priv at_ms: u64,
+    priv event: plasmaflow.engine.Event,
+}
+
+priv fn recorded_decision(expected: plasmaflow.types.Fence) -> Option<DecisionRecord>
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let key = runner_key(expected)?
+    let saved = plasmaflow.store.Journal.lookup(expected.run, key) catch { reason => fail .Storage(reason) }
+    let .Some(row) = saved else { return .None }
+    if row.command != key || row.prior.run != expected.run { fail .Corrupt }
+    if row.prior != expected { return .None }
+    let original = decode<Mutation>(row.event)?
+    if original.expected != expected || original.command != key { fail .Corrupt }
+    if !(original.event is .Resolve(_) | .Reattempt(_)) { return .None }
+    let target = plasmaflow.store.advance(expected, expected) catch { _ => fail .Corrupt }
+    if original.event.replaces() {
+        if expected.epoch >= std.i64.MAX.to_u64() { fail .Corrupt }
+        target.epoch += 1
+    }
+    let selected = intervention_target(original.event) catch { _ => fail .Corrupt }
+    if original.worker != plasmaflow.leases.LOCAL || original.at_ms > std.i64.MAX.to_u64()
+        || selected != expected || row.committed != target { fail .Corrupt }
+    .Some(.{ fence: target, at_ms: original.at_ms, event: move original.event })
+}
+
+priv fn previous_decision(expected: plasmaflow.types.Fence, event: plasmaflow.engine.Event)
+    -> plasmaflow.store.Commit needs { plasmaflow.store.Journal } fails { Error } {
+    let .Some(prior) = recorded_decision(expected)? else { fail .Rejected(.WrongExecution) }
+    let same_target = match (prior.event, event) {
+        (.Resolve(original), .Resolve(request)) => original.identity == request.identity,
+        (.Reattempt(original), .Reattempt(request)) => original.target == request.target,
+        _ => false,
+    }
+    if !same_target { fail .Rejected(.WrongExecution) }
+    if prior.event != event { return .KeyReuse }
+    .Duplicate(prior.fence)
+}
+
+/// Host-internal journal port. The caller must attest the operator's authority
+/// before every invocation, including a request for an earlier receipt.
+pub fn intervene(event: plasmaflow.engine.Event) -> plasmaflow.store.Commit
+    needs { plasmaflow.store.Journal, plasmaflow.api.Clock } fails { Error } {
+    let expected = intervention_target(event)?
+    let session = open(.{ run: expected.run, program: expected.program })?
+    defer session.close()
+    if session.start_request().profile != .General { fail .Operation(.Denied) }
+    if session.fence() != expected { return previous_decision(expected, event)? }
+    let now = plasmaflow.api.Clock.now_ms()
+    if now > std.i64.MAX.to_u64() { fail .InvalidPayload }
+    let applied = session.advance(now, event.clone()) catch {
+        Error.Rejected(.WrongExecution) => return previous_decision(expected, event)?,
+        reason => fail reason,
+    }
+    Applied.passive(move applied)?
+}

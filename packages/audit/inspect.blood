@@ -78,11 +78,12 @@ priv fn footprint(entry: plasmaflow.history.Entry, ordinal: u64, bytes: u64) -> 
 
 /// A receipt contains post-commit state and storage accounting. It carries no
 /// payload, provider request, response or authority to run an operation.
-@derive(Copy, Eq, std.Json)
+@derive(Eq, std.Json)
 pub struct Receipt {
     pub command: u64,
     pub revision: u64,
     pub epoch: u64,
+    pub lineage: u64,
     pub wake_at: Option<u64>,
     pub steps: u64,
     pub bytes: u64,
@@ -93,7 +94,8 @@ pub struct Receipt {
 priv fn receipt(row: plasmaflow.store.Record, session: plasmaflow.durable.Session) -> Receipt {
     Receipt {
         command: row.command, revision: row.committed.revision, epoch: row.committed.epoch, wake_at: row.wake_at,
-        steps: session.history().len(), bytes: row.event.len(), status: session.status(), paused: session.paused(),
+        lineage: session.lineage(), steps: session.history().len(), bytes: row.event.len(),
+        status: session.status(), paused: session.paused(),
     }
 }
 
@@ -131,9 +133,37 @@ pub fn Image.steps(image: Image, offset: u64, count: u64) -> Vec<StepUsage> fail
     move steps
 }
 
+priv fn inherited_steps(reader: Reader) -> u64 {
+    let .Some(branch) = reader.session.previous() else { return 0 }
+    branch.target.identity.step
+}
+
+/// Never reinterpret an inherited locator under the current owner, including a
+/// previously invalid reference that happens to name a future branch.
+priv fn has_inherited_reference(reader: Reader) -> bool fails { Error } {
+    let history = reader.session.history()
+    for position in 0..inherited_steps(reader) {
+        let .Some(entry) = history.at(position) else { fail .Corrupt }
+        if entry.step.action is .Publish(.Artifact(.Saved(_))) { return true }
+        if entry.step.action is .Publish(.Report(note)) && !note.sources.is_empty() { return true }
+    }
+    false
+}
+
 /// The host separately authorizes access to report text and references.
 pub fn Image.project(image: Image, caller: plasmaflow.reports.Owner, budget: plasmaflow.reports.Budget)
     -> plasmaflow.reports.Projection fails { Error } {
     if caller != image.reader.anchor.owner { fail .Denied }
+    if has_inherited_reference(image.reader)? { fail .Projection(.Denied) }
     image.reader.session.history().project(caller, budget) catch { reason => fail .Projection(reason) }
+}
+
+/// Show only publications issued after the latest branch. Ordinals remain
+/// absolute so the result still joins to the checked workflow step page.
+pub fn Image.project_local(image: Image, caller: plasmaflow.reports.Owner, budget: plasmaflow.reports.Budget)
+    -> plasmaflow.reports.Projection fails { Error } {
+    if caller != image.reader.anchor.owner { fail .Denied }
+    image.reader.session.history().project(caller, budget, inherited_steps(image.reader)) catch {
+        reason => fail .Projection(reason),
+    }
 }

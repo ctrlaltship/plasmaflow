@@ -1,0 +1,41 @@
+namespace lineagecheck
+
+priv fn cancel(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let _ = plasmaflow.durable.Applied.passive(session.advance(RESTART_MS, .Control(.Cancel))?)?
+    require(session.status() == .Cancelled && session.completed_steps() == CAUSAL_STEP, "cancelled branch dispatched")?
+}
+
+priv fn interrupt(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let waking = session.advance(RETRY_MS, .Wake)?
+    let .Some(work) = plasmaflow.durable.Applied.take(move waking) else {
+        fail Failure { rule: "missing retry permit" }
+    }
+    let pending = plasmaflow.activation.Permit.into_request(move work)
+    require(second_attempt(pending), "wrong operation on retry")?
+    let identity = pending.identity
+    let restored = session.operation_read(identity, .RetainedRequest)?
+    require(restored == .Retained(.Some(retained())), "retry lost original request")?
+    let changed = plasmaflow.operations.RetainedRequest { provider: "ledger", body: [0u8] }
+    let denied = try session.operation_write(.{ identity, command: .BeginSend(move changed) }, RETRY_MS)
+    require(denied is .Err(.Operation(.RequestConflict)), "changed provider request reached the new lineage")?
+    let _ = session.operation_write(.{ identity, command: .BeginSend(retained()) }, RETRY_MS)?
+}
+
+priv fn reconcile(mut session: plasmaflow.durable.Session, prior: plasmaflow.activation.Identity)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.api.Error } {
+    let .Some(work) = session.pending() else { fail Failure { rule: "lost ambiguous dispatch" } }
+    let current = work.identity
+    require(work.dispatch.is_none() && second_attempt(work) && current.run == prior.run && current.step == prior.step
+        && current.execution > prior.execution, "recovery minted or changed a grant")?
+    require((try session.cancellation(prior)) is .Err(.Operation(.Stale)), "prior execution retained authority")?
+    let blocked = drive(mut session, false, false)?
+    require(blocked.dispatches == 0 && blocked.reason == .NeedsEvidence, "retried without evidence")?
+    let writes = provide { Ledger(false, false) } {
+        plasmaflow.runner.reconcile(mut session, binding(), RESTART_MS)?
+    }
+    require(writes == 0, "lookup repeated an external operation")?
+    let result = drive(mut session, false, false)?
+    require(result.dispatches == 0 && session.query().output == .Some("84"), "incorrect lookup result")?
+}

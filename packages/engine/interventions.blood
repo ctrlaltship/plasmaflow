@@ -1,0 +1,19 @@
+namespace plasmaflow.engine
+
+priv fn audit_label(label: str) -> bool {
+    if !plasmaflow.api.valid_pin(label) || label.trim_view() != label { return false }
+    for index in 0..label.len() {
+        let byte = label.byte(index)
+        if byte < 32 || byte == 127 { return false }
+    }
+    true
+}
+
+pub fn valid_operator_target(expected: plasmaflow.types.Fence, identity: plasmaflow.activation.Identity,
+    reference: str) -> bool {
+    let limit = std.i64.MAX.to_u64()
+    expected.run > 0 && expected.run <= limit && expected.program <= limit && expected.epoch <= limit
+        && expected.revision > 0 && expected.revision < plasmaflow.api.RUNNER_KEY_BASE
+        && identity.run == expected.run && identity.attempt > 0 && identity.execution > 0
+        && identity.execution <= expected.revision && audit_label(reference)
+}

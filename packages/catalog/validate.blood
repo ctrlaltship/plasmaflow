@@ -64,7 +64,9 @@ priv fn validate_workflow(project: Project, workflow: Workflow) fails { Error } 
             schema.validate() catch { reason => fail .Proof(reason) }
         },
         .Finite(code) => {
-            if workflow.limits.administrative_bytes.is_none() { fail .InvalidPolicy }
+            if workflow.limits.administrative_bytes.is_none() || workflow.limits.manual_retries.is_some() {
+                fail .InvalidPolicy
+            }
             plasmaflow.certify.validate(code, schema, workflow.invariants) catch { reason => fail .Proof(reason) }
         },
     }

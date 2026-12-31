@@ -51,6 +51,7 @@ pub linear struct Run {
     priv inbox: plasmaflow.inbox.State,
     priv group: plasmaflow.parallel.Pool,
     priv coordinated: bool = false,
+    priv lineage: Lineage = .{},
     priv limits: plasmaflow.api.Limits = .{},
 }
 

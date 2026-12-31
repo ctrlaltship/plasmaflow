@@ -1,0 +1,220 @@
+namespace plasmaflow.audit
+
+priv const FAILURE_HEAD: u64 = 6
+priv const BRANCH_HEAD: u64 = 7
+priv const RECOVERED_HEAD: u64 = 11
+
+priv fn branch_anchor(revision: u64) -> Anchor {
+    let result = anchor(revision)
+    result.owner.lineage = result.head.run
+    if revision >= BRANCH_HEAD {
+        result.owner.lineage = std.i64.MAX.to_u64() + 1
+        result.head.epoch = 1
+    }
+    result
+}
+
+priv fn retried(revision: u64, content: plasmaflow.reports.Content) -> plasmaflow.durable.Mutation {
+    let expected = branch_anchor(revision - 1).head
+    let command = if revision == BRANCH_HEAD { plasmaflow.api.RUNNER_KEY_BASE + expected.revision } else { revision }
+    plasmaflow.durable.Mutation {
+        expected, command, at_ms: 20,
+        event: match revision {
+            7 => .Reattempt(.{
+                target: .{
+                    expected, lineage: expected.run, identity: .{ run: 5, step: 2, attempt: 1, execution: 4 },
+                    address: plasmaflow.definition.segment("", "s", "internal-name", 0),
+                },
+                actor: "operator", reference: "ticket-5",
+            }),
+            8 => .Wake,
+            9 => .Observe { identity: .{ run: 5, step: 2, attempt: 2, execution: 8 }, outcome: .Confirmed("13") },
+            10 => .Propose(.Request(.{ name: "status", occurrence: 1, action: .Publish(content.clone()) })),
+            _ => .Propose(.Return("true")),
+        },
+    }
+}
+
+priv fn branch_rows(through: u64, inherited: Option<plasmaflow.reports.Content> = .None,
+    local: plasmaflow.reports.Content = .Report(.{ id: "status", text: "recovered" }))
+    -> Vec<plasmaflow.store.Record> fails { Error } {
+    let rows = failed_rows()?
+    let request = plasmaflow.api.Start {
+        handle: anchor(1).handle(), workflow: "hidden", version: "v1", input: "7", limits: .{ manual_retries: .Some(1) },
+    }
+    rows[0].event = plasmaflow.durable.encode(request) catch { reason => fail .InvalidRecord(reason) }
+    if inherited is .Some(content) {
+        let proposal = mutation(3)
+        proposal.event = .Propose(.Request(.{ name: "status", action: .Publish(content.clone()) }))
+        rows[2].event = plasmaflow.durable.encode(proposal) catch { reason => fail .InvalidRecord(reason) }
+    }
+    for revision in BRANCH_HEAD..=through {
+        let change = retried(revision, local)
+        let event = plasmaflow.durable.encode(change) catch { reason => fail .InvalidRecord(reason) }
+        rows.push(.{
+            prior: change.expected, committed: branch_anchor(revision).head, command: change.command, event,
+            wake_at: match revision { 7 => .Some(20), 8 | 11 => .None, _ => .Some(0) },
+        })
+    }
+    move rows
+}
+
+priv fn branch_image(through: u64) -> Image fails { Error } {
+    let expected = branch_anchor(through)
+    verify_checkpoint(expected, .{}, bundle(expected, branch_rows(through)?)?)?
+}
+
+test "a reconstructed branch retains the failed command and updates only the current projection" {
+    let original = branch_anchor(FAILURE_HEAD)
+    let latest = branch_anchor(RECOVERED_HEAD)
+    let prior = bundle(original, branch_rows(FAILURE_HEAD)?)?
+    let current = branch_image(RECOVERED_HEAD)?
+    defer current.close()
+    let old = verify_checkpoint(original, .{}, prior)?
+    defer old.close()
+    assert pin_session(original.owner, old.reader.session)? == original
+    assert pin_session(latest.owner, current.reader.session)? == latest
+    assert (try pin_session(original.owner, current.reader.session)) is .Err(.Denied)
+    assert old.inspect().status == .Failed && old.steps(2, 1)?[0].failure == .Some(.Final)
+    assert current.inspect().status == .Complete && current.steps(2, 1)?[0].failure.is_none()
+    assert current.reader.session.query().lineage == .Some(latest.owner.lineage)
+    let old_timeline = old.timeline(0, MAX_PAGE)?
+    let retained = current.timeline(0, FAILURE_HEAD)?
+    assert old_timeline.len() == retained.len()
+    for i in 0..retained.len() {
+        assert retained[i] == old_timeline[i] && retained[i].lineage == original.owner.lineage
+    }
+    assert current.receipt(6) is .Some(failed) && failed.status == .Failed && failed.steps == 3
+    let first = current.timeline(FAILURE_HEAD, 1)?
+    assert first[0].lineage == latest.owner.lineage && first[0].steps == 2 && first[0].status == .Sleeping
+    let before = old.project(original.owner, .{})?
+    let after = current.project(latest.owner, .{})?
+    let local = current.project_local(latest.owner, .{ events: 1 })?
+    assert before.latest("", "status") is .Some(note) && note.revision == 2 && note.previous.is_none()
+    assert after.latest("", "status") is .Some(note) && note.previous == .Some(2) && note.revision == 4
+    assert local.latest("", "status") is .Some(note) && note.previous.is_none() && note.revision == 4
+    assert local.at(2).is_none() && after.at(2) == before.at(2)
+    let foreign = latest.owner
+    foreign.namespace_id += 1
+    assert (try current.project(foreign, .{})) is .Err(.Denied)
+    assert (try current.project(original.owner, .{})) is .Err(.Denied)
+    assert (try old.project_local(latest.owner, .{})) is .Err(.Denied)
+}
+
+test "a valid checksum cannot authorize a different execution even with every frame relabeled" {
+    let old = branch_anchor(FAILURE_HEAD)
+    let fresh = branch_anchor(RECOVERED_HEAD)
+    for expected in [old, fresh] {
+        let rows = branch_rows(expected.head.revision)?
+        for owner in [old.owner, fresh.owner, anchor(1).owner] {
+            if owner == expected.owner { continue }
+            let wrong = Anchor { owner, head: expected.head }
+            assert refusal(wrong, .{}, bundle(wrong, rows)?) == .Some(.Denied)
+        }
+    }
+    let external = anchor(END)
+    external.owner.lineage = std.u64.MAX
+    let rows: Vec<plasmaflow.store.Record> = []
+    for revision in 1..=END { rows.push(fixture_row(revision)?) }
+    let legacy = verify_checkpoint(external, .{}, bundle(external, rows)?)?
+    defer legacy.close()
+    assert pin_session(external.owner, legacy.reader.session)? == external
+    assert legacy.project(external.owner, .{})?.len() == 1
+}
+
+test "an old archive cannot extend across a branch even under its original owner" {
+    let old = branch_anchor(FAILURE_HEAD)
+    let next = branch_anchor(BRANCH_HEAD)
+    let renamed = try Image.extend(branch_image(FAILURE_HEAD)?, next)
+    match move renamed {
+        .Ok(reader) => { reader.close(); assert false },
+        .Err(reason) => assert reason == .Denied,
+    }
+    let disguised = Anchor { owner: old.owner, head: next.head }
+    let checkpoint = bundle(disguised, branch_rows(BRANCH_HEAD)?)?
+    let reader = Image.extend(branch_image(FAILURE_HEAD)?, disguised)?
+    defer reader.close()
+    let frame = checkpoint.frames[FAILURE_HEAD]
+    assert (try reader.append(frame)) is .Err(.Denied)
+    assert (try reader.append(frame)) is .Err(.Poisoned)
+}
+
+test "every restart cut within the new lineage verifies against the same final archive" {
+    let target = branch_anchor(RECOVERED_HEAD)
+    let full = bundle(target, branch_rows(RECOVERED_HEAD)?)?
+    let direct = verify_checkpoint(target, .{}, full)?
+    defer direct.close()
+    for cut in BRANCH_HEAD..RECOVERED_HEAD {
+        let image = branch_image(cut)?
+        assert image.inspect().anchor == branch_anchor(cut)
+        let reader = Image.extend(move image, target)?
+        for i in cut..RECOVERED_HEAD {
+            reader.append(full.frames[i]) catch { reason => { reader.close(); fail reason } }
+        }
+        let restored = Reader.finish(move reader, full.seal)?
+        defer restored.close()
+        assert restored.inspect() == direct.inspect()
+        assert restored.reader.commands == direct.reader.commands
+        assert restored.reader.session.history() == direct.reader.session.history()
+        assert restored.project_local(target.owner, .{})?.len() == 1
+    }
+}
+
+priv fn source_note(reference: plasmaflow.reports.Reference) -> plasmaflow.reports.Content {
+    .Report(.{ id: "status", text: "see capture", sources: [reference.clone()] })
+}
+
+priv fn sourced_image(through: u64, inherited: plasmaflow.reports.Content, local: plasmaflow.reports.Content)
+    -> Image fails { Error } {
+    let target = branch_anchor(through)
+    let rows = branch_rows(through, .Some(inherited.clone()), local)?
+    verify_checkpoint(target, .{}, bundle(target, rows)?)?
+}
+
+test "archived and current artifacts with matching addresses retain distinct authority" {
+    let old = branch_anchor(FAILURE_HEAD).owner
+    let current = branch_anchor(RECOVERED_HEAD).owner
+    let archive = plasmaflow.reports.Archive.new(old, .{ allow_bytes: true })
+    defer archive.close()
+    let fresh = plasmaflow.reports.Archive.new(current, .{ allow_bytes: true })
+    defer fresh.close()
+    let .Saved(first) = archive.capture_bytes("log", [1])? else { fail Error.Corrupt }
+    archive.seal(.{ outcome: .Failed, at_ms: 20 })?
+    let .Saved(second) = fresh.capture_bytes("log", [2])? else { fail Error.Corrupt }
+    let report = source_note(second)
+    for inherited in [plasmaflow.reports.Content.Artifact(.Saved(first.clone())), source_note(first)] {
+        let prior = sourced_image(FAILURE_HEAD, inherited, report)?
+        defer prior.close()
+        let next = sourced_image(RECOVERED_HEAD, inherited, report)?
+        defer next.close()
+        let original = prior.project(old, .{})?
+        assert original.at(2) is .Some(publication) && publication.entry.content == inherited
+        assert (try next.project(current, .{})) is .Err(.Projection(.Denied))
+        assert (try next.project_local(old, .{})) is .Err(.Denied)
+        let visible = next.project_local(current, .{})?
+        assert visible.len() == 1
+        assert visible.at(4) is .Some(publication) && publication.entry.content == report
+    }
+    assert std.bytes.eq(archive.read(old, first, 0, 1)?, [1])
+    assert std.bytes.eq(fresh.read(current, second, 0, 1)?, [2])
+    assert (try fresh.read(current, first, 0, 1)) is .Err(.Denied)
+    assert (try archive.read(current, first, 0, 1)) is .Err(.Denied)
+}
+
+test "a guessed future locator cannot gain authority by surviving as an inherited step" {
+    let current = branch_anchor(RECOVERED_HEAD).owner
+    let guess = plasmaflow.reports.Reference { owner: current, address: "log", ordinal: 1, bytes: 1 }
+    let old = guess.clone()
+    old.owner = branch_anchor(FAILURE_HEAD).owner
+    let inherited = source_note(guess)
+    let prior = sourced_image(FAILURE_HEAD, inherited, source_note(old))?
+    defer prior.close()
+    let next = sourced_image(RECOVERED_HEAD, inherited, source_note(guess))?
+    defer next.close()
+    let stale = sourced_image(RECOVERED_HEAD, inherited, source_note(old))?
+    defer stale.close()
+    assert (try prior.project(old.owner, .{})) is .Err(.Projection(.Denied))
+    assert (try next.project(current, .{})) is .Err(.Projection(.Denied))
+    assert next.project_local(current, .{})?.len() == 1
+    assert (try stale.project_local(current, .{})) is .Err(.Projection(.Denied))
+}

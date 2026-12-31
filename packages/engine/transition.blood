@@ -13,12 +13,15 @@ pub enum Event {
     Wake,
     Handoff,
     Lease(plasmaflow.leases.Action),
+    Reattempt(Branch),
+    Resolve(Attestation),
 }
 
 priv struct Change {
     priv phase: Phase,
     priv append: Option<plasmaflow.history.Entry> = .None,
     priv dispatch: bool = false,
+    priv branch: Option<Branch> = .None,
     priv operation: Option<plasmaflow.operations.Update> = .None,
     priv parallel: Option<plasmaflow.parallel.Update> = .None,
     priv inbox: Option<plasmaflow.inbox.Update> = .None,
@@ -60,7 +63,8 @@ priv fn run_due(run: Run) -> Option<u64> {
     wake_time(run.phase)
 }
 
-priv fn next_wake(run: Run, change: Change, distributed: bool) -> Option<u64> {
+priv fn next_wake(run: Run, change: Change, distributed: bool, deferral: Option<plasmaflow.operations.Wait>)
+    -> Option<u64> {
     let ready = if change.parallel is .Some(next) {
         next.wake() || (distributed && next.active_count() > 0)
     } else {
@@ -75,11 +79,7 @@ priv fn next_wake(run: Run, change: Change, distributed: bool) -> Option<u64> {
         if change.inbox is .Some(delivery) { return delivery.deadline() }
         return run.inbox.deadline()
     }
-    if change.operation is .Some(update) {
-        if update.waiting() is .Some(wait) { return wait.wake_at() }
-    } else if change.phase is .Calling { .. } && !change.dispatch {
-        if run.deferral() is .Some(wait) { return wait.wake_at() }
-    }
+    if deferral is .Some(wait) { return wait.wake_at() }
     wake_time(change.phase)
 }
 
@@ -109,6 +109,8 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
         .Parallel(request) => group_event(run, target, move request)?,
         .Coordinated(answer) => coordinate_result(run, move answer)?,
         .Closed => closed(run)?,
+        .Reattempt(branch) => reattempt(run, at, move branch)?,
+        .Resolve(proof) => resolve(run, target, at, move proof)?,
         .Wake => wake(run, target, at)?,
         .Handoff | .Lease(_) => {
             if terminal(run.phase) { fail .WrongState }
@@ -118,8 +120,9 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
     finish_transition(run, target, mut change)?
     let distributed = run.distributed || owner.lease().is_some()
     let wake: Option<u64> = if paused { .None } else {
-        let recovery = distributed && !deferring(run, change)
-        availability(change.phase, owner, next_wake(run, change, distributed), recovery)
+        let deferral = next_deferral(run, change)
+        let due = next_wake(run, change, distributed, deferral)
+        availability(change.phase, owner, due, distributed && deferral.is_none())
     }
     Update { base, target, change, wake, authority: owner, paused, distributed }
 }
@@ -143,7 +146,9 @@ priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision
 
 priv fn install(mut run: Run, move update: Update) fails { Error } {
     if run.fence != update.base { fail .InvalidCommit }
-    let Change { phase, append, operation, parallel, inbox, dispatch } = move update.change
+    retain_cause(mut run, update.change)
+    let Change { phase, append, operation, parallel, inbox, dispatch, branch } = move update.change
+    if move branch is .Some(link) { install_branch(mut run, move link)? }
     if move parallel is .Some(group) {
         run.group.apply(move group) catch { _ => fail .InvalidCommit }
     }

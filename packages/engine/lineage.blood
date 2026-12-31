@@ -1,0 +1,102 @@
+namespace plasmaflow.engine
+
+/// The fence selects a terminal revision. Its cause selects one exact execution.
+@derive(Eq, std.Json)
+pub struct RetryTarget {
+    pub expected: plasmaflow.types.Fence,
+    pub lineage: u64,
+    pub identity: plasmaflow.activation.Identity,
+    pub address: str,
+}
+
+/// A trusted operator links a new execution to the retained terminal prefix.
+@derive(Eq, std.Json)
+pub struct Branch {
+    pub target: RetryTarget,
+    pub actor: str,
+    pub reference: str,
+}
+
+pub fn RetryTarget.valid_for(target: RetryTarget, reference: str) -> bool {
+    valid_operator_target(target.expected, target.identity, reference)
+        && target.lineage != 0 && !target.address.is_empty()
+}
+
+pub fn Branch.valid(link: Branch) -> bool {
+    link.target.valid_for(link.reference) && audit_label(link.actor)
+}
+
+priv struct Cause {
+    priv step: plasmaflow.definition.Step,
+    priv identity: plasmaflow.activation.Identity,
+}
+
+priv struct Lineage {
+    priv count: u32 = 0,
+    priv previous: Option<Branch> = .None,
+    priv cause: Option<Cause> = .None,
+}
+
+/// Original lineages use a signed-range run ID. Branches are disjoint and
+/// identified by a counter within the run's immutable journal.
+pub fn Run.lineage(run: Run) -> u64 {
+    if run.lineage.count == 0 { return run.fence.run }
+    std.i64.MAX.to_u64() + run.lineage.count.to_u64()
+}
+
+pub fn Run.previous(run: Run) -> Option<view Branch> {
+    if run.lineage.previous is .Some(link) { return .Some(link) }
+    .None
+}
+
+priv fn can_branch(run: Run) -> bool {
+    let .Some(limit) = run.limits.manual_retries else { return false }
+    run.lineage.count < limit && !run.coordinated && !run.distributed && run.group.drained()
+        && !run.group.cancelled()
+}
+
+/// Record only terminal negative observations. A handled failure can never
+/// create a target, even if a later workflow decision is refused.
+priv fn retain_cause(mut run: Run, change: Change) {
+    if run.limits.manual_retries.is_none() { return }
+    let .Calling { step, identity, cancelling: false } = run.phase else { return }
+    let .Call(operation) = step.action else { return }
+    if operation.settles() { return }
+    let unhandled = change.append is .Some(entry) && entry.result is .Failed(_)
+    if unhandled || change.phase is .Terminal(.Failed(_)) | .Finishing(.Failed(_)) {
+        run.lineage.cause = .Some(.{ step: step.clone(), identity })
+    }
+}
+
+pub fn Run.retry_target(run: Run) -> Option<RetryTarget> {
+    let .Terminal(.Failed(failure)) = run.phase else { return .None }
+    let .Some(cause) = run.lineage.cause else { return .None }
+    if !can_branch(run) || run.operations.has_receipt(cause.identity) { return .None }
+    if failure.ordinal != cause.identity.step || failure.address != cause.step.address() { return .None }
+    if failure.ordinal != run.completed_steps() && !run.history.proves(failure) { return .None }
+    .Some(.{
+        expected: run.fence, lineage: run.lineage(), identity: cause.identity, address: failure.address.clone(),
+    })
+}
+
+priv fn reattempt(run: Run, at: u64, move link: Branch) -> Change fails { Error } {
+    let .Some(expected) = run.retry_target() else { fail .WrongState }
+    if expected != link.target { fail .WrongExecution }
+    if !link.valid() { fail .InvalidStep }
+    if at > std.i64.MAX.to_u64() { fail .DeadlineOverflow }
+    let .Some(cause) = run.lineage.cause else { fail .WrongState }
+    if cause.identity.attempt == std.u32.MAX { fail .StepLimit }
+    Change {
+        phase: .Retrying { step: cause.step.clone(), identity: cause.identity, due_ms: at },
+        branch: .Some(move link),
+    }
+}
+
+/// A branch is a passive commit. Only a separate, due wake can grant a send.
+priv fn install_branch(mut run: Run, move link: Branch) fails { Error } {
+    let .Terminal(.Failed(failure)) = run.phase else { fail .InvalidCommit }
+    if failure.ordinal != run.completed_steps() && !run.history.retract(failure) { fail .InvalidCommit }
+    run.lineage.count += 1
+    run.lineage.cause = .None
+    run.lineage.previous = .Some(move link)
+}

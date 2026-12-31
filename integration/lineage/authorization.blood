@@ -1,0 +1,52 @@
+namespace lineagecheck
+
+priv layer Clock(now: u64): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { now }
+}
+
+priv layer Reviewer(actor: str): plasmaflow.lineage.Authority {
+    fn authorize(request: plasmaflow.lineage.Request) -> str fails { plasmaflow.api.Error } {
+        if actor.is_empty() || request.reference != RECORD { fail .Denied }
+        actor.clone()
+    }
+}
+
+priv fn retry(request: plasmaflow.lineage.Request, actor: str, now: u64)
+    -> plasmaflow.api.Ack needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    provide { Clock(now), Reviewer(actor.clone()) } {
+        plasmaflow.lineage.retry(request)?
+    }
+}
+
+priv fn linked(session: plasmaflow.durable.Session) -> plasmaflow.lineage.Request fails { Failure } {
+    let .Some(link) = session.previous() else { fail Failure { rule: "missing branch" } }
+    require(link.actor == ACTOR && link.reference == RECORD, "changed retry authority")?
+    require(link.target.lineage != session.lineage() && session.query().lineage == .Some(session.lineage()),
+        "stale active lineage")?
+    .{ target: link.target.clone(), reference: link.reference.clone() }
+}
+
+priv fn check_authority(mut session: plasmaflow.durable.Session, request: plasmaflow.lineage.Request)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error, plasmaflow.api.Error } {
+    let prior = session.fence()
+    let prefix_size = session.history().bytes_through(CAUSAL_STEP)
+    require((try retry(request, "", RETRY_MS)) is .Err(.Denied), "anonymous retry")?
+    let forged = request.clone()
+    forged.target.identity.execution -= 1
+    require((try retry(forged, ACTOR, RETRY_MS)) is .Err(.Stale), "changed execution accepted")?
+    let ack = retry(request, ACTOR, RETRY_MS)?
+    require(!ack.duplicate && ack.fence.epoch == prior.epoch + 1
+        && ack.fence.revision == prior.revision + 1, "wrong retry fence")?
+    let duplicate = retry(request, ACTOR, RESTART_MS)?
+    require(duplicate.duplicate && duplicate.fence == ack.fence, "lost original retry receipt")?
+    require((try retry(request, "other", RETRY_MS)) is .Err(.Conflict), "changed actor reused a receipt")?
+    require((try retry(request, "", RESTART_MS)) is .Err(.Denied), "duplicate bypassed authorization")?
+    session.refresh()?
+    require(session.fence() == ack.fence && linked(session)? == request, "branch link changed")?
+    require(session.completed_steps() == CAUSAL_STEP && session.history().bytes_through(CAUSAL_STEP) == prefix_size,
+        "retained history changed")?
+    let .Some(initial) = session.history().at(0) else { fail Failure { rule: "lost original operation" } }
+    require(initial.result == .Value("41") && session.pending().is_none() && session.failure().is_none(),
+        "retry altered the reservation or sent work")?
+    require(session.wake_at() == .Some(RETRY_MS), "retry changed the original wake time")?
+}

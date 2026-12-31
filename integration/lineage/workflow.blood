@@ -1,0 +1,85 @@
+namespace lineagecheck
+
+priv fn binding() -> plasmaflow.runner.Binding {
+    .{ program: PROGRAM, workflow: "fulfill", version: "v1" }
+}
+
+priv fn fulfill(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let order: plasmaflow.Call<u64> = plasmaflow.operation("reserve", .Reconcile, input)
+    let reservation = ctx.step("reserve", move order)?
+    let invoice = ctx.record("invoice", reservation + 1)?
+    let post: plasmaflow.Call<u64> = plasmaflow.operation("post", .Reconcile, invoice)
+    ctx.step("post", move post)?
+}
+
+priv layer Ledger(first: bool, exhausted: bool): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_none() || request.cancelling { return .Inconclusive }
+        if first && request.identity.step == 0 && request.operation.name == "reserve" {
+            return .Confirmed("41")
+        }
+        if !second_attempt(request) || first { return .Inconclusive }
+        if exhausted { return .FencedAbsent }
+        .Confirmed("84")
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_some() || !second_attempt(request) { return .Inconclusive }
+        .Confirmed("84")
+    }
+}
+
+priv fn second_attempt(request: plasmaflow.activation.Pending) -> bool {
+    request.identity.step == CAUSAL_STEP && request.identity.attempt == 2
+        && request.operation.name == "post" && request.operation.input == "42"
+}
+
+priv fn drive(mut session: plasmaflow.durable.Session, first: bool, exhausted: bool)
+    -> plasmaflow.runner.Progress needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let now = if first { FIRST_MS } else { RESTART_MS }
+    provide { Ledger(first, exhausted) } {
+        plasmaflow.runner.drive<u64, u64>(mut session, binding(), now, 8,
+            { mut ctx, input => try fulfill(mut ctx, input) })?
+    }
+}
+
+priv fn begin(id: u64) -> plasmaflow.durable.Session needs { plasmaflow.store.Journal }
+    fails { Failure, plasmaflow.durable.Error, plasmaflow.api.Error } {
+    let receipt = plasmaflow.durable.start(.{
+        handle: handle(id), workflow: "fulfill", version: "v1", input: "5",
+        limits: .{ attempts: 1, manual_retries: .Some(1) },
+    })?
+    require(receipt is .Fresh(_), "expected independent lineage run")?
+    let session = plasmaflow.durable.open(handle(id))?
+    errdefer session.close()
+    let progress = drive(mut session, true, false)?
+    require(progress.reason == .NeedsEvidence && progress.dispatches == 2, "wrong initial provider requests")?
+    let .Some(work) = session.pending() else { fail Failure { rule: "lost pending call" } }
+    require(session.retry_target().is_none(), "ambiguous effect became retryable")?
+    let identity = work.identity
+    let _ = session.operation_write(.{ identity, command: .BeginSend(retained()) }, FIRST_MS)?
+    let result: plasmaflow.activation.Outcome = if id == CANCELLED { .FencedAbsent } else {
+        .Failed(.{ disposition: .Final, reason: "refused by ledger", partial: .Some("17") })
+    }
+    let report = plasmaflow.engine.Event.Observe { identity, outcome: move result }
+    let _ = plasmaflow.durable.Applied.passive(session.advance(FIRST_MS, move report)?)?
+    let end = drive(mut session, true, false)?
+    require(end.reason == .Terminal && end.dispatches == 0 && session.status() == .Failed, "unhandled result")?
+    move session
+}
+
+priv fn retained() -> plasmaflow.operations.RetainedRequest {
+    .{ provider: "ledger", body: [52u8, 50u8] }
+}
+
+priv fn run_again(mut session: plasmaflow.durable.Session, exhausted: bool)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.api.Error } {
+    let result = drive(mut session, false, exhausted)?
+    require(result.dispatches == 1 && result.reason == .Terminal, "the owner repeated a successful step")?
+    if exhausted {
+        let .Some(failure) = session.failure() else { fail Failure { rule: "missing final cause" } }
+        require(failure.cause.disposition == .Exhausted && failure.ordinal == CAUSAL_STEP, "wrong exhausted cause")?
+    } else {
+        require(session.query().output == .Some("84") && session.completed_steps() == 3, "wrong retry output")?
+    }
+}

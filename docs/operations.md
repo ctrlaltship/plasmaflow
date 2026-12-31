@@ -75,6 +75,8 @@ The [workspace API](../packages/operations/workspace.blood) issues a linear read
 
 ## Failure handling
 
+[Resolve an interrupted send](resolution.md) · [Retry an unhandled failure](lineage.md)
+
 A provider may report `.Failed(cause)` only after it has a definitive answer for that execution. A reason is a bounded, nonempty name. Optional partial output must be canonical JSON. Both are retained as application data. Keep credentials and raw diagnostic dumps out of these fields.
 
 | Observation | Engine action |
@@ -113,7 +115,7 @@ The [PostgreSQL check](storage.md#run-the-contracts) uses the same restart contr
 | --- | --- | --- |
 | [One operation](../packages/operations/transfer_refinement_tests.blood), one attempt, two distinct requests and two receipts, cancellation, stale identity and restart | 30 states, 270 edges, depth 4 | Reissue a send, accept a conflicting receipt, ignore cancellation |
 | [Two steps](../packages/operations/slot_refinement_tests.blood), one shared key, two revisions, one step-local Boolean choice and restart | 15 states, 105 edges, depth 4 | Overwrite the choice, acknowledge a stale writer |
-| [One wait](../packages/operations/wait_refinement_tests.blood), one relevant news advance, unrelated news, early and due wakes, stale identity, cancellation and restart | 14 states, 52 edges, depth 5 | Forget a prior observation, deliver early, retain a cancelled waiter |
+| [One wait](../packages/operations/wait_refinement_tests.blood), news from the waiting execution or its sibling, unrelated news, early and due wakes, stale identity, cancellation and restart | 14 states, 52 edges, depth 5 per publisher | Forget a prior observation, deliver early, retain a cancelled waiter, lose the wait on a sibling publication |
 | [Second poll](../packages/operations/poll_refinement_tests.blood), three observation classes before, at and after one deadline with and without fresh news | 1 state, 18 edges, depth 1 | Expire after an unavailable observation |
 
 Each graph uses `verify.Sut` against production preparation and application and requires both `.Proved` and an exhausted graph. These domains cover finite observations. They leave arbitrary payloads, unbounded histories, authenticated identity, external I/O, storage isolation and provider guarantees as separate obligations.

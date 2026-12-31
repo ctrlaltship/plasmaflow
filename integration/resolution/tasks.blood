@@ -1,0 +1,95 @@
+namespace resolutioncheck
+
+priv const TASKS: u64 = 8505
+priv const DRAIN: u64 = 8510
+
+priv fn group(mut run: plasmaflow.durable.Session, name: str, instruction: plasmaflow.parallel.Instruction)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let step = plasmaflow.definition.Step { name: name.clone(), action: .Parallel(std.json.encode(instruction)) }
+    passive(mut run, START_MS, .Propose(.Request(move step)))?
+}
+
+priv fn claim(mut run: plasmaflow.durable.Session, id: u64)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let identity = issue(mut run, .Parallel(.Claim(id)))?
+    send(mut run, identity)?
+}
+
+priv fn reject_unclaimed(run: plasmaflow.durable.Session) needs { plasmaflow.store.Journal } fails { Failure } {
+    let .Some(active) = run.task(1) else { fail Failure { rule: "missing issued task" } }
+    require(run.task_info(2).is_some() && run.task(2).is_none(), "second task was not queued")?
+    let queued = active.identity
+    queued.step += 1
+    for evidence in [plasmaflow.engine.Evidence.Confirmed(confirmed()), negative()] {
+        let request = proof(run.fence(), queued, evidence.clone())
+        require((try review(request, REVIEW_MS)) is .Err(.Rejected(.Stale)),
+            "operator settled a queued task using a sibling execution")?
+    }
+}
+
+priv fn leave_tasks() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let joined = begin(TASKS)?
+    defer joined.close()
+    group(mut joined, "first", .Start(operation()))?
+    group(mut joined, "second", .Start(operation()))?
+    claim(mut joined, 1)?
+    claim(mut joined, 2)?
+    group(mut joined, "collect", .Join([1, 2]))?
+    require(joined.active_tasks() == 2 && !joined.drive_ready(), "join failed to wait for issued operations")?
+    let stopping = begin(DRAIN)?
+    defer stopping.close()
+    group(mut stopping, "issued", .Start(operation()))?
+    group(mut stopping, "queued", .Start(operation()))?
+    claim(mut stopping, 1)?
+    reject_unclaimed(stopping)?
+    passive(mut stopping, REVIEW_MS, .Control(.Cancel))?
+    require(stopping.outstanding() == [1] && stopping.next_claim().is_none(), "cancel left a queued task")?
+}
+
+priv fn check_join(run: plasmaflow.durable.Session) fails { Failure } {
+    let .Some(entry) = run.history().at(2) else { fail Failure { rule: "missing task join" } }
+    let .Value(encoded) = entry.result else { fail Failure { rule: "missing joined results" } }
+    let .Ok(answer) = try std.json.decode<plasmaflow.parallel.Answer>(encoded) else {
+        fail Failure { rule: "malformed join result" }
+    }
+    let .Joined(rows) = answer else { fail Failure { rule: "wrong task reply" } }
+    require(rows.len() == 2 && rows[0].ordinal == 2 && rows[0].outcome == .Value("42"),
+        "operator confirmations lost task order")?
+    require(rows[1].ordinal == 1 && rows[1].outcome is .Failed { partial: .Some(body), .. }
+        && body == "{\"reserved\":0}", "task failure lost its partial output")?
+}
+
+priv fn settle_join() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = plasmaflow.durable.open(handle(TASKS))?
+    defer run.close()
+    let .Some(first) = run.task(1) else { fail Failure { rule: "missing first claim" } }
+    let .Some(second) = run.task(2) else { fail Failure { rule: "missing second claim" } }
+    let first_record = proof(run.fence(), first.identity, .Confirmed(confirmed()))
+    let second_record = proof(run.fence(), second.identity, negative())
+    let _ = settle(second_record, RESUME_MS)?
+    require((try review(first_record, RESUME_MS)) is .Err(.Rejected(.Stale)), "earlier task crossed a newer fence")?
+    run.refresh()?
+    require(run.active_tasks() == 1 && !run.drive_ready(), "task result resolved other pending work")?
+    let _ = settle(proof(run.fence(), first.identity, .Confirmed(confirmed())), RESUME_MS)?
+    run.refresh()?
+    require(run.drive_ready() && run.active_tasks() == 0, "joined tasks did not settle")?
+    passive(mut run, RESUME_MS, .Parallel(.Drive))?
+    check_join(run)?
+    passive(mut run, RESUME_MS, .Propose(.Complete))?
+    require(run.status() == .Complete, "joined workflow did not finish")?
+    let _ = settle(second_record, RESUME_MS + 1, true)?
+}
+
+priv fn settle_tasks() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    settle_join()?
+    let run = plasmaflow.durable.open(handle(DRAIN))?
+    defer run.close()
+    let .Some(task) = run.task(1) else { fail Failure { rule: "cancelled task lost its claim" } }
+    require(task.cancelling, "task stop was lost on recovery")?
+    let stopped = proof(run.fence(), task.identity, .Confirmed(confirmed()))
+    let _ = settle(stopped, RESUME_MS)?
+    run.refresh()?
+    require(run.status() == .Cancelled && run.next_claim().is_none() && run.outstanding().is_empty(),
+        "review authorized new work during cancellation")?
+    audit(stopped, RESUME_MS)?
+}

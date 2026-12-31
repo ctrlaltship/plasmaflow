@@ -18,6 +18,8 @@ let state = image.inspect()
 assert state.anchor == anchor
 ```
 
+If a checked durable session is already open, `pin_session(owner, session)` binds its exact prefix without another journal read. Otherwise `pin` reads the admission and selects the current head. For a run with `manual_retries` enabled, it reconstructs that prefix to determine the active lineage.
+
 `capture` collects frames in memory. For larger histories use [`write_to`](../packages/audit/export.blood) with a sink that accepts one owned frame at a time.
 
 1. Stage the frames under a fresh private destination. The source reads bounded journal pages through the original high-water mark. It folds and validates each record before handing it to the sink.
@@ -38,12 +40,23 @@ The [parallel checkpoint example](../packages/audit/obligations_tests.blood) ver
 
 The [rehearsal comparison](../integration/audit/rehearsal.blood) starts a task while a review is pending. The first process exits after claiming the task. Reopening must recover both the claim and the question, with no second permission. Once the journal accepts the task result and reviewer decision, the final result and all publication revisions must match deterministic rehearsal.
 
+## Keep operator branches separate
+
+For starts without `manual_retries`, the host selects the archive lineage. For an opted-in start the original lineage is the run ID. After an operator retry use the lineage from the new session, or `view.lineage ?? view.fence.run` from the checked run view. The namespace remains a host responsibility. The exporter and importer both compare the owner with the reconstructed session at the selected head, including when every frame and its checksum have been relabeled.
+
+An accepted branch advances the epoch, leaves the earlier journal records intact and starts a distinct lineage. Preserve the failed checkpoint and its artifact archive under their original owner. Pin the new owner and export a complete checkpoint from the admission. A suffix cannot cross this boundary. Changing the owner on `Image.extend` fails immediately. Keeping the old owner for a later head fails when the reader reaches the branch, before the exporter emits that record. Discard any staged prefix on error. Once the new checkpoint is verified, same-lineage suffix export works again.
+
+The [operator retry tests](../packages/audit/lineage_tests.blood) reopen the failed and recovered heads, check the unchanged earlier receipts and compare suffix recovery with full reconstruction at every cut after the branch. A failed operation may disappear from the active step page as a successful retry replaces its outcome. The failed command remains in the timeline under its original execution lineage.
+
+The [journal contract](../integration/audit/lineage.blood) records a fenced failure, exports the terminal checkpoint and accepts a retry. The process exits before the next wake. After restart the test checks the original resolution receipt and archive, rejects cross-lineage suffix export before the first frame and verifies the recovered branch’s new suffix against a complete export.
+
 ## Inspect without exposing payloads
 
 - `image.inspect()` returns the fence, state, pause flag, deadline, step count and byte counters. It distinguishes a queued task, a parked group, a ready group result, a pending coordination request and an outstanding close acknowledgement. These fields describe the pinned state and confer no permissions. Administrative bytes are included in work bytes. Cleanup bytes and recovery during cancellation have separate allowances.
-- `image.receipt(command)` and `image.timeline(offset, count)` expose command identity, post-commit status, epoch, wake plan and journal bytes in committed order.
+- `image.receipt(command)` and `image.timeline(offset, count)` expose command identity, post-commit status, epoch, execution lineage, wake plan and journal bytes in committed order. For a legacy start the execution lineage is the run ID even when the host assigns a different archive lineage.
 - `image.steps(offset, count)` reports one-based workflow ordinals, action categories, occurrence, nesting depth, failure disposition and exact canonical history bytes. Failure reasons and partial results stay private. Workflow steps and journal revisions count different events.
-- `image.project(owner, budget)` is a separate, owner-checked read of user-authored text and artifact references. Protect it as application data. The checkpoint retains locators. Artifact bodies have their own [retention policy](authoring.md#artifact-ownership-and-retention).
+- `image.project(owner, budget)` is a separate, owner-checked read of user-authored text and artifact references. Protect it as application data. It includes inherited report revisions and preserves their previous-revision links. If any inherited publication contains a saved artifact or a report source, it fails with `.Projection(.Denied)` to prevent a reference from being reinterpreted under a new owner.
+- `image.project_local(owner, budget)` returns only publications made in the current lineage. It keeps absolute workflow ordinals and starts fresh revision chains. Read earlier references from the original verified image and fetch bytes through that owner’s archive. The checkpoint retains locators. Artifact bodies have their own [retention policy](authoring.md#artifact-ownership-and-retention).
 
 Both page APIs take a zero-based offset and a count from 1 through 256. At the end of the sequence they return an empty page. The receipt timeline borrows the image. Step usage is an owned, bounded result.
 

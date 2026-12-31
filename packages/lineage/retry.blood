@@ -1,0 +1,28 @@
+namespace plasmaflow.lineage
+
+/// The caller selects an unhandled failure and an external evidence reference.
+/// The host independently verifies the authority and supplies the actor.
+@derive(Eq, std.Json)
+pub struct Request {
+    pub target: plasmaflow.engine.RetryTarget,
+    pub reference: str,
+}
+
+pub service Authority {
+    /// Confirm the previous effect cannot succeed and a new attempt is authorized.
+    fn authorize(request: Request) -> str fails { plasmaflow.api.Error }
+}
+
+/// No provider request runs here. An acknowledged branch only schedules a wake.
+pub fn retry(request: Request) -> plasmaflow.api.Ack
+    needs { Authority, plasmaflow.store.Journal, plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    if !request.target.valid_for(request.reference) { fail .Invalid }
+    let actor = Authority.authorize(request)?
+    let link = plasmaflow.engine.Branch {
+        target: request.target.clone(), actor, reference: request.reference.clone(),
+    }
+    let receipt = plasmaflow.durable.intervene(.Reattempt(move link)) catch {
+        reason => fail plasmaflow.durable.public_error(reason),
+    }
+    plasmaflow.durable.acknowledge(receipt)?
+}

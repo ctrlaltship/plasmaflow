@@ -27,6 +27,8 @@ pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.sto
         catalogcheck.before_reopen() catch { catalogcheck.Failure { rule } => fail Failure { rule } }
         fanoutcheck.before_reopen() catch { fanoutcheck.Failure { rule } => fail Failure { rule } }
         auditcheck.before_reopen() catch { auditcheck.Failure { rule } => fail Failure { rule } }
+        lineagecheck.before_reopen() catch { lineagecheck.Failure { rule } => fail Failure { rule } }
+        resolutioncheck.before_reopen() catch { resolutioncheck.Failure { rule } => fail Failure { rule } }
         settlementcheck.before_reopen() catch { settlementcheck.Failure { rule } => fail Failure { rule } }
     }
     provide { Range(scope.relations) } {
@@ -47,6 +49,8 @@ pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.stor
         catalogcheck.after_reopen() catch { catalogcheck.Failure { rule } => fail Failure { rule } }
         fanoutcheck.after_reopen() catch { fanoutcheck.Failure { rule } => fail Failure { rule } }
         auditcheck.after_reopen() catch { auditcheck.Failure { rule } => fail Failure { rule } }
+        lineagecheck.after_reopen() catch { lineagecheck.Failure { rule } => fail Failure { rule } }
+        resolutioncheck.after_reopen() catch { resolutioncheck.Failure { rule } => fail Failure { rule } }
         settlementcheck.after_reopen() catch { settlementcheck.Failure { rule } => fail Failure { rule } }
     }
     provide { Range(scope.relations) } {

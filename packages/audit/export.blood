@@ -1,8 +1,39 @@
 namespace plasmaflow.audit
 
-/// Pin the source once. Later commits cannot extend an export already in progress.
+/// Bind an already reconstructed prefix without reading the journal again.
+/// Legacy starts leave archive lineage naming to the host.
+pub fn pin_session(owner: plasmaflow.reports.Owner, session: plasmaflow.durable.Session)
+    -> Anchor fails { Error } {
+    if owner.run != session.fence().run { fail .Denied }
+    if session.start_request().limits.manual_retries.is_some() && owner.lineage != session.lineage() {
+        fail .Denied
+    }
+    Anchor { owner, head: session.fence() }
+}
+
+priv fn recovery_error(reason: plasmaflow.durable.Error) -> Error {
+    match reason {
+        .Storage(cause) => .Storage(cause),
+        .UnknownRun => .UnknownRun,
+        .WrongProgram => .Denied,
+        _ => .InvalidRecord(reason),
+    }
+}
+
+/// Read the admission before selecting the high-water mark. Only a run that
+/// opted into branching needs reconstruction to identify its current owner.
 pub fn pin(owner: plasmaflow.reports.Owner, program: u64) -> Anchor
     needs { plasmaflow.store.Journal } fails { Error } {
+    let admission = plasmaflow.store.Journal.lookup(owner.run, 0) catch { reason => fail .Storage(reason) }
+    let .Some(first) = admission else { fail .UnknownRun }
+    if first.committed.run != owner.run || first.committed.program != program { fail .Denied }
+    let handle = plasmaflow.api.Handle { run: owner.run, program }
+    let session = plasmaflow.durable.restore_start(handle, first) catch { reason => fail recovery_error(reason) }
+    defer session.close()
+    if session.start_request().limits.manual_retries.is_some() {
+        session.refresh() catch { reason => fail recovery_error(reason) }
+        return pin_session(owner, session)?
+    }
     let current = plasmaflow.store.Journal.head(owner.run) catch { reason => fail .Storage(reason) }
     let .Some(head) = current else { fail .UnknownRun }
     if head.run != owner.run || head.program != program { fail .Denied }

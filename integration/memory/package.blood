@@ -1,10 +1,11 @@
 Package {
     name: "memorycheck"
     entry: "memorycheck.main"
-    caps: []
+    caps: [.Stdio]
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.memory" }
+        Dep { name: "plasmaflow.store" }
         Dep { name: "profiles" }
     ]
 }

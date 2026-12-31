@@ -12,7 +12,7 @@ pub fn Run.authorize_worker(run: Run, at: u64, worker: u64) fails { Error } {
 
 pub fn Event.replaces(event: Event) -> bool {
     match event {
-        .Handoff => true,
+        .Handoff | .Reattempt(_) => true,
         .Lease(action) => action.replaces(),
         _ => false,
     }
@@ -21,10 +21,12 @@ pub fn Event.replaces(event: Event) -> bool {
 priv fn authority(run: Run, at: u64, worker: u64, event: Event) -> plasmaflow.leases.State fails { Error } {
     match event {
         .Lease(action) => {
+            if run.limits.manual_retries.is_some() { fail .WrongState }
             if terminal(run.phase) { fail .WrongState }
             run.authority.transition(at, worker, action) catch { reason => fail .Lease(reason) }
         },
-        .Control(_) => {
+        .Resolve(_) => resolution_authority(run, at, worker)?,
+        .Control(_) | .Reattempt(_) => {
             if worker != plasmaflow.leases.LOCAL { fail .WrongExecution }
             run.authority.observe(at)
         },
@@ -50,9 +52,11 @@ priv fn availability(phase: Phase, state: plasmaflow.leases.State, due: Option<u
     .None
 }
 
-priv fn deferring(run: Run, change: Change) -> bool {
-    if change.operation is .Some(update) { return update.waiting().is_some() }
-    !change.dispatch && run.deferral().is_some()
+priv fn next_deferral(run: Run, change: Change) -> Option<plasmaflow.operations.Wait> {
+    let .Calling { identity, .. } = change.phase else { return .None }
+    if change.dispatch { return .None }
+    if change.operation is .Some(update) { return run.operations.waiting_after(identity, update) }
+    run.operations.waiting(identity)
 }
 
 /// Pausing closes admission. Completed work, messages and cancellation can

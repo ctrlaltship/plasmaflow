@@ -47,7 +47,11 @@ priv fn fold(mut reader: Reader, encoded: str, row: plasmaflow.store.Record) fai
     let prior = reader.session.fence()
     if prior.revision >= reader.anchor.head.revision || row.prior != prior { fail .Sequence }
     if reader.commands.contains(row.command) { fail .DuplicateCommand }
+    let prior_lineage = reader.session.lineage()
     plasmaflow.durable.restore(mut reader.session, row) catch { reason => fail .InvalidRecord(reason) }
+    // A branch can only leave an owner once. Never emit its replacement
+    // into a suffix staged under that owner's previously verified seal.
+    if prior_lineage != reader.session.lineage() && prior_lineage == reader.anchor.owner.lineage { fail .Denied }
     reader.commands.insert(row.command, receipt(row, reader.session))
     reader.bytes += encoded.len()
     reader.checksum = std.hash.crc32c_from(reader.checksum, encoded)
@@ -64,7 +68,8 @@ pub fn Reader.append(mut reader: Reader, encoded: str) fails { Error } {
 priv fn seal(reader: Reader) -> Seal fails { Error } {
     if reader.poisoned { fail .Poisoned }
     if reader.session.fence() != reader.anchor.head { fail .Incomplete }
-    Seal { format: FORMAT, anchor: reader.anchor, bytes: reader.bytes, checksum: reader.checksum }
+    let anchor = pin_session(reader.anchor.owner, reader.session)?
+    Seal { format: FORMAT, anchor, bytes: reader.bytes, checksum: reader.checksum }
 }
 
 pub fn Reader.finish(move reader: Reader, expected: Seal) -> Image fails { Error } {

@@ -1,0 +1,71 @@
+namespace lineagecheck
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv const SETTLED: u64 = 8601
+priv const CANCELLED: u64 = 8602
+priv const SPENT: u64 = 8603
+priv const INTERRUPTED: u64 = 8604
+priv const PROGRAM: u64 = 86
+priv const FIRST_MS: u64 = 10
+priv const RETRY_MS: u64 = 20
+priv const RESTART_MS: u64 = 30
+priv const ACTOR: str = "reviewer"
+priv const RECORD: str = "case-86"
+priv const CAUSAL_STEP: u64 = 2
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: PROGRAM } }
+
+pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    prepare() catch {
+        Failure { rule } => fail Failure { rule },
+        _ => fail Failure { rule: "failed preparing a retry lineage" },
+    }
+}
+
+pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    recover() catch {
+        Failure { rule } => fail Failure { rule },
+        _ => fail Failure { rule: "failed restoring a retry lineage" },
+    }
+}
+
+priv fn prepare() needs { plasmaflow.store.Journal }
+    fails { Failure, plasmaflow.durable.Error, plasmaflow.api.Error } {
+    for id in [SETTLED, CANCELLED, SPENT, INTERRUPTED] {
+        let session = begin(id)?
+        defer session.close()
+        let .Some(target) = session.retry_target() else { fail Failure { rule: "missing causal step" } }
+        let request = plasmaflow.lineage.Request { target, reference: RECORD }
+        check_authority(mut session, request)?
+        if id == INTERRUPTED { interrupt(mut session)? }
+    }
+}
+
+priv fn recover() needs { plasmaflow.store.Journal }
+    fails { Failure, plasmaflow.durable.Error, plasmaflow.api.Error } {
+    for id in [SETTLED, CANCELLED, SPENT, INTERRUPTED] {
+        let session = plasmaflow.durable.open(handle(id))?
+        defer session.close()
+        let original = linked(session)?
+        if id == INTERRUPTED {
+            reconcile(mut session, original.target.identity)?
+        } else {
+            require(session.status() == .Sleeping && session.deadline() == .Some(RETRY_MS), "lost retry wake")?
+            if id == CANCELLED { cancel(mut session)? } else { run_again(mut session, id == SPENT)? }
+        }
+        let final = session.query()
+        let ack = retry(original, ACTOR, RESTART_MS)?
+        require(ack.duplicate && ack.fence.revision == original.target.expected.revision + 1,
+            "historical retry minted a second branch")?
+        let reopened = plasmaflow.durable.open(handle(id))?
+        defer reopened.close()
+        require(reopened.query() == final && linked(reopened)? == original, "lineage changed on reopen")?
+        require(reopened.retry_target().is_none() && reopened.wake_at().is_none(), "operator budget escaped")?
+    }
+}

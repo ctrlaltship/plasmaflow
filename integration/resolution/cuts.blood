@@ -1,0 +1,120 @@
+namespace resolutioncheck
+
+priv const LOST: u64 = 8501
+priv const PAUSE_RACE: u64 = 8506
+priv const SAME_RACE: u64 = 8507
+priv const CLIENT_KEY: u64 = 9
+
+@derive(Eq)
+priv enum Intervention { Before, After, Compete(plasmaflow.store.Change) }
+
+/// Keep the actual storage CAS, including the race between lookup and append.
+priv layer Interrupted(move point: Intervention): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        if point is .Before { fail .Unavailable }
+        if point is .Compete(winner) {
+            if !(plasmaflow.store.Journal.append(winner, false)? is .Fresh(_)) { fail .InvalidData }
+        }
+        let answer = plasmaflow.store.Journal.append(change, create)?
+        if point is .After && answer is .Fresh(_) { fail .AmbiguousCommit }
+        answer
+    }
+}
+
+priv fn lose_reply() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = ambiguous(LOST)?
+    defer run.close()
+    let record = proof(run.fence(), pending(run)?, .Confirmed(confirmed()))
+    provide { Interrupted(.Before) } {
+        let failed = try review(record, REVIEW_MS)
+        require(failed is .Err(.Rejected(.Unavailable)), "write failure looked decisive")?
+    }
+    require(plasmaflow.durable.query(handle(LOST))? == run.query(), "rejected evidence changed the run")?
+    provide { Interrupted(.After) } {
+        let uncertain = try review(record, REVIEW_MS)
+        require(uncertain is .Err(.Rejected(.UnknownCommit)), "lost evidence receipt appeared definitive")?
+    }
+}
+
+priv fn last_review(run: plasmaflow.durable.Session) -> plasmaflow.engine.Attestation
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let prior = run.fence()
+    prior.revision -= 1
+    let .Some(receipt) = plasmaflow.durable.resolution_receipt(prior)? else {
+        fail Failure { rule: "missing review receipt" }
+    }
+    require(receipt.fence == run.fence() && receipt.at_ms == REVIEW_MS, "review timestamp or revision changed")?
+    let expected = proof(prior, receipt.proof.identity, .Confirmed(confirmed()))
+    require(receipt.proof == expected, "attestation changed across restart")?
+    move expected
+}
+
+priv fn replay_receipt() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = plasmaflow.durable.open(handle(LOST))?
+    defer run.close()
+    let record = last_review(run)?
+    let _ = settle(record, RESUME_MS, true)?
+    let altered = record.clone()
+    altered.actor = "different-operator"
+    require((try review(altered, RESUME_MS)) is .Err(.Rejected(.Conflict)), "changed actor reused a receipt")?
+    let changed = proof(record.expected, record.identity, negative())
+    require((try review(changed, RESUME_MS)) is .Err(.Rejected(.Conflict)), "changed evidence reused a receipt")?
+    complete(mut run)?
+    let _ = settle(record, RESUME_MS + 1, true)?
+    require(plasmaflow.durable.query(handle(LOST))? == run.query(), "late receipt replay changed a closed run")?
+}
+
+priv fn race(id: u64, same: bool) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = ambiguous(id)?
+    defer run.close()
+    let expected = run.fence()
+    let record = proof(expected, pending(run)?, .Confirmed(confirmed()))
+    let event = if same { plasmaflow.engine.Event.Resolve(record.clone()) } else { plasmaflow.engine.Event.Control(.Pause) }
+    let command = if same { plasmaflow.api.RUNNER_KEY_BASE + expected.revision } else { CLIENT_KEY }
+    let winner = plasmaflow.durable.Mutation { expected, command, event, at_ms: REVIEW_MS }
+    let change = plasmaflow.store.Change {
+        expected, command, event: plasmaflow.durable.encode(winner)?, wake_at: if same { .Some(0) } else { .None },
+    }
+    provide { Interrupted(.Compete(move change)) } {
+        let response = try review(record, REVIEW_MS + 1)
+        if same {
+            require(response is .Ok(ack) && ack.duplicate, "simultaneous review did not reuse the original receipt")?
+        } else {
+            require(response is .Err(.Rejected(.Stale)), "operator crossed a concurrent pause")?
+        }
+    }
+}
+
+priv fn compete() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    race(PAUSE_RACE, false)?
+    race(SAME_RACE, true)?
+}
+
+priv fn recover_competitors() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let paused = plasmaflow.durable.open(handle(PAUSE_RACE))?
+    defer paused.close()
+    require(paused.paused(), "competing control disappeared")?
+    let record = proof(paused.fence(), pending(paused)?, .Confirmed(confirmed()))
+    let _ = settle(record, RESUME_MS)?
+    paused.refresh()?
+    require(paused.paused() && paused.wake_at().is_none(), "evidence reopened paused admission")?
+    passive(mut paused, RESUME_MS, .Control(.Resume))?
+    complete(mut paused)?
+    let same = plasmaflow.durable.open(handle(SAME_RACE))?
+    defer same.close()
+    let _ = last_review(same)?
+    complete(mut same)?
+}

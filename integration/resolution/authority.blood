@@ -1,0 +1,41 @@
+namespace resolutioncheck
+
+priv const ACTOR: str = "operator-12"
+priv const SCHEMA: str = "settled/v1"
+
+priv layer Instant(at: u64): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { at }
+}
+
+/// This archive entry is supplied by the test host independently of the caller's request.
+priv layer Archive(record: view plasmaflow.engine.Attestation): plasmaflow.resolution.Authority {
+    fn attest(request: plasmaflow.resolution.Request) -> Option<plasmaflow.engine.Attestation>
+        fails { plasmaflow.api.Error } {
+        if request.expected != record.expected || request.identity != record.identity
+            || request.reference != record.reference { fail .Denied }
+        .Some(record.to_owned())
+    }
+}
+
+priv fn proof(expected: plasmaflow.types.Fence, identity: plasmaflow.activation.Identity,
+    move evidence: plasmaflow.engine.Evidence) -> plasmaflow.engine.Attestation {
+    let reference = "ledger/${identity.run}/${identity.step}/${identity.execution}"
+    .{ expected, identity, actor: ACTOR, reference, evidence }
+}
+
+priv fn request(record: plasmaflow.engine.Attestation) -> plasmaflow.resolution.Request {
+    .{ expected: record.expected, identity: record.identity, reference: record.reference.clone() }
+}
+
+priv fn review(record: plasmaflow.engine.Attestation, at: u64) -> plasmaflow.api.Ack
+    needs { plasmaflow.store.Journal } fails { plasmaflow.resolution.Error } {
+    provide { Archive(record), Instant(at) } {
+        plasmaflow.resolution.resolve(request(record))?
+    }
+}
+
+priv fn confirmed() -> plasmaflow.operations.Value { .{ schema: SCHEMA, json: "42" } }
+
+priv fn negative() -> plasmaflow.engine.Evidence {
+    .FencedFailure { reason: "provider permanently fenced the transfer", partial: .Some("{\"reserved\":0}") }
+}

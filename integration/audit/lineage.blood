@@ -1,0 +1,178 @@
+namespace auditcheck
+
+priv const BRANCH_RUN: u64 = 7103
+priv const BRANCH_PROGRAM: u64 = 54
+priv const BRANCH_AT: u64 = 120
+
+priv fn branch_handle() -> plasmaflow.api.Handle { .{ run: BRANCH_RUN, program: BRANCH_PROGRAM } }
+
+priv fn branch_owner(lineage: u64) -> plasmaflow.reports.Owner {
+    .{ namespace_id: 7, run: BRANCH_RUN, lineage }
+}
+
+priv fn status_note(mut session: plasmaflow.durable.Session, occurrence: u64, text: str, now: u64)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let written = session.advance(now, .Propose(.Request(.{
+        name: "status", occurrence, action: .Publish(.Report(.{ id: "status", text: text.clone() })),
+    })))?
+    let _ = plasmaflow.durable.Applied.passive(move written)?
+}
+
+priv fn claimed_identity(move written: plasmaflow.durable.Applied) -> plasmaflow.activation.Identity fails { Failure } {
+    let .Some(permit) = move plasmaflow.durable.Applied.take(move written) else {
+        fail Failure { rule: "missing authorized dispatch" }
+    }
+    plasmaflow.activation.Permit.into_request(move permit).identity
+}
+
+priv fn fail_operation(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    status_note(mut session, 0, "checking", 100)?
+    let claim = session.advance(101, .Propose(.Request(.{
+        name: "inspect", action: .Call(.{ name: "inspect", input: "7", recovery: .Reconcile }),
+    })))?
+    let identity = claimed_identity(move claim)?
+    let expected = session.fence()
+    let resolved = session.advance(110, .Resolve(.{
+        expected, identity, actor: "reviewer", reference: "receipt-7",
+        evidence: .FencedFailure { reason: "refused", partial: .None },
+    }))?
+    let _ = plasmaflow.durable.Applied.passive(move resolved)?
+    let .Some(failure) = session.history().unhandled() else { fail Failure { rule: "failure lost" } }
+    let cause = failure.to_owned()
+    let failed = session.advance(111, .Propose(.Fail(move cause)))?
+    let _ = plasmaflow.durable.Applied.passive(move failed)?
+    require(session.status() == .Failed, "original execution did not terminate")?
+}
+
+priv fn verify_crossing(original: plasmaflow.audit.Checkpoint, current: plasmaflow.audit.Anchor)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
+    let base = original.seal.anchor
+    require(plasmaflow.audit.capture(base, .{})? == original, "branch changed previous archive")?
+    let stale = try plasmaflow.audit.pin(base.owner, BRANCH_PROGRAM)
+    require(stale is .Err(.Denied), "old owner pinned the current branch")?
+    let relabeled = plasmaflow.audit.Anchor { owner: base.owner, head: current.head }
+    require((try plasmaflow.audit.capture(relabeled, .{})) is .Err(.Denied), "old owner exported branch")?
+    for target in [current, relabeled] {
+        let image = plasmaflow.audit.verify_checkpoint(base, .{}, original)?
+        let frames: u64 = 0
+        let attempted = try plasmaflow.audit.write_suffix(move image, target, { move _frame =>
+            frames += 1
+            .Ok(())
+        })
+        require(attempted is .Err(.Denied) && frames == 0, "suffix crossed an ownership boundary")?
+    }
+}
+
+priv fn journal_failure(reason: plasmaflow.durable.Error) -> Failure {
+    Failure { rule: "operator retry journal $reason" }
+}
+
+priv fn admit_failed_run() -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let request = plasmaflow.api.Start {
+        handle: branch_handle(), workflow: "inspect", version: "v1", input: "7", limits: .{ manual_retries: .Some(1) },
+    }
+    require(plasmaflow.durable.start(request)? is .Fresh(_), "branch admission refused")?
+    let session = plasmaflow.durable.open(branch_handle())?
+    errdefer session.close()
+    fail_operation(mut session)?
+    move session
+}
+
+priv fn accept_retry(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let .Some(target) = session.retry_target() else { fail Failure { rule: "retry target lost" } }
+    let branch = session.advance(BRANCH_AT, .Reattempt(.{ target, actor: "operator", reference: "ticket-7" }))?
+    let _ = plasmaflow.durable.Applied.passive(move branch)?
+    require(session.status() == .Sleeping && session.pending().is_none(), "operator retry dispatched early")?
+}
+
+priv fn before_branch_reopen() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
+    let session = admit_failed_run() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail journal_failure(reason),
+    }
+    defer session.close()
+    let wrong = try plasmaflow.audit.pin(branch_owner(1), BRANCH_PROGRAM)
+    require(wrong is .Err(.Denied), "an unrelated owner pinned the failed execution")?
+    let base = plasmaflow.audit.pin(branch_owner(BRANCH_RUN), BRANCH_PROGRAM)?
+    let original = plasmaflow.audit.capture(base, .{})?
+    accept_retry(mut session) catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail journal_failure(reason),
+    }
+    let owner = branch_owner(session.lineage())
+    let active = plasmaflow.audit.pin_session(owner, session)?
+    require(active == plasmaflow.audit.pin(owner, BRANCH_PROGRAM)?, "incorrect active archive pin")?
+    verify_crossing(original, active)?
+}
+
+priv fn finish_branch(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let .Some(prior) = session.retry() else { fail Failure { rule: "retry disappeared at restart" } }
+    require(prior.dispatch.is_none() && prior.identity.attempt == 1, "reopen granted a dispatch")?
+    let wake = session.advance(BRANCH_AT, .Wake)?
+    let identity = claimed_identity(move wake)?
+    require(identity.attempt == 2 && identity.execution > prior.identity.execution, "retry identity reused")?
+    let success = session.advance(121, .Observe { identity, outcome: .Confirmed("true") })?
+    let _ = plasmaflow.durable.Applied.passive(move success)?
+    status_note(mut session, 1, "completed", 122)?
+    let done = session.advance(123, .Propose(.Return("true")))?
+    let _ = plasmaflow.durable.Applied.passive(move done)?
+}
+
+priv fn compare_archives(original: plasmaflow.audit.Checkpoint, current: plasmaflow.audit.Checkpoint)
+    fails { Failure, plasmaflow.audit.Error } {
+    let base = original.seal.anchor
+    let final_head = current.seal.anchor
+    let previous = plasmaflow.audit.verify_checkpoint(base, .{}, original)?
+    defer previous.close()
+    let updated = plasmaflow.audit.verify_checkpoint(final_head, .{}, current)?
+    defer updated.close()
+    require(previous.inspect().status == .Failed && updated.inspect().status == .Complete, "wrong branch result")?
+    let receipts = previous.timeline(0, base.head.revision)?
+    let retained = updated.timeline(0, base.head.revision)?
+    for i in 0..receipts.len() {
+        require(receipts[i] == retained[i] && retained[i].lineage == base.owner.lineage, "prior receipt changed")?
+    }
+    let first = previous.project(base.owner, .{})?
+    let all = updated.project(final_head.owner, .{})?
+    let local = updated.project_local(final_head.owner, .{})?
+    require(first.len() == 1 && all.len() == 2 && local.len() == 1, "wrong projection sizes")?
+    require(first.at(1) == all.at(1), "prior publication changed")?
+    require(all.at(3) is .Some(note) && note.previous == .Some(1), "lost prior report revision")?
+    require(local.at(3) is .Some(note) && note.previous.is_none(), "lineage projection included old revision")?
+}
+
+priv fn after_branch_reopen() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
+    let session = plasmaflow.durable.open(branch_handle()) catch { reason => fail journal_failure(reason) }
+    defer session.close()
+    let .Some(link) = session.previous() else { fail Failure { rule: "branch link disappeared" } }
+    let base = plasmaflow.audit.Anchor { head: link.target.expected, owner: branch_owner(link.target.lineage) }
+    let execution = base.head
+    execution.revision = link.target.identity.execution
+    let saved = plasmaflow.durable.resolution_receipt(execution) catch { reason => fail journal_failure(reason) }
+    let .Some(receipt) = saved else {
+        fail Failure { rule: "missing pre-branch resolution" }
+    }
+    require(receipt.proof.identity == link.target.identity && receipt.proof.reference == "receipt-7"
+        && receipt.proof.actor == "reviewer", "wrong resolution evidence")?
+    require(receipt.proof.evidence is .FencedFailure { reason, .. } && reason == "refused",
+        "the original provider evidence changed")?
+    let original = plasmaflow.audit.capture(base, .{})?
+    let owner = branch_owner(session.lineage())
+    let active = plasmaflow.audit.pin(owner, BRANCH_PROGRAM)?
+    verify_crossing(original, active)?
+    let prefix = plasmaflow.audit.capture(active, .{})?
+    finish_branch(mut session) catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail journal_failure(reason),
+    }
+    let retained = plasmaflow.durable.resolution_receipt(execution) catch { reason => fail journal_failure(reason) }
+    require(retained == saved, "old resolution changed")?
+    let next = plasmaflow.audit.pin(owner, BRANCH_PROGRAM)?
+    let current = complete_export(move prefix, next)?
+    require(original == plasmaflow.audit.capture(base, .{})?, "new result rewrote old checkpoint")?
+    compare_archives(original, current)?
+}

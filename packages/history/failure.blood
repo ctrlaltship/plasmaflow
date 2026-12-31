@@ -18,3 +18,12 @@ pub fn History.proves(history: History, claimed: plasmaflow.definition.Failure) 
     let .Some(actual) = history.unhandled() else { return false }
     actual == claimed
 }
+
+/// Trim only the exact, unhandled tip of the active view. The append-only
+/// journal retains the original event and every earlier lineage.
+pub fn History.retract(mut history: History, claimed: plasmaflow.definition.Failure) -> bool {
+    if !history.proves(claimed) || history.bytes.len() != history.entries.len() { return false }
+    history.entries.truncate(claimed.ordinal)
+    history.bytes.truncate(claimed.ordinal)
+    true
+}

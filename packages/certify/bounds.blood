@@ -32,7 +32,7 @@ priv struct Costs {
 /// Reserve cancellation and the complete sublimit for administrative events
 /// even on the longest successful path through this program.
 priv fn costs(limits: plasmaflow.api.Limits) -> Costs fails { Error } {
-    if !limits.valid() { fail .Limit }
+    if !limits.valid() || limits.manual_retries.is_some() { fail .Limit }
     let .Some(administrative) = limits.administrative_bytes else { fail .Limit }
     let high = std.u64.MAX
     let absent = frame(.Observe {

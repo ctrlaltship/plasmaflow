@@ -13,7 +13,7 @@ pub fn Session.close(move session: Session) {
 }
 
 pub fn Session.fence(session: Session) -> plasmaflow.types.Fence { session.run.fence() }
-pub fn Session.lineage(session: Session) -> u64 { session.fence().run }
+pub fn Session.lineage(session: Session) -> u64 { session.run.lineage() }
 pub fn Session.start_request(session: Session) -> view plasmaflow.api.Start { session.request }
 pub fn Session.paused(session: Session) -> bool { session.run.paused() }
 pub fn Session.status(session: Session) -> plasmaflow.api.Status { session.run.status() }
@@ -36,6 +36,7 @@ pub fn Session.query(session: Session) -> plasmaflow.api.View {
     plasmaflow.api.View {
         fence: session.fence(), status: session.status(), paused: session.paused(), steps: session.run.completed_steps(),
         bytes: session.usage.total(), deadline_ms: session.deadline(), output, failure,
+        lineage: if session.lineage() == session.fence().run { .None } else { .Some(session.lineage()) },
     }
 }
 
@@ -76,3 +77,11 @@ pub fn Session.authorize_worker(session: Session, at_ms: u64, worker: u64) fails
 pub fn Session.history(session: Session) -> view plasmaflow.history.History { session.run.history() }
 
 pub fn Session.wake_at(session: Session) -> Option<u64> { session.run.wake_at() }
+
+pub fn Session.retry_target(session: Session) -> Option<plasmaflow.engine.RetryTarget> {
+    session.run.retry_target()
+}
+
+pub fn Session.previous(session: Session) -> Option<view plasmaflow.engine.Branch> {
+    session.run.previous()
+}

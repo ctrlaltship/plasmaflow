@@ -34,7 +34,7 @@ priv fn find(programs: Vec<Program>, worker: u64, program: u64)
 
 priv fn registered(programs: Vec<Program>, worker: u64, start: plasmaflow.api.Start)
     -> view Program from { programs } fails { plasmaflow.api.Error } {
-    if start.profile != .General { fail .Denied }
+    if start.profile != .General || start.limits.manual_retries.is_some() { fail .Denied }
     let program = find(programs, worker, start.handle.program)?
     if program.workflow != start.workflow || program.version != start.version { fail .WrongVersion }
     program

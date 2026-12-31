@@ -6,7 +6,8 @@ pub const MAX_DESCENDANTS: u64 = 4096
 priv fn check_start(session: Session, start: plasmaflow.api.Start) fails { Error } {
     check_handle(start.handle)?
     if session.runs.contains(start.handle.run) { fail .RunInUse }
-    if !start.valid() { fail .Invalid }
+    // A settled child or subject may already have released a different run.
+    if !start.valid() || start.limits.manual_retries.is_some() { fail .Invalid }
     plasmaflow.codec.validate(start.input) catch { _ => fail .Invalid }
 }
 

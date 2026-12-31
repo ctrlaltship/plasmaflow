@@ -1,0 +1,111 @@
+namespace resolutioncheck
+
+priv const NEGATIVE: u64 = 8502
+priv const CANCELLING: u64 = 8503
+priv const LEASED: u64 = 8504
+priv const FINITE: u64 = 8508
+priv const DEFERRED: u64 = 8509
+priv const ORIGINAL: u64 = 17
+priv const REPLACEMENT: u64 = 18
+
+priv fn leave_negative() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = ambiguous(NEGATIVE)?
+    defer run.close()
+    let record = proof(run.fence(), pending(run)?, negative())
+    let remote = try passive(mut run, REVIEW_MS, .Resolve(record.clone()), ORIGINAL)
+    require(remote is .Err(.Rejected(.WrongExecution)), "remote worker submitted operator evidence")?
+    let _ = settle(record, REVIEW_MS)?
+}
+
+priv fn settle_negative() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = plasmaflow.durable.open(handle(NEGATIVE))?
+    defer run.close()
+    require(run.status() == .Ready && run.pending().is_none() && run.deadline().is_none(),
+        "fenced failure scheduled a retry")?
+    let .Some(entry) = run.history().at(0) else { fail Failure { rule: "missing definitive failure" } }
+    let .Failed(failure) = entry.result else { fail Failure { rule: "operator failure was not typed" } }
+    require(failure.cause.disposition == .Final && failure.cause.partial == .Some("{\"reserved\":0}"),
+        "failure classification or partial output changed")?
+    let reported = failure.clone()
+    passive(mut run, RESUME_MS, .Propose(.Fail(reported.clone())))?
+    require(run.status() == .Failed && run.query().failure == .Some(reported), "failure lost its provenance")?
+}
+
+priv fn leave_receipt() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = ambiguous(CANCELLING)?
+    defer run.close()
+    let identity = pending(run)?
+    passive(mut run, REVIEW_MS, .Control(.Cancel))?
+    let answer = run.operation_write(.{ identity, command: .WriteReceipt(confirmed()) }, REVIEW_MS)?
+    require(answer == .Accepted && run.status() == .Cancelling, "receipt did not survive pending cancellation")?
+    let negative_record = proof(run.fence(), identity, negative())
+    require((try review(negative_record, REVIEW_MS)) is .Err(.ReceiptConflict), "negative erased a receipt")?
+    for mismatch in [plasmaflow.operations.Value { schema: SCHEMA, json: "43" }, .{ schema: "v2", json: "42" }] {
+        let changed = proof(run.fence(), identity, .Confirmed(mismatch.clone()))
+        require((try review(changed, REVIEW_MS)) is .Err(.ReceiptConflict), "mismatched receipt was accepted")?
+    }
+    require(plasmaflow.durable.query(handle(CANCELLING))? == run.query(), "conflicting evidence advanced a run")?
+}
+
+priv fn drain_receipt() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = plasmaflow.durable.open(handle(CANCELLING))?
+    defer run.close()
+    let costs = run.usage()
+    let record = proof(run.fence(), pending(run)?, .Confirmed(confirmed()))
+    let _ = settle(record, RESUME_MS)?
+    let ended = plasmaflow.durable.open(handle(CANCELLING))?
+    defer ended.close()
+    result(ended)?
+    require(ended.status() == .Cancelled && ended.query().output.is_none(), "operator reversed cancellation")?
+    require(ended.usage().cleanup > costs.cleanup && ended.usage().work == costs.work,
+        "cancelled operation consumed ordinary work quota")?
+    audit(record, RESUME_MS)?
+}
+
+priv fn lease_execution() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = begin(LEASED)?
+    defer run.close()
+    passive(mut run, START_MS, .Lease(.Claim(RESUME_MS - START_MS)), ORIGINAL)?
+    let identity = call(mut run, ORIGINAL)?
+    send(mut run, identity, ORIGINAL)?
+    let record = proof(run.fence(), identity, .Confirmed(confirmed()))
+    require((try review(record, RESUME_MS - 1)) is .Err(.ActiveLease), "operator bypassed an active lease")?
+    require(plasmaflow.durable.query(handle(LEASED))? == run.query(), "refused review changed the lease owner")?
+}
+
+priv fn recover_lease() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = plasmaflow.durable.open(handle(LEASED))?
+    defer run.close()
+    let record = proof(run.fence(), pending(run)?, .Confirmed(confirmed()))
+    let ack = settle(record, RESUME_MS)?
+    let next = plasmaflow.durable.open(handle(LEASED))?
+    defer next.close()
+    require(next.fence() == ack.fence && next.lease() == run.lease(), "resolution changed the worker epoch")?
+    require((try next.authorize_worker(RESUME_MS, ORIGINAL)).is_err(), "resolution renewed an expired worker")?
+    passive(mut next, RESUME_MS, .Lease(.Claim(10)), REPLACEMENT)?
+    complete(mut next, REPLACEMENT)?
+    let _ = settle(record, RESUME_MS + 1, true)?
+}
+
+priv fn reject_finite() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = begin(FINITE, .Finite)?
+    defer run.close()
+    let identity = call(mut run)?
+    let record = proof(run.fence(), identity, .Confirmed(.{ schema: SCHEMA, json: "true" }))
+    require((try review(record, REVIEW_MS)) is .Err(.Rejected(.Denied)), "finite run accepted operator authority")?
+    let event = try passive(mut run, REVIEW_MS, .Resolve(record.clone()))
+    require(event is .Err(.InvalidPayload), "raw event bypassed finite admission")?
+    passive(mut run, REVIEW_MS, .Observe { identity, outcome: .Confirmed("true") })?
+    passive(mut run, REVIEW_MS, .Propose(.Return("true")))?
+}
+
+priv fn reject_deferred() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let run = begin(DEFERRED)?
+    defer run.close()
+    let identity = call(mut run)?
+    let _ = run.operation_write(.{ identity, command: .Defer(.{ until_ms: .Some(RESUME_MS) }) }, START_MS)?
+    let record = proof(run.fence(), identity, .Confirmed(confirmed()))
+    require((try review(record, REVIEW_MS)) is .Err(.Deferred), "operator consumed a deferred invocation")?
+    passive(mut run, REVIEW_MS, .Control(.Cancel))?
+    require(run.status() == .Cancelled, "deferred invocation did not unwind")?
+}

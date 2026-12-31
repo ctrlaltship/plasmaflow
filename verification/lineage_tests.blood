@@ -1,0 +1,456 @@
+namespace plasmaflow.proofs.lineage
+
+/// The first quote succeeds. Only the second occurrence can fail and branch.
+@derive(Copy, Eq, Hash)
+priv enum Phase { Fresh, Quoting, Ready, Calling, Review, Failed, Rejected, Waiting, Closing, Cancelled, Done }
+
+@derive(Copy, Eq, Hash)
+priv enum Tip { Missing, Failure, Value }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv phase: Phase = .Fresh,
+    priv tip: Tip = .Missing,
+    priv revision: u64 = 1,
+    priv branched: bool = false,
+    priv settled: bool = false,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Event {
+    StartPrefix, ConfirmPrefix, Call, Settle, Fail, Confirm, Propagate, Reject, Complete, Cancel,
+    Branch, Early, Wake, OldFence, OldSender, Reopen,
+}
+
+@derive(Copy)
+priv struct Contract {}
+
+priv fn eligible(s: State) -> bool {
+    s.phase == .Failed && !s.settled && !s.branched && s.tip == .Failure
+}
+
+priv fn refusal(s: State, event: Event) -> Option<plasmaflow.engine.Error> {
+    match event {
+        .Branch => if eligible(s) { .None } else { .Some(.WrongState) },
+        .OldSender => .Some(.WrongExecution),
+        .OldFence => .Some(.Conflict(.StaleEpoch)),
+        .Early => .Some(.NotDue),
+        _ => .None,
+    }
+}
+
+priv fn successor(s: State, event: Event) -> State {
+    if event == .Reopen || refusal(s, event).is_some() { return s }
+    let next = State { revision: s.revision + 1, ..s }
+    next.phase = match event {
+        .StartPrefix => .Quoting,
+        .ConfirmPrefix => .Ready,
+        .Call | .Settle => { next.settled = event == .Settle; .Calling },
+        .Fail | .Confirm => {
+            next.tip = if event == .Fail { .Failure } else { .Value }
+            if s.phase == .Closing { .Cancelled } else { .Review }
+        },
+        .Propagate => .Failed,
+        .Reject => .Rejected,
+        .Complete => .Done,
+        .Cancel => if s.phase == .Calling { .Closing } else { .Cancelled },
+        .Branch => { next.tip = .Missing; next.branched = true; .Waiting },
+        .Wake => .Calling,
+        _ => s.phase,
+    }
+    next
+}
+
+impl verify.Named<Event> for Contract {
+    fn action_name(_contract: Self, event: Event) -> str { event.name().clone() }
+}
+
+impl verify.Model<State, Event> for Contract {
+    fn init(_contract: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_contract: Self, s: State, mut out: Vec<Event>) {
+        out.push(.Branch)
+        out.push(.Reopen)
+        match s.phase {
+            .Fresh => out.push(.StartPrefix),
+            .Quoting => out.push(.ConfirmPrefix),
+            .Ready => { out.push(.Call); out.push(.Settle) },
+            .Calling | .Closing => {
+                out.push(.Fail)
+                if s.branched {
+                    out.push(.Confirm)
+                    out.push(.OldSender)
+                    if s.phase == .Calling { out.push(.Cancel) }
+                }
+            },
+            .Review => {
+                out.push(if s.settled || s.tip == .Value { .Complete } else { .Propagate })
+                if s.tip == .Failure { out.push(.Cancel); out.push(.Reject) }
+            },
+            .Waiting => { out.push(.Early); out.push(.Wake); out.push(.OldFence); out.push(.Cancel) },
+            _ => (),
+        }
+    }
+
+    fn step(_contract: Self, s: State, event: Event) -> Option<State> { .Some(successor(s, event)) }
+
+    fn check(_contract: Self, s: State, mut failures: Vec<verify.FailureId>) {
+        if (s.branched && s.settled) || (s.phase == .Waiting && s.tip != .Missing) {
+            failures.push(verify.FailureId.invariant("lineage", .Custom("retried a retained result")))
+        }
+    }
+}
+
+priv const RUN: u64 = 71
+priv const PROGRAM: u64 = 9
+priv const DUE: u64 = 10
+priv const ADDRESS: str = "c4:cart@0/s5:quote@1/"
+
+priv fn limits(retries: Option<u32>) -> plasmaflow.api.Limits { .{ attempts: 1, manual_retries: retries } }
+
+priv fn operation(first: bool, settled: bool) -> plasmaflow.definition.Operation {
+    .{
+        name: "stock", input: if first { "1" } else { "2" }, recovery: .Reconcile,
+        settle: if settled { .Some(true) } else { .None },
+        retry: .Some(.{ attempts: 1, initial_ms: 3, maximum_ms: 7, multiplier: 2 }),
+    }
+}
+
+priv fn quote(first: bool, settled: bool) -> plasmaflow.definition.Step {
+    .{
+        name: "quote", scope: "c4:cart@0/", depth: 1, occurrence: if first { 0 } else { 1 },
+        action: .Call(operation(first, settled)),
+    }
+}
+
+priv fn prefix_identity() -> plasmaflow.activation.Identity {
+    .{ run: RUN, step: 0, attempt: 1, execution: 2 }
+}
+
+priv fn execution(branched: bool) -> plasmaflow.activation.Identity {
+    .{ run: RUN, step: 1, attempt: if branched { 2 } else { 1 }, execution: if branched { 8 } else { 4 } }
+}
+
+priv fn failure(branched: bool) -> plasmaflow.definition.Failure {
+    let partial = if branched { "2" } else { "1" }
+    .{ ordinal: 1, address: ADDRESS, cause: .{ disposition: .Final, reason: "capacity", partial: .Some(partial) } }
+}
+
+priv fn lineage(branched: bool) -> u64 { if branched { std.i64.MAX.to_u64() + 1 } else { RUN } }
+
+/// The second target is well formed even though the operator budget has been spent.
+priv fn branch(branched: bool) -> plasmaflow.engine.Branch {
+    .{
+        actor: "operator", reference: "approval-7",
+        target: .{
+            expected: .{
+                run: RUN, program: PROGRAM, epoch: if branched { 1 } else { 0 },
+                revision: if branched { 10 } else { 6 },
+            },
+            identity: execution(branched), lineage: lineage(branched), address: ADDRESS,
+        },
+    }
+}
+
+priv fn command(event: Event, branched: bool) -> plasmaflow.engine.Event fails { verify.Refused } {
+    match event {
+        .StartPrefix => .Propose(.Request(quote(true, false))),
+        .ConfirmPrefix => .Observe { identity: prefix_identity(), outcome: .Confirmed("41") },
+        .Call | .Settle => .Propose(.Request(quote(false, event == .Settle))),
+        .Fail => .Observe { identity: execution(branched), outcome: .Failed(failure(branched).cause) },
+        .Confirm => .Observe { identity: execution(true), outcome: .Confirmed("42") },
+        .OldSender => .Observe { identity: execution(false), outcome: .Confirmed("0") },
+        .Propagate => .Propose(.Fail(failure(branched))),
+        .Complete => .Propose(.Complete),
+        .Reject => .Propose(.Reject(.ChangedStep)),
+        .Cancel => .Control(.Cancel),
+        .Branch => .Reattempt(branch(branched)),
+        .OldFence | .Early | .Wake => .Wake,
+        .Reopen => fail verify.Refused {},
+    }
+}
+
+priv fn phase(run: plasmaflow.engine.Run) -> Phase fails { verify.Refused } {
+    match run.status() {
+        .Ready => match run.completed_steps() { 0 => .Fresh, 1 => .Ready, _ => .Review },
+        .Executing => if run.completed_steps() == 0 { .Quoting } else { .Calling },
+        .Sleeping => .Waiting,
+        .Cancelling => .Closing,
+        .Cancelled => .Cancelled,
+        .Complete => .Done,
+        .Failed => if run.refusal().is_some() { .Rejected } else { .Failed },
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn history(run: plasmaflow.engine.Run, mut state: State) fails { verify.Refused } {
+    let index = run.history()
+    if state.phase is .Fresh | .Quoting {
+        if index.len() != 0 { fail verify.Refused {} }
+        return
+    }
+    let .Some(first) = index.at(0) else { fail verify.Refused {} }
+    if first.step != quote(true, false) || first.result != .Value("41") { fail verify.Refused {} }
+    let bytes = std.json.encode(first).len()
+    if index.bytes_through(1) != bytes { fail verify.Refused {} }
+    if index.len() == 1 { return }
+    let .Some(last) = index.at(1) else { fail verify.Refused {} }
+    if index.len() != 2 || index.bytes_through(2) != bytes + std.json.encode(last).len() { fail verify.Refused {} }
+    let .Call(operation) = last.step.action else { fail verify.Refused {} }
+    state.settled = operation.settles()
+    if last.step != quote(false, state.settled) { fail verify.Refused {} }
+    if last.result == .Failed(failure(state.branched)) { state.tip = .Failure }
+    else if last.result == .Value("42") { state.tip = .Value }
+    else { fail verify.Refused {} }
+}
+
+priv fn pending(run: plasmaflow.engine.Run, mut state: State) fails { verify.Refused } {
+    let active = state.phase is .Quoting | .Calling | .Closing
+    let .Some(work) = run.pending() else {
+        if active { fail verify.Refused {} }
+        return
+    }
+    if !active || work.dispatch.is_some() || work.cancelling != (state.phase == .Closing) { fail verify.Refused {} }
+    let first = state.phase == .Quoting
+    let expected = if first { prefix_identity() } else { execution(state.branched) }
+    state.settled = work.operation.settles()
+    if work.identity != expected || work.operation != operation(first, state.settled) { fail verify.Refused {} }
+}
+
+priv fn audit(run: plasmaflow.engine.Run, s: State) fails { verify.Refused } {
+    if run.lineage() != lineage(s.branched) { fail verify.Refused {} }
+    if run.previous() is .Some(saved) {
+        if !s.branched || saved != branch(false) { fail verify.Refused {} }
+    } else if s.branched { fail verify.Refused {} }
+    let target: Option<plasmaflow.engine.RetryTarget> = if eligible(s) { .Some(branch(false).target) } else { .None }
+    if run.retry_target() != target { fail verify.Refused {} }
+    let rejected = s.phase == .Rejected
+    if rejected && run.refusal() != .Some(.ChangedStep) { fail verify.Refused {} }
+    let causal = s.phase == .Failed || (rejected && !s.settled)
+    if run.failure() is .Some(saved) {
+        if !causal || saved != failure(s.branched) { fail verify.Refused {} }
+    } else if causal { fail verify.Refused {} }
+}
+
+priv fn project(run: plasmaflow.engine.Run) -> State fails { verify.Refused } {
+    let head = run.fence()
+    if head.run != RUN || head.program != PROGRAM || head.epoch > 1 { fail verify.Refused {} }
+    let state = State { phase: phase(run)?, revision: head.revision, branched: head.epoch == 1 }
+    if state.phase == .Waiting {
+        if run.deadline() != .Some(DUE) || run.wake_at() != .Some(DUE) { fail verify.Refused {} }
+    } else if run.deadline().is_some() { fail verify.Refused {} }
+    history(run, mut state)?
+    pending(run, mut state)?
+    audit(run, state)?
+    state
+}
+
+/// The compact event alphabet fixes all payloads and timestamps. Replay uses only restore.
+priv fn rebuild(log: Vec<Event>, retries: Option<u32>) -> plasmaflow.engine.Run fails { verify.Refused } {
+    let run = plasmaflow.engine.Run.admitted(RUN, PROGRAM, limits(retries))
+    errdefer run.close()
+    for event in log {
+        let base = run.fence()
+        let input = command(event, base.epoch == 1)?
+        let update = run.prepare(base, DUE, move input) catch { _ => fail verify.Refused {} }
+        let target = plasmaflow.types.Fence { revision: base.revision + 1, ..base }
+        if event == .Branch { target.epoch += 1 }
+        run.restore(move update, target) catch { _ => fail verify.Refused {} }
+    }
+    move run
+}
+
+@derive(Eq)
+priv struct Snapshot {
+    priv log: Vec<Event> = [],
+    priv state: State = .{},
+}
+
+@derive(Copy, Eq)
+priv enum Mutation { None, GrantOnBranch, GrantOnReplay, RepeatAttempt, IgnoreLimit, RetryRejected, KeepFailure }
+
+priv struct Machine {
+    priv snapshot: Snapshot = .{},
+    priv mutation: Mutation,
+    priv denied: Option<plasmaflow.engine.Error> = .None,
+    priv grant: Option<plasmaflow.activation.Identity> = .None,
+}
+
+priv fn submit(mut machine: Machine, mut run: plasmaflow.engine.Run, event: Event) fails { verify.Refused } {
+    let head = run.fence()
+    let base = if event == .OldFence { branch(false).target.expected } else { head }
+    let at = if event == .Early { DUE - 1 } else { DUE }
+    let input = command(event, head.epoch == 1)?
+    let update = run.prepare(base, at, move input) catch { reason => {
+        machine.denied = .Some(reason)
+        return
+    } }
+    let target = update.target()
+    let grant = run.accept(move update, .Fresh(target)) catch { _ => fail verify.Refused {} }
+    if move grant is .Some(permit) {
+        let request = plasmaflow.activation.Permit.into_request(move permit)
+        if request.dispatch != .Some(target) || request.operation != operation(event == .StartPrefix, event == .Settle) {
+            fail verify.Refused {}
+        }
+        machine.grant = .Some(request.identity)
+    }
+    machine.snapshot.log.push(event)
+}
+
+priv fn mutate(mut sut: Machine, event: Event, before: State) {
+    match sut.mutation {
+        .GrantOnBranch => if event == .Branch && eligible(before) { sut.grant = .Some(execution(true)) },
+        .GrantOnReplay => if event == .Reopen && before.phase == .Calling { sut.grant = .Some(execution(false)) },
+        .RepeatAttempt => if event == .Wake { sut.grant = .Some(execution(false)) },
+        .IgnoreLimit => if event == .Branch && before.phase == .Failed && before.branched { sut.denied = .None },
+        .RetryRejected => if event == .Branch && before.phase == .Rejected { sut.denied = .None },
+        .KeepFailure => if event == .Branch && eligible(before) { sut.snapshot.state.tip = .Failure },
+        .None => (),
+    }
+}
+
+impl verify.Snapshot<Snapshot> for Machine {
+    fn save(sut: Self) -> Snapshot { sut.snapshot.clone() }
+    fn restore(mut sut: Self, move saved: Snapshot) { sut.snapshot = move saved }
+}
+
+impl verify.Sut<State, Event> for Machine {
+    fn reset(mut sut: Self) { sut.snapshot = Snapshot {} }
+
+    fn apply(mut sut: Self, event: Event) fails { verify.Refused } {
+        let run = rebuild(sut.snapshot.log, .Some(1))?
+        defer run.close()
+        let before = sut.snapshot.state
+        if project(run)? != before { fail verify.Refused {} }
+        sut.denied = .None
+        sut.grant = .None
+        if event != .Reopen {
+            submit(mut sut, mut run, event)?
+            sut.snapshot.state = project(run)?
+        }
+        mutate(mut sut, event, before)
+    }
+
+    fn observe(sut: Self) -> State { sut.snapshot.state }
+}
+
+priv fn justified(before: State, event: Event, sut: Machine) -> bool {
+    if sut.denied != refusal(before, event) { return false }
+    match event {
+        .StartPrefix => sut.grant == .Some(prefix_identity()),
+        .Call | .Settle => sut.grant == .Some(execution(false)),
+        .Wake => sut.grant == .Some(execution(true)),
+        _ => sut.grant.is_none(),
+    }
+}
+
+priv fn prove(mutation: Mutation) -> verify.Proof<Event> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, State, Event>(Contract {})
+    let graph = spec.try_explore(.{ name: "one manual retry of a causal step" })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    assert graph.verdict is .Proved { stats: .Graph { states: 24, edges: 75, depth: 10, .. } }
+    let machine = Machine { mutation }
+    spec.try_refine_out(
+        graph.space, mut machine, .{ name: "engine retry target, prefix, branch and wake" },
+        { state => state },
+        { state, event, sut => justified(state, event, sut) },
+    )
+}
+
+test "manual lineage preserves the successful prefix and authorizes only the fresh due attempt" {
+    prove(.None).assert_proved()
+}
+
+test "manual lineage catches fabricated grants, repeated attempts, retained tips and policy bypass" {
+    for fault in [Mutation.GrantOnBranch, Mutation.GrantOnReplay, Mutation.RepeatAttempt,
+        Mutation.IgnoreLimit, Mutation.RetryRejected, Mutation.KeepFailure] {
+        assert prove(fault) is .Violated { .. }
+    }
+}
+
+priv fn terminal(retries: Option<u32>) -> plasmaflow.engine.Run fails { verify.Refused } {
+    rebuild([.StartPrefix, .ConfirmPrefix, .Call, .Fail, .Propagate], retries)?
+}
+
+/// Each target field is independently either the original or one changed value.
+priv fn candidate(mask: u64) -> plasmaflow.engine.Branch {
+    let link = branch(false)
+    if mask & 1 != 0 { link.target.expected.run += 1 }
+    if mask & 2 != 0 { link.target.expected.program += 1 }
+    if mask & 4 != 0 { link.target.expected.revision += 1 }
+    if mask & 8 != 0 { link.target.expected.epoch += 1 }
+    if mask & 16 != 0 { link.target.lineage += 1 }
+    if mask & 32 != 0 { link.target.identity.run += 1 }
+    if mask & 64 != 0 { link.target.identity.step = 0 }
+    if mask & 128 != 0 { link.target.identity.attempt += 1 }
+    if mask & 256 != 0 { link.target.identity.execution += 1 }
+    if mask & 512 != 0 { link.target.address = "c4:cart@0/s5:quote@0/" }
+    move link
+}
+
+test "manual lineage accepts only the exact target in all 1024 field equality classes" {
+    let run = terminal(.Some(1))?
+    defer run.close()
+    let base = run.fence()
+    let prior = run.retry_target()
+    for mask in 0u64..1024u64 {
+        let proposed = try run.prepare(base, DUE, .Reattempt(candidate(mask)))
+        if mask == 0 {
+            let .Ok(update) = proposed else { assert false; return }
+            assert update.wake_at() == .Some(DUE)
+            assert update.target() == plasmaflow.types.Fence { revision: 7, epoch: 1, ..base }
+        } else {
+            assert proposed is .Err(.WrongExecution)
+        }
+    }
+    assert run.fence() == base && run.retry_target() == prior && run.completed_steps() == 2
+}
+
+test "manual lineage requires independent admission, local authority and valid operator evidence" {
+    let start = plasmaflow.api.Start {
+        handle: .{ run: RUN, program: PROGRAM }, workflow: "cart", version: "v1",
+        input: "null", limits: limits(.Some(1)),
+    }
+    assert start.valid() && !limits(.Some(0)).valid() && !limits(.Some(10001)).valid()
+    start.profile = .Finite
+    assert !start.valid()
+    let disabled = terminal(.None)?
+    defer disabled.close()
+    assert disabled.retry_target().is_none()
+    assert (try disabled.prepare(disabled.fence(), DUE, .Reattempt(branch(false)))) is .Err(.WrongState)
+    let run = terminal(.Some(1))?
+    defer run.close()
+    let base = run.fence()
+    assert (try run.prepare(base, DUE, .Reattempt(branch(false)), 7)) is .Err(.WrongExecution)
+    let too_late = std.i64.MAX.to_u64() + 1
+    assert (try run.prepare(base, too_late, .Reattempt(branch(false)))) is .Err(.DeadlineOverflow)
+    for label in ["", " actor", "actor ", "line\nbreak", "a\0b"] {
+        let actor = plasmaflow.engine.Branch { actor: label.clone(), ..branch(false) }
+        let reference = plasmaflow.engine.Branch { reference: label.clone(), ..branch(false) }
+        assert (try run.prepare(base, DUE, .Reattempt(move actor))) is .Err(.InvalidStep)
+        assert (try run.prepare(base, DUE, .Reattempt(move reference))) is .Err(.InvalidStep)
+    }
+    assert run.fence() == base && run.previous().is_none()
+}
+
+/// Default fenced absence exhausts directly without appending a failed slot.
+test "manual lineage never retracts a successful tip when absence exhausted without a reply" {
+    let run = rebuild([.StartPrefix, .ConfirmPrefix, .Call], .Some(1))?
+    defer run.close()
+    let before = run.history().bytes_through(1)
+    let observation = plasmaflow.engine.Event.Observe { identity: execution(false), outcome: .FencedAbsent }
+    let absent = run.prepare(run.fence(), DUE, move observation)?
+    let failed = absent.target()
+    run.restore(move absent, failed)?
+    let link = branch(false)
+    link.target.expected = failed
+    assert run.retry_target() == .Some(link.target.clone())
+    let retry = run.prepare(failed, DUE, .Reattempt(move link))?
+    let next = retry.target()
+    run.restore(move retry, next)?
+    assert run.completed_steps() == 1 && run.history().bytes_through(1) == before
+    let .Some(first) = run.history().at(0) else { assert false; return }
+    assert first.step == quote(true, false) && first.result == .Value("41")
+    assert run.lineage() == lineage(true) && run.deadline() == .Some(DUE)
+}

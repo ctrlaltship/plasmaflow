@@ -95,7 +95,7 @@ test "handoff while draining a cancelled effect is charged separately from evide
     assert state.cleanup_bytes == rows[4].event.len() + rows[6].event.len()
 }
 
-test "the checked step page reports a disposition and omits the provider cause and partial body" {
+priv fn failed_rows() -> Vec<plasmaflow.store.Record> fails { Error } {
     let rows: Vec<plasmaflow.store.Record> = []
     for revision in 1..=4 { rows.push(fixture_row(revision)?) }
     let cause = plasmaflow.definition.Cause {
@@ -113,10 +113,15 @@ test "the checked step page reports a disposition and omits the provider cause a
         }
         rows.push(.{
             prior: request.expected, committed: anchor(revision).head, command: revision,
-            event: plasmaflow.durable.encode(request)?, wake_at: if revision == 5 { .Some(0) } else { .None },
+            event: plasmaflow.durable.encode(request) catch { reason => fail .InvalidRecord(reason) },
+            wake_at: if revision == 5 { .Some(0) } else { .None },
         })
     }
-    let source = bundle(anchor(6), rows)?
+    move rows
+}
+
+test "the checked step page reports a disposition and omits the provider cause and partial body" {
+    let source = bundle(anchor(6), failed_rows()?)?
     let image = verify_checkpoint(anchor(6), .{}, source)?
     defer image.close()
     let steps = image.steps(0, MAX_PAGE)?

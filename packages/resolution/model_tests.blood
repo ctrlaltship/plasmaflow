@@ -1,0 +1,87 @@
+namespace plasmaflow.resolution
+
+@derive(Copy, Eq, Hash)
+priv enum Outcome { Pending, Paid, Failed }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv revision: u64 = INITIAL_REVISION,
+    priv cancelling: bool = false,
+    priv receipt: bool = false,
+    priv outcome: Outcome = .Pending,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Action {
+    Confirm, Fence, SaveReceipt, Cancel, Denied, Unknown, Misbound, OldFence, OtherExecution,
+    Replay, ChangedActor, Contradiction,
+}
+
+@derive(Copy, Eq)
+priv enum Reply { Applied, Fresh, Duplicate, Denied, Unknown, Stale, Conflict, ReceiptConflict }
+
+priv fn expected(state: State, action: Action) -> Reply {
+    match action {
+        .Confirm => .Fresh,
+        .Fence => if state.receipt { .ReceiptConflict } else { .Fresh },
+        .SaveReceipt | .Cancel => .Applied,
+        .Denied | .Misbound => .Denied,
+        .Unknown => .Unknown,
+        .OldFence | .OtherExecution => .Stale,
+        .Replay => .Duplicate,
+        .ChangedActor | .Contradiction => .Conflict,
+    }
+}
+
+priv fn successor(state: State, action: Action) -> State {
+    let next = state
+    match action {
+        .SaveReceipt => next.receipt = true,
+        .Cancel => next.cancelling = true,
+        .Confirm | .Fence => {
+            if state.receipt && action == .Fence { return state }
+            next.outcome = if action == .Confirm { .Paid } else { .Failed }
+            next.receipt = false
+        },
+        _ => return state,
+    }
+    next.revision += 1
+    next
+}
+
+@derive(Copy)
+priv struct Contract {}
+
+impl verify.Named<Action> for Contract {
+    fn action_name(_model: Self, action: Action) -> str { action.name().clone() }
+}
+
+impl verify.Model<State, Action> for Contract {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Action>) {
+        out.push(.Denied)
+        out.push(.Unknown)
+        if state.outcome != .Pending {
+            out.push(.Replay)
+            out.push(.ChangedActor)
+            out.push(.Contradiction)
+            return
+        }
+        out.push(.Confirm)
+        out.push(.Fence)
+        out.push(.Misbound)
+        out.push(.OldFence)
+        out.push(.OtherExecution)
+        if !state.cancelling { out.push(.Cancel) }
+        if !state.receipt { out.push(.SaveReceipt) }
+    }
+
+    fn step(_model: Self, state: State, action: Action) -> Option<State> { .Some(successor(state, action)) }
+
+    fn check(_model: Self, state: State, mut violations: Vec<verify.FailureId>) {
+        if state.revision > INITIAL_REVISION + 3 || (state.outcome != .Pending && state.receipt) {
+            violations.push(verify.FailureId.invariant("operator", .Custom("receipt order")))
+        }
+    }
+}

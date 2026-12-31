@@ -1,8 +1,17 @@
 namespace memorycheck
 
 pub fn main() fails { profiles.Failure } {
-    provide { plasmaflow.memory.Journal } {
-        profiles.before_reopen(0)?
-        profiles.after_reopen(0)?
+    provide { std.sys.Host, plasmaflow.memory.Journal } {
+        check_profiles() catch {
+            profiles.Failure { rule } => {
+                std.sys.Stdio.eprintln(rule)
+                fail profiles.Failure { rule }
+            },
+        }
     }
+}
+
+priv fn check_profiles() needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { profiles.Failure } {
+    profiles.before_reopen(0)?
+    profiles.after_reopen(0)?
 }

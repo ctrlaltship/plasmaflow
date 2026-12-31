@@ -30,6 +30,8 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Parallel claims and replay](../../verification/fanout_tests.blood) | Claim order, cancellation and pending execution ownership across restores | 31 | 82 | 8 |
 | [Cross-run lock ownership](../../verification/relations_tests.blood) | Two workers, revocation, queued acquisition and restart at journal boundaries | 47 | 97 | 12 |
 | [Child ownership](../../integration/relationsproof) | Parent, child and coordinator on native memory storage | 35 | 60 | 7 |
+| [Operator resolution](../../packages/resolution/refinement_tests.blood) | Interrupted sends, attestation, duplicate decisions and recovery | 10 | 62 | 4 |
+| [Manual retry lineage](../../verification/lineage_tests.blood) | Two scoped occurrences, propagation, one authorized branch, competing outcomes and replay | 24 | 75 | 10 |
 | [Resolver refinement](../../verification/resolution_tests.blood) | Three evidence classes × two cancellation states × two retry states | 1 | 12 | 0 |
 
 Depth describes the fully explored graph. It is not a trace-length cutoff. The graphs model different systems. Adding their sizes would convey no joint guarantee.
@@ -76,6 +78,10 @@ The [reopen contract](../../integration/settlement) exercises the runner and all
 ### Ownership across journals
 
 The pure [lock refinement](../../verification/relations_tests.blood) checks one activation per journal boundary. The native [child refinement](../../integration/relationsproof) reopens all three streams over the real memory adapter. The tests must catch four broken lock transitions and three broken child transitions. Run the latter with `blood run relationsproof.main --release --frozen`. The [live contracts](../../integration/relations) separately exercise both SQL adapters. Interleaving and abrupt process termination have distinct coverage.
+
+### Retry lineages
+
+The [implementation refinement](../../verification/lineage_tests.blood) checks the active history, byte counters, refusal and operation identity after a branch. Reconstruction replays the journal without issuing another grant. Six negative controls and a separate partition of 1,024 possible target matches test the guards. The [reopen contract](../../integration/lineage) checks the real provider boundary and the [operator policy](../lineage.md) names the remaining trust assumptions.
 
 ### Resolver refinement
 
