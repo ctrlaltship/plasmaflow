@@ -1,0 +1,299 @@
+{
+  "format": 1,
+  "compiler": "Blood 0.0.28",
+  "host": "Apple M4 Pro, macOS arm64",
+  "mode": "release",
+  "sources": {
+    "per_witness": "dd6d2129e7e58d8b577e8a2fe53bf6db94a491df",
+    "per_inspection": "0b948a89e13945a4fd68b4993bf31e38051311b9"
+  },
+  "command": "blood bench packages/certify integration/authorproof --frozen --warmup-ms 100 --min-ms 100 --samples 9 --json",
+  "timing": "Each batch duration in nanoseconds covers the listed number of iterations. Measurements include shared-host scheduling.",
+  "allocation": "Heap bytes are cumulative per invocation. These counts exclude process startup and compilation.",
+  "checks": [
+    {
+      "benchmark": "plasmaflow.certify.bench_replay_64_violations",
+      "per_witness": {
+        "iterations_per_sample": 32,
+        "batch_ns": [
+          8655083,
+          30289208,
+          9034000,
+          9065458,
+          76060500,
+          36572625,
+          27089750,
+          34012500,
+          36208250
+        ],
+        "checksum": 1440,
+        "heap_allocations_per_iteration": 598.0,
+        "heap_bytes_per_iteration": 308348.0,
+        "buffer_copies_per_iteration": 0.0
+      },
+      "per_inspection": {
+        "iterations_per_sample": 64,
+        "batch_ns": [
+          26659334,
+          44520541,
+          63400417,
+          22919084,
+          18276541,
+          21687417,
+          21747833,
+          21164000,
+          20715417
+        ],
+        "checksum": 1440,
+        "heap_allocations_per_iteration": 147.0,
+        "heap_bytes_per_iteration": 61500.0,
+        "buffer_copies_per_iteration": 0.0
+      }
+    },
+    {
+      "benchmark": "plasmaflow.certify.bench_diagnose_author_violation",
+      "per_witness": {
+        "iterations_per_sample": 512,
+        "batch_ns": [
+          24339458,
+          12749125,
+          16585584,
+          200910791,
+          59353500,
+          63200375,
+          13236000,
+          13226875,
+          429930459
+        ],
+        "checksum": 45,
+        "heap_allocations_per_iteration": 69.0,
+        "heap_bytes_per_iteration": 17406.0,
+        "buffer_copies_per_iteration": 0.0
+      },
+      "per_inspection": {
+        "iterations_per_sample": 512,
+        "batch_ns": [
+          15385875,
+          16353958,
+          15801792,
+          13653542,
+          15934958,
+          13576584,
+          13535333,
+          20782958,
+          13779208
+        ],
+        "checksum": 45,
+        "heap_allocations_per_iteration": 59.0,
+        "heap_bytes_per_iteration": 16030.0,
+        "buffer_copies_per_iteration": 0.0
+      }
+    },
+    {
+      "benchmark": "plasmaflow.certify.bench_replay_64_cases",
+      "per_witness": {
+        "iterations_per_sample": 4,
+        "batch_ns": [
+          141579542,
+          7524291,
+          7518125,
+          99305542,
+          7370000,
+          14495334,
+          46010500,
+          7307833,
+          7302959
+        ],
+        "checksum": 6240,
+        "heap_allocations_per_iteration": 217.0,
+        "heap_bytes_per_iteration": 222281.0,
+        "buffer_copies_per_iteration": 0.0
+      },
+      "per_inspection": {
+        "iterations_per_sample": 8,
+        "batch_ns": [
+          15644958,
+          17342375,
+          16461375,
+          14474375,
+          17143542,
+          17527542,
+          15904250,
+          16961709,
+          22167083
+        ],
+        "checksum": 6240,
+        "heap_allocations_per_iteration": 212.0,
+        "heap_bytes_per_iteration": 221593.0,
+        "buffer_copies_per_iteration": 0.0
+      }
+    },
+    {
+      "benchmark": "authorproof.bench_author_verification",
+      "per_witness": {
+        "iterations_per_sample": 1,
+        "batch_ns": [
+          794629417,
+          814047625,
+          610518583,
+          1120339125,
+          686851417,
+          874110792,
+          1088610083,
+          816524375,
+          702916709
+        ],
+        "checksum": 603612,
+        "heap_allocations_per_iteration": 1551277.0,
+        "heap_bytes_per_iteration": 343384994.0,
+        "buffer_copies_per_iteration": 1536.0
+      },
+      "per_inspection": {
+        "iterations_per_sample": 1,
+        "batch_ns": [
+          630502583,
+          328264583,
+          358343417,
+          433276250,
+          472858084,
+          611772125,
+          618089292,
+          391963833,
+          520499542
+        ],
+        "checksum": 603612,
+        "heap_allocations_per_iteration": 1043137.0,
+        "heap_bytes_per_iteration": 246502034.0,
+        "buffer_copies_per_iteration": 768.0
+      }
+    }
+  ],
+  "proof_processes": {
+    "measurement": "Build authorproof.main in release mode at each source revision. Warm each binary once. Run 12 pairs of fresh processes, alternating order with the earlier revision first in pair one. All processes exited successfully.",
+    "clock": "Monotonic elapsed nanoseconds include process startup. User and system microseconds are differences in RUSAGE_CHILDREN across each invocation of the binary by a dedicated parent.",
+    "per_witness": [
+      {
+        "elapsed_ns": 311209666,
+        "user_us": 183578,
+        "system_us": 3716
+      },
+      {
+        "elapsed_ns": 381627209,
+        "user_us": 183337,
+        "system_us": 3035
+      },
+      {
+        "elapsed_ns": 491782416,
+        "user_us": 181159,
+        "system_us": 3288
+      },
+      {
+        "elapsed_ns": 235201709,
+        "user_us": 180341,
+        "system_us": 2355
+      },
+      {
+        "elapsed_ns": 392840292,
+        "user_us": 191107,
+        "system_us": 3204
+      },
+      {
+        "elapsed_ns": 357374375,
+        "user_us": 182587,
+        "system_us": 2787
+      },
+      {
+        "elapsed_ns": 396768584,
+        "user_us": 184782,
+        "system_us": 4198
+      },
+      {
+        "elapsed_ns": 280765167,
+        "user_us": 187646,
+        "system_us": 2163
+      },
+      {
+        "elapsed_ns": 265924625,
+        "user_us": 188347,
+        "system_us": 2187
+      },
+      {
+        "elapsed_ns": 218023541,
+        "user_us": 182913,
+        "system_us": 2033
+      },
+      {
+        "elapsed_ns": 232940083,
+        "user_us": 180490,
+        "system_us": 2275
+      },
+      {
+        "elapsed_ns": 239675959,
+        "user_us": 189141,
+        "system_us": 3845
+      }
+    ],
+    "per_inspection": [
+      {
+        "elapsed_ns": 317884458,
+        "user_us": 173138,
+        "system_us": 2753
+      },
+      {
+        "elapsed_ns": 311579708,
+        "user_us": 172622,
+        "system_us": 2971
+      },
+      {
+        "elapsed_ns": 369732250,
+        "user_us": 176302,
+        "system_us": 4458
+      },
+      {
+        "elapsed_ns": 331553083,
+        "user_us": 171986,
+        "system_us": 2855
+      },
+      {
+        "elapsed_ns": 361166375,
+        "user_us": 185450,
+        "system_us": 3295
+      },
+      {
+        "elapsed_ns": 297008083,
+        "user_us": 174206,
+        "system_us": 2809
+      },
+      {
+        "elapsed_ns": 299177166,
+        "user_us": 174160,
+        "system_us": 2797
+      },
+      {
+        "elapsed_ns": 317510250,
+        "user_us": 175840,
+        "system_us": 2353
+      },
+      {
+        "elapsed_ns": 386445083,
+        "user_us": 178656,
+        "system_us": 3348
+      },
+      {
+        "elapsed_ns": 224288667,
+        "user_us": 177839,
+        "system_us": 2792
+      },
+      {
+        "elapsed_ns": 263309542,
+        "user_us": 172787,
+        "system_us": 2146
+      },
+      {
+        "elapsed_ns": 220562709,
+        "user_us": 179147,
+        "system_us": 3896
+      }
+    ]
+  }
+}

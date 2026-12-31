@@ -84,6 +84,23 @@ The [64-case replay workload](../packages/certify/replay_bench.blood) performs t
 
 The [author proof workload](../integration/authorproof/bench.blood) rebuilds the [three-branch domain](proofs/index.md#shortest-counterexamples) for each iteration. It includes the independent search, worker replay, 201,204 property results and three negative controls. Compilation and process startup are outside the timed region.
 
+### Replaying multiple findings
+
+One [inspection](../packages/certify/diagnostics.blood) replays a counterexample for each failing rule and one reachable wait per dependency. The worker reserves a single history for the longest trace. Every replay starts at the entry instruction. The inspector [transfers each waiting prefix](../packages/certify/waits.blood) into the report’s progress evidence without copying the trace.
+
+The [allocation test](../packages/certify/diagnostics_tests.blood) rejects a malformed second hop and checks the next two witnesses with no new heap allocations on the prepared Boolean fixture.
+
+The [workload](../packages/certify/diagnostics_bench.blood) applies 64 independent rules across eight checkpoints. Each rule fires 16 times. Together the 64 counterexamples contain 480 steps. The [raw results](results/diagnostic-replay.json) record the source revisions and matching checksums. The byte counts below measure cumulative allocation per invocation.
+
+| Workload | Allocations before | Allocations after | Bytes before | Bytes after |
+| :--- | ---: | ---: | ---: | ---: |
+| 64 failing rules | 598 | 147 | 308,348 | 61,500 |
+| One failing rule | 69 | 59 | 17,406 | 16,030 |
+| 64 coverage paths | 217 | 212 | 222,281 | 221,593 |
+| Three-branch proof | 1,551,277 | 1,043,137 | 343,384,994 | 246,502,034 |
+
+For a separate CPU measurement, build `authorproof.main` with `--release --frozen` at each recorded revision. Warm each binary once, then run 12 pairs of fresh processes, alternating which binary starts first. On the shared Apple M4 Pro, median user plus system CPU time fell from 186.8 ms to 177.6 ms. The new binary used less CPU time in all 12 pairs. Median elapsed time increased from 296.0 ms to 314.5 ms, with overlapping ranges under load. These figures describe the verification workload and do not predict production workflow latency.
+
 ## Development checks
 
 ```sh
