@@ -85,7 +85,9 @@ priv fn replay(source: Source, selection: Selection, document: Option<str>) -> P
         },
         .Trace(_) => {
             let .Some(text) = document else { fail .ReadFile }
-            play(source, parse_trace(text)?)?
+            let trace = parse_trace(text)?
+            let _ = complete_report(source)?
+            play(source, move trace)?
         },
     }
 }

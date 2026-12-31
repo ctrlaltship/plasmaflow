@@ -50,6 +50,7 @@ priv struct Check {
     priv status: str,
     priv safety: str,
     priv progress_required: bool,
+    priv progress_excludes: Vec<str> = ["pause", "cancellation", "lease_changes", "faults"],
     priv progress: plasmaflow.certify.Progress,
     priv exit: u8,
     priv limits: Bounds,

@@ -97,3 +97,18 @@ test "failed searches and unvisited triggers never yield a partial suite" {
     assert (try export_cases(unreachable, .None)) is .Err(.Unreached)
     assert (try export_cases(unreachable, .Some("never"))) is .Err(.Unreached)
 }
+
+test "a negative fixture and explicit replay require room for the final admission pin" {
+    let workflow = review(true)
+    let baseline = load(fixture(workflow.clone()), .None)?
+    let report = complete_report(baseline)?
+    let .Some(evidence) = report.evidence else { assert false; return }
+    workflow.limits.bytes = evidence.maximum.bytes
+    let files = Documents { definition: fixture(move workflow), trace: .Some(r#"{"steps":[]}"#) }
+    let diagnostic = command(["check", "case", "--json"], files)?
+    let checked = std.json.decode<Check>(diagnostic.body)?
+    assert diagnostic.exit == INCONCLUSIVE && !checked.exhausted && checked.error == .Some(.Limit)
+    assert checked.evidence.is_none() && checked.counterexample.is_none() && checked.coverage.total == 0
+    assert command(["cases", "case", "--expect-violation", "approval-first"], files)?.exit == INCONCLUSIVE
+    assert command(["replay", "case", "--trace", "trace"], files)?.exit == INCONCLUSIVE
+}

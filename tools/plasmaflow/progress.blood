@@ -39,6 +39,7 @@ priv fn progress_lines(result: Check, mut lines: Vec<str>) {
     let progress = result.progress
     let gate = if result.progress_required { "required" } else { "informational" }
     lines.push("Progress  $gate")
+    lines.push("  Outside the model  ${std.text.join(result.progress_excludes, ", ")}")
     let assumed: Vec<str> = ["worker activation", "timer wake"]
     if progress.assumptions.operation { assumed.push("operation reply") }
     if progress.assumptions.signal { assumed.push("signal delivery") }

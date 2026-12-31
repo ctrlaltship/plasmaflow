@@ -93,3 +93,20 @@ test "a proof that fits the program but exceeds the final start budget stays inc
     assert report.findings[0].verdict == .Inconclusive(.Limit)
     assert (try constrained.admit(selector, submission, 1, .Checked)) is .Err(.Limit)
 }
+
+test "an unreached trigger cannot bypass the final pin budget" {
+    let submission = example_input()
+    submission.values.push(.{ name: "active", value: .Boolean(false) })
+    let baseline = Registry.new()
+    baseline.publish(guarded_project())?
+    let initial = baseline.inspect(example_selector(), submission)?
+    let .Some(summary) = initial.evidence else { assert false; return }
+    assert initial.findings[0].verdict == .Inconclusive(.Unreachable)
+    let project = guarded_project()
+    project.workflows[0].limits.bytes = summary.maximum.bytes
+    let registry = Registry.new()
+    registry.publish(move project)?
+    let report = registry.inspect(example_selector(), submission)?
+    assert report.error == .Some(.Limit) && report.evidence.is_none() && report.coverage.is_empty()
+    for finding in report.findings { assert finding.verdict == .Inconclusive(.Limit) }
+}

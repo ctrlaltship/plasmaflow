@@ -16,6 +16,7 @@ test "missing signal fairness changes only the requested progress gate" {
     let proof = check(source, 0, accepted.progress)?
     assert proof.exit == OK && proof.progress.every_fair_execution_finishes == .Proved
     assert proof.progress.assumptions.signal && !proof.progress.assumptions.operation
+    assert proof.progress_excludes.contains("pause") && summary(proof).contains("pause")
     let unsafe = check(load(fixture(review(true)), .None)?, 0, accepted.progress)?
     assert unsafe.exit == VIOLATED && unsafe.progress.every_fair_execution_finishes == .Proved
 }
