@@ -1,0 +1,54 @@
+namespace historybench
+
+priv service Footprint {
+    fn bytes() -> u64 fails { sql.Error }
+}
+
+/// Includes the complete checkpointed SQLite database, including unused pages.
+priv layer DatabaseFile: Footprint needs { sql.sqlite.Sqlite } {
+    fn bytes() -> u64 fails { sql.Error } {
+        let checkpoint = sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
+        if checkpoint.busy != 0 || checkpoint.log != 0 { fail .Transaction }
+        let pages = sql.sqlite.Sqlite.pragma_i64("page_count")?
+        let size = sql.sqlite.Sqlite.pragma_i64("page_size")?
+        if pages <= 0 || size <= 0 { fail .Decode }
+        pages.to_u64() * size.to_u64()
+    }
+}
+
+/// Includes indexes and auxiliary forks of the four journal tables, without WAL.
+priv layer Relations: Footprint needs { sql.Db } {
+    fn bytes() -> u64 fails { sql.Error } {
+        sql.scalar<u64>("SELECT pg_total_relation_size('pf_runs')
+            + pg_total_relation_size('pf_events')
+            + pg_total_relation_size('pf_due')
+            + pg_total_relation_size('pf_migrations')", [])?
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct Space {
+    priv before: u64,
+    priv after: u64,
+}
+
+priv fn check_physical_rows(scenario: Scenario, saved: Evidence) needs { sql.Db } fails { Failure, sql.Error } {
+    let run = scenario.steps
+    let frames = sql"SELECT COUNT(*) FROM pf_events WHERE run_id = $run".scalar<u64>()?
+    let bytes = sql"SELECT SUM(octet_length(event_data)) FROM pf_events WHERE run_id = $run".scalar<u64>()?
+    expect(frames == saved.rows.len() && bytes == saved.view.bytes, "SQL event count or bytes differ")?
+}
+
+priv fn prepare(prior: u64) needs { sql.Db } fails { Failure, sql.Error } {
+    if prior == 0 {
+        if sql.Db.dialect() == .Postgres {
+            let existing = sql.scalar<u64>("SELECT COUNT(*) FROM pg_catalog.pg_class
+                WHERE relnamespace = current_schema()::regnamespace
+                AND relname IN ('pf_runs','pf_events','pf_due','pf_migrations')", [])?
+            expect(existing == 0, "use a fresh disposable PostgreSQL schema")?
+        }
+        plasmaflow.sql.initialize()?
+    }
+    let count = sql.scalar<u64>("SELECT COUNT(*) FROM pf_runs", [])?
+    expect(count == prior, "unexpected workflows in benchmark database")?
+}

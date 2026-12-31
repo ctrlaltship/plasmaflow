@@ -1,0 +1,125 @@
+namespace auditcheck
+
+pub struct Failure { pub rule: str }
+
+priv const RUN: u64 = 7101
+priv const PROGRAM: u64 = 52
+priv const RECORDS: u64 = 34
+
+priv fn owner() -> plasmaflow.reports.Owner { .{ run: RUN, lineage: RUN } }
+priv fn handle() -> plasmaflow.api.Handle { .{ run: RUN, program: PROGRAM } }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn prepare() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let request = plasmaflow.api.Start {
+        handle: handle(), workflow: "review", version: "v1", input: "7",
+    }
+    require(plasmaflow.durable.start(request)? is .Fresh(_), "audit start refused")?
+    let session = plasmaflow.durable.open(handle())?
+    defer session.close()
+    for occurrence in 0..RECORDS {
+        let written = session.advance(100, .Propose(.Request(.{
+            name: "item", occurrence, action: .Record(std.json.encode(occurrence)),
+        })))?
+        let _ = plasmaflow.durable.Applied.passive(move written)?
+    }
+    let proposal = session.advance(101, .Propose(.Request(.{
+        name: "check", action: .Call(.{ name: "review", recovery: .Reconcile, input: "7" }),
+    })))?
+    let token = plasmaflow.durable.Applied.take(move proposal)
+    let .Some(permit) = move token else { fail Failure { rule: "missing initial authorization" } }
+    let pending = plasmaflow.activation.Permit.into_request(move permit)
+    require(pending.identity.step == RECORDS && session.status() == .Executing, "wrong pending address")?
+}
+
+priv fn export_pending() -> plasmaflow.audit.Checkpoint
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
+    let anchor = plasmaflow.audit.pin(owner(), PROGRAM)?
+    require(anchor.head.revision == RECORDS + 2, "wrong prefix revision")?
+    let checkpoint = plasmaflow.audit.capture(anchor, .{})?
+    let image = plasmaflow.audit.verify_checkpoint(anchor, .{}, checkpoint)?
+    defer image.close()
+    let state = image.inspect()
+    require(state.status == .Executing && state.steps == RECORDS, "export changed unresolved state")?
+    require(image.has_command(0) && image.has_command(plasmaflow.api.RUNNER_KEY_BASE + 1), "missing command")?
+    move checkpoint
+}
+
+priv fn interruption() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
+    let anchor = plasmaflow.audit.pin(owner(), PROGRAM)?
+    let seen: u64 = 0
+    let cancelled = try plasmaflow.audit.write_to(anchor, .{}, { move _frame =>
+        seen += 1
+        if seen == 2 { .Err(.Cancelled) } else { .Ok(()) }
+    })
+    require(cancelled is .Err(.Cancelled) && seen == 2, "cancelled export kept reading")?
+    let output_failure = try plasmaflow.audit.write_to(anchor, .{}, { move _frame => .Err(.Output) })
+    require(output_failure is .Err(.Output), "a failed sink received a seal")?
+    let limited = try plasmaflow.audit.capture(anchor, .{ records: RECORDS })
+    require(limited is .Err(.Limit), "export ignored the record budget")?
+    require(plasmaflow.audit.pin(owner(), PROGRAM)? == anchor, "export modified journal")?
+}
+
+pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    prepare() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "preparing audit $reason" },
+    }
+    try {
+        interruption()?
+        let _ = export_pending()?
+    } catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "exporting pending audit $reason" },
+    }
+}
+
+priv fn reconcile() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle())?
+    defer session.close()
+    let .Some(work) = session.pending() else { fail Failure { rule: "reopen dropped unresolved obligation" } }
+    require(work.dispatch.is_none() && work.identity.step == RECORDS, "reopen recreated authority")?
+    let observed = session.advance(110, .Observe { identity: work.identity, outcome: .Confirmed("true") })?
+    let _ = plasmaflow.durable.Applied.passive(move observed)?
+    let finished = session.advance(111, .Propose(.Return("true")))?
+    let _ = plasmaflow.durable.Applied.passive(move finished)?
+    require(session.status() == .Complete, "reconciliation did not close the run")?
+}
+
+priv fn verify_suffix(move prefix: plasmaflow.audit.Checkpoint)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
+    let base = prefix.seal.anchor
+    let head = plasmaflow.audit.pin(owner(), PROGRAM)?
+    require(plasmaflow.audit.capture(base, .{})? == prefix, "a later write changed a pinned prefix")?
+    let image = plasmaflow.audit.verify_checkpoint(base, .{}, prefix)?
+    let seal = plasmaflow.audit.write_suffix(move image, head, { move frame =>
+        prefix.frames.push(move frame)
+        .Ok(())
+    })?
+    prefix.seal = move seal
+    let full = plasmaflow.audit.capture(head, .{})?
+    require(full == prefix, "suffix export differs from uninterrupted export")?
+    let reopened = plasmaflow.audit.verify_checkpoint(head, .{}, prefix)?
+    defer reopened.close()
+    let state = reopened.inspect()
+    require(state.status == .Complete && state.steps == RECORDS + 1, "wrong reconstructed terminal state")?
+    require(state.anchor == head && state.history_bytes > 0, "missing terminal accounting")?
+}
+
+pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    let prefix = export_pending() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "reopening audit $reason" },
+    }
+    reconcile() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "resolving audit $reason" },
+    }
+    verify_suffix(move prefix) catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "checking suffix $reason" },
+    }
+}

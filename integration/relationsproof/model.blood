@@ -1,0 +1,96 @@
+namespace relationsproof
+
+/// A parent can join, return while it still owns an unfinished child, or detach.
+/// The child journal and the coordinator's observation of it advance independently.
+@derive(Copy, Eq, Hash, std.Json)
+priv enum Mode { Empty, Join, Owned, Detached, Child }
+
+@derive(Copy, Eq, Hash)
+priv enum Parent { Empty, Joining, Returning, Sleeping, Stopping, Complete, Cancelled }
+
+@derive(Copy, Eq, Hash)
+priv enum Child { Empty, Pending, Running, Done, Cancelled, Withdrawn, Observed, Stopped }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv mode: Mode = .Empty,
+    priv parent: Parent = .Empty,
+    priv child: Child = .Empty,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Action { Join, Own, Detach, Cancel, Launch, Finish, Relay, Observe, Settle, Poll }
+
+priv fn settled(child: Child) -> bool {
+    child == .Withdrawn || child == .Observed || child == .Stopped
+}
+
+priv fn waiting(parent: Parent) -> bool {
+    parent == .Joining || parent == .Returning || parent == .Stopping
+}
+
+priv fn successor(state: State, action: Action) -> State {
+    let next = state
+    match action {
+        .Join => return .{ mode: .Join, parent: .Joining, child: .Pending },
+        .Own => return .{ mode: .Owned, parent: .Returning, child: .Pending },
+        .Detach => return .{ mode: .Detached, parent: .Sleeping, child: .Pending },
+        .Launch => next.child = .Running,
+        .Finish => next.child = .Done,
+        .Relay => next.child = .Cancelled,
+        .Observe => next.child = if state.child == .Done { .Observed } else { .Stopped },
+        .Poll => (),
+        .Settle => next.parent = if state.parent == .Stopping { .Cancelled } else { .Complete },
+        .Cancel => {
+            if state.mode == .Detached || settled(state.child) { next.parent = .Cancelled }
+            else if state.child == .Pending {
+                next.parent = .Cancelled
+                next.child = .Withdrawn
+            } else { next.parent = .Stopping }
+        },
+    }
+    next
+}
+
+@derive(Copy)
+priv struct Contract {}
+
+impl verify.Named<Action> for Contract {
+    fn action_name(_model: Self, action: Action) -> str { action.name().clone() }
+}
+
+impl verify.Model<State, Action> for Contract {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Action>) {
+        if state.mode == .Empty {
+            out.push(.Join)
+            out.push(.Own)
+            out.push(.Detach)
+            return
+        }
+        let parent = state.parent
+        if parent == .Joining || parent == .Returning || parent == .Sleeping { out.push(.Cancel) }
+        match state.child {
+            .Pending => out.push(.Launch),
+            .Running => out.push(if parent == .Stopping { .Relay } else { .Finish }),
+            .Done | .Cancelled => out.push(.Observe),
+            _ => (),
+        }
+        if waiting(parent) {
+            out.push(if settled(state.child) { .Settle } else { .Poll })
+        } else if settled(state.child) && parent != .Sleeping { out.push(.Poll) }
+    }
+
+    fn step(_model: Self, state: State, action: Action) -> Option<State> { .Some(successor(state, action)) }
+
+    fn check(_model: Self, state: State, mut violations: Vec<verify.FailureId>) {
+        let closed = state.parent == .Complete || state.parent == .Cancelled
+        let child_cancelled = state.child == .Withdrawn || state.child == .Cancelled || state.child == .Stopped
+        if (closed && state.mode != .Detached && !settled(state.child))
+            || (state.mode == .Detached && child_cancelled)
+            || (state.parent == .Complete && state.child != .Observed) {
+            violations.push(verify.FailureId.invariant("relations", .Custom("ownership")))
+        }
+    }
+}

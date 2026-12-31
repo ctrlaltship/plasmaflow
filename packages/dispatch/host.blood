@@ -5,56 +5,90 @@ namespace plasmaflow.dispatch
 pub layer Host: plasmaflow.transport.Workers
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock, Access } {
     fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
-        if worker == 0 || worker > std.i64.MAX.to_u64() { fail .Denied }
-        let limit = plasmaflow.transport.MAX_PAYLOAD_BYTES
-        let request = plasmaflow.codec.decode<plasmaflow.tasks.Request>(payload, limit) catch {
-            _ => fail .Invalid,
-        }
-        if request.version != plasmaflow.tasks.FORMAT { fail .WrongVersion }
-        let response = serve(worker, move request.method)?
-        if plasmaflow.codec.encoded_size(response) > limit { fail .Limit }
-        std.json.encode(response)
+        provide { Uncached } { execute(worker, payload)? }
     }
 }
 
-priv fn serve(worker: u64, move method: plasmaflow.tasks.Method) -> plasmaflow.tasks.Response
-    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock, Access }
+/// A prefix is only a local copy of durable state. The common request path
+/// refreshes the journal and revalidates policy and ownership on every use.
+priv service Prefixes {
+    fn take(worker: u64, handle: plasmaflow.api.Handle) -> Option<plasmaflow.durable.Session>
+    fn retain(worker: u64, now: u64, move session: plasmaflow.durable.Session)
+}
+
+priv layer Uncached: Prefixes {
+    fn take(_worker: u64, _handle: plasmaflow.api.Handle) -> Option<plasmaflow.durable.Session> { .None }
+    fn retain(_worker: u64, _now: u64, move session: plasmaflow.durable.Session) { session.close() }
+}
+
+priv fn execute(worker: u64, payload: str) -> str
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock, Access, Prefixes }
+    fails { plasmaflow.api.Error } {
+    if worker == 0 || worker > std.i64.MAX.to_u64() { fail .Denied }
+    let limit = plasmaflow.transport.MAX_PAYLOAD_BYTES
+    let request = plasmaflow.codec.decode<plasmaflow.tasks.Request>(payload, limit) catch { _ => fail .Invalid }
+    if request.version != plasmaflow.tasks.FORMAT { fail .WrongVersion }
+    let session = match request.method {
+        .Poll { program, limit: count } => return encode(poll(worker, program, count)?)?,
+        .Read(handle) => load(worker, handle)?,
+        .Page { expected, .. } | .Act { expected, .. } => current(worker, expected)?,
+    }
+    errdefer session.close()
+    let (now, response) = serve(mut session, worker, move request.method)?
+    let encoded = encode(response)?
+    Prefixes.retain(worker, now, move session)
+    move encoded
+}
+
+priv fn encode(response: plasmaflow.tasks.Response) -> str fails { plasmaflow.api.Error } {
+    if plasmaflow.codec.encoded_size(response) > plasmaflow.transport.MAX_PAYLOAD_BYTES { fail .Limit }
+    std.json.encode(response)
+}
+
+priv fn poll(worker: u64, program: u64, limit: u32) -> plasmaflow.tasks.Response
+    needs { plasmaflow.store.Queue, plasmaflow.api.Clock, Access } fails { plasmaflow.api.Error } {
+    Access.program(worker, program)?
+    let now = plasmaflow.api.Clock.now_ms()
+    let due = plasmaflow.store.Queue.due(program, now, limit) catch {
+        plasmaflow.store.Fault.OutOfRange => fail .Limit,
+        plasmaflow.store.Fault.InvalidData => fail .Corrupt,
+        _ => fail .Unavailable,
+    }
+    .Queue(move due)
+}
+
+priv fn serve(mut session: plasmaflow.durable.Session, worker: u64, move method: plasmaflow.tasks.Method)
+    -> (u64, plasmaflow.tasks.Response) needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Access }
     fails { plasmaflow.api.Error } {
     match move method {
-        .Poll { program, limit } => {
-            Access.program(worker, program)?
-            let now = plasmaflow.api.Clock.now_ms()
-            let due = plasmaflow.store.Queue.due(program, now, limit) catch {
-                plasmaflow.store.Fault.OutOfRange => fail .Limit,
-                plasmaflow.store.Fault.InvalidData => fail .Corrupt,
-                _ => fail .Unavailable,
-            }
-            .Queue(move due)
-        },
-        .Read(handle) => {
-            let session = load(worker, handle)?
-            defer session.close()
+        .Read(_) => {
             let now = authorize(session, worker)?
-            .Receipt(receipt(session, now, true, .None))
+            (now, plasmaflow.tasks.Response.Receipt(receipt(session, now, true, .None)))
         },
-        .Page { expected, offset, limit } => {
-            let session = current(worker, expected)?
-            defer session.close()
-            let _ = authorize(session, worker)?
-            .Page(page(session, offset, limit)?)
+        .Page { offset, limit, .. } => {
+            let now = authorize(session, worker)?
+            (now, plasmaflow.tasks.Response.Page(page(session, offset, limit)?))
         },
-        .Act { expected, action } => {
-            let session = current(worker, expected)?
-            defer session.close()
-            .Receipt(act(mut session, worker, move action)?)
+        .Act { action, .. } => {
+            let committed = act(mut session, worker, move action)?
+            (committed.state.now_ms, plasmaflow.tasks.Response.Receipt(move committed))
         },
+        .Poll { .. } => fail .Invalid,
     }
+}
+
+priv fn refresh(worker: u64, handle: plasmaflow.api.Handle) -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal, Prefixes } fails { plasmaflow.durable.Error } {
+    let .Some(session) = Prefixes.take(worker, handle) else { return plasmaflow.durable.open(handle)? }
+    errdefer session.close()
+    session.refresh()?
+    move session
 }
 
 priv fn load(worker: u64, handle: plasmaflow.api.Handle) -> plasmaflow.durable.Session
-    needs { plasmaflow.store.Journal, Access } fails { plasmaflow.api.Error } {
+    needs { plasmaflow.store.Journal, Access, Prefixes } fails { plasmaflow.api.Error } {
     Access.program(worker, handle.program)?
-    let session = plasmaflow.durable.open(handle) catch { reason => fail plasmaflow.durable.public_error(reason) }
+    let session = refresh(worker, handle) catch { reason => fail plasmaflow.durable.public_error(reason) }
     errdefer session.close()
     Access.admit(worker, session.start_request())?
     if session.pending() is .Some(pending) { Access.operation(worker, session.start_request(), pending)? }
@@ -62,7 +96,7 @@ priv fn load(worker: u64, handle: plasmaflow.api.Handle) -> plasmaflow.durable.S
 }
 
 priv fn current(worker: u64, expected: plasmaflow.types.Fence) -> plasmaflow.durable.Session
-    needs { plasmaflow.store.Journal, Access } fails { plasmaflow.api.Error } {
+    needs { plasmaflow.store.Journal, Access, Prefixes } fails { plasmaflow.api.Error } {
     let session = load(worker, .{ run: expected.run, program: expected.program })?
     errdefer session.close()
     if session.fence() != expected { fail .Stale }
@@ -71,6 +105,7 @@ priv fn current(worker: u64, expected: plasmaflow.types.Fence) -> plasmaflow.dur
 
 priv fn authorize(session: plasmaflow.durable.Session, worker: u64) -> u64
     needs { plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    if session.lease().is_none() { fail .Stale }
     let now = plasmaflow.api.Clock.now_ms()
     session.authorize_worker(now, worker) catch { error => fail plasmaflow.durable.public_error(error) }
     now

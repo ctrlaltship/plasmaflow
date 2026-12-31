@@ -1,0 +1,107 @@
+namespace plasmaflow.scenarios
+
+@derive(Copy)
+priv struct ScheduleSpec {}
+
+@derive(Copy, Eq, std.Json)
+priv struct Schedule {
+    priv blue_first: bool,
+    priv tied: bool,
+    priv failed: bool,
+    priv cancel: bool,
+}
+
+impl verify.Model<bool, Schedule> for ScheduleSpec {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<Schedule>) {
+        for mask in 0..16 {
+            out.push(.{
+                blue_first: mask & 1 != 0, tied: mask & 2 != 0, failed: mask & 4 != 0, cancel: mask & 8 != 0,
+            })
+        }
+    }
+
+    fn step(_model: Self, state: bool, _input: Schedule) -> Option<bool> { .Some(state) }
+}
+
+impl verify.Named<Schedule> for ScheduleSpec {
+    fn action_name(_model: Self, input: Schedule) -> str { std.json.encode(input) }
+}
+
+priv fn schedule_case(input: Schedule, mutate: bool) -> Scenario {
+    let scenario = batch_case()
+    if !input.blue_first { scenario.tasks.swap(0, 1) }
+    scenario.tasks[0].at_ms = 110
+    scenario.tasks[1].at_ms = if input.tied { 110 } else { 120 }
+    scenario.tasks[2].at_ms = 150
+    if input.failed { scenario.tasks[0].outcome = .Failed { reason: "refused", partial: .Some("5") } }
+    if input.cancel { scenario.cancel_ms = .Some(110) }
+    if mutate && input.tied { scenario.tasks.swap(0, 1) }
+    move scenario
+}
+
+priv struct TaskObserver {
+    priv mutate: bool,
+    priv summary: Option<Summary> = .None,
+}
+
+impl verify.Sut<bool, Schedule> for TaskObserver {
+    fn reset(mut observer: Self) { observer.summary = .None }
+
+    fn apply(mut observer: Self, input: Schedule) fails { verify.Refused } {
+        let scenario = schedule_case(input, observer.mutate)
+        let script = Script.new(scenario) catch { _ => fail verify.Refused {} }
+        let trace = script.rehearse_result<u64, Vec<u64>>(batch) catch { _ => fail verify.Refused {} }
+        trace.replay_result<u64, Vec<u64>>(batch) catch { _ => fail verify.Refused {} }
+        observer.summary = .Some(trace.summary().to_owned())
+    }
+
+    fn observe(_observer: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for TaskObserver {
+    fn save(_observer: Self) -> bool { false }
+    fn restore(mut observer: Self, move _saved: bool) { observer.summary = .None }
+}
+
+/// The first two items are issued together. A failure prevents the third from
+/// being admitted. The first and second ordinals remain in original item order.
+priv fn expected_batch(input: Schedule, finished: u64) -> str {
+    if input.failed {
+        if input.blue_first { return "[2,0,1,$finished]" }
+        return "[0,1,2,$finished]"
+    }
+    if input.blue_first { "[2,1,3,$finished]" } else { "[1,2,3,$finished]" }
+}
+
+priv fn ordered(_state: bool, input: Schedule, observer: TaskObserver) -> bool {
+    let .Some(summary) = observer.summary else { return false }
+    let count: u64 = if input.cancel || input.failed { 2 } else { 3 }
+    if summary.dispatches != count || summary.observations != count { return false }
+    let drained: u64 = if input.tied { 110 } else { 120 }
+    let finished = if count == 2 { drained } else { 150u64 }
+    if summary.elapsed_ms != finished - 100 { return false }
+    if input.cancel {
+        return summary.status == .Cancelled && summary.steps == 0 && summary.output.is_none()
+    }
+    summary.status == .Complete && summary.steps == 2 && summary.output == .Some(expected_batch(input, finished))
+}
+
+priv fn check_order(mutate: bool) -> verify.Proof<Schedule> needs { std.test.Asserts } {
+    let spec = verify.spec<ScheduleSpec, bool, Schedule>(ScheduleSpec {})
+    let found = spec.try_explore(.{ name: "scheduled task completions" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 16, depth: 1, .. } }
+    let observer = TaskObserver { mutate }
+    spec.try_refine_out(found.space, mut observer, .{ name: "batch rehearsal and replay" }, { s => s }, ordered)
+}
+
+test "all task order, tie, first failure and cancellation classes refine the admitted prefix" {
+    check_order(false).assert_proved()
+}
+
+test "reversing equal-time task declarations violates the completion order model" {
+    assert check_order(true) is .Violated { .. }
+}

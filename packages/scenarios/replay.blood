@@ -1,0 +1,82 @@
+namespace plasmaflow.scenarios
+
+priv fn matches(run: plasmaflow.engine.Run, summary: Summary) -> bool {
+    if run.status() != summary.status || run.completed_steps() != summary.steps
+        || run.refusal() != summary.refusal { return false }
+    if run.output() is .Some(actual) {
+        return summary.output is .Some(expected) && expected == actual
+    }
+    summary.output.is_none()
+}
+
+/// Restore every prefix without accepting a fresh permit. Workflow comparison
+/// happens at the original proposal point, before each transition is folded.
+priv fn restore(transcript: Transcript,
+    agrees: (move plasmaflow.activation.Snapshot, plasmaflow.definition.Decision) -> bool)
+    -> plasmaflow.engine.Run fails { Error } {
+    let start = transcript.start
+    let run = plasmaflow.engine.Run.admitted(start.handle.run, start.handle.program, start.limits)
+    errdefer run.close()
+    let time = transcript.start_ms
+    for point in transcript.transitions {
+        if point.at_ms < time { fail .ReplayMismatch(point.revision) }
+        if point.event is .Propose(decision) {
+            let snapshot = run.snapshot() catch { _ => fail .ReplayMismatch(point.revision) }
+            if !agrees(move snapshot, decision) { fail .ReplayMismatch(point.revision) }
+        }
+        let update = prepare(run, start.profile, point.at_ms, point.event) catch {
+            _ => fail .ReplayMismatch(point.revision),
+        }
+        let target = update.target()
+        if target.revision != point.revision { fail .ReplayMismatch(point.revision) }
+        run.restore(move update, target) catch { _ => fail .ReplayMismatch(point.revision) }
+        time = point.at_ms
+    }
+    if !matches(run, transcript.summary) || time - transcript.start_ms != transcript.summary.elapsed_ms {
+        fail .ReplayMismatch(run.fence().revision)
+    }
+    move run
+}
+
+pub fn Transcript.replay<I: std.Json>(transcript: Transcript,
+    workflow: (mut plasmaflow.Context, I) -> Result<(), plasmaflow.Exit>) fails { Error } {
+    let input = decode<I>(transcript.start)?
+    let run = restore(transcript, { move snapshot, recorded =>
+        let next = plasmaflow.worker.activate(move snapshot, { mut ctx => workflow(mut ctx, input) })
+        next.decision == recorded
+    })?
+    run.close()
+}
+
+pub fn Transcript.replay_result<I: std.Json, O: std.Json>(transcript: Transcript,
+    workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>) fails { Error } {
+    let input = decode<I>(transcript.start)?
+    let run = restore(transcript, { move snapshot, recorded =>
+        let next = plasmaflow.worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
+        next.decision == recorded
+    })?
+    run.close()
+}
+
+priv fn authorized_run(transcript: Transcript, owner: plasmaflow.reports.Owner)
+    -> plasmaflow.engine.Run fails { Error } {
+    if owner != transcript.owner { fail .Projection(.Denied) }
+    restore(transcript, { move _snapshot, _decision => true })?
+}
+
+/// The reader has no script, operation handler, writable run or scheduling API.
+pub fn Transcript.project(transcript: Transcript, owner: plasmaflow.reports.Owner, budget: plasmaflow.reports.Budget)
+    -> plasmaflow.reports.Projection fails { Error } {
+    let run = authorized_run(transcript, owner)?
+    defer run.close()
+    run.history().project(owner, budget) catch { reason => fail .Projection(reason) }
+}
+
+/// Resolve a receipt from the original committed inbox. A queued receipt keeps
+/// its original disposition even when a later workflow step consumed the item.
+pub fn Transcript.delivery(transcript: Transcript, owner: plasmaflow.reports.Owner, id: str)
+    -> Option<plasmaflow.inbox.Disposition> fails { Error } {
+    let run = authorized_run(transcript, owner)?
+    defer run.close()
+    run.delivery(id)
+}

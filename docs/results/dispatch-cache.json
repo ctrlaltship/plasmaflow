@@ -1,0 +1,110 @@
+[
+  {
+    "workload": "Read",
+    "steps": 4,
+    "samples": 21,
+    "calls_per_sample": 16,
+    "uncached": {
+      "median_ns": 8838,
+      "p95_ns": 9018,
+      "median_allocations": 34,
+      "median_allocated_bytes": 14973
+    },
+    "cached": {
+      "median_ns": 1622,
+      "p95_ns": 1645,
+      "median_allocations": 3,
+      "median_allocated_bytes": 1133
+    }
+  },
+  {
+    "workload": "Page",
+    "steps": 4,
+    "samples": 21,
+    "calls_per_sample": 16,
+    "uncached": {
+      "median_ns": 9343,
+      "p95_ns": 9973,
+      "median_allocations": 35,
+      "median_allocated_bytes": 16905
+    },
+    "cached": {
+      "median_ns": 2145,
+      "p95_ns": 2190,
+      "median_allocations": 4,
+      "median_allocated_bytes": 3065
+    }
+  },
+  {
+    "workload": "Append",
+    "steps": 4,
+    "samples": 21,
+    "calls_per_sample": 16,
+    "uncached": {
+      "median_ns": 20544,
+      "p95_ns": 21106,
+      "median_allocations": 80,
+      "median_allocated_bytes": 41528
+    },
+    "cached": {
+      "median_ns": 3213,
+      "p95_ns": 3237,
+      "median_allocations": 8,
+      "median_allocated_bytes": 4491
+    }
+  },
+  {
+    "workload": "Read",
+    "steps": 256,
+    "samples": 21,
+    "calls_per_sample": 16,
+    "uncached": {
+      "median_ns": 371768,
+      "p95_ns": 4069614,
+      "median_allocations": 1314,
+      "median_allocated_bytes": 707522
+    },
+    "cached": {
+      "median_ns": 1791,
+      "p95_ns": 1966,
+      "median_allocations": 3,
+      "median_allocated_bytes": 1138
+    }
+  },
+  {
+    "workload": "Page",
+    "steps": 256,
+    "samples": 21,
+    "calls_per_sample": 16,
+    "uncached": {
+      "median_ns": 369572,
+      "p95_ns": 5506078,
+      "median_allocations": 1315,
+      "median_allocated_bytes": 709469
+    },
+    "cached": {
+      "median_ns": 2335,
+      "p95_ns": 2414,
+      "median_allocations": 4,
+      "median_allocated_bytes": 3085
+    }
+  },
+  {
+    "workload": "Append",
+    "steps": 256,
+    "samples": 21,
+    "calls_per_sample": 16,
+    "uncached": {
+      "median_ns": 487476,
+      "p95_ns": 6148072,
+      "median_allocations": 1358,
+      "median_allocated_bytes": 869198
+    },
+    "cached": {
+      "median_ns": 3434,
+      "p95_ns": 8778,
+      "median_allocations": 8,
+      "median_allocated_bytes": 11979
+    }
+  }
+]

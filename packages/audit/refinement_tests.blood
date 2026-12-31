@@ -1,0 +1,183 @@
+namespace plasmaflow.audit
+
+@derive(Copy, Eq, Hash)
+priv enum Phase { Ready, Running, Asleep, Done, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv revision: u64 = 1,
+    priv steps: u64 = 0,
+    priv phase: Phase = .Ready,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Input { Extend, Restart, Truncate, Corrupt, OtherLineage }
+
+@derive(Copy)
+priv struct AuditSpec {}
+
+impl verify.Named<Input> for AuditSpec {
+    fn action_name(_model: Self, input: Input) -> str { input.name().clone() }
+}
+
+priv fn successor(state: State) -> State {
+    let next = State { revision: state.revision + 1, steps: state.steps }
+    match next.revision {
+        2 | 3 | 5 | 7 => next.steps += 1,
+        4 => next.phase = .Running,
+        6 => next.phase = .Asleep,
+        8 => next.phase = .Done,
+        _ => next.phase = .Invalid,
+    }
+    next
+}
+
+impl verify.Model<State, Input> for AuditSpec {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Input>) {
+        if state.revision < END { out.push(.Extend) }
+        out.push(.Restart)
+        out.push(.Truncate)
+        out.push(.Corrupt)
+        out.push(.OtherLineage)
+    }
+
+    fn step(_model: Self, state: State, input: Input) -> Option<State> {
+        .Some(if input == .Extend { successor(state) } else { state })
+    }
+
+    fn check(_model: Self, state: State, mut violations: Vec<verify.FailureId>) {
+        if state.phase == .Invalid || state.revision > END || state.steps > 4 {
+            violations.push(verify.FailureId.invariant("checkpoint", .Custom("invalid prefix")))
+        }
+    }
+}
+
+priv fn observe_image(image: Image) -> State {
+    let summary = image.inspect()
+    let phase: Phase = match summary.status {
+        .Ready => .Ready,
+        .Executing => .Running,
+        .Sleeping if summary.deadline_ms == .Some(20) => .Asleep,
+        .Complete => .Done,
+        _ => .Invalid,
+    }
+    State { revision: summary.anchor.head.revision, steps: summary.steps, phase }
+}
+
+priv fn receipts(image: Image) -> bool {
+    if !image.has_command(0) || image.has_command(1) { return false }
+    let head = image.inspect().anchor.head.revision
+    let .Ok(page) = try image.timeline(0, END) else { return false }
+    if page.len() != head { return false }
+    for i in 0..head {
+        if page[i].revision != i + 1 { return false }
+        let .Some(found) = image.receipt(page[i].command) else { return false }
+        if found != page[i] { return false }
+    }
+    for command in 2..=END {
+        if image.has_command(command) != (command <= head) { return false }
+    }
+    true
+}
+
+@derive(Copy)
+priv struct Inspector {
+    priv state: State = .{},
+    priv last: Option<Error> = .None,
+    priv intact: bool = false,
+    priv mutate: bool,
+}
+
+impl verify.Snapshot<State> for Inspector {
+    fn save(probe: Self) -> State { probe.state }
+    fn restore(mut probe: Self, move state: State) { probe.state = state }
+}
+
+/// Compare the exact reconstructed execution, including observations that the
+/// public diagnostics intentionally omit. Neither image can grant a permit.
+priv fn equivalent(restored: Image, direct: Image) -> bool {
+    let a = restored.reader.session
+    let b = direct.reader.session
+    restored.inspect() == direct.inspect() && receipts(restored)
+        && a.start_request() == b.start_request() && a.query() == b.query()
+        && a.history() == b.history() && a.pending() == b.pending()
+        && a.wake_at() == b.wake_at() && a.lease() == b.lease()
+        && restored.reader.commands == direct.reader.commands
+}
+
+priv fn extend(mut probe: Inspector, prefix: Checkpoint) fails { Error } {
+    let current = prefix.seal.anchor
+    let next = anchor(current.head.revision + 1)
+    let full = checkpoint(next.head.revision)?
+    let direct = verify_checkpoint(next, .{}, full)?
+    defer direct.close()
+    let image = verify_checkpoint(current, .{}, prefix)?
+    let reader = Image.extend(move image, next)?
+    reader.append(full.frames[current.head.revision]) catch { reason => { reader.close(); fail reason } }
+    let restored = Reader.finish(move reader, full.seal)?
+    defer restored.close()
+    probe.state = observe_image(restored)
+    probe.intact = equivalent(restored, direct)
+}
+
+priv fn exercise(mut probe: Inspector, input: Input) fails { Error } {
+    let prefix = checkpoint(probe.state.revision)?
+    let expected = prefix.seal.anchor
+    probe.last = .None
+    if input == .Extend {
+        extend(mut probe, prefix)?
+        return
+    }
+    let image = verify_checkpoint(expected, .{}, prefix)?
+    defer image.close()
+    match input {
+        .Truncate => prefix.frames.truncate(probe.state.revision - 1),
+        .Corrupt => prefix.seal.checksum ^= 1,
+        .OtherLineage => expected.owner.lineage += 1,
+        .Restart | .Extend => (),
+    }
+    if input != .Restart { probe.last = refusal(expected, .{}, prefix) }
+    if probe.mutate && input == .Corrupt { probe.last = .None }
+    probe.intact = receipts(image)
+    probe.state = observe_image(image)
+}
+
+impl verify.Sut<State, Input> for Inspector {
+    fn reset(mut probe: Self) { probe.state = State {} }
+
+    fn apply(mut probe: Self, input: Input) fails { verify.Refused } {
+        exercise(mut probe, input) catch { _ => fail verify.Refused {} }
+    }
+
+    fn observe(probe: Self) -> State { probe.state }
+}
+
+priv fn justified(_state: State, input: Input, probe: Inspector) -> bool {
+    if !probe.intact { return false }
+    match input {
+        .Restart | .Extend => probe.last.is_none(),
+        .Truncate => probe.last == .Some(.Incomplete),
+        .Corrupt => probe.last == .Some(.Corrupt),
+        .OtherLineage => probe.last == .Some(.Denied),
+    }
+}
+
+priv fn check_refinement(mutate: bool) -> verify.Proof<Input> needs { std.test.Asserts } {
+    let spec = verify.spec<AuditSpec, State, Input>(AuditSpec {})
+    let found = spec.try_explore(.{ name: "checkpoint extension" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 8, edges: 39, depth: 8, .. } }
+    let inspector = Inspector { mutate }
+    spec.try_refine_out(found.space, mut inspector, .{ name: "read-only image" }, { state => state }, justified)
+}
+
+test "every verified suffix agrees with full reconstruction at every workflow boundary" {
+    check_refinement(false).assert_proved()
+}
+
+test "accepting a changed checkpoint checksum violates output refinement" {
+    assert check_refinement(true) is .Violated { .. }
+}

@@ -1,0 +1,74 @@
+namespace plasmaflow.extensions
+
+/// A short-lived writable checkout. Drop it on cancellation or snapshot the
+/// whole validated manifest. Existing published revisions cannot be edited.
+pub linear struct Scratch {
+    priv workspace: Workspace,
+    priv files: Map<str, plasmaflow.reports.Reference>,
+    priv bytes: u64 = 0,
+}
+
+pub fn scratch<V: Versions>(repo: V) -> Scratch {
+    Scratch { workspace: Versions.describe(repo), files: Map.new() }
+}
+
+pub fn Scratch.close(move area: Scratch) {
+    let Scratch { files: _files, .. } = move area
+}
+
+pub fn Scratch.len(area: Scratch) -> u64 { area.files.len() }
+pub fn Scratch.bytes(area: Scratch) -> u64 { area.bytes }
+
+pub fn Scratch.read(area: Scratch, path: str) -> Option<view plasmaflow.reports.Reference> from { area } {
+    area.files.get_view(path)
+}
+
+pub fn Scratch.put(mut area: Scratch, path: str, move source: plasmaflow.reports.Reference) fails { Error } {
+    if !plasmaflow.reports.valid_path(path) { fail .Invalid }
+    check_source(area.workspace.space.owner, source)?
+    let retained = area.bytes
+    if area.read(path) is .Some(prior) { retained -= prior.bytes }
+    else if area.len() >= area.workspace.max_files { fail .Limit }
+    if source.bytes > area.workspace.max_bytes - retained { fail .Limit }
+    area.bytes = retained + source.bytes
+    area.files.insert(path.clone(), move source)
+}
+
+pub fn Scratch.copy_file(mut area: Scratch, source: str, target: str) fails { Error } {
+    let .Some(file) = area.files.get_cloned(source) else { fail .Missing }
+    area.put(target, move file)?
+}
+
+pub fn Scratch.take(mut area: Scratch, path: str) -> plasmaflow.reports.Reference fails { Error } {
+    let .Some(file) = area.files.remove(path) else { fail .Missing }
+    area.bytes -= file.bytes
+    move file
+}
+
+pub fn Scratch.snapshot<V: Versions>(area: Scratch, mut repo: V) -> Revision fails { Error } {
+    if Versions.describe(repo) != area.workspace { fail .Denied }
+    let manifest = Manifest { files: Vec.with_capacity(area.len()) }
+    area.files.for_each({ path, source => manifest.files.push(.{ path: path.clone(), source: source.clone() }) })
+    Versions.snapshot(mut repo, move manifest)?
+}
+
+pub fn checkout<V: Versions>(repo: V, revision: Revision) -> Scratch fails { Error } {
+    let area = scratch(repo)
+    errdefer area.close()
+    if revision.space != area.workspace.space { fail .Denied }
+    let manifest = Versions.materialize(repo, revision)?
+    if manifest.files.len() > area.workspace.max_files { fail .Limit }
+    for file in manifest.files {
+        if area.files.contains(file.path) { fail .Conflict }
+        area.put(file.path, file.source.clone())?
+    }
+    move area
+}
+
+pub fn Scratch.restore<V: Versions>(mut area: Scratch, repo: V, revision: Revision) fails { Error } {
+    if Versions.describe(repo) != area.workspace { fail .Denied }
+    let fresh = checkout(repo, revision)?
+    let Scratch { files, bytes, .. } = move fresh
+    area.files = move files
+    area.bytes = bytes
+}

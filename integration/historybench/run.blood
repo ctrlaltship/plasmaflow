@@ -1,0 +1,82 @@
+namespace historybench
+
+priv const SCHEDULE: plasmaflow.runner.Progress = .{ reason: .Blocked, activations: 3, dispatches: 0 }
+priv const CREDIT: plasmaflow.runner.Progress = .{ reason: .Yielded, activations: 2, dispatches: 1 }
+priv const FINISH: plasmaflow.runner.Progress = .{ reason: .Terminal, activations: 1, dispatches: 0 }
+
+priv struct Trial {
+    priv saved: Evidence,
+    priv append: std.perf.BenchStats,
+    priv driver: std.perf.BenchStats,
+    priv incremental: std.perf.BenchStats,
+    priv query: std.perf.BenchStats,
+}
+
+priv fn drive(mut writer: plasmaflow.durable.Session, at: u64, expected: plasmaflow.runner.Progress)
+    -> Sample needs { Counters, Measurements, plasmaflow.store.Journal, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let before = Measurements.counts()
+    let pin = binding()
+    let span = Counters.sample()
+    let outcome = try plasmaflow.runner.drive<u64, u64>(
+        mut writer, pin, at, expected.activations, { mut ctx, count => try metering(mut ctx, count) },
+    )
+    let sample = elapsed(span)
+    expect(outcome? == expected, "wrong runner stop, activation or dispatch count")?
+    let after = Measurements.counts()
+    // The operation host refreshes once after dispatch, with no pending suffix.
+    let wanted = Counts {
+        heads: before.heads + expected.dispatches,
+        appends: before.appends + expected.activations + expected.dispatches,
+        bytes: writer.usage().work,
+        ..before
+    }
+    expect(after == wanted, "unexpected replay, lookup or write while driving the workflow")?
+    sample
+}
+
+priv struct Samples {
+    priv driver: Series = .{},
+    priv incremental: Series = .{},
+}
+
+priv fn cycle(mut writer: plasmaflow.durable.Session, mut replica: plasmaflow.durable.Session,
+    mut samples: Samples, index: u64)
+    needs { Counters, Measurements, plasmaflow.store.Journal, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error, plasmaflow.durable.Error } {
+    let sampled = instant(index)
+    let settle = sampled + SETTLE_MS
+    collect(mut samples.driver, drive(mut writer, sampled, SCHEDULE)?)
+    expect(writer.status() == .Sleeping && writer.deadline() == .Some(settle), "wrong settlement timer")?
+    collect(mut samples.incremental, refresh(mut replica, writer, SCHEDULE.activations)?)
+    collect(mut samples.driver, drive(mut writer, settle, CREDIT)?)
+    expect(writer.status() == .Ready && writer.deadline().is_none(), "operation did not settle")?
+    collect(mut samples.incremental, refresh(mut replica, writer, CREDIT.activations + CREDIT.dispatches)?)
+}
+
+priv fn exercise(scenario: Scenario) -> Trial
+    needs { Counters, Measurements, plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.durable.Error, plasmaflow.api.Error, plasmaflow.store.Fault } {
+    let start = admission(scenario)
+    expect(plasmaflow.durable.start(start)? == .Fresh(fence(scenario, 1)), "run already exists")?
+    let writer = plasmaflow.durable.open(start.handle)?
+    defer writer.close()
+    let replica = plasmaflow.durable.open(start.handle)?
+    defer replica.close()
+    let samples = Samples {}
+    for index in 0..readings(scenario) { cycle(mut writer, mut replica, mut samples, index)? }
+    collect(mut samples.driver, drive(mut writer, instant(readings(scenario)), FINISH)?)
+    // The terminal write and a no-op refresh exercise different read budgets.
+    let _ = refresh(mut replica, writer, 1)?
+    let _ = refresh(mut replica, writer, 0)?
+    let counts = Measurements.counts()
+    expect(counts.appends == frame_count(scenario), "wrong number of journal appends")?
+    let history_bytes = check_session(writer, scenario, counts.bytes)?
+    let _ = check_session(replica, scenario, counts.bytes)?
+    let saved = evidence(scenario, writer.query(), history_bytes)?
+    let query = local_query(replica, saved.view)?
+    .{
+        saved, query, append: Measurements.writes(), driver: summary(samples.driver, 1),
+        incremental: summary(samples.incremental, 1),
+    }
+}

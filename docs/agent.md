@@ -1,6 +1,6 @@
 # Remote workflow worker
 
-[Transport](transport.md) · [SDK](sdk.md) · [Runnable worker](../integration/agent) · [Agent source](../packages/agent)
+[Transport](transport.md) · [Incremental host](dispatch-cache.md) · [SDK](sdk.md) · [Runnable worker](../integration/agent) · [Agent source](../packages/agent)
 
 The worker takes one bounded queue snapshot, competes for a lease and submits deterministic decisions against the exact run revision. The server owns the clock used for mutations, the durable journal, operation admission and the queue. The worker executes a provider call only when an authenticated reply grants a fresh dispatch.
 

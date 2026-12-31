@@ -1,0 +1,93 @@
+namespace plasmaflow.extensions
+
+priv fn source(address: str, bytes: u64) -> plasmaflow.reports.Reference {
+    plasmaflow.reports.Reference { owner: space().owner, address: address.clone(), ordinal: 1, bytes }
+}
+
+priv fn file(path: str, address: str) -> File {
+    File { path: path.clone(), source: source(address, 2) }
+}
+
+priv fn name(kind: Kind) -> Name { Name { kind, name: "main" } }
+
+test "scratch writes, copy, take and restore preserve immutable, ordered snapshots" {
+    let repo = MemoryVersions.new(.{ space: space(), max_files: 2, max_bytes: 6 })
+    let area = scratch(repo)
+    defer area.close()
+    area.put("b", source("binary", 3))?
+    area.copy_file("b", "a")?
+    assert area.bytes() == 6 && area.len() == 2
+    let version = area.snapshot(mut repo)?
+    let data = Versions.materialize(repo, version)?
+    assert data.files[0].path == "a" && data.files[1].path == "b"
+    assert (try area.put("b", source("overflow", std.u64.MAX))) is .Err(.Limit)
+    assert (try area.copy_file("a", "c")) is .Err(.Limit)
+    assert (try area.copy_file("a", "../escape")) is .Err(.Invalid)
+    let moved = area.take("a")?
+    assert moved.address == "binary" && area.bytes() == 3
+    area.put("b", source("changed", 1))?
+    assert Versions.materialize(repo, version)?.files[1].source.address == "binary"
+    assert (try area.restore(repo, .{ space: space(), number: 99 })) is .Err(.Missing)
+    assert area.bytes() == 1
+    area.restore(repo, version)?
+    assert area.bytes() == 6 && area.read("a") is .Some(original) && original == moved
+    let foreign = source("foreign", 1)
+    foreign.owner.lineage = 3
+    assert (try area.put("b", move foreign)) is .Err(.Denied)
+    assert area.bytes() == 6
+}
+
+test "three-way merge composes independent changes, handles deletes and preserves conflicts" {
+    let repo = MemoryVersions.new(.{ space: space(), max_files: 2, max_bytes: 4 })
+    let base = Versions.snapshot(mut repo, .{ files: [file("b", "old"), file("z", "removed")] })?
+    let ours = Versions.snapshot(mut repo, .{ files: [file("b", "ours"), file("z", "removed")] })?
+    let theirs = Versions.snapshot(mut repo, .{ files: [file("a", "new"), file("b", "old")] })?
+    let combined = merge(mut repo, base, ours, theirs)?
+    let result = Versions.materialize(repo, combined)?
+    assert result.files == [file("a", "new"), file("b", "ours")]
+    let changes = compare(repo, base, combined)?
+    assert changes.len() == 3 && changes[0].before.is_none() && changes[2].after.is_none()
+    assert changes[1].before.is_some() && changes[1].after.is_some()
+    let conflict = Versions.snapshot(mut repo, .{ files: [file("b", "other")] })?
+    assert (try merge(mut repo, base, ours, conflict)) is .Err(.MergeConflict("b"))
+    let unchanged = merge(mut repo, base, ours, ours)?
+    assert unchanged.number == conflict.number + 1
+    assert compare(repo, unchanged, ours)?.is_empty()
+}
+
+test "local and branch publications use the same generation check against ABA" {
+    let repo = MemoryVersions.new(.{ space: space(), max_references: 2 })
+    let v1 = Versions.snapshot(mut repo, .{})?
+    let v2 = Versions.snapshot(mut repo, .{ files: [file("a", "v2")] })?
+    for kind in [Kind.Local, .Branch] {
+        let first = Versions.publish(mut repo, .{ name: name(kind), revision: v1 })?
+        let second = Versions.publish(mut repo, .{ name: name(kind), revision: v2, expected: .Some(first) })?
+        let current = Versions.publish(mut repo, .{ name: name(kind), revision: v1, expected: .Some(second) })?
+        assert first.revision == current.revision && current.generation == 3
+        let stale = Publish { name: name(kind), revision: v2, expected: .Some(first) }
+        assert (try Versions.publish(mut repo, stale)) is .Err(.Stale)
+        assert Versions.resolve(repo, name(kind))? == .Some(current)
+    }
+    assert (try Versions.publish(mut repo, .{ name: name(.Tag), revision: v1 })) is .Err(.Limit)
+    let foreign = Space { owner: space().owner, resource: 99 }
+    let remote = Revision { space: foreign, number: 1 }
+    assert (try Versions.materialize(repo, remote)) is .Err(.Denied)
+    assert (try Versions.publish(mut repo, .{ name: name(.Branch), revision: remote })) is .Err(.Denied)
+    let duplicate = Manifest { files: [file("a", "one"), file("a", "two")] }
+    assert (try Versions.snapshot(mut repo, move duplicate)) is .Err(.Conflict)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn compare_and_cycle(repo: MemoryVersions, pair: (Revision, Revision),
+    mut board: MemoryBoard, ticket: Ticket) -> bool {
+    let .Ok(last) = try cycle(mut board, ticket) else { return false }
+    equal_files(repo, pair) && last.revision == ticket.revision + 2 * CLAIMS
+}
+
+test "prepared file comparisons and claim cycles allocate no buffers" {
+    let repo = MemoryVersions.new(.{ space: space() })
+    let pair = prepare_versions(mut repo)?
+    let board = MemoryBoard.new(space(), 1)
+    let first = WorkItems.ensure_draft(mut board, draft("one"))?
+    assert compare_and_cycle(repo, pair, mut board, first.ticket)
+}

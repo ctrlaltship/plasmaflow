@@ -1,0 +1,89 @@
+namespace dispatchcachecheck
+
+priv const SAMPLES: u64 = 21
+
+@derive(Show)
+priv struct Failure { priv rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv struct Samples {
+    priv nanos: Vec<u64> = [],
+    priv allocations: Vec<u64> = [],
+    priv bytes: Vec<u64> = [],
+}
+
+priv fn Samples.push(mut samples: Samples, batch: Batch) {
+    samples.nanos.push(batch.elapsed_ns / CALLS)
+    samples.allocations.push(batch.allocations / CALLS)
+    samples.bytes.push(batch.bytes / CALLS)
+}
+
+@derive(Copy, std.Json)
+priv struct Summary {
+    priv median_ns: u64,
+    priv p95_ns: u64,
+    priv median_allocations: u64,
+    priv median_allocated_bytes: u64,
+}
+
+priv fn summarize(mut samples: Samples) -> Summary {
+    samples.nanos.sort()
+    samples.allocations.sort()
+    samples.bytes.sort()
+    let median = SAMPLES / 2
+    let p95 = (SAMPLES * 95 + 99) / 100 - 1
+    Summary {
+        median_ns: samples.nanos[median], p95_ns: samples.nanos[p95],
+        median_allocations: samples.allocations[median], median_allocated_bytes: samples.bytes[median],
+    }
+}
+
+@derive(std.Json)
+priv struct Comparison {
+    priv workload: Workload,
+    priv steps: u64,
+    priv samples: u64,
+    priv calls_per_sample: u64,
+    priv uncached: Summary,
+    priv cached: Summary,
+}
+
+priv fn compare(workload: Workload, steps: u64)
+    -> Comparison fails { plasmaflow.api.Error, plasmaflow.durable.Error, Failure } {
+    let uncached = Samples {}
+    let cached = Samples {}
+    for pair in 0..SAMPLES {
+        let cache_first = pair % 2 == 1
+        let first = measure(workload, steps, cache_first)?
+        let second = measure(workload, steps, !cache_first)?
+        require(first.responses == second.responses, "different task replies")?
+        if cache_first {
+            cached.push(first)
+            uncached.push(second)
+        } else {
+            uncached.push(first)
+            cached.push(second)
+        }
+    }
+    Comparison {
+        workload, steps, samples: SAMPLES, calls_per_sample: CALLS,
+        uncached: summarize(mut uncached), cached: summarize(mut cached),
+    }
+}
+
+pub fn main() fails { plasmaflow.api.Error, plasmaflow.durable.Error, plasmaflow.store.Fault, Failure, std.sys.IoError } {
+    provide { std.sys.Host } {
+        exercise(false)?
+        exercise(true)?
+        verify_retention()?
+        let results: Vec<Comparison> = []
+        for steps in [4u64, 256u64] {
+            for workload in Workload.values() { results.push(compare(workload, steps)?) }
+        }
+        std.sys.Stdio.write_out(std.json.encode(results))?
+        std.sys.Stdio.write_out("\n")?
+    }
+}

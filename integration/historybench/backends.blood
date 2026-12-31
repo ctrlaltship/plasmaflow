@@ -1,0 +1,106 @@
+namespace historybench
+
+priv struct ResultSet {
+    priv trial: Trial,
+    priv reopen: std.perf.BenchStats,
+    priv space: Option<Space> = .None,
+}
+
+priv fn write_history(scenario: Scenario) -> Trial
+    needs { Counters, plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    provide { Measured, Credits(scenario) } {
+        exercise(scenario) catch {
+            Failure { rule } => fail Failure { rule },
+            _ => fail Failure { rule: "workflow or storage failed while writing history" },
+        }
+    }
+}
+
+priv fn replay(scenario: Scenario, saved: Evidence) -> Sample
+    needs { Counters, plasmaflow.store.Journal } fails { Failure } {
+    provide { Measured } {
+        cold_open(scenario, saved) catch {
+            Failure { rule } => fail Failure { rule },
+            _ => fail Failure { rule: "could not restore the run" },
+        }
+    }
+}
+
+priv fn memory(scenario: Scenario) -> ResultSet needs { Counters } fails { Failure } {
+    provide { plasmaflow.memory.Journal } {
+        let trial = write_history(scenario)?
+        let times = Series {}
+        for _ in 0..scenario.reopens { collect(mut times, replay(scenario, trial.saved)?) }
+        .{ trial, reopen: summary(times, 1) }
+    }
+}
+
+priv struct DatabaseRun {
+    priv scenario: Scenario,
+    priv prior: u64,
+    priv trial: Option<Trial> = .None,
+    priv space: Option<Space> = .None,
+    priv times: Series = .{},
+}
+
+/// The first connection writes a complete workflow. Every subsequent connection
+/// starts empty of session state and measures one independent full recovery.
+priv fn visit(mut run: DatabaseRun) needs { sql.Db, Footprint, Counters } fails { Failure, sql.Error } {
+    provide { plasmaflow.sql.Journal } {
+        if run.trial is .Some(trial) {
+            // Establish lazy connections before the measured replay.
+            expect(sql.scalar<i64>("SELECT 1", [])? == 1, "failed to establish connection")?
+            let sample = replay(run.scenario, trial.saved)?
+            collect(mut run.times, sample)
+            return
+        }
+        prepare(run.prior)?
+        let before = Footprint.bytes()?
+        let trial = write_history(run.scenario)?
+        check_physical_rows(run.scenario, trial.saved)?
+        let after = Footprint.bytes()?
+        run.space = .Some(.{ before, after })
+        run.trial = .Some(move trial)
+    }
+}
+
+priv enum Database { SQLite(str), Postgres }
+
+priv layer Host = {
+    std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live,
+    std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live,
+    tls.Disabled, crypto.Unaudited, NativeCounters,
+}
+
+priv fn connect(db: Database, mut run: DatabaseRun) needs { Host } fails { Failure, sql.Error } {
+    match db {
+        .SQLite(path) => {
+            provide { sql.sqlite.Open(path, .{}), DatabaseFile } {
+                sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+                sql.sqlite.Sqlite.pragma_exec("fullfsync = ON")?
+                visit(mut run)?
+            }
+        },
+        .Postgres => {
+            let .Some(url) = std.sys.Env.var("PLASMAFLOW_TEST_POSTGRES") else {
+                fail Failure { rule: "missing PLASMAFLOW_TEST_POSTGRES" }
+            }
+            let pool = sql.pg.Pool.open_url(url)?
+            defer pool.close()
+            provide { sql.pg.Pooled(pool), Relations } { visit(mut run)? }
+        },
+    }
+}
+
+priv fn database(db: Database, scenario: Scenario, prior: u64) -> ResultSet needs { Host } fails { Failure } {
+    let run = DatabaseRun { scenario, prior }
+    for _ in 0..(1 + scenario.reopens) {
+        connect(db, mut run) catch {
+            Failure { rule } => fail Failure { rule },
+            _ => fail Failure { rule: "database setup, measurement or storage query failed" },
+        }
+    }
+    let .Some(trial) = move run.trial else { fail Failure { rule: "missing history" } }
+    expect(run.space.is_some() && run.times.elapsed.len() == scenario.reopens, "missing database samples")?
+    .{ trial, reopen: summary(run.times, 1), space: run.space }
+}

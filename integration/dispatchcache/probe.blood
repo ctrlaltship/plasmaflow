@@ -1,0 +1,94 @@
+namespace dispatchcachecheck
+
+/// A read-only adapter exposes real journal records with a controllable head.
+/// The traced assertions run separately from the timed memory-journal batches.
+priv struct Prefixes {
+    priv first: Vec<plasmaflow.store.Record>,
+    priv second: Vec<plasmaflow.store.Record>,
+    priv charge: u64,
+}
+
+priv fn prefixes() -> Prefixes needs { plasmaflow.store.Journal }
+    fails { plasmaflow.durable.Error, plasmaflow.store.Fault } {
+    let _ = seed(target(), 5)?
+    let _ = seed(target(2), 5)?
+    let session = plasmaflow.durable.open(target())?
+    defer session.close()
+    let history = session.history()
+    Prefixes {
+        first: plasmaflow.store.Journal.page(target().run, 0)?,
+        second: plasmaflow.store.Journal.page(target(2).run, 0)?,
+        charge: session.query().bytes + history.bytes_through(history.len()),
+    }
+}
+
+@derive(Copy)
+priv struct Trace {
+    priv now: u64 = NOW,
+    priv visible: u64 = 7,
+    priv heads: u64 = 0,
+    priv pages: u64 = 0,
+    priv last_after: u64 = 0,
+    priv admissions: u64 = 0,
+    priv denied: bool = false,
+    priv unavailable: bool = false,
+    priv other_epoch: bool = false,
+}
+
+priv fn trace(log: std.sync.Mutex<Trace>) -> Trace { log.with({ mut state => state }) }
+
+priv fn records(data: Prefixes, run: u64) -> view Vec<plasmaflow.store.Record> from { data }
+    fails { plasmaflow.store.Fault } {
+    if run == target().run { return data.first }
+    if run == target(2).run { return data.second }
+    fail .InvalidData
+}
+
+priv layer Probe(data: view Prefixes, log: view std.sync.Mutex<Trace>):
+    plasmaflow.store.Journal, plasmaflow.api.Clock, plasmaflow.dispatch.Access {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        log.with({ mut state => { state.heads += 1 } })
+        let current = trace(log)
+        if current.unavailable { fail .Unavailable }
+        let rows = records(data, run)?
+        if current.visible == 0 || current.visible > rows.len() { fail .InvalidData }
+        let fence = rows[current.visible - 1].committed
+        if current.other_epoch { fence.epoch += 1 }
+        .Some(fence)
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        log.with({ mut state => { state.pages += 1; state.last_after = after } })
+        let current = trace(log)
+        let rows = records(data, run)?
+        if after > current.visible || current.visible > rows.len() { fail .InvalidData }
+        rows.slice(after, current.visible)
+    }
+
+    fn lookup(_run: u64, _command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        fail .Unavailable
+    }
+
+    fn append(_change: plasmaflow.store.Change, _create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } { fail .Unavailable }
+
+    fn now_ms() -> u64 { trace(log).now }
+
+    fn program(worker: u64, program: u64) fails { plasmaflow.api.Error } {
+        if program != target().program || worker != WORKER { fail .Denied }
+    }
+
+    fn admit(_worker: u64, _start: plasmaflow.api.Start) fails { plasmaflow.api.Error } {
+        log.with({ mut state => { state.admissions += 1 } })
+        if trace(log).denied { fail .Denied }
+    }
+
+    fn propose(_worker: u64, _start: plasmaflow.api.Start, _snapshot: plasmaflow.activation.Snapshot,
+        _decision: plasmaflow.definition.Decision) fails { plasmaflow.api.Error } { fail .Denied }
+
+    fn operation(_worker: u64, _start: plasmaflow.api.Start, _pending: plasmaflow.activation.Pending)
+        fails { plasmaflow.api.Error } { fail .Denied }
+
+    fn reply(_worker: u64, _start: plasmaflow.api.Start, _pending: plasmaflow.activation.Pending,
+        _outcome: plasmaflow.activation.Outcome) fails { plasmaflow.api.Error } { fail .Denied }
+}

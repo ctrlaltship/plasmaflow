@@ -50,15 +50,15 @@ pub fn main() fails { plasmaflow.api.Error, std.sys.IoError, Failure } {
         register(mut registry, keys)?
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
-        let listener = plasmaflow.loopback.listen(.{ backlog: 2, timeout_ms: 5000 })?
-        let port = listener.port()
-        let stats = scope {
-            let client = fork { exercise(port, keys, stop)? }
-            let served = provide { plasmaflow.dispatch.Registered([grant]), plasmaflow.dispatch.Host } {
-                try listener.serve(registry, stop)
+        let stats = provide { plasmaflow.dispatch.Registered([grant]), plasmaflow.dispatch.CachedHost(.{}) } {
+            let listener = plasmaflow.loopback.listen(.{ backlog: 2, timeout_ms: 5000 })?
+            let port = listener.port()
+            scope {
+                let client = fork { exercise(port, keys, stop)? }
+                let served = try listener.serve(registry, stop)
+                std.tasks.Task.join(move client)?
+                served?
             }
-            std.tasks.Task.join(move client)?
-            served?
         }
         for run in [HANDOFF, UNCERTAIN] {
             let state = plasmaflow.api.Gateway.inspect(handle(run))?

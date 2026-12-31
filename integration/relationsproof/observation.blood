@@ -1,0 +1,75 @@
+namespace relationsproof
+
+priv fn child_phase(log: plasmaflow.coordination.Session) -> Child needs { plasmaflow.store.Journal }
+    fails { plasmaflow.store.Fault, plasmaflow.durable.Error, verify.Refused } {
+    let .Some(child) = log.state(handle(CHILD)) else { fail verify.Refused {} }
+    let head = plasmaflow.store.Journal.head(CHILD)?
+    let result = log.outcome(handle(CHILD))
+    if head.is_none() {
+        if result == .Some(.Withdrawn) { return .Withdrawn }
+        if child.phase == .Ready && result.is_none() { return .Pending }
+        fail verify.Refused {}
+    }
+    let view = plasmaflow.durable.query(handle(CHILD))?
+    if view.status == .Complete && view.output != .Some("42") { fail verify.Refused {} }
+    if result.is_some() {
+        if result != .Some(.Ended(view.clone())) { fail verify.Refused {} }
+        if view.status == .Complete { return .Observed }
+        if view.status == .Cancelled { return .Stopped }
+        fail verify.Refused {}
+    }
+    if child.phase != .Running { fail verify.Refused {} }
+    match view.status {
+        .Ready => .Running,
+        .Complete => .Done,
+        .Cancelled => .Cancelled,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn parent_phase(run: plasmaflow.durable.Session) -> Parent fails { verify.Refused } {
+    match run.status() {
+        .Sleeping => .Sleeping,
+        .Waiting => {
+            if run.closing() == .Some(.Complete) { return .Returning }
+            if run.obligation().is_some() { return .Joining }
+            fail verify.Refused {}
+        },
+        .Cancelling => {
+            if run.closing() != .Some(.Cancel) { fail verify.Refused {} }
+            .Stopping
+        },
+        .Complete => .Complete,
+        .Cancelled => .Cancelled,
+        _ => fail verify.Refused {},
+    }
+}
+
+@derive(Eq)
+priv struct Evidence {
+    priv state: State,
+    priv output: Option<str>,
+    priv active: bool,
+    priv owned: u64,
+    priv joining: Option<plasmaflow.api.Handle>,
+    priv drained: bool,
+    priv pending: Vec<plasmaflow.coordination.Intent>,
+    priv sends: u64,
+}
+
+priv fn inspect(sends: u64) -> Evidence needs { plasmaflow.store.Journal }
+    fails { plasmaflow.store.Fault, plasmaflow.durable.Error, plasmaflow.coordination.Error, verify.Refused } {
+    let parent = plasmaflow.durable.open(handle(PARENT))?
+    defer parent.close()
+    let .Ok(mode) = try std.json.decode<Mode>(parent.start_request().input) else { fail verify.Refused {} }
+    let log = plasmaflow.coordination.open()?
+    let .Some(owner) = log.state(handle(PARENT)) else { fail verify.Refused {} }
+    if log.child(handle(PARENT), "workflow/0") != .Some(handle(CHILD)) { fail verify.Refused {} }
+    let authority = try plasmaflow.bridge.assert_active(log, parent.fence(), AT)
+    if authority is .Err(reason) && reason != .Closed { fail verify.Refused {} }
+    let state = State { mode, parent: parent_phase(parent)?, child: child_phase(log)? }
+    .{
+        state, output: parent.query().output, active: authority.is_ok(), owned: owner.owned,
+        joining: owner.joining, drained: log.drained(handle(PARENT)), pending: log.pending(), sends,
+    }
+}

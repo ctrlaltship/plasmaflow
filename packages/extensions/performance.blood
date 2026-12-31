@@ -1,0 +1,59 @@
+namespace plasmaflow.extensions
+
+priv const FILE_COUNT: u64 = 256
+priv const CLAIMS: u64 = 64
+
+priv fn prepare_versions(mut repo: MemoryVersions) -> (Revision, Revision) fails { Error } {
+    let manifest = Manifest { files: Vec.with_capacity(FILE_COUNT) }
+    for i in 0..FILE_COUNT {
+        manifest.files.push(.{
+            path: "out/$i", source: .{
+                owner: repo.workspace.space.owner, address: "step-$i", ordinal: i + 1, bytes: 128,
+            },
+        })
+    }
+    let first = Versions.snapshot(mut repo, manifest.clone())?
+    let second = Versions.snapshot(mut repo, move manifest)?
+    (first, second)
+}
+
+priv fn equal_files(repo: MemoryVersions, pair: (Revision, Revision)) -> bool {
+    let .Ok(changes) = try compare(repo, pair.0, pair.1) else { return false }
+    changes.is_empty()
+}
+
+/// Compare two separately allocated manifests with equal immutable references.
+pub fn bench_compare_256(mut b: std.perf.Bencher) -> u64 {
+    let repo = MemoryVersions.new(.{ space: .{ owner: .{ run: 1 }, resource: 1 } })
+    let .Ok(pair) = try prepare_versions(mut repo) else { return 0 }
+    let sum: u64 = 0
+    while b.step() {
+        if !equal_files(repo, pair).black_box() { return 0 }
+        sum = sum.wrapping_add(FILE_COUNT)
+    }
+    sum
+}
+
+priv fn cycle(mut board: MemoryBoard, current: Ticket) -> Ticket fails { Error } {
+    let expected = current
+    for _ in 0..CLAIMS {
+        let item = WorkItems.change(mut board, .{ expected, actor: 7, action: .Claim })?
+        let released = WorkItems.change(mut board, .{ expected: item.ticket, actor: 7, action: .Release })?
+        expected = released.ticket
+    }
+    expected
+}
+
+pub fn bench_claim_release_64(mut b: std.perf.Bencher) -> u64 {
+    let scope = Space { owner: .{ run: 1 }, resource: 1 }
+    let board = MemoryBoard.new(scope, 1)
+    let request = Draft { space: scope, key: "key", title: "job" }
+    let .Ok(first) = try WorkItems.ensure_draft(mut board, request) else { return 0 }
+    let ticket = first.ticket
+    while b.step() {
+        let .Ok(next) = try cycle(mut board, ticket) else { return 0 }
+        ticket = next
+        ticket.revision = next.revision.black_box()
+    }
+    ticket.revision
+}

@@ -1,0 +1,60 @@
+namespace relationsproof
+
+@derive(Eq)
+priv struct Prefix {
+    priv rows: Vec<plasmaflow.store.Record> = [],
+    priv state: State = .{},
+}
+
+priv struct Machine {
+    priv fault: Fault,
+    priv prefix: Prefix = .{},
+    priv last: Option<Evidence> = .None,
+}
+
+impl verify.Snapshot<Prefix> for Machine {
+    fn save(sut: Self) -> Prefix { sut.prefix.clone() }
+    fn restore(mut sut: Self, move saved: Prefix) { sut.prefix = move saved }
+}
+
+impl verify.Sut<State, Action> for Machine {
+    fn reset(mut sut: Self) { sut.prefix = Prefix {}; sut.last = .None }
+
+    fn apply(mut sut: Self, action: Action) fails { verify.Refused } {
+        provide { plasmaflow.memory.Journal } {
+            thaw(sut.prefix.rows) catch { _ => fail verify.Refused {} }
+            let sends = execute(action, sut.fault) catch { _ => fail verify.Refused {} }
+            let evidence = inspect(sends) catch { _ => fail verify.Refused {} }
+            let rows = freeze([plasmaflow.coordination.STREAM, PARENT, CHILD]) catch { _ => fail verify.Refused {} }
+            if action == .Poll && rows != sut.prefix.rows { fail verify.Refused {} }
+            sut.prefix = Prefix { rows, state: evidence.state }
+            sut.last = .Some(move evidence)
+        }
+    }
+
+    fn observe(sut: Self) -> State { sut.prefix.state }
+}
+
+priv fn intents(state: State) -> Vec<plasmaflow.coordination.Intent> {
+    let child = handle(CHILD)
+    match state.child {
+        .Pending => [.Launch(child)],
+        .Running | .Done => if state.parent == .Stopping { [.Cancel(child)] } else { [.Observe(child)] },
+        .Cancelled => [.Observe(child)],
+        _ => [],
+    }
+}
+
+priv fn justified(before: State, action: Action, last: Option<Evidence>) -> bool {
+    let .Some(result) = last else { return false }
+    let next = successor(before, action)
+    let owes = next.mode != .Detached && !settled(next.child)
+    let joining = next.parent == .Joining && !settled(next.child)
+    let active = next.parent == .Joining || next.parent == .Sleeping
+    let expected: Option<str> = .None
+    if next.parent == .Complete { expected = if next.mode == .Join { .Some("42") } else { .Some("$CHILD") } }
+    result.output == expected && result.active == active && result.pending == intents(next)
+        && result.owned == (if owes { 1 } else { 0 }) && result.drained != owes
+        && result.joining == (if joining { .Some(handle(CHILD)) } else { .None })
+        && result.sends == (if action == .Finish { 1 } else { 0 })
+}

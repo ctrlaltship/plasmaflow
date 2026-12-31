@@ -1,0 +1,67 @@
+namespace dispatchcachecheck
+
+priv const CALLS: u64 = 16
+priv const ROWS_PER_PAGE: u32 = 4
+
+@derive(Copy, Eq, std.Json, std.Variants)
+priv enum Workload { Read, Page, Append }
+
+priv struct Batch {
+    priv elapsed_ns: u64,
+    priv allocations: u64,
+    priv bytes: u64,
+    priv responses: Vec<str>,
+}
+
+priv fn commands(workload: Workload, count: u64, start: plasmaflow.types.Fence) -> Vec<str> {
+    let inputs = Vec.with_capacity<str>(CALLS)
+    let expected = start
+    for index in 0..CALLS {
+        let method: plasmaflow.tasks.Method = match workload {
+            .Read => .Read(target()),
+            .Page => .Page { expected, offset: count - ROWS_PER_PAGE.to_u64(), limit: ROWS_PER_PAGE },
+            .Append => .Act { expected, action: .Propose(.Request(step(count + index))) },
+        }
+        inputs.push(encode(move method))
+        if workload == .Append { expected.revision += 1 }
+    }
+    move inputs
+}
+
+priv fn run(inputs: Vec<str>) -> Batch needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    // Both lanes perform one untimed read before the fixed-length sequence.
+    let _ = plasmaflow.transport.Workers.dispatch(WORKER, encode(.Read(target())))?
+    let responses = Vec.with_capacity<str>(inputs.len())
+    let heap = std.perf.heap_bytes()
+    let allocations = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    for payload in inputs {
+        responses.push(plasmaflow.transport.Workers.dispatch(WORKER, payload)?)
+    }
+    let elapsed_ns = std.perf.now_ns() - start
+    Batch {
+        elapsed_ns, responses,
+        allocations: std.perf.heap_allocs() - allocations,
+        bytes: std.perf.heap_bytes() - heap,
+    }
+}
+
+/// Each lane starts with the same handle, lease, clock, journal implementation
+/// and exact prefix. A fixed sequence keeps mutations at identical revisions.
+priv fn measure(workload: Workload, count: u64, cached: bool)
+    -> Batch fails { plasmaflow.api.Error, plasmaflow.durable.Error, Failure } {
+    let programs: Vec<plasmaflow.dispatch.Program> = [registration(WORKER)]
+    provide { plasmaflow.memory.Journal, Fixed, plasmaflow.dispatch.Registered(programs) } {
+        let start = seed(target(), count)?
+        let inputs = commands(workload, count, start)
+        let batch = if cached {
+            provide { plasmaflow.dispatch.CachedHost(.{}) } { run(inputs)? }
+        } else {
+            provide { plasmaflow.dispatch.Host } { run(inputs)? }
+        }
+        let state = plasmaflow.durable.query(target())?
+        let added = if workload == .Append { CALLS } else { 0u64 }
+        require(state.steps == count + added && state.fence.revision == start.revision + added, "journal mismatch")?
+        move batch
+    }
+}

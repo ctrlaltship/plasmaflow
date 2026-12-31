@@ -3,7 +3,7 @@ namespace plasmaflow.reports.retention
 @derive(Copy)
 priv struct Spec {}
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 priv struct Access {
     priv inside: bool,
     priv pinned: bool,
@@ -11,17 +11,21 @@ priv struct Access {
     priv retained: bool,
     priv owner: bool,
     priv exact: bool,
+    priv disposition: plasmaflow.reports.End,
 }
 
 impl verify.Model<bool, Access> for Spec {
     fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
 
     fn actions(_model: Self, _s: bool, mut out: Vec<Access>) {
-        for mask in 0..64 {
-            out.push(.{
-                inside: mask & 1 != 0, pinned: mask & 2 != 0, present: mask & 4 != 0,
-                retained: mask & 8 != 0, owner: mask & 16 != 0, exact: mask & 32 != 0,
-            })
+        for disposition in [plasmaflow.reports.End.Completed, .Failed, .Cancelled, .Abandoned] {
+            for mask in 0..64 {
+                out.push(.{
+                    inside: mask & 1 != 0, pinned: mask & 2 != 0, present: mask & 4 != 0,
+                    retained: mask & 8 != 0, owner: mask & 16 != 0, exact: mask & 32 != 0,
+                    disposition,
+                })
+            }
         }
     }
 
@@ -30,7 +34,7 @@ impl verify.Model<bool, Access> for Spec {
 
 impl verify.Named<Access> for Spec {
     fn action_name(_model: Self, input: Access) -> str {
-        "path=${input.inside} pin=${input.pinned} found=${input.present} retain=${input.retained} owner=${input.owner} ref=${input.exact}"
+        std.json.encode(input)
     }
 }
 
@@ -74,8 +78,11 @@ priv fn capture(mut reader: Reader, input: Access) -> Observed fails { verify.Re
         .Err(.ReadFailed)
     }) catch { _ => fail verify.Refused {} }
     if again != result { return .Invalid }
-    archive.seal(.{ outcome: .Failed, at_ms: 10 }) catch { _ => fail verify.Refused {} }
+    let closure = plasmaflow.reports.Closure { outcome: input.disposition, at_ms: 10 }
+    archive.seal(closure) catch { _ => fail verify.Refused {} }
     let _ = archive.prune(if input.retained { 10 } else { 11 })
+    let .Some(saved) = archive.lookup("step") else { return .Invalid }
+    if saved != result || archive.closure() != .Some(closure) { return .Invalid }
     match move result {
         .Unavailable(.Denied) => .Hidden,
         .Unavailable(.Missing) => .Missing,
@@ -118,12 +125,12 @@ priv fn check_access(mutate: bool) -> verify.Proof<Access> needs { std.test.Asse
     let found = spec.try_explore(.{ name: "artifact access" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
-    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 64, depth: 1, .. } }
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 256, depth: 1, .. } }
     let reader = Reader { mutate }
     spec.try_refine_out(found.space, mut reader, .{ name: "archive" }, { state => state }, justified)
 }
 
-test "all path, revision, availability, retention, caller and locator classes refine archive access" {
+test "archive reads and retained evidence refine access after every terminal disposition" {
     check_access(false).assert_proved()
 }
 

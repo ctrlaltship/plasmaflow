@@ -1,0 +1,24 @@
+Package {
+    name: "historybench"
+    entry: "historybench.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.memory" }
+        Dep { name: "plasmaflow.runner" }
+        Dep { name: "plasmaflow.sql", caps: [.Clock] }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.types" }
+        Dep { name: "plasmaflow.worker" }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Random, .Net] }
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

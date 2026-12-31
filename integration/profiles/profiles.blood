@@ -19,6 +19,7 @@ pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.sto
         coordinationcheck.before_reopen() catch { coordinationcheck.Failure { rule } => fail Failure { rule } }
         catalogcheck.before_reopen() catch { catalogcheck.Failure { rule } => fail Failure { rule } }
         fanoutcheck.before_reopen() catch { fanoutcheck.Failure { rule } => fail Failure { rule } }
+        auditcheck.before_reopen() catch { auditcheck.Failure { rule } => fail Failure { rule } }
     }
     let relations = relation_base(base)?
     provide { Range(relations) } {
@@ -34,6 +35,7 @@ pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.stor
         coordinationcheck.after_reopen() catch { coordinationcheck.Failure { rule } => fail Failure { rule } }
         catalogcheck.after_reopen() catch { catalogcheck.Failure { rule } => fail Failure { rule } }
         fanoutcheck.after_reopen() catch { fanoutcheck.Failure { rule } => fail Failure { rule } }
+        auditcheck.after_reopen() catch { auditcheck.Failure { rule } => fail Failure { rule } }
     }
     let relations = relation_base(base)?
     provide { Range(relations) } {

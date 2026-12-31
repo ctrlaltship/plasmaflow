@@ -1,0 +1,37 @@
+namespace dispatchcachecheck
+
+priv const WORKER: u64 = 11
+priv const SECOND: u64 = 12
+priv const NOW: u64 = 1000
+priv const TTL: u64 = 60000
+
+priv fn target(run: u64 = 1) -> plasmaflow.api.Handle { .{ run, program: 19 } }
+
+priv fn registration(worker: u64) -> plasmaflow.dispatch.Program {
+    .{ worker, program: target().program, workflow: "metrics", version: "v1",
+        operations: [.{ name: "calculate", recovery: .Reconcile }] }
+}
+
+priv fn step(index: u64) -> plasmaflow.definition.Step {
+    .{ name: "sample-$index", action: .Record("$index") }
+}
+
+priv layer Fixed: plasmaflow.api.Clock { fn now_ms() -> u64 { NOW } }
+
+priv fn seed(handle: plasmaflow.api.Handle, count: u64, worker: u64 = WORKER) -> plasmaflow.types.Fence
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let _ = plasmaflow.durable.start(.{ handle, workflow: "metrics", version: "v1", input: "21" })?
+    let session = plasmaflow.durable.open(handle)?
+    defer session.close()
+    let owner = session.advance(NOW, .Lease(.Claim(TTL)), worker)?
+    let _ = plasmaflow.durable.Applied.passive(move owner)?
+    for index in 0..count {
+        let added = session.advance(NOW, .Propose(.Request(step(index))), worker)?
+        let _ = plasmaflow.durable.Applied.passive(move added)?
+    }
+    session.fence()
+}
+
+priv fn encode(move method: plasmaflow.tasks.Method) -> str {
+    std.json.encode(plasmaflow.tasks.Request { method })
+}

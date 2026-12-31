@@ -1,0 +1,91 @@
+namespace plasmaflow.scenarios
+
+priv fn child_start(input: u64) -> plasmaflow.api.Start {
+    .{ handle: .{ run: 19, program: 8 }, workflow: "child", version: "v1", input: std.json.encode(input) }
+}
+
+priv fn parent(mut ctx: plasmaflow.Context, input: u64) -> Result<bool, plasmaflow.Exit> {
+    try {
+        let handle = ctx.start_child("worker", child_start(input), .Owned)?
+        let result = ctx.join_child("join", handle)?
+        result is .Ended(child) && child.output == .Some("8")
+    }
+}
+
+priv fn family() -> Scenario {
+    let scenario = example()
+    let child = plasmaflow.interrun.Child { handle: child_start(7).handle, address: "launch" }
+    scenario.exchanges.push(.{
+        address: .{ name: "worker" }, at_ms: 105,
+        request: .Start { start: child_start(7), policy: .Owned }, answer: .Started(child.clone()),
+    })
+    let child_view = plasmaflow.api.View {
+        fence: .{ run: 19, program: 8, revision: 3 }, status: .Complete, steps: 1,
+        bytes: 10, deadline_ms: .None, output: .Some("8"),
+    }
+    scenario.exchanges.push(.{
+        address: .{ name: "join" }, at_ms: 120, request: .Join(move child), answer: .Joined(.Ended(move child_view)),
+    })
+    move scenario
+}
+
+test "child starts and typed outcomes match the exact coordination requests and acknowledge closure" {
+    let scenario = family()
+    let trace = Script.new(scenario)?.rehearse_result<u64, bool>(parent)?
+    assert trace.summary().output == .Some("true") && trace.summary().deliveries == 2
+    assert trace.summary().elapsed_ms == 20 && trace.summary().steps == 2
+    assert trace.transitions()[5].event is .Closed
+    trace.replay_result<u64, bool>(parent)?
+    scenario.exchanges[1].answer = .Joined(.Withdrawn)
+    let withdrawn = Script.new(scenario)?.rehearse_result<u64, bool>(parent)?
+    assert withdrawn.summary().output == .Some("false")
+    scenario.exchanges[0].request = .Start { start: child_start(99), policy: .Owned }
+    let changed = try Script.new(scenario)?.rehearse_result<u64, bool>(parent)
+    assert changed is .Err(.CoordinateMismatch(_))
+}
+
+test "a missing child response parks the parent and cancellation closes its simulated owner" {
+    let scenario = family()
+    let _ = scenario.exchanges.pop()?
+    let waiting = Script.new(scenario)?.rehearse_result<u64, bool>(parent)?
+    assert waiting.summary().status == .Waiting && waiting.summary().elapsed_ms == 5
+    scenario.cancel_ms = .Some(113)
+    let cancelled = Script.new(scenario)?.rehearse_result<u64, bool>(parent)?
+    assert cancelled.summary().status == .Cancelled && cancelled.summary().elapsed_ms == 13
+    assert cancelled.summary().steps == 1 && cancelled.transitions()[4].event is .Closed
+    cancelled.replay_result<u64, bool>(parent)?
+    scenario.exchanges[0].answer = .Done
+    assert (try Script.new(scenario)) is .Err(.InvalidScript)
+}
+
+priv fn exclusive(mut ctx: plasmaflow.Context, input: u64) -> Result<u64, plasmaflow.Exit> {
+    try {
+        let grant = ctx.acquire("open", .{ name: "shared", expires_ms: 190 })?
+        ctx.write_locked("update", grant, input)?
+        ctx.release("close", grant)?
+        grant.epoch
+    }
+}
+
+test "the same grant must be acknowledged by the write and the release" {
+    let scenario = example()
+    let grant = plasmaflow.interrun.Grant { ticket: 1, epoch: 5 }
+    scenario.exchanges.push(.{
+        address: .{ name: "open" }, at_ms: 110,
+        request: .Acquire(.{ name: "shared", expires_ms: 190 }), answer: .Held(grant),
+    })
+    scenario.exchanges.push(.{
+        address: .{ name: "update" }, at_ms: 115,
+        request: .Write { grant, value: "7" }, answer: .Done,
+    })
+    scenario.exchanges.push(.{
+        address: .{ name: "close" }, at_ms: 120,
+        request: .Release(grant), answer: .Done,
+    })
+    let trace = Script.new(scenario)?.rehearse_result<u64, u64>(exclusive)?
+    assert trace.summary().output == .Some("5") && trace.summary().elapsed_ms == 20
+    trace.replay_result<u64, u64>(exclusive)?
+    scenario.exchanges[2].request = .Release(.{ ticket: 1, epoch: 4 })
+    let stale = try Script.new(scenario)?.rehearse_result<u64, u64>(exclusive)
+    assert stale is .Err(.CoordinateMismatch(_))
+}

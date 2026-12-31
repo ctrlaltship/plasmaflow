@@ -1,0 +1,140 @@
+namespace plasmaflow.scenarios
+
+priv fn observe(mut log: Recording, mut run: plasmaflow.engine.Run, identity: plasmaflow.activation.Identity,
+    response: Response) -> Option<plasmaflow.activation.Pending> fails { Error } {
+    let at = response.at_ms ?? log.now_ms
+    if !advance(mut log, mut run, .Some(at))? { return .None }
+    let next = record(mut log, mut run, .Observe { identity, outcome: response.outcome.clone() })?
+    log.observations += 1
+    move next
+}
+
+priv fn respond(script: Script, mut log: Recording, mut run: plasmaflow.engine.Run,
+    address: Address, request: plasmaflow.activation.Pending) -> Option<plasmaflow.activation.Pending> fails { Error } {
+    let target = Target {
+        address: address.clone(), operation: request.operation.name.clone(), attempt: request.identity.attempt,
+    }
+    let stub = script.select(target, request.operation.input, request.operation.recovery)?
+    if !log.dispatched.insert(move target) { fail .Duplicate(address.clone()) }
+    let next = observe(mut log, mut run, request.identity, stub.response)?
+    for evidence in stub.evidence {
+        if next.is_some() { fail .InvalidScript }
+        next = observe(mut log, mut run, request.identity, evidence)?
+    }
+    move next
+}
+
+priv fn answer(script: Script, mut log: Recording, mut run: plasmaflow.engine.Run,
+    address: Address, move first: plasmaflow.activation.Pending) fails { Error } {
+    let next = Option.Some(move first)
+    while move next is .Some(request) {
+        next = respond(script, mut log, mut run, address, request)?
+    }
+    if run.status() == .Executing { let _ = advance(mut log, mut run, .None)? }
+}
+
+priv fn delivered(mut log: Recording, move address: Address) fails { Error } {
+    if log.delivered.contains(address) { fail .Duplicate(move address) }
+    let _ = log.delivered.insert(move address)
+}
+
+priv fn signal(script: Script, mut log: Recording, mut run: plasmaflow.engine.Run,
+    move address: Address, channel: str) fails { Error } {
+    let .Some(delivery) = script.delivery(address, channel)? else {
+        let _ = advance(mut log, mut run, .None)?
+        return
+    }
+    if !advance(mut log, mut run, .Some(delivery.at_ms))? { return }
+    delivered(mut log, move address)?
+    passive(mut log, mut run, .Control(.Signal { channel: channel.clone(), payload: delivery.payload.clone() }))?
+}
+
+priv fn coordinate(script: Script, mut log: Recording, mut run: plasmaflow.engine.Run,
+    move address: Address) fails { Error } {
+    let .Some(index) = script.exchanges.lookup(address) else { return }
+    let exchange = script.scenario.exchanges[index]
+    let .Some(expected) = run.obligation() else { fail .ReplayMismatch(run.fence().revision) }
+    if expected != std.json.encode(exchange.request) { fail .CoordinateMismatch(move address) }
+    if !advance(mut log, mut run, .Some(exchange.at_ms))? { return }
+    delivered(mut log, move address)?
+    passive(mut log, mut run, .Coordinated(std.json.encode(exchange.answer)))?
+}
+
+priv enum Route { Immediate, Operation(Address), Signal(Address, str), Group(Address), Exchange(Address) }
+
+priv fn route(decision: plasmaflow.definition.Decision) -> Route {
+    let .Request(step) = decision else { return .Immediate }
+    match step.action {
+        .Call(_) => .Operation(Address.of(step, .None)),
+        .Coordinate(_) => .Exchange(Address.of(step, .None)),
+        .Parallel(_) => .Group(Address.of(step, .None)),
+        .Signal(channel) => .Signal(Address.of(step, .None), channel.clone()),
+        _ => .Immediate,
+    }
+}
+
+priv fn settle(script: Script, mut log: Recording, mut run: plasmaflow.engine.Run,
+    move decision: plasmaflow.definition.Decision) fails { Error } {
+    let previous = run.completed_steps()
+    let action = route(decision)
+    let next = record(mut log, mut run, .Propose(move decision))?
+    if move next is .Some(request) {
+        let .Operation(address) = action else { fail .ReplayMismatch(run.fence().revision) }
+        answer(script, mut log, mut run, address, move request)?
+        return
+    }
+    match move action {
+        .Group(address) => register(mut log.work, run, move address, previous)?,
+        .Exchange(address) => coordinate(script, mut log, mut run, move address)?,
+        .Signal(address, channel) => signal(script, mut log, mut run, move address, channel)?,
+        .Operation(_) => fail .ReplayMismatch(run.fence().revision),
+        .Immediate => {
+            if run.question().is_some() { wait_inbox(mut log, mut run)? }
+            else if run.deadline() is .Some(at) && advance(mut log, mut run, .Some(at))? {
+                passive(mut log, mut run, .Wake)?
+            }
+        },
+    }
+}
+
+priv fn play(script: Script, activate: (move plasmaflow.activation.Snapshot) -> plasmaflow.activation.Proposal)
+    -> Transcript fails { Error } {
+    let start = script.scenario.start
+    let run = plasmaflow.engine.Run.admitted(start.handle.run, start.handle.program, start.limits)
+    defer run.close()
+    let log = begin(script)
+    while true {
+        if run.status() != .Ready {
+            if pulse(mut log, mut run, .None)? != .Input { break }
+            continue
+        }
+        let now = log.now_ms
+        if !advance(mut log, mut run, .Some(now))? { continue }
+        if log.activations == script.scenario.activation_limit { fail .ActivationLimit }
+        let snapshot = run.snapshot() catch { reason => fail .Engine(reason) }
+        let proposal = activate(move snapshot)
+        log.activations += 1
+        settle(script, mut log, mut run, move proposal.decision)?
+    }
+    finish(script, run, move log)
+}
+
+priv fn decode<I: std.Json>(start: plasmaflow.api.Start) -> I fails { Error } {
+    plasmaflow.codec.decode<I>(start.input, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch { _ => fail .InvalidInput }
+}
+
+pub fn Script.rehearse<I: std.Json>(script: Script,
+    workflow: (mut plasmaflow.Context, I) -> Result<(), plasmaflow.Exit>) -> Transcript fails { Error } {
+    let input = decode<I>(script.scenario.start)?
+    play(script, { move snapshot =>
+        plasmaflow.worker.activate(move snapshot, { mut ctx => workflow(mut ctx, input) })
+    })?
+}
+
+pub fn Script.rehearse_result<I: std.Json, O: std.Json>(script: Script,
+    workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>) -> Transcript fails { Error } {
+    let input = decode<I>(script.scenario.start)?
+    play(script, { move snapshot =>
+        plasmaflow.worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
+    })?
+}

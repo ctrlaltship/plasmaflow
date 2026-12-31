@@ -1,0 +1,119 @@
+namespace plasmaflow.scenarios
+
+/// An activation gate permits same-instant events after a participant or an
+/// approval has been created. The script orders simultaneous commands.
+@derive(Eq, std.Json)
+pub struct Scheduled {
+    pub at_ms: u64,
+    pub after_activations: u64 = 0,
+    pub command: plasmaflow.inbox.Command,
+}
+
+priv fn validate_timeline(events: Vec<Scheduled>) fails { Error } {
+    let previous_ms: u64 = 0
+    let previous_gate: u64 = 0
+    for event in events {
+        if event.at_ms < previous_ms || event.after_activations < previous_gate || !event.command.valid() {
+            fail .InvalidScript
+        }
+        previous_ms = event.at_ms
+        previous_gate = event.after_activations
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Pulse { Input, Due, Stopped, Idle }
+
+priv fn next_message(log: Recording, run: plasmaflow.engine.Run, through: u64) -> Option<u64> {
+    if run.status() == .Cancelling || log.position == log.inbox.len() { return .None }
+    let message = log.inbox[log.position]
+    if message.after_activations > log.activations || message.at_ms > through { return .None }
+    .Some(std.num.max(log.now_ms, message.at_ms))
+}
+
+@derive(Copy, Eq)
+priv enum Source { Idle, Deadline, Offer, Task, Message, Cancel }
+
+@derive(Copy)
+priv struct EventTime { priv at_ms: u64, priv source: Source }
+
+/// Equal times favor cancellation, then inbox traffic, then a completed task,
+/// then an offered race delivery. The inbox arbitrates its own timeout ties.
+priv fn next_event(log: Recording, run: plasmaflow.engine.Run, due: Option<u64>) -> EventTime {
+    let source: Source = if due.is_some() { .Deadline } else { .Idle }
+    let next = EventTime { at_ms: std.num.max(log.now_ms, due ?? std.u64.MAX), source }
+    if next_offer(log.work, run) is .Some(at) && at <= next.at_ms {
+        next = .{ at_ms: std.num.max(log.now_ms, at), source: .Offer }
+    }
+    if log.work.pending.peek_cloned() is .Some(task) && task.value.at_ms <= next.at_ms {
+        next = .{ at_ms: task.value.at_ms, source: .Task }
+    }
+    if next_message(log, run, next.at_ms) is .Some(at) { next = .{ at_ms: at, source: .Message } }
+    if log.cancel_ms is .Some(at) && at <= next.at_ms {
+        next = .{ at_ms: std.num.max(log.now_ms, at), source: .Cancel }
+    }
+    next
+}
+
+priv fn cancel(mut log: Recording, mut run: plasmaflow.engine.Run, due: Option<u64>) -> Pulse fails { Error } {
+    log.cancel_ms = .None
+    passive(mut log, mut run, .Control(.Cancel))?
+    if run.status() == .Cancelled || (due.is_some() && run.pending().is_none()) { return .Stopped }
+    .Input
+}
+
+priv fn receive(mut log: Recording, mut run: plasmaflow.engine.Run, due: Option<u64>) -> Pulse fails { Error } {
+    let event = next_event(log, run, due)
+    if event.source == .Idle { return .Idle }
+    log.now_ms = event.at_ms
+    match event.source {
+        .Cancel => return cancel(mut log, mut run, due)?,
+        .Message => {
+            let command = log.inbox[log.position].command.clone()
+            passive(mut log, mut run, .Control(.Inbox(move command)))?
+            log.position += 1
+        },
+        .Task => complete_task(mut log, mut run)?,
+        .Offer => offer_wait(mut log, mut run)?,
+        .Deadline => return .Due,
+        .Idle => return .Idle,
+    }
+    .Input
+}
+
+/// Immediate engine work does not advance the virtual clock. Cancellation at
+/// this instant prevents another claim, while issued tasks still drain.
+priv fn pulse(mut log: Recording, mut run: plasmaflow.engine.Run, due: Option<u64>) -> Pulse fails { Error } {
+    if run.status() is .Cancelled | .Complete | .Failed { return .Stopped }
+    if log.cancel_ms is .Some(at) && at <= log.now_ms { return cancel(mut log, mut run, due)? }
+    if run.drive_ready() {
+        passive(mut log, mut run, .Parallel(.Drive))?
+        log.work.group = .None
+    } else if run.status() != .Ready && run.obligation().is_none() && run.next_claim() is .Some(id) {
+        claim(mut log, mut run, id)?
+    } else if run.closing().is_some() {
+        passive(mut log, mut run, .Closed)?
+    } else {
+        return receive(mut log, mut run, due)?
+    }
+    .Input
+}
+
+priv fn advance(mut log: Recording, mut run: plasmaflow.engine.Run, due: Option<u64>) -> bool fails { Error } {
+    let result = pulse(mut log, mut run, due)?
+    while result == .Input { result = pulse(mut log, mut run, due)? }
+    result == .Due
+}
+
+/// A new delivery can change or complete an existing deadline. Read the
+/// current deadline again after every accepted input, including a duplicate.
+priv fn wait_inbox(mut log: Recording, mut run: plasmaflow.engine.Run) fails { Error } {
+    while run.status() == .Waiting {
+        let due = run.deadline()
+        match pulse(mut log, mut run, due)? {
+            .Input => continue,
+            .Due => passive(mut log, mut run, .Wake)?,
+            .Idle | .Stopped => return,
+        }
+    }
+}

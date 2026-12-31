@@ -1,0 +1,47 @@
+namespace plasmaflow.extensions
+
+priv fn draft(key: str) -> Draft {
+    Draft { space: space(), key: key.clone(), title: "Review $key" }
+}
+
+priv fn change(ticket: Ticket, actor: u64, action: Action) -> Change {
+    Change { expected: ticket, actor, action }
+}
+
+test "an idempotent draft can be claimed, cancelled and reassigned without stale writes" {
+    let board = MemoryBoard.new(space(), 1)
+    let item = WorkItems.ensure_draft(mut board, draft("one"))?
+    assert WorkItems.ensure_draft(mut board, draft("one"))? == item && board.revision() == 1
+    let changed = draft("one")
+    changed.detail = "changed"
+    assert (try WorkItems.ensure_draft(mut board, changed)) is .Err(.Conflict)
+    assert (try WorkItems.ensure_draft(mut board, draft("two"))) is .Err(.Limit)
+    let held = WorkItems.change(mut board, change(item.ticket, 7, .Claim))?
+    assert WorkItems.list_open(board, .None, 1)?.pending().is_none()
+    assert (try WorkItems.change(mut board, change(item.ticket, 8, .Claim))) is .Err(.Stale)
+    assert (try WorkItems.change(mut board, change(held.ticket, 8, .Close))) is .Err(.Denied)
+    assert board.revision() == 2
+    let released = WorkItems.change(mut board, change(held.ticket, 7, .Release))?
+    let reassigned = WorkItems.change(mut board, change(released.ticket, 8, .Claim))?
+    let done = WorkItems.change(mut board, change(reassigned.ticket, 8, .Close))?
+    assert WorkItems.ensure_draft(mut board, draft("one"))? == done && done.state == .Closed
+    assert WorkItems.list_open(board, .None, 1)?.items.is_empty()
+    assert (try WorkItems.change(mut board, change(done.ticket, 7, .Claim))) is .Err(.WrongState)
+}
+
+test "bounded pages scan closed rows and reject stale and cross-board cursors" {
+    let board = MemoryBoard.new(space(), 3)
+    let first = WorkItems.ensure_draft(mut board, draft("one"))?
+    let second = WorkItems.ensure_draft(mut board, draft("two"))?
+    let cursor = WorkItems.list_open(board, .None, 1)?.next
+    let other = MemoryBoard.new(.{ owner: space().owner, resource: 8 }, 2)
+    assert (try WorkItems.list_open(other, cursor, 1)) is .Err(.Denied)
+    let held = WorkItems.change(mut board, change(first.ticket, 7, .Claim))?
+    let _ = WorkItems.change(mut board, change(held.ticket, 7, .Close))?
+    assert (try WorkItems.list_open(board, cursor, 1)) is .Err(.Stale)
+    assert (try WorkItems.list_open(board, .None, 0)) is .Err(.Limit)
+    let empty = WorkItems.list_open(board, .None, 1)?
+    assert empty.items.is_empty() && empty.next.is_some()
+    let next = WorkItems.list_open(board, empty.next, 1)?
+    assert next.next.is_none() && next.pending() is .Some(found) && found == second
+}

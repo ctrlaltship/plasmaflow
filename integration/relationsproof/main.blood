@@ -1,0 +1,27 @@
+namespace relationsproof
+
+@derive(Copy, Eq, Show)
+pub enum Failure { IncompleteGraph, Refinement, MissedClosure, MissedCancellation, MissedJoin }
+
+priv fn prove(fault: Fault) -> verify.Proof<Action> fails { Failure } {
+    let spec = verify.spec<Contract, State, Action>(Contract {})
+    let found = spec.try_explore(.{ name: "child ownership" })
+    if !found.space.is_exhausted()
+        || !(found.verdict is .Proved { stats: .Graph { states: 35, edges: 60, depth: 7, .. } }) {
+        fail .IncompleteGraph
+    }
+    let sut = Machine { fault }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "reopened parent, child and coordinator" },
+        { state => state },
+        { state, action, machine => justified(state, action, machine.last) },
+    )
+}
+
+/// Uses a fresh memory journal per transition. The shared journal layer requires native execution.
+pub fn main() fails { Failure } {
+    if !(prove(.None)? is .Proved { .. }) { fail .Refinement }
+    if !(prove(.PrematureClose)? is .Violated { .. }) { fail .MissedClosure }
+    if !(prove(.CancelDetached)? is .Violated { .. }) { fail .MissedCancellation }
+    if !(prove(.IncorrectJoin)? is .Violated { .. }) { fail .MissedJoin }
+}

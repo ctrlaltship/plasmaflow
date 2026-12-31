@@ -1,0 +1,103 @@
+namespace historybench
+
+@derive(Copy)
+priv struct Sample {
+    priv elapsed_ns: u64,
+    priv allocs: u64,
+    priv heap_bytes: u64,
+}
+
+priv service Counters { fn sample() -> Sample }
+
+priv layer NativeCounters: Counters {
+    fn sample() -> Sample {
+        .{ elapsed_ns: std.perf.now_ns(), allocs: std.perf.heap_allocs(), heap_bytes: std.perf.heap_bytes() }
+    }
+}
+
+priv fn elapsed(start: Sample) -> Sample needs { Counters } {
+    let end = Counters.sample()
+    .{
+        elapsed_ns: end.elapsed_ns - start.elapsed_ns,
+        allocs: end.allocs - start.allocs,
+        heap_bytes: end.heap_bytes - start.heap_bytes,
+    }
+}
+
+priv struct Series {
+    priv elapsed: Vec<u64> = [],
+    priv allocations: Vec<u64> = [],
+    priv bytes: u64 = 0,
+}
+
+priv fn collect(mut series: Series, sample: Sample) {
+    series.elapsed.push(sample.elapsed_ns)
+    series.allocations.push(sample.allocs)
+    series.bytes += sample.heap_bytes
+}
+
+priv fn summary(series: Series, batch: u64) -> std.perf.BenchStats {
+    let stats = std.perf.BenchStats.from_batches(series.elapsed.view_of(), series.allocations.view_of(), batch)
+    if stats.total_iters > 0 { stats.heap_bytes_per_iter = series.bytes.to_f64() / stats.total_iters.to_f64() }
+    stats
+}
+
+@derive(Copy, Eq)
+priv struct Counts {
+    priv heads: u64 = 0,
+    priv pages: u64 = 0,
+    priv rows: u64 = 0,
+    priv lookups: u64 = 0,
+    priv appends: u64 = 0,
+    priv bytes: u64 = 0,
+}
+
+priv struct Meter {
+    priv counts: Counts = .{},
+    priv writes: Series = .{},
+}
+
+priv service Measurements {
+    fn counts() -> Counts
+    fn writes() -> std.perf.BenchStats
+}
+
+/// The append span excludes instrumentation updates. Read counts make the
+/// distinction between suffix refresh and replay observable at the store port.
+priv layer Measured: plasmaflow.store.Journal, Measurements needs { Counters, plasmaflow.store.Journal } {
+    let meter: std.sync.Mutex<Meter> = std.sync.Mutex.new(Meter {})
+
+    fn counts() -> Counts { meter.with({ mut state => state.counts }) }
+    fn writes() -> std.perf.BenchStats { meter.with({ mut state => summary(state.writes, 1) }) }
+
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        meter.with({ mut state => state.counts.heads += 1 })
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        let page = plasmaflow.store.Journal.page(run, after)?
+        meter.with({ mut state => state.counts.pages += 1; state.counts.rows += page.len() })
+        move page
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        meter.with({ mut state => state.counts.lookups += 1 })
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        let span = Counters.sample()
+        let attempt = try plasmaflow.store.Journal.append(change, create)
+        let delta = elapsed(span)
+        let result = attempt?
+        if !(result is .Fresh(_)) { fail .InvalidData }
+        meter.with({ mut state =>
+            state.counts.appends += 1
+            state.counts.bytes += change.event.len()
+            collect(mut state.writes, delta)
+        })
+        result
+    }
+}

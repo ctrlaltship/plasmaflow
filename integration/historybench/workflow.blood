@@ -1,0 +1,88 @@
+namespace historybench
+
+priv const PROGRAM: u64 = 7309
+priv const START_MS: u64 = 1814400000000
+priv const SETTLE_MS: u64 = 25
+priv const PERIOD_MS: u64 = 100
+priv const STEPS_PER_READING: u64 = 4
+priv const FRAMES_PER_READING: u64 = 6
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn expect(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+@derive(Copy)
+priv struct Scenario {
+    priv steps: u64,
+    priv reopens: u64,
+}
+
+priv fn readings(scenario: Scenario) -> u64 { scenario.steps / STEPS_PER_READING }
+
+priv fn frame_count(scenario: Scenario) -> u64 {
+    // One admission, six frames per reading, one result.
+    2 + FRAMES_PER_READING * readings(scenario)
+}
+
+priv fn binding() -> plasmaflow.runner.Binding { .{ program: PROGRAM, workflow: "metering", version: "1" } }
+
+priv fn admission(scenario: Scenario) -> plasmaflow.api.Start {
+    let pin = binding()
+    .{
+        handle: .{ run: scenario.steps, program: pin.program },
+        workflow: pin.workflow, version: pin.version, input: std.json.encode(readings(scenario)),
+    }
+}
+
+priv fn fence(scenario: Scenario, revision: u64) -> plasmaflow.types.Fence {
+    .{ run: scenario.steps, program: PROGRAM, revision }
+}
+
+@derive(std.Json)
+priv struct Reading {
+    priv sequence: u64,
+    priv source: str,
+    priv units: u64,
+}
+
+priv fn reading(index: u64) -> Reading {
+    .{ sequence: index, source: "production/sector-β", units: index + 1 }
+}
+
+priv fn instant(index: u64) -> u64 { START_MS + PERIOD_MS * index }
+
+priv fn metering(mut ctx: plasmaflow.Context, count: u64) -> u64 fails { plasmaflow.Exit } {
+    let total: u64 = 0
+    for index in 0..count {
+        let input = ctx.record("sample", reading(index))?
+        let sampled = ctx.now()?
+        ctx.sleep_until("settlement", sampled + SETTLE_MS)?
+        let operation = plasmaflow.operation<u64, Reading>("credit", .Repeatable, input)
+        let credited: u64 = ctx.step("apply", move operation)?
+        total += credited
+    }
+    total
+}
+
+priv fn authorization(scenario: Scenario, index: u64) -> plasmaflow.activation.Pending {
+    let revision = FRAMES_PER_READING * (index + 1)
+    .{
+        identity: .{ run: scenario.steps, step: STEPS_PER_READING * index + 3, attempt: 1, execution: revision },
+        operation: .{ name: "credit", input: std.json.encode(reading(index)), recovery: .Repeatable },
+        cancelling: false, dispatch: .Some(fence(scenario, revision)),
+    }
+}
+
+/// A deterministic, process-local handler refuses an unrecognized dispatch.
+priv layer Credits(scenario: Scenario): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let index = request.identity.step / STEPS_PER_READING
+        if index >= readings(scenario) || request != authorization(scenario, index) { return .Inconclusive }
+        .Confirmed(std.json.encode(reading(index).units))
+    }
+
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+}

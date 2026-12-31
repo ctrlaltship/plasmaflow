@@ -1,0 +1,96 @@
+namespace historybench
+
+@derive(Eq)
+priv struct Evidence {
+    priv rows: Vec<plasmaflow.store.Record>,
+    priv view: plasmaflow.api.View,
+    priv history_bytes: u64,
+}
+
+priv fn expected_entry(index: u64) -> plasmaflow.history.Entry {
+    let occurrence = index / STEPS_PER_READING
+    let at = instant(occurrence)
+    let item = reading(occurrence)
+    match index % STEPS_PER_READING {
+        0 => .{
+            step: .{ name: "sample", occurrence, action: .Record(std.json.encode(item)) },
+            result: .Value("null"),
+        },
+        1 => .{ step: .{ name: "now", occurrence, action: .Now }, result: .Value(std.json.encode(at)) },
+        2 => .{ step: .{ name: "settlement", occurrence, action: .SleepUntil(at + SETTLE_MS) }, result: .Elapsed },
+        _ => .{
+            step: .{ name: "apply", occurrence, action: .Call(.{
+                name: "credit", input: std.json.encode(item), recovery: .Repeatable,
+            }) },
+            result: .Value(std.json.encode(occurrence + 1)),
+        },
+    }
+}
+
+priv fn check_history(history: plasmaflow.history.History, steps: u64) -> u64 fails { Failure } {
+    expect(history.len() == steps, "incorrect workflow step count")?
+    let bytes: u64 = 0
+    for index in 0..steps {
+        let expected = expected_entry(index)
+        let .Some(actual) = history.at(index) else { fail Failure { rule: "missing history entry" } }
+        expect(actual == expected, "different history entry at ordinal $index")?
+        bytes += std.json.encode(expected).len()
+        expect(history.bytes_through(index + 1) == bytes, "incorrect history byte prefix")?
+    }
+    bytes
+}
+
+priv fn expected_view(scenario: Scenario, bytes: u64) -> plasmaflow.api.View {
+    let total = readings(scenario) * (readings(scenario) + 1) / 2
+    .{
+        fence: fence(scenario, frame_count(scenario)), status: .Complete, steps: scenario.steps,
+        bytes, deadline_ms: .None, output: .Some(std.json.encode(total)),
+    }
+}
+
+priv fn check_session(session: plasmaflow.durable.Session, scenario: Scenario, bytes: u64) -> u64 fails { Failure } {
+    expect(session.start_request() == admission(scenario), "changed workflow input")?
+    expect(session.query() == expected_view(scenario, bytes), "incorrect terminal view")?
+    expect(session.pending().is_none() && session.wake_at().is_none(), "unfinished terminal work")?
+    expect(session.usage() == plasmaflow.durable.Usage { work: bytes }, "incorrect journal byte accounting")?
+    check_history(session.history(), scenario.steps)?
+}
+
+priv fn wake(scenario: Scenario, index: u64) -> Option<u64> {
+    if index + 1 == frame_count(scenario) { return .None }
+    match index % FRAMES_PER_READING {
+        3 => .Some(instant(index / FRAMES_PER_READING) + SETTLE_MS),
+        5 => .None,
+        _ => .Some(0),
+    }
+}
+
+priv fn check_row(row: plasmaflow.store.Record, scenario: Scenario, index: u64) fails { Failure } {
+    let command = if index == 0 { 0u64 } else { plasmaflow.api.RUNNER_KEY_BASE + index }
+    expect(row.prior == fence(scenario, index) && row.committed == fence(scenario, index + 1), "noncontiguous log")?
+    expect(row.command == command && row.wake_at == wake(scenario, index), "wrong command or timer projection")?
+    expect(!row.event.is_empty(), "empty journal event")?
+}
+
+/// The independent scan counts bytes actually returned by the journal. Keep the
+/// complete records for a byte-for-byte comparison with the memory execution.
+priv fn evidence(scenario: Scenario, view: plasmaflow.api.View, history_bytes: u64) -> Evidence
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure, plasmaflow.store.Fault } {
+    let run = view.fence.run
+    expect(plasmaflow.store.Journal.head(run)? == .Some(view.fence), "unexpected persisted head")?
+    expect(plasmaflow.store.Queue.due(PROGRAM, std.i64.MAX.to_u64(), 1)?.is_empty(), "stranded queue entry")?
+    let rows = Vec.with_capacity<plasmaflow.store.Record>(frame_count(scenario))
+    let size: u64 = 0
+    loop {
+        let page = plasmaflow.store.Journal.page(run, rows.len())?
+        if page.is_empty() { break }
+        for row in move page {
+            expect(rows.len() < frame_count(scenario), "trailing journal frame")?
+            check_row(row, scenario, rows.len())?
+            size += row.event.len()
+            rows.push(move row)
+        }
+    }
+    expect(rows.len() == frame_count(scenario) && size == view.bytes, "incorrect stored frame count or size")?
+    .{ rows, view: view.clone(), history_bytes }
+}

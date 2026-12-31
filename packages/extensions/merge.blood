@@ -1,0 +1,70 @@
+namespace plasmaflow.extensions
+
+@derive(Eq, std.Json)
+pub struct Difference {
+    pub path: str,
+    pub before: Option<plasmaflow.reports.Reference>,
+    pub after: Option<plasmaflow.reports.Reference>,
+}
+
+/// Merge two path-sorted manifests in linear time. Only changed files are copied.
+pub fn compare<V: Versions>(repo: V, before: Revision, after: Revision) -> Vec<Difference> fails { Error } {
+    let left = Versions.materialize(repo, before)?
+    let right = Versions.materialize(repo, after)?
+    let changes: Vec<Difference> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < left.files.len() || j < right.files.len() {
+        if j == right.files.len() || (i < left.files.len() && left.files[i].path < right.files[j].path) {
+            let removed = left.files[i]
+            changes.push(.{ path: removed.path.clone(), before: .Some(removed.source.clone()), after: .None })
+            i += 1
+        } else if i == left.files.len() || right.files[j].path < left.files[i].path {
+            let added = right.files[j]
+            changes.push(.{ path: added.path.clone(), before: .None, after: .Some(added.source.clone()) })
+            j += 1
+        } else {
+            let old = left.files[i]
+            let new = right.files[j]
+            if old.source != new.source {
+                changes.push(.{
+                    path: old.path.clone(), before: .Some(old.source.clone()), after: .Some(new.source.clone()),
+                })
+            }
+            i += 1
+            j += 1
+        }
+    }
+    move changes
+}
+
+priv fn same(current: Option<view plasmaflow.reports.Reference>,
+    expected: Option<plasmaflow.reports.Reference>) -> bool {
+    if current is .Some(file) { return expected is .Some(source) && file == source }
+    expected.is_none()
+}
+
+/// Remove all affected originals before inserting replacements. A full checkout
+/// can therefore swap files without exceeding its final byte or count budget.
+priv fn apply_changes(mut area: Scratch, move changes: Vec<Difference>) fails { Error } {
+    for change in changes {
+        let current = area.read(change.path)
+        if !same(current, change.before) && !same(current, change.after) {
+            fail .MergeConflict(change.path.clone())
+        }
+        if current.is_some() { let _ = area.take(change.path)? }
+    }
+    for change in move changes {
+        if move change.after is .Some(source) { area.put(change.path, move source)? }
+    }
+}
+
+/// A conflict discards the scratch checkout. No snapshot or head is published.
+pub fn merge<V: Versions>(mut repo: V, base: Revision, ours: Revision, theirs: Revision)
+    -> Revision fails { Error } {
+    let area = checkout(repo, ours)?
+    defer area.close()
+    let changes = compare(repo, base, theirs)?
+    apply_changes(mut area, move changes)?
+    area.snapshot(mut repo)?
+}

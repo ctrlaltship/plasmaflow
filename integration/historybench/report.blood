@@ -1,0 +1,55 @@
+namespace historybench
+
+@derive(Copy, std.Json)
+priv struct Summary {
+    priv samples: u64,
+    priv iterations: u64,
+    priv total_ns: u64,
+    priv median_ns: f64,
+    priv p95_ns: f64,
+    priv allocations_per_iteration: f64,
+    priv heap_bytes_per_iteration: f64,
+}
+
+priv fn compact(stats: std.perf.BenchStats) -> Summary {
+    .{
+        samples: stats.samples, iterations: stats.total_iters, total_ns: stats.total_ns,
+        median_ns: stats.median_ns_per_iter, p95_ns: stats.p95_ns_per_iter,
+        allocations_per_iteration: stats.allocs_per_iter, heap_bytes_per_iteration: stats.heap_bytes_per_iter,
+    }
+}
+
+@derive(std.Json)
+priv struct Report {
+    priv backend: str,
+    priv steps: u64,
+    priv frames: u64,
+    priv frame_bytes: u64,
+    priv history_bytes: u64,
+    priv storage_bytes: Option<Space>,
+    priv appends_per_second: Option<u64>,
+    priv runner_steps_per_second: Option<u64>,
+    priv append: Summary,
+    priv drive: Summary,
+    priv refresh_three: Summary,
+    priv full_open: Summary,
+    priv local_query_check: Summary,
+}
+
+priv fn throughput(work: u64, elapsed_ns: u64) -> Option<u64> {
+    if elapsed_ns == 0 { return .None }
+    .Some(work * 1000000000 / elapsed_ns)
+}
+
+priv fn render(backend: str, data: ResultSet) -> str {
+    let trial = data.trial
+    let report = Report {
+        backend: backend.clone(), steps: trial.saved.view.steps, frames: trial.saved.rows.len(),
+        frame_bytes: trial.saved.view.bytes, history_bytes: trial.saved.history_bytes, storage_bytes: data.space,
+        appends_per_second: throughput(trial.append.total_iters, trial.append.total_ns),
+        runner_steps_per_second: throughput(trial.saved.view.steps, trial.driver.total_ns),
+        append: compact(trial.append), drive: compact(trial.driver), refresh_three: compact(trial.incremental),
+        full_open: compact(data.reopen), local_query_check: compact(trial.query),
+    }
+    std.json.encode(report)
+}

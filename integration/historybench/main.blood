@@ -1,0 +1,50 @@
+namespace historybench
+
+priv const USAGE: str = "expected [memory|sqlite|postgres] [ci|full|large]"
+
+priv fn cases(profile: str) -> Vec<Scenario> fails { Failure } {
+    if profile == "ci" { return [.{ steps: 32, reopens: 3 }] }
+    if profile == "large" { return [.{ steps: 4096, reopens: 7 }] }
+    expect(profile == "full", USAGE)?
+    [.{ steps: 32, reopens: 7 }, .{ steps: 256, reopens: 7 }, .{ steps: 1024, reopens: 7 }]
+}
+
+priv fn suite(cases: Vec<Scenario>, db: Option<Database>) needs { Host } fails { Failure, std.sys.IoError } {
+    for index in 0..cases.len() {
+        let scenario = cases[index]
+        let reference = memory(scenario)?
+        std.sys.Stdio.write_out("${render("memory", reference)}\n")?
+        if db is .Some(target) {
+            let result = database(target, scenario, index)?
+            expect(reference.trial.saved == result.trial.saved, "database execution differs from memory")?
+            let backend = if target is .Postgres { "postgres" } else { "sqlite" }
+            std.sys.Stdio.write_out("${render(backend, result)}\n")?
+        }
+    }
+}
+
+priv fn command(args: Vec<str>) needs { Host } fails { Failure, std.sys.IoError } {
+    expect(args.len() <= 2, USAGE)?
+    let selection = if args.is_empty() { "sqlite" } else { args[0].clone() }
+    let profile = if args.len() < 2 { "ci" } else { args[1].clone() }
+    let workloads = cases(profile)?
+    if selection == "memory" { return suite(workloads, .None)? }
+    if selection == "postgres" { return suite(workloads, .Some(.Postgres))? }
+    expect(selection == "sqlite", USAGE)?
+    let temp = std.r#test.TempDir.with_prefix("plasmaflow-history")?
+    defer temp.close_quiet()
+    let path = temp.join("journal.db")?
+    suite(workloads, .Some(.SQLite(move path)))?
+}
+
+pub fn main() fails { Failure, std.sys.IoError } {
+    provide { Host } {
+        command(std.os.args()) catch {
+            Failure { rule } => {
+                std.sys.Stdio.eprintln(rule)
+                fail Failure { rule }
+            },
+            _ => ?,
+        }
+    }
+}

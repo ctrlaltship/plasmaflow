@@ -1,0 +1,13 @@
+Package {
+    name: "auditcheck"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.audit" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.reports" }
+        Dep { name: "plasmaflow.store" }
+    ]
+}

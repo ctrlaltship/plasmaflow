@@ -1,0 +1,188 @@
+namespace plasmaflow.scenarios
+
+/// Selector components remain separate so item keys cannot alias a scoped name.
+@derive(Eq, Hash, std.Json)
+pub struct Address {
+    pub name: str,
+    pub scope: str = "",
+    pub occurrence: u64 = 0,
+    pub item: Option<str> = .None,
+}
+
+pub fn Address.of(step: plasmaflow.definition.Step, move item: Option<str>) -> Address {
+    Address { name: step.name.clone(), scope: step.scope.clone(), occurrence: step.occurrence, item }
+}
+
+@derive(Eq, Hash, std.Json)
+pub struct Target {
+    pub address: Address,
+    pub operation: str,
+    pub attempt: u32 = 1,
+}
+
+@derive(Eq, std.Json)
+pub struct Response {
+    pub outcome: plasmaflow.activation.Outcome,
+    pub at_ms: Option<u64> = .None,
+}
+
+/// One initial transmission followed only by evidence for this same attempt.
+@derive(Eq, std.Json)
+pub struct Stub {
+    pub target: Target,
+    pub input: str,
+    pub recovery: plasmaflow.definition.Recovery,
+    pub response: Response,
+    pub evidence: Vec<Response> = [],
+}
+
+@derive(Eq, std.Json)
+pub struct Delivery {
+    pub address: Address,
+    pub channel: str,
+    pub payload: str,
+    pub at_ms: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct Scenario {
+    pub start: plasmaflow.api.Start,
+    pub namespace_id: u64 = 1,
+    pub lineage: u64 = 1,
+    pub start_ms: u64 = 0,
+    pub cancel_ms: Option<u64> = .None,
+    pub activation_limit: u64 = 1000,
+    pub transition_limit: u64 = 10000,
+    pub stubs: Vec<Stub> = [],
+    pub tasks: Vec<TaskReply> = [],
+    pub offers: Vec<Offer> = [],
+    pub exchanges: Vec<Exchange> = [],
+    pub signals: Vec<Delivery> = [],
+    pub inbox: Vec<Scheduled> = [],
+}
+
+pub fn Scenario.owner(scenario: Scenario) -> plasmaflow.reports.Owner {
+    .{ namespace_id: scenario.namespace_id, run: scenario.start.handle.run, lineage: scenario.lineage }
+}
+
+@derive(Eq)
+pub enum Error {
+    InvalidInput, InvalidScript, Duplicate(Address), Missing(Target), RequestMismatch(Target),
+    WrongChannel(Address), CoordinateMismatch(Address), ActivationLimit, TransitionLimit, ByteLimit, ReplayMismatch(u64),
+    Admission(plasmaflow.durable.Error), Engine(plasmaflow.engine.Error), Projection(plasmaflow.reports.Error),
+}
+
+/// A compiled, reusable lookup table borrows the entire script. Each rehearsal
+/// owns its clock, trace, counters and run independently.
+pub struct Script {
+    priv scenario: view Scenario,
+    priv calls: Map<Target, u64>,
+    priv signals: Map<Address, u64>,
+    priv tasks: Map<Target, u64>,
+    priv offers: Map<Address, u64>,
+    priv exchanges: Map<Address, u64>,
+}
+
+priv fn valid_address(address: Address) -> bool {
+    if !plasmaflow.definition.valid_name(address.name) || address.scope.contains("\0")
+        || address.scope.len() > plasmaflow.reports.MAX_ADDRESS_BYTES { return false }
+    if address.item is .Some(key) { return plasmaflow.definition.valid_name(key) }
+    true
+}
+
+priv fn validate_response(response: Response) fails { Error } {
+    if response.outcome is .Confirmed(value) {
+        plasmaflow.codec.validate(value) catch { _ => fail .InvalidScript }
+    }
+}
+
+priv fn validate_stub(stub: Stub, limits: plasmaflow.api.Limits) fails { Error } {
+    let target = stub.target
+    if !valid_address(target.address) || !plasmaflow.definition.valid_name(target.operation)
+        || target.attempt == 0 || target.attempt > limits.attempts { fail .InvalidScript }
+    plasmaflow.codec.validate(stub.input) catch { _ => fail .InvalidScript }
+    validate_response(stub.response)?
+    let unresolved = stub.response.outcome is .Inconclusive
+    let at = stub.response.at_ms ?? 0
+    for response in stub.evidence {
+        if !unresolved { fail .InvalidScript }
+        let next = response.at_ms ?? at
+        if next < at { fail .InvalidScript }
+        validate_response(response)?
+        unresolved = response.outcome is .Inconclusive
+        at = next
+    }
+}
+
+priv fn reserve(mut remaining: u64, count: u64) fails { Error } {
+    if count > remaining { fail .TransitionLimit }
+    remaining -= count
+}
+
+/// Bound every input collection before constructing indexes.
+priv fn check_size(scenario: Scenario) fails { Error } {
+    let remaining = scenario.transition_limit
+    reserve(mut remaining, scenario.stubs.len())?
+    reserve(mut remaining, scenario.signals.len())?
+    reserve(mut remaining, scenario.inbox.len())?
+    reserve(mut remaining, scenario.tasks.len())?
+    reserve(mut remaining, scenario.offers.len())?
+    reserve(mut remaining, scenario.exchanges.len())?
+    for stub in scenario.stubs { reserve(mut remaining, stub.evidence.len())? }
+    if scenario.signals.len() > scenario.start.limits.signals.to_u64() { fail .TransitionLimit }
+}
+
+priv fn index_calls(scenario: Scenario) -> Map<Target, u64> fails { Error } {
+    let calls: Map<Target, u64> = Map.new()
+    for i in 0..scenario.stubs.len() {
+        let stub = scenario.stubs[i]
+        validate_stub(stub, scenario.start.limits)?
+        if calls.contains(stub.target) { fail .Duplicate(stub.target.address.clone()) }
+        calls.insert(stub.target.clone(), i)
+    }
+    move calls
+}
+
+priv fn index_signals(signals: Vec<Delivery>) -> Map<Address, u64> fails { Error } {
+    let index: Map<Address, u64> = Map.new()
+    for i in 0..signals.len() {
+        let delivery = signals[i]
+        if !valid_address(delivery.address) || !plasmaflow.definition.valid_name(delivery.channel) {
+            fail .InvalidScript
+        }
+        plasmaflow.codec.validate(delivery.payload) catch { _ => fail .InvalidScript }
+        if index.contains(delivery.address) { fail .Duplicate(delivery.address.clone()) }
+        index.insert(delivery.address.clone(), i)
+    }
+    move index
+}
+
+pub fn Script.new(scenario: Scenario) -> Script fails { Error } {
+    if !scenario.start.valid() { fail .InvalidScript }
+    check_size(scenario)?
+    validate_timeline(scenario.inbox)?
+    if scenario.start.input.len() > scenario.start.limits.bytes { fail .ByteLimit }
+    plasmaflow.codec.validate(scenario.start.input) catch { _ => fail .InvalidInput }
+    let calls = index_calls(scenario)?
+    let tasks = index_tasks(scenario.tasks, calls)?
+    Script {
+        scenario, calls, tasks, signals: index_signals(scenario.signals)?,
+        offers: index_offers(scenario.offers)?, exchanges: index_exchanges(scenario.exchanges)?,
+    }
+}
+
+pub fn Script.select(script: Script, target: Target, input: str, recovery: plasmaflow.definition.Recovery)
+    -> view Stub from { script } fails { Error } {
+    let .Some(index) = script.calls.lookup(target) else { fail .Missing(target.clone()) }
+    let stub = script.scenario.stubs[index]
+    if stub.input != input || stub.recovery != recovery { fail .RequestMismatch(target.clone()) }
+    stub
+}
+
+pub fn Script.delivery(script: Script, address: Address, channel: str)
+    -> Option<view Delivery> from { script } fails { Error } {
+    let .Some(index) = script.signals.lookup(address) else { return .None }
+    let delivery = script.scenario.signals[index]
+    if delivery.channel != channel { fail .WrongChannel(address.clone()) }
+    script.scenario.signals.get_view(index)
+}

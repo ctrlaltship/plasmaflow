@@ -1,0 +1,96 @@
+namespace plasmaflow.audit
+
+priv fn background(revision: u64) -> plasmaflow.durable.Mutation {
+    let dispatch = plasmaflow.parallel.Instruction.Start(.{
+        name: "hidden-task", recovery: .Repeatable, input: "42",
+    })
+    let request = plasmaflow.interrun.Request.Acquire(.{ name: "hidden-resource", expires_ms: 100 })
+    let reply = plasmaflow.interrun.Answer.Held(.{ ticket: 1, epoch: 2 })
+    plasmaflow.durable.Mutation {
+        expected: anchor(revision - 1).head, command: revision, at_ms: 50,
+        event: match revision {
+            2 => .Propose(.Request(.{ name: "start", action: .Parallel(std.json.encode(dispatch)) })),
+            3 => .Parallel(.Claim(1)),
+            4 => .Propose(.Request(.{ name: "acquire", action: .Coordinate(std.json.encode(request)) })),
+            5 => .Coordinated(std.json.encode(reply)),
+            6 => .Propose(.Return("true")),
+            7 => .Parallel(.Finish { id: 1, execution: 3, outcome: .Value("7") }),
+            _ => .Closed,
+        },
+    }
+}
+
+priv fn work_prefix(revision: u64) -> Checkpoint fails { Error } {
+    let rows: Vec<plasmaflow.store.Record> = [fixture_row(1)?]
+    for index in 2..=revision {
+        let body = plasmaflow.durable.encode(background(index)) catch { reason => fail .InvalidRecord(reason) }
+        rows.push(.{
+            prior: anchor(index - 1).head, committed: anchor(index).head, command: index, event: move body,
+            wake_at: if index == 6 || index == 8 { .None } else { .Some(0) },
+        })
+    }
+    bundle(anchor(revision), rows)?
+}
+
+test "parallel and coordination prefixes preserve pending work and the close barrier" {
+    for revision in 2..=8 {
+        let source = work_prefix(revision)?
+        let image = verify_checkpoint(anchor(revision), .{}, source)?
+        defer image.close()
+        let info = image.inspect()
+        assert info.next_task == (if revision == 2 { .Some(1u64) } else { .None })
+        assert info.active_tasks == (if revision < 7 { 1u64 } else { 0u64 })
+        assert info.coordinating == (revision == 4)
+        assert info.closing == (revision == 7)
+        assert info.wake_at == (if revision == 6 || revision == 8 { .None } else { .Some(0u64) })
+        assert (info.status == .Complete) == (revision == 8)
+        let visible = std.json.encode(info)
+        assert !visible.contains("hidden-task") && !visible.contains("hidden-resource")
+        if revision >= 3 && revision < 7 {
+            let .Some(task) = image.reader.session.task(1) else { fail Error.Corrupt }
+            assert task.identity.execution == 3 && task.dispatch.is_none()
+        }
+        let steps = image.steps(0, MAX_PAGE)?
+        assert steps[0].kind == .Parallel
+        if revision >= 5 { assert steps[1].kind == .Coordination }
+    }
+}
+
+test "a claimed task cannot be completed by an observation for another execution" {
+    let source = work_prefix(7)?
+    let row = decode(source.seal.anchor.owner, source.frames[6], MAX_FRAME_BYTES)?
+    let stale = background(7)
+    stale.event = .Parallel(.Finish { id: 1, execution: 2, outcome: .Value("7") })
+    row.event = plasmaflow.durable.encode(stale)?
+    source.frames[6] = encode(source.seal.anchor.owner, row, MAX_FRAME_BYTES)?
+    assert refusal(source.seal.anchor, .{}, source) is .Some(.InvalidRecord(.Rejected(.Parallel(.WrongExecution))))
+}
+
+test "handoff while draining a cancelled effect is charged separately from evidence" {
+    let rows: Vec<plasmaflow.store.Record> = []
+    for revision in 1..=4 { rows.push(fixture_row(revision)?) }
+    let head = anchor(4)
+    for revision in 5..=7 {
+        let request = plasmaflow.durable.Mutation {
+            expected: head.head, command: revision, at_ms: 20,
+            event: match revision {
+                5 => .Control(.Cancel),
+                6 => .Handoff,
+                _ => .Observe { identity: .{ run: 5, step: 2, attempt: 1, execution: 4 }, outcome: .Confirmed("13") },
+            },
+        }
+        let prior = head.head
+        head.head.revision = revision
+        if revision == 6 { head.head.epoch = 1 }
+        rows.push(.{
+            prior, committed: head.head, command: revision, event: plasmaflow.durable.encode(request)?, wake_at: .None,
+        })
+    }
+    let source = bundle(head, rows)?
+    let image = verify_checkpoint(head, .{}, source)?
+    defer image.close()
+    let state = image.inspect()
+    assert state.status == .Cancelled && state.steps == 3
+    assert state.recovery_bytes == rows[5].event.len() && state.administrative_bytes == 0
+    assert state.cleanup_bytes == rows[4].event.len() + rows[6].event.len()
+}

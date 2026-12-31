@@ -1,0 +1,145 @@
+namespace plasmaflow.extensions
+
+@derive(Eq, std.Json)
+pub struct Draft {
+    pub space: Space,
+    pub key: str,
+    pub title: str,
+    pub detail: str = "",
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum State { Pending, Claimed(u64), Closed }
+
+@derive(Copy, Eq, std.Json)
+pub struct Ticket {
+    pub space: Space,
+    pub number: u64,
+    pub revision: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct Item {
+    pub ticket: Ticket,
+    pub draft: Draft,
+    pub state: State,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Action { Claim, Release, Close }
+
+@derive(Copy, Eq, std.Json)
+pub struct Change {
+    pub expected: Ticket,
+    pub actor: u64,
+    pub action: Action,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Cursor {
+    pub space: Space,
+    pub revision: u64,
+    pub offset: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct Page {
+    pub items: Vec<Item>,
+    pub next: Option<Cursor>,
+}
+
+pub fn Page.pending(page: Page) -> Option<view Item> {
+    let .Some(index) = page.items.find_index({ item => item.state == .Pending }) else { return .None }
+    page.items.get_view(index)
+}
+
+/// Listing binds a cursor to a board revision. Selection grants no ownership.
+/// A separate conditional claim transfers exactly one pending item.
+pub trait WorkItems {
+    fn ensure_draft(mut board: Self, draft: Draft) -> Item fails { Error };
+    fn list_open(board: Self, cursor: Option<Cursor>, limit: u64) -> Page fails { Error };
+    fn change(mut board: Self, request: Change) -> Item fails { Error };
+}
+
+pub struct MemoryBoard {
+    priv space: Space,
+    priv capacity: u64,
+    priv revision: u64 = 0,
+    priv ids: Map<str, u64>,
+    priv items: Vec<Item> = [],
+}
+
+pub fn MemoryBoard.new(space: Space, capacity: u64) -> MemoryBoard {
+    MemoryBoard { space, capacity, ids: Map.new() }
+}
+
+pub fn MemoryBoard.revision(board: MemoryBoard) -> u64 { board.revision }
+
+priv fn start_at(board: MemoryBoard, cursor: Option<Cursor>) -> u64 fails { Error } {
+    let .Some(page) = cursor else { return 0 }
+    if page.space != board.space { fail .Denied }
+    if page.revision != board.revision { fail .Stale }
+    if page.offset > board.items.len() { fail .Invalid }
+    page.offset
+}
+
+priv fn successor(state: State, request: Change) -> State fails { Error } {
+    match (state, request.action) {
+        (.Pending, .Claim) => .Claimed(request.actor),
+        (.Claimed(actor), _) if actor != request.actor => fail .Denied,
+        (.Claimed(_), .Release) => .Pending,
+        (.Claimed(_), .Close) => .Closed,
+        _ => fail .WrongState,
+    }
+}
+
+pub const MAX_PAGE: u64 = 128
+
+impl WorkItems for MemoryBoard {
+    fn ensure_draft(mut board: Self, draft: Draft) -> Item fails { Error } {
+        if draft.space != board.space { fail .Denied }
+        if !valid_label(draft.key) || !valid_label(draft.title) || !valid_text(draft.detail) { fail .Invalid }
+        if board.ids.lookup(draft.key) is .Some(position) {
+            let item = board.items[position]
+            if item.draft != draft { fail .Conflict }
+            return item.clone()
+        }
+        let count = board.items.len()
+        if count >= board.capacity || board.revision == std.u64.MAX { fail .Limit }
+        board.revision += 1
+        let ticket = Ticket { space: board.space, number: count + 1, revision: board.revision }
+        let item = Item { ticket, draft: draft.clone(), state: .Pending }
+        board.ids.insert(draft.key.clone(), count)
+        board.items.push(item.clone())
+        move item
+    }
+
+    fn list_open(board: Self, cursor: Option<Cursor>, limit: u64) -> Page fails { Error } {
+        if limit == 0 || limit > MAX_PAGE { fail .Limit }
+        let offset = start_at(board, cursor)?
+        let end = offset + std.num.min(board.items.len() - offset, limit)
+        let page = Page { items: [], next: .None }
+        for index in offset..end {
+            let item = board.items[index]
+            if item.state != .Closed { page.items.push(item.clone()) }
+        }
+        if end < board.items.len() {
+            page.next = .Some(.{ space: board.space, revision: board.revision, offset: end })
+        }
+        move page
+    }
+
+    fn change(mut board: Self, request: Change) -> Item fails { Error } {
+        let ticket = request.expected
+        if ticket.space != board.space { fail .Denied }
+        if ticket.number == 0 || ticket.number > board.items.len() { fail .Missing }
+        let position = ticket.number - 1
+        if ticket != board.items[position].ticket { fail .Stale }
+        let state = successor(board.items[position].state, request)?
+        if board.revision == std.u64.MAX { fail .Limit }
+        board.revision += 1
+        board.items[position].ticket.revision = board.revision
+        board.items[position].state = state
+        board.items[position].clone()
+    }
+}

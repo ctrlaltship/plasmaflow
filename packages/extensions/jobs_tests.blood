@@ -1,0 +1,87 @@
+namespace plasmaflow.extensions
+
+priv fn space() -> Space { Space { owner: .{ run: 6 }, resource: 2 } }
+
+priv fn job_check() -> Check {
+    Check {
+        job: .{
+            key: "review", workspace: .{ space: space(), number: 1 }, environment: "isolated",
+            program: "verify", arguments: ["--offline", "input"], timeout_ms: 500,
+        },
+        attempts: 2,
+    }
+}
+
+/// A pure implementation for integration tests. Unexpected dispatches and
+/// missing observations surface as unavailable evidence.
+priv struct PlannedJobs {
+    priv replies: Vec<Observation>,
+    priv calls: u32 = 0,
+}
+
+impl Jobs for PlannedJobs {
+    fn execute(mut host: Self, job: Job, ordinal: u32, active: () -> bool) -> Observation {
+        host.calls += 1
+        if !active() { return Observation { completion: .Cancelled } }
+        if job != job_check().job || ordinal != host.calls { return Observation { completion: .Unavailable } }
+        let .Some(reply) = host.replies.get_cloned(ordinal.to_u64() - 1) else {
+            return Observation { completion: .Unavailable }
+        }
+        move reply
+    }
+}
+
+test "only explicitly intermittent results can repeat and each attempt retains its evidence" {
+    let check = job_check()
+    let grant = Grant.new(check.clone())?
+    let archive = plasmaflow.reports.Archive.new(space().owner, .{ allow_bytes: true })
+    defer archive.close()
+    let log = archive.capture_bytes("attempt-one", [12, 0, 1])?
+    let host = PlannedJobs { replies: [
+        .{ completion: .Intermittent(2), artifacts: [log.clone()] },
+        .{ completion: .Exited(0), artifacts: [.Unavailable(.Missing)] },
+    ] }
+    let report = evaluate(mut host, grant, check, { => true })?
+    assert report.request == check && report.verdict == .Passed && host.calls == 2
+    assert report.attempts[0].artifacts[0] == log
+    assert report.attempts[1].artifacts[0] == .Unavailable(.Missing)
+    assert std.json.decode<Evaluation>(std.json.encode(report))? == report
+    host.calls = 0
+    host.replies[1].completion = .Intermittent(2)
+    assert evaluate(mut host, grant, check, { => true })?.verdict == .Exhausted
+    host.calls = 0
+    host.replies[0].completion = .TimedOut
+    assert evaluate(mut host, grant, check, { => true })?.verdict == .TimedOut
+    assert host.calls == 1
+}
+
+test "changed authorization or evidence cannot leak into a check" {
+    let check = job_check()
+    let grant = Grant.new(check.clone())?
+    let altered = check.clone()
+    let host = PlannedJobs { replies: [.{
+        completion: .Exited(0), artifacts: [.Saved(.{ owner: .{ run: 9 }, address: "private", ordinal: 1, bytes: 2 })],
+    }] }
+    altered.job.arguments.push("extra")
+    assert (try evaluate(mut host, grant, altered, { => true })) is .Err(.Denied)
+    altered = check.clone()
+    altered.attempts += 1
+    assert (try evaluate(mut host, grant, altered, { => true })) is .Err(.Denied)
+    assert host.calls == 0
+    let report = evaluate(mut host, grant, check, { => true })?
+    assert report.verdict == .InvalidEvidence && report.attempts.is_empty() && host.calls == 1
+    altered.attempts = MAX_ATTEMPTS + 1
+    assert (try Grant.new(move altered)) is .Err(.Limit)
+}
+
+test "cancellation before dispatch and during a job preserve ownership and partial evidence" {
+    let check = job_check()
+    let grant = Grant.new(check.clone())?
+    let host = PlannedJobs { replies: [.{ completion: .Intermittent(1), detail: "partial" }] }
+    assert evaluate(mut host, grant, check, { => false })?.verdict == .Cancelled
+    assert host.calls == 0
+    let polls: u64 = 0
+    let report = evaluate(mut host, grant, check, { => polls += 1; polls <= 2 })?
+    assert report.verdict == .Cancelled && host.calls == 1 && polls == 3
+    assert report.attempts.len() == 1 && report.attempts[0].detail == "partial"
+}

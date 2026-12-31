@@ -1,0 +1,108 @@
+namespace plasmaflow.extensions
+
+pub const MAX_ARGUMENTS: u64 = 128
+pub const MAX_ATTEMPTS: u32 = 32
+
+/// An exact argument vector prevents the workflow from supplying a shell string
+/// to an adapter that expected a single authorized executable.
+@derive(Eq, std.Json)
+pub struct Job {
+    pub key: str,
+    pub workspace: Revision,
+    pub environment: str,
+    pub program: str,
+    pub arguments: Vec<str> = [],
+    pub timeout_ms: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct Check {
+    pub job: Job,
+    pub success_exit: i32 = 0,
+    pub attempts: u32 = 1,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Completion { Exited(i32), Intermittent(i32), TimedOut, Cancelled, Unavailable }
+
+@derive(Eq, std.Json)
+pub struct Observation {
+    pub completion: Completion,
+    pub detail: str = "",
+    pub artifacts: Vec<plasmaflow.reports.Capture> = [],
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Verdict { Passed, Failed, Exhausted, TimedOut, Cancelled, Unavailable, InvalidEvidence }
+
+@derive(Eq, std.Json)
+pub struct Evaluation {
+    pub request: Check,
+    pub attempts: Vec<Observation>,
+    pub verdict: Verdict,
+}
+
+/// The provider must fence the pair (job.key, ordinal), enforce timeout_ms
+/// and poll active while the child runs. Missing evidence ends this check.
+pub trait Jobs {
+    fn execute(mut host: Self, job: Job, ordinal: u32, active: () -> bool) -> Observation;
+}
+
+/// A grant pins every command field, its allowed exit status and retry policy.
+pub struct Grant { priv check: Check }
+
+pub fn Grant.new(move check: Check) -> Grant fails { Error } {
+    let job = check.job
+    if !valid_label(job.key) || !valid_label(job.environment) || !valid_label(job.program)
+        || job.workspace.number == 0 || job.timeout_ms == 0 || check.attempts == 0 { fail .Invalid }
+    if check.attempts > MAX_ATTEMPTS || job.arguments.len() > MAX_ARGUMENTS { fail .Limit }
+    let remaining = plasmaflow.reports.MAX_TEXT_BYTES
+    for argument in job.arguments {
+        if argument.len() > remaining { fail .Limit }
+        if !valid_text(argument) { fail .Invalid }
+        remaining -= argument.len()
+    }
+    Grant { check }
+}
+
+priv fn valid_evidence(observation: Observation, owner: plasmaflow.reports.Owner) -> bool {
+    if !valid_text(observation.detail) || observation.artifacts.len() > plasmaflow.reports.MAX_SOURCES {
+        return false
+    }
+    for capture in observation.artifacts {
+        if capture is .Saved(source) && (!source.valid() || source.owner != owner) { return false }
+    }
+    true
+}
+
+priv fn classify(completion: Completion, expected: i32) -> Verdict {
+    match completion {
+        .Exited(code) => if code == expected { .Passed } else { .Failed },
+        .Intermittent(_) => .Exhausted,
+        .TimedOut => .TimedOut,
+        .Cancelled => .Cancelled,
+        .Unavailable => .Unavailable,
+    }
+}
+
+/// Rerun only an explicitly intermittent result within the approved budget.
+/// Preserve every valid observation, including a partial reply on cancellation.
+pub fn evaluate<H: Jobs>(mut host: H, grant: Grant, request: Check, active: () -> bool)
+    -> Evaluation fails { Error } {
+    if grant.check != request { fail .Denied }
+    let evaluation = Evaluation { request: request.clone(), attempts: [], verdict: .Cancelled }
+    for ordinal in 1..=request.attempts {
+        if !active() { evaluation.verdict = .Cancelled; break }
+        let observation = Jobs.execute(mut host, request.job, ordinal, active)
+        if !valid_evidence(observation, request.job.workspace.space.owner) {
+            evaluation.verdict = .InvalidEvidence
+            break
+        }
+        let completion = observation.completion
+        evaluation.attempts.push(move observation)
+        if !active() { evaluation.verdict = .Cancelled; break }
+        evaluation.verdict = classify(completion, request.success_exit)
+        if !(completion is .Intermittent(_)) { break }
+    }
+    move evaluation
+}

@@ -1,0 +1,279 @@
+namespace plasmaflow.audit
+
+priv const END: u64 = 8
+
+priv fn anchor(revision: u64) -> Anchor {
+    Anchor { owner: .{ namespace_id: 7, run: 5, lineage: 2 }, head: .{ run: 5, program: 8, revision } }
+}
+
+priv fn mutation(revision: u64) -> plasmaflow.durable.Mutation {
+    plasmaflow.durable.Mutation {
+        expected: anchor(revision - 1).head, command: revision,
+        at_ms: if revision < 7 { 10 } else { 20 },
+        event: match revision {
+            2 => .Propose(.Request(.{ name: "time", action: .Now })),
+            3 => .Propose(.Request(.{ name: "status", action: .Publish(.Report(.{
+                id: "status", text: "checking",
+            })) })),
+            4 => .Propose(.Request(.{ name: "internal-name", action: .Call(.{
+                name: "query", recovery: .Repeatable, input: "42",
+            }) })),
+            5 => .Observe { identity: .{ run: 5, step: 2, attempt: 1, execution: 4 }, outcome: .Confirmed("13") },
+            6 => .Propose(.Request(.{ name: "pause", action: .SleepUntil(20) })),
+            7 => .Wake,
+            _ => .Propose(.Return("true")),
+        },
+    }
+}
+
+priv fn fixture_row(revision: u64) -> plasmaflow.store.Record fails { Error } {
+    let wake_at: Option<u64> = match revision {
+        4 | 8 => .None,
+        6 => .Some(20),
+        _ => .Some(0),
+    }
+    let body = if revision == 1 {
+        let request = plasmaflow.api.Start {
+            handle: anchor(1).handle(), workflow: "hidden", version: "v1", input: "\"private-input\"",
+        }
+        plasmaflow.durable.encode(request) catch { reason => fail .InvalidRecord(reason) }
+    } else {
+        plasmaflow.durable.encode(mutation(revision)) catch { reason => fail .InvalidRecord(reason) }
+    }
+    plasmaflow.store.Record {
+        prior: anchor(revision - 1).head, committed: anchor(revision).head, wake_at,
+        command: if revision == 1 { 0 } else { revision }, event: move body,
+    }
+}
+
+/// Compute fixture checksums independently as a single byte stream.
+priv fn bundle(target: Anchor, rows: Vec<plasmaflow.store.Record>) -> Checkpoint fails { Error } {
+    let frames: Vec<str> = []
+    let body = ""
+    for row in rows {
+        let encoded = encode(target.owner, row, MAX_FRAME_BYTES)?
+        body.push(encoded)
+        frames.push(move encoded)
+    }
+    Checkpoint {
+        seal: .{ format: FORMAT, anchor: target, bytes: body.len(), checksum: std.hash.crc32c(body) },
+        frames,
+    }
+}
+
+priv fn checkpoint(through: u64) -> Checkpoint fails { Error } {
+    let rows: Vec<plasmaflow.store.Record> = []
+    for revision in 1..=through { rows.push(fixture_row(revision)?) }
+    bundle(anchor(through), rows)?
+}
+
+priv fn refusal(expected: Anchor, budget: Budget, input: Checkpoint) -> Option<Error> {
+    let result = try verify_checkpoint(expected, budget, input)
+    match move result {
+        .Err(reason) => .Some(reason),
+        .Ok(image) => { image.close(); .None },
+    }
+}
+
+test "all committed boundaries preserve state and an exact suffix verifies against full replay" {
+    let full = checkpoint(END)?
+    let encoded = std.json.encode(full.seal)
+    assert Seal.decode(encoded)? == full.seal
+    let direct = verify_checkpoint(anchor(END), .{}, full)?
+    defer direct.close()
+    let expected = direct.inspect()
+    assert expected.status == .Complete && expected.steps == 4 && expected.history_bytes > 0
+    for cut in 1..END {
+        let prefix = checkpoint(cut)?
+        let image = verify_checkpoint(anchor(cut), .{}, prefix)?
+        assert image.has_command(0) && !image.has_command(END)
+        let reader = Image.extend(move image, anchor(END))?
+        for i in cut..END {
+            reader.append(full.frames[i]) catch { reason => { reader.close(); fail reason } }
+        }
+        let restored = Reader.finish(move reader, full.seal)?
+        defer restored.close()
+        assert restored.inspect() == expected && restored.has_command(END)
+    }
+}
+
+test "inspection emits only step accounting while an authorized report query retains its text" {
+    let input = checkpoint(END)?
+    let image = verify_checkpoint(anchor(END), .{}, input)?
+    defer image.close()
+    let report = image.inspect()
+    let steps = image.steps(0, MAX_PAGE)?
+    let diagnostic = std.json.encode(report)
+    let detail = std.json.encode(steps)
+    let receipts = image.timeline(0, MAX_PAGE)?
+    let timeline = std.json.encode(receipts.to_vec())
+    assert receipts.len() == END && receipts[3].status == .Executing
+    assert receipts[5].wake_at == .Some(20) && receipts[6].steps == 4
+    let total: u64 = 0
+    for entry in receipts { total += entry.bytes }
+    assert total == report.work_bytes + report.cleanup_bytes + report.recovery_bytes
+    for value in ["hidden", "private-input", "internal-name", "checking", "query"] {
+        assert !diagnostic.contains(value) && !detail.contains(value) && !timeline.contains(value)
+    }
+    let bytes: u64 = 0
+    for item in steps { bytes += item.bytes }
+    assert bytes == report.history_bytes
+    assert steps[1].ordinal == 2 && steps[1].kind == .Publication
+    assert steps[2].kind == .Operation && steps[3].kind == .Timer
+    assert image.steps(4, 1)?.is_empty()
+    assert (try image.steps(0, 0)) is .Err(.Limit)
+    assert (try image.steps(std.u64.MAX, 1)) is .Err(.Limit)
+    let index = image.project(anchor(END).owner, .{})?
+    assert index.latest("", "status") is .Some(entry) && entry.revision == 2
+    assert (try image.project(.{ run: 5 }, .{})) is .Err(.Denied)
+}
+
+test "an invalid frame poisons the stream even if a correct frame follows" {
+    let input = checkpoint(2)?
+    let reader = Reader.open(anchor(2), .{}, input.frames[0])?
+    assert (try reader.append("broken")) is .Err(.Corrupt)
+    assert (try reader.append(input.frames[1])) is .Err(.Poisoned)
+    let result = try Reader.finish(move reader, input.seal)
+    if move result is .Ok(image) { image.close(); assert false }
+}
+
+test "checkpoint bounds, version, owner, checksum, ordering and journal causality fail closed" {
+    let input = checkpoint(END)?
+    let expected = anchor(END)
+    assert refusal(expected, .{ records: END - 1 }, input) == .Some(.Limit)
+    assert refusal(expected, .{ bytes: input.seal.bytes - 1 }, input) == .Some(.Limit)
+    let other = expected
+    other.owner.lineage += 1
+    assert refusal(other, .{}, input) == .Some(.Denied)
+    let changed = input.clone()
+    changed.seal.format += 1
+    assert refusal(expected, .{}, changed) == .Some(.UnsupportedVersion)
+    changed = input.clone()
+    changed.seal.checksum ^= 1
+    assert refusal(expected, .{}, changed) == .Some(.Corrupt)
+    changed = input.clone()
+    let _ = changed.frames.pop()?
+    assert refusal(expected, .{}, changed) == .Some(.Incomplete)
+    changed = input.clone()
+    changed.frames.swap(1, 2)
+    assert refusal(expected, .{}, changed) == .Some(.Sequence)
+    changed = input.clone()
+    let duplicate = fixture_row(3)?
+    duplicate.command = 2
+    changed.frames[2] = encode(expected.owner, duplicate, MAX_FRAME_BYTES)?
+    assert refusal(expected, .{}, changed) == .Some(.DuplicateCommand)
+    changed = input.clone()
+    let early = fixture_row(6)?
+    early.wake_at = .Some(19)
+    changed.frames[5] = encode(expected.owner, early, MAX_FRAME_BYTES)?
+    assert refusal(expected, .{}, changed) == .Some(.InvalidRecord(.Corrupt))
+    changed = input.clone()
+    changed.frames[1] = encode(other.owner, fixture_row(2)?, MAX_FRAME_BYTES)?
+    assert refusal(expected, .{}, changed) == .Some(.Denied)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn check_summary(image: Image) -> bool {
+    let summary = image.inspect()
+    let .Ok(records) = try image.timeline(0, MAX_PAGE) else { return false }
+    let .Some(last) = image.receipt(WORKLOAD_RECORDS) else { return false }
+    summary.steps == WORKLOAD_RECORDS - 1 && summary.history_bytes > 0 && records.len() == WORKLOAD_RECORDS
+        && last.steps == summary.steps && last.revision == WORKLOAD_RECORDS
+}
+
+test "checked diagnostics and receipt lookup allocate no payload buffers" {
+    let bundle = workload()?
+    let image = verify_checkpoint(bundle.seal.anchor, .{}, bundle)?
+    defer image.close()
+    assert check_summary(image)
+}
+
+test "suffix extension refuses an earlier head, an equal revision and a different lineage" {
+    let source = checkpoint(4)?
+    let earlier = anchor(3)
+    let other = anchor(5)
+    other.owner.lineage += 1
+    let stale = anchor(4)
+    for next in [earlier, stale, other] {
+        let image = verify_checkpoint(anchor(4), .{}, source)?
+        let result = try Image.extend(move image, next)
+        match move result {
+            .Ok(reader) => { reader.close(); assert false },
+            .Err(reason) => {
+                if next == other { assert reason == .Denied }
+                else { assert reason == .Sequence }
+            },
+        }
+    }
+}
+
+test "malformed seals, out-of-domain timestamps and streaming byte overflow fail before use" {
+    let source = checkpoint(2)?
+    assert (try Seal.decode("null")) is .Err(.Corrupt)
+    assert (try Seal.decode(std.text.repeat("x", MAX_SEAL_BYTES + 1))) is .Err(.Limit)
+    let row = fixture_row(2)?
+    row.wake_at = .Some(std.u64.MAX)
+    assert (try encode(source.seal.anchor.owner, row, MAX_FRAME_BYTES)) is .Err(.Corrupt)
+    let budget = Budget { bytes: source.seal.bytes - 1 }
+    let reader = Reader.open(source.seal.anchor, budget, source.frames[0])?
+    defer reader.close()
+    assert (try reader.append(source.frames[1])) is .Err(.Limit)
+    assert (try reader.append(source.frames[1])) is .Err(.Poisoned)
+}
+
+test "the timeline tracks epoch handoff, paused availability and cancellation cleanup separately" {
+    let rows: Vec<plasmaflow.store.Record> = [fixture_row(1)?, fixture_row(2)?]
+    let head = anchor(2)
+    for revision in 3..=6 {
+        let request = plasmaflow.durable.Mutation {
+            expected: head.head, command: revision, at_ms: 20,
+            event: match revision {
+                3 => .Handoff,
+                4 => .Control(.Pause),
+                5 => .Control(.Resume),
+                _ => .Control(.Cancel),
+            },
+        }
+        let row = plasmaflow.store.Record {
+            prior: head.head, committed: .{ run: 5, program: 8, revision, epoch: 1 },
+            command: revision, event: plasmaflow.durable.encode(request)?,
+            wake_at: if revision == 3 || revision == 5 { .Some(0) } else { .None },
+        }
+        head.head = row.committed
+        rows.push(move row)
+    }
+    let input = bundle(head, rows)?
+    let image = verify_checkpoint(head, .{}, input)?
+    let state = image.inspect()
+    assert state.status == .Cancelled && state.cleanup_bytes == rows[5].event.len()
+    assert state.administrative_bytes == rows[2].event.len() + rows[3].event.len() + rows[4].event.len()
+    let page = image.timeline(2, 4) catch { reason => { image.close(); fail reason } }
+    assert page[0].epoch == 1 && page[1].paused && page[1].wake_at.is_none()
+    assert !page[2].paused && page[2].wake_at == .Some(0)
+    let result = try Image.extend(move image, anchor(7))
+    match move result {
+        .Ok(reader) => { reader.close(); assert false },
+        .Err(reason) => assert reason == .Sequence,
+    }
+}
+
+test "receipt pages preserve commit order for unrelated command keys" {
+    let rows: Vec<plasmaflow.store.Record> = [fixture_row(1)?]
+    for revision in 2..=3 {
+        let request = mutation(revision)
+        request.command = if revision == 2 { 9000 } else { 1 }
+        rows.push(.{
+            prior: request.expected, committed: anchor(revision).head, command: request.command,
+            wake_at: .Some(0), event: plasmaflow.durable.encode(request)?,
+        })
+    }
+    let source = bundle(anchor(3), rows)?
+    let image = verify_checkpoint(anchor(3), .{}, source)?
+    defer image.close()
+    let page = image.timeline(1, MAX_PAGE)?
+    assert page.len() == 2 && page[0].command == 9000 && page[1].command == 1
+    assert image.receipt(1) is .Some(entry) && entry == page[1]
+    assert image.timeline(3, 1)?.is_empty()
+    assert (try image.timeline(4, 1)) is .Err(.Limit)
+    assert (try image.timeline(0, MAX_PAGE + 1)) is .Err(.Limit)
+}

@@ -3,6 +3,7 @@ Package {
     caps: []
     test_caps: []
     deps: [
+        Dep { name: "auditcheck" }
         Dep { name: "catalogcheck" }
         Dep { name: "coordinationcheck" }
         Dep { name: "dispatchcheck" }

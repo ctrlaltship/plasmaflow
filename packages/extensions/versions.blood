@@ -1,0 +1,116 @@
+namespace plasmaflow.extensions
+
+@derive(Copy, Eq, std.Json)
+pub struct Workspace {
+    pub space: Space,
+    pub max_files: u64 = 4096,
+    pub max_bytes: u64 = 67108864,
+    pub max_versions: u64 = 1024,
+    pub max_references: u64 = 1024,
+}
+
+/// File contents stay in the separately authorized archive.
+@derive(Eq, std.Json)
+pub struct File {
+    pub path: str,
+    pub source: plasmaflow.reports.Reference,
+}
+
+@derive(Eq, std.Json)
+pub struct Manifest { pub files: Vec<File> = [] }
+
+@derive(Copy, Eq, Hash, std.Json)
+pub enum Kind { Branch, Local, Tag }
+
+@derive(Eq, Hash, std.Json)
+pub struct Name {
+    pub kind: Kind,
+    pub name: str,
+}
+
+/// Generation distinguishes two visits to the same revision.
+@derive(Copy, Eq, std.Json)
+pub struct Head {
+    pub revision: Revision,
+    pub generation: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct Publish {
+    pub name: Name,
+    pub expected: Option<Head> = .None,
+    pub revision: Revision,
+}
+
+/// Materialization lends an immutable, path-sorted manifest. Publication checks
+/// and installs the whole expected head in one provider transaction.
+pub trait Versions {
+    fn describe(repo: Self) -> Workspace;
+    fn materialize(repo: Self, revision: Revision) -> view Manifest from { repo } fails { Error };
+    fn snapshot(mut repo: Self, move manifest: Manifest) -> Revision fails { Error };
+    fn resolve(repo: Self, name: Name) -> Option<Head> fails { Error };
+    fn publish(mut repo: Self, request: Publish) -> Head fails { Error };
+}
+
+pub struct MemoryVersions {
+    priv workspace: Workspace,
+    priv snapshots: Vec<Manifest> = [],
+    priv heads: Map<Name, Head>,
+}
+
+pub fn MemoryVersions.new(workspace: Workspace) -> MemoryVersions {
+    MemoryVersions { workspace, heads: Map.new() }
+}
+
+priv fn check_revision(repo: MemoryVersions, revision: Revision) fails { Error } {
+    if revision.space != repo.workspace.space { fail .Denied }
+    if revision.number == 0 || revision.number > repo.snapshots.len() { fail .Missing }
+}
+
+priv fn validate_manifest(workspace: Workspace, mut manifest: Manifest) fails { Error } {
+    if manifest.files.len() > workspace.max_files { fail .Limit }
+    let remaining = workspace.max_bytes
+    for file in manifest.files {
+        if !plasmaflow.reports.valid_path(file.path) { fail .Invalid }
+        check_source(workspace.space.owner, file.source)?
+        if file.source.bytes > remaining { fail .Limit }
+        remaining -= file.source.bytes
+    }
+    manifest.files.sort_by({ left, right => std.text.cmp(left.path, right.path) })
+    for index in 1..manifest.files.len() {
+        if manifest.files[index].path == manifest.files[index - 1].path { fail .Conflict }
+    }
+}
+
+impl Versions for MemoryVersions {
+    fn describe(repo: Self) -> Workspace { repo.workspace }
+
+    fn materialize(repo: Self, revision: Revision) -> view Manifest fails { Error } {
+        check_revision(repo, revision)?
+        repo.snapshots[revision.number - 1]
+    }
+
+    fn snapshot(mut repo: Self, move manifest: Manifest) -> Revision fails { Error } {
+        if repo.snapshots.len() >= repo.workspace.max_versions { fail .Limit }
+        validate_manifest(repo.workspace, mut manifest)?
+        repo.snapshots.push(move manifest)
+        Revision { space: repo.workspace.space, number: repo.snapshots.len() }
+    }
+
+    fn resolve(repo: Self, name: Name) -> Option<Head> fails { Error } {
+        if !valid_label(name.name) { fail .Invalid }
+        repo.heads.lookup(name)
+    }
+
+    fn publish(mut repo: Self, request: Publish) -> Head fails { Error } {
+        check_revision(repo, request.revision)?
+        let prior = Versions.resolve(repo, request.name)?
+        if prior != request.expected { fail .Stale }
+        if prior.is_none() && repo.heads.len() >= repo.workspace.max_references { fail .Limit }
+        let generation: u64 = if prior is .Some(previous) { previous.generation } else { 0 }
+        if generation == std.u64.MAX { fail .Limit }
+        let head = Head { revision: request.revision, generation: generation + 1 }
+        repo.heads.insert(request.name.clone(), head)
+        head
+    }
+}

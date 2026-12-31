@@ -1,0 +1,67 @@
+namespace historybench
+
+/// Timings are intentionally irrelevant to workflow and storage correctness.
+priv layer Frozen: Counters {
+    fn sample() -> Sample { .{ elapsed_ns: 0, allocs: 0, heap_bytes: 0 } }
+}
+
+test "a full metering workflow and follower agree across page boundaries" (seed: u64, mut tape: std.Tape) {
+    let count = 8 + seed % 2 + tape.pick(4)
+    let scenario = Scenario { steps: count * 4, reopens: 1 }
+    provide { plasmaflow.memory.Journal, Frozen, Measured, Credits(scenario) } {
+        let trial = exercise(scenario)?
+        assert trial.append.total_iters == 6 * count + 2
+        assert trial.incremental.total_iters == 2 * count
+        assert trial.driver.total_iters == 2 * count + 1
+        assert trial.query.total_iters == QUERY_BATCH * QUERY_SAMPLES
+        assert trial.saved.view.output == .Some(std.json.encode(count * (count + 1) / 2))
+        let _ = cold_open(scenario, trial.saved)?
+        trial.saved.view.bytes += 1
+        let rejected = try {
+            let _ = cold_open(scenario, trial.saved)?
+            false
+        } catch { Failure { .. } => true, _ => ? }
+        assert rejected
+        trial.saved.rows[3].wake_at = .Some(0)
+        assert (try check_row(trial.saved.rows[3], scenario, 3)) is .Err(_)
+    }
+}
+
+test "wrong operation dispatch fences never obtain credit" {
+    let scenario = Scenario { steps: 32, reopens: 1 }
+    provide { Credits(scenario) } {
+        let request = authorization(scenario, 2)
+        assert plasmaflow.worker.Operations.execute(request) == .Confirmed("3")
+        request.dispatch = .Some(fence(scenario, 17))
+        assert plasmaflow.worker.Operations.execute(request) == .Inconclusive
+        request.dispatch = .None
+        assert plasmaflow.worker.Operations.execute(request) == .Inconclusive
+        assert plasmaflow.worker.Operations.reconcile(request) == .Inconclusive
+    }
+}
+
+
+test "the history oracle rejects changed readings and occurrence counters" {
+    let history = plasmaflow.history.History.new()
+    let record = expected_entry(0)
+    record.step.occurrence = 1
+    history.append(move record)
+    assert (try check_history(history, 1)) is .Err(_)
+    let altered = plasmaflow.history.History.new()
+    let item = expected_entry(0)
+    item.step.action = .Record("null")
+    altered.append(move item)
+    assert (try check_history(altered, 1)) is .Err(_)
+}
+
+
+test "per-query allocation totals use the number of operations in each batch" {
+    let series = Series {}
+    collect(mut series, .{ elapsed_ns: 900, allocs: 6, heap_bytes: 300 })
+    collect(mut series, .{ elapsed_ns: 300, allocs: 12, heap_bytes: 600 })
+    let stats = summary(series, 3)
+    assert stats.total_iters == 6 && stats.total_ns == 1200
+    assert stats.allocs_per_iter == 3.0 && stats.heap_bytes_per_iter == 150.0
+    assert throughput(1, 0).is_none()
+    assert throughput(6, 1200) == .Some(5000000)
+}

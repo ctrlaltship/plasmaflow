@@ -1,0 +1,92 @@
+namespace plasmaflow.extensions
+
+@derive(Copy, Eq)
+priv struct JobCase {
+    priv exact: bool,
+    priv active: bool,
+    priv intermittent: bool,
+    priv budget: bool,
+}
+
+@derive(Copy)
+priv struct JobSpec {}
+
+impl verify.Named<JobCase> for JobSpec {
+    fn action_name(_model: Self, input: JobCase) -> str {
+        "grant=${input.exact} active=${input.active} retryable=${input.intermittent} budget=${input.budget}"
+    }
+}
+
+impl verify.Model<bool, JobCase> for JobSpec {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<JobCase>) {
+        for mask in 0..16 {
+            out.push(.{
+                exact: mask & 1 != 0, active: mask & 2 != 0, intermittent: mask & 4 != 0, budget: mask & 8 != 0,
+            })
+        }
+    }
+
+    fn step(_model: Self, state: bool, _input: JobCase) -> Option<bool> { .Some(state) }
+}
+
+@derive(Copy)
+priv struct JobProbe {
+    priv calls: u32 = 0,
+    priv verdict: Option<Verdict> = .None,
+    priv mutate: bool,
+}
+
+impl verify.Snapshot<bool> for JobProbe {
+    fn save(_probe: Self) -> bool { false }
+    fn restore(mut probe: Self, move _saved: bool) { probe.calls = 0; probe.verdict = .None }
+}
+
+impl verify.Sut<bool, JobCase> for JobProbe {
+    fn reset(mut probe: Self) { probe.calls = 0; probe.verdict = .None }
+
+    fn apply(mut probe: Self, input: JobCase) fails { verify.Refused } {
+        let request = job_check()
+        if !input.budget { request.attempts = 1 }
+        let grant = Grant.new(request.clone()) catch { _ => fail verify.Refused {} }
+        if !input.exact { request.job.environment = "another" }
+        let first: Completion = if input.intermittent { .Intermittent(1) } else { .Exited(1) }
+        let host = PlannedJobs { replies: [.{ completion: first }, .{ completion: .Exited(0) }] }
+        let active = input.active || probe.mutate
+        probe.verdict = match try evaluate(mut host, grant, request, { => active }) {
+            .Err(.Denied) => .None,
+            .Ok(report) if report.attempts.len() == host.calls.to_u64() => .Some(report.verdict),
+            _ => fail verify.Refused {},
+        }
+        probe.calls = host.calls
+    }
+
+    fn observe(_probe: Self) -> bool { false }
+}
+
+priv fn permitted(_s: bool, input: JobCase, probe: JobProbe) -> bool {
+    if !input.exact { return probe.calls == 0 && probe.verdict.is_none() }
+    if !input.active { return probe.calls == 0 && probe.verdict == .Some(.Cancelled) }
+    if !input.intermittent { return probe.calls == 1 && probe.verdict == .Some(.Failed) }
+    if !input.budget { return probe.calls == 1 && probe.verdict == .Some(.Exhausted) }
+    probe.calls == 2 && probe.verdict == .Some(.Passed)
+}
+
+priv fn check_job(mutate: bool) -> verify.Proof<JobCase> needs { std.test.Asserts } {
+    let spec = verify.spec<JobSpec, bool, JobCase>(JobSpec {})
+    let found = spec.try_explore(.{ name: "job permissions" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 16, depth: 1, .. } }
+    let probe = JobProbe { mutate }
+    spec.try_refine_out(found.space, mut probe, .{ name: "checks" }, { state => state }, permitted)
+}
+
+test "job grants and intermittent retry policy refine all authorization and budget classes" {
+    check_job(false).assert_proved()
+}
+
+test "dispatching after cancellation violates job refinement" {
+    assert check_job(true) is .Violated { .. }
+}

@@ -1,0 +1,88 @@
+namespace dispatchcachecheck
+
+priv fn read(run: u64 = 1) -> plasmaflow.api.View
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let reply = invoke(WORKER, .Read(target(run)))?
+    move reply.state.view
+}
+
+priv fn incremental(log: std.sync.Mutex<Trace>)
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error, Failure } {
+    log.with({ mut state => { state = Trace { visible: 6 } } })
+    require(read()?.steps == 4 && read()?.steps == 4, "inconsistent prefix")?
+    let same = trace(log)
+    require(same.heads == 2 && same.pages == 1 && same.admissions == 2, "hit skipped head or policy")?
+    log.with({ mut state => { state.visible += 1 } })
+    require(read()?.steps == 5, "new journal suffix not visible")?
+    let extended = trace(log)
+    require(extended.heads == 3 && extended.pages == 2 && extended.last_after == 6, "replayed cached rows")?
+    log.with({ mut state => { state.denied = true } })
+    require((try read()) is .Err(.Denied), "cached admission survived a revocation")?
+    log.with({ mut state => { state.denied = false } })
+    let _ = read()?
+    require(trace(log).pages == 3 && trace(log).last_after == 0, "denied session retained")?
+}
+
+priv fn invalidate(log: std.sync.Mutex<Trace>)
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error, Failure } {
+    log.with({ mut state => { state.unavailable = true } })
+    require((try read()) is .Err(.Unavailable), "served stale data during storage outage")?
+    log.with({ mut state => { state.unavailable = false } })
+    let _ = read()?
+    require(trace(log).pages == 4, "uncertain session retained")?
+    log.with({ mut state => { state.other_epoch = true } })
+    require((try read()) is .Err(.Corrupt), "same revision with changed epoch")?
+    log.with({ mut state => { state.other_epoch = false } })
+    let _ = read()?
+    log.with({ mut state => { state.visible -= 1 } })
+    require((try read()) is .Err(.Corrupt), "journal head moved backwards")?
+    log.with({ mut state => { state.visible += 1 } })
+    let _ = read()?
+    log.with({ mut state => { state.now += TTL } })
+    require((try read()) is .Err(.Stale), "read survived lease expiry")?
+}
+
+priv fn count_pages(log: std.sync.Mutex<Trace>, options: plasmaflow.dispatch.CacheOptions) -> u64
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock, plasmaflow.dispatch.Access }
+    fails { plasmaflow.api.Error } {
+    log.with({ mut state => { state = Trace {} } })
+    provide { plasmaflow.dispatch.CachedHost(options) } {
+        let _ = read(1)?
+        let _ = read(2)?
+        let _ = read(1)?
+    }
+    trace(log).pages
+}
+
+priv fn capacity(log: std.sync.Mutex<Trace>, charge: u64)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock, plasmaflow.dispatch.Access }
+    fails { plasmaflow.api.Error, Failure } {
+    let exact = plasmaflow.dispatch.CacheOptions { slots: 2, bytes: 2 * charge }
+    require(count_pages(log, exact)? == 2, "two-slot reuse")?
+    require(count_pages(log, exact)? == 2, "leak between cache scopes")?
+    require(count_pages(log, .{ slots: 1, bytes: charge })? == 3, "collision did not evict")?
+    require(count_pages(log, .{ bytes: exact.bytes - 1, ..exact })? == 3, "total byte bound")?
+    for options in [
+        plasmaflow.dispatch.CacheOptions { slots: 0 },
+        plasmaflow.dispatch.CacheOptions { slots: plasmaflow.dispatch.MAX_CACHE_SLOTS + 1 },
+        plasmaflow.dispatch.CacheOptions { bytes: plasmaflow.dispatch.MAX_CACHE_BYTES + 1 },
+        plasmaflow.dispatch.CacheOptions { slots: 2, bytes: 1 },
+    ] {
+        require((try count_pages(log, options)) is .Err(.Limit), "invalid retention settings")?
+    }
+}
+
+priv fn verify_retention() fails { plasmaflow.api.Error, plasmaflow.durable.Error, plasmaflow.store.Fault, Failure } {
+    provide { plasmaflow.memory.Journal } {
+        let data = prefixes()?
+        let log = std.sync.Mutex.new(Trace {})
+        defer { let _ = std.sync.Mutex.into_inner(move log) }
+        provide { Probe(data, log) } {
+            provide { plasmaflow.dispatch.CachedHost(.{}) } {
+                incremental(log)?
+                invalidate(log)?
+            }
+            capacity(log, data.charge)?
+        }
+    }
+}

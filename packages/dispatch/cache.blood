@@ -1,0 +1,103 @@
+namespace plasmaflow.dispatch
+
+pub const MAX_CACHE_SLOTS: u64 = 256
+pub const MAX_CACHE_BYTES: u64 = 536870912
+
+/// The byte budget charges canonical journal events plus completed history.
+@derive(Copy, Eq)
+pub struct CacheOptions {
+    pub slots: u64 = 16,
+    pub bytes: u64 = 67108864,
+}
+
+/// Bind this layer to a single journal instance and namespace. Leaving the
+/// provide block drains all retained sessions, including on failure.
+pub layer CachedHost(options: CacheOptions): plasmaflow.transport.Workers
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock, Access }
+    fails { plasmaflow.api.Error } {
+    let cache: Cache = Cache.new(options)?
+    defer drain(move cache)
+
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        provide { Reuse(cache) } { execute(worker, payload)? }
+    }
+}
+
+priv layer Reuse(cache: view Cache): Prefixes {
+    fn take(worker: u64, handle: plasmaflow.api.Handle) -> Option<plasmaflow.durable.Session> {
+        cache.take(worker, handle)
+    }
+
+    fn retain(worker: u64, now: u64, move session: plasmaflow.durable.Session) {
+        cache.retain(worker, move session, now)
+    }
+}
+
+/// A slot only protects the transfer of ownership. Journal reads, policy
+/// checks, commits, serialization and teardown all run outside the locks.
+priv linear struct Cache {
+    priv slots: Vec<std.sync.Mutex<Option<plasmaflow.durable.Session>>>,
+    priv slot_bytes: u64,
+}
+
+priv fn Cache.new(options: CacheOptions) -> Cache fails { plasmaflow.api.Error } {
+    if options.slots == 0 || options.slots > MAX_CACHE_SLOTS
+        || options.bytes < options.slots || options.bytes > MAX_CACHE_BYTES { fail .Limit }
+    let slots = Vec.new_linear<std.sync.Mutex<Option<plasmaflow.durable.Session>>>()
+    for _ in 0..options.slots {
+        slots.push_linear(std.sync.Mutex.new<Option<plasmaflow.durable.Session>>(.None))
+    }
+    Cache { slots, slot_bytes: options.bytes / options.slots }
+}
+
+priv fn drain(move cache: Cache) {
+    let Cache { slots, .. } = move cache
+    for slot in move slots { dispose(std.sync.Mutex.into_inner(move slot)) }
+}
+
+priv fn dispose(move item: Option<plasmaflow.durable.Session>) {
+    if move item is .Some(session) { session.close() }
+}
+
+priv fn index(cache: Cache, worker: u64, handle: plasmaflow.api.Handle) -> u64 {
+    (worker ^ handle.run ^ handle.program) % cache.slots.len()
+}
+
+priv fn matches(session: plasmaflow.durable.Session, worker: u64, handle: plasmaflow.api.Handle) -> bool {
+    session.start_request().handle == handle && session.lease() is .Some(lease) && lease.worker == worker
+}
+
+priv fn Cache.take(cache: Cache, worker: u64, handle: plasmaflow.api.Handle)
+    -> Option<plasmaflow.durable.Session> {
+    let slot = index(cache, worker, handle)
+    let found = cache.slots[slot].try_with({ mut entry =>
+        if entry is .Some(session) && matches(session, worker, handle) {
+            return std.mem.replace(mut entry, .None)
+        }
+        .None
+    })
+    let .Some(item) = move found else { return .None }
+    move item
+}
+
+priv fn eligible(session: plasmaflow.durable.Session, worker: u64, now: u64, budget: u64) -> bool {
+    let .Some(lease) = session.lease() else { return false }
+    if session.paused() || lease.worker != worker || lease.expires_ms <= now { return false }
+    let journal = session.usage().total()
+    let history = session.history()
+    journal <= budget && history.bytes_through(history.len()) <= budget - journal
+}
+
+priv fn Cache.retain(cache: Cache, worker: u64, move session: plasmaflow.durable.Session, now: u64) {
+    if !eligible(session, worker, now, cache.slot_bytes) { session.close(); return }
+    let handle = session.start_request().handle
+    let revision = session.fence().revision
+    let slot = index(cache, worker, handle)
+    let incoming: Option<plasmaflow.durable.Session> = .Some(move session)
+    // A busy slot leaves the new entry in incoming for immediate disposal.
+    let _ = cache.slots[slot].try_with({ mut saved =>
+        if saved is .Some(old) && matches(old, worker, handle) && old.fence().revision >= revision { return }
+        std.mem.swap(mut saved, mut incoming)
+    })
+    dispose(move incoming)
+}

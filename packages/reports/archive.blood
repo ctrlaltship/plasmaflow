@@ -112,7 +112,8 @@ pub fn Archive.capture_bytes(mut archive: Archive, address: str, bytes: [u8]) ->
     store(mut archive, address, move source, move result)
 }
 
-priv fn canonical(path: str) -> bool {
+/// Relative workspace keys use slash-separated, nonempty segments.
+pub fn valid_path(path: str) -> bool {
     if !label(path, MAX_ADDRESS_BYTES) || path.contains("\\") || path.contains(":") { return false }
     for part in std.text.split_views(path, "/") {
         if part.is_empty() || part == "." || part == ".." { return false }
@@ -124,7 +125,7 @@ priv fn authorized(directory: Option<Location>, target: Location) -> bool {
     let .Some(pin) = directory else { return false }
     if !label(pin.workspace, MAX_ID_BYTES) || !label(pin.revision, MAX_ID_BYTES) { return false }
     if pin.workspace != target.workspace || pin.revision != target.revision { return false }
-    if !canonical(pin.path) || !canonical(target.path) { return false }
+    if !valid_path(pin.path) || !valid_path(target.path) { return false }
     target.path.len() > pin.path.len() && target.path.starts_with(pin.path)
         && target.path.byte(pin.path.len()) == "/".byte(0)
 }

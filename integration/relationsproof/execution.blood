@@ -1,0 +1,93 @@
+namespace relationsproof
+
+priv const PARENT: u64 = 8340
+priv const CHILD: u64 = 8341
+priv const AT: u64 = 10
+priv const BUDGET: u64 = 12
+
+priv fn binding() -> plasmaflow.runner.Binding { .{ program: 83, workflow: "sum", version: "sum/v1" } }
+priv fn handle(id: u64) -> plasmaflow.api.Handle { .{ run: id, program: binding().program } }
+
+priv fn request(id: u64, mode: Mode) -> plasmaflow.api.Start {
+    let entry = binding()
+    .{ handle: handle(id), workflow: move entry.workflow, version: move entry.version, input: std.json.encode(mode) }
+}
+
+@derive(Copy, Eq)
+priv enum Fault { None, PrematureClose, CancelDetached, IncorrectJoin }
+
+priv fn calculate(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+    if request.operation.name != "increment" { return .FencedAbsent }
+    let .Ok(input) = try std.json.decode<u64>(request.operation.input) else { return .FencedAbsent }
+    if input == std.u64.MAX { return .FencedAbsent }
+    .Confirmed(std.json.encode(input + 1))
+}
+
+priv layer Arithmetic: plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { calculate(request) }
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { calculate(request) }
+}
+
+priv fn workflow(mut ctx: plasmaflow.Context, mode: Mode, fault: Fault) -> u64 fails { plasmaflow.Exit } {
+    if mode == .Child { return ctx.step("sum", plasmaflow.operation<u64, u64>("increment", .Repeatable, 41))? }
+    let policy = if mode == .Detached { plasmaflow.interrun.Policy.Detached } else { plasmaflow.interrun.Policy.Owned }
+    let child = ctx.start_child("spawn", request(CHILD, .Child), policy)?
+    if mode == .Detached { ctx.sleep_until("wait", AT + 1)? }
+    if mode != .Join { return child.handle.run }
+    let result = ctx.join_child("collect", child)?
+    let .Ended(view) = result else { fail plasmaflow.Exit {} }
+    let .Some(encoded) = view.output else { fail plasmaflow.Exit {} }
+    let .Ok(value) = try std.json.decode<u64>(encoded) else { fail plasmaflow.Exit {} }
+    if fault == .IncorrectJoin { child.handle.run } else { value }
+}
+
+priv fn command(mut run: plasmaflow.durable.Session, move event: plasmaflow.engine.Event)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error, verify.Refused } {
+    let saved = run.advance(AT, move event)?
+    if !(plasmaflow.durable.Applied.passive(move saved)? is .Fresh(_)) { fail verify.Refused {} }
+}
+
+priv fn drive(id: u64, action: Action, fault: Fault) -> u64 needs { plasmaflow.store.Journal }
+    fails { plasmaflow.durable.Error, plasmaflow.api.Error, verify.Refused } {
+    let session = plasmaflow.durable.open(handle(id))?
+    defer session.close()
+    if action == .Cancel { command(mut session, .Control(.Cancel))? }
+    provide { Arithmetic } {
+        let progress = plasmaflow.runner.drive<Mode, u64>(mut session, binding(), AT, BUDGET,
+            { mut ctx, mode => try workflow(mut ctx, mode, fault) })?
+        if fault == .PrematureClose && session.closing().is_some() { command(mut session, .Closed)? }
+        progress.dispatches
+    }
+}
+
+priv fn execute(action: Action, fault: Fault) -> u64 needs { plasmaflow.store.Journal }
+    fails { plasmaflow.durable.Error, plasmaflow.coordination.Error, plasmaflow.api.Error, verify.Refused } {
+    match action {
+        .Join | .Own | .Detach => {
+            let mode = if action == .Join { Mode.Join } else if action == .Own { Mode.Owned } else { Mode.Detached }
+            let started = plasmaflow.durable.start(request(PARENT, mode))?
+            if !(started is .Fresh(_)) { fail verify.Refused {} }
+        },
+        .Finish => return drive(CHILD, action, fault)?,
+        .Launch | .Relay | .Observe => {
+            let log = plasmaflow.coordination.open()?
+            provide { plasmaflow.durable.Gateway } {
+                let _ = log.dispatch(handle(CHILD), AT)?
+            }
+            return 0
+        },
+        .Cancel => {
+            if fault == .CancelDetached {
+                let log = plasmaflow.coordination.open()?
+                if log.state(handle(CHILD)) is .Some(child) && child.phase == .Running
+                    && child.parent is .Some(link) && link.policy == .Detached {
+                    let run = plasmaflow.durable.open(handle(CHILD))?
+                    defer run.close()
+                    command(mut run, .Control(.Cancel))?
+                }
+            }
+        },
+        .Settle | .Poll => (),
+    }
+    drive(PARENT, action, fault)?
+}

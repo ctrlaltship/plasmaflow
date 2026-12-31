@@ -1,0 +1,131 @@
+namespace plasmaflow.scenarios
+
+@derive(Copy)
+priv struct Spec {}
+
+@derive(Copy, Eq)
+priv struct Case {
+    priv confirmed: bool,
+    priv cancel: bool,
+    priv authorized: bool,
+    priv space: bool,
+}
+
+impl verify.Model<bool, Case> for Spec {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<Case>) {
+        for mask in 0..16 {
+            out.push(.{
+                confirmed: mask & 1 != 0, cancel: mask & 2 != 0,
+                authorized: mask & 4 != 0, space: mask & 8 != 0,
+            })
+        }
+    }
+
+    fn step(_model: Self, state: bool, _input: Case) -> Option<bool> { .Some(state) }
+}
+
+impl verify.Named<Case> for Spec {
+    fn action_name(_model: Self, input: Case) -> str {
+        "confirm=${input.confirmed} cancel=${input.cancel} owner=${input.authorized} space=${input.space}"
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Visible { First, Replacement, Limit, Denied, Invalid }
+
+@derive(Copy)
+priv struct Observer {
+    priv status: plasmaflow.api.Status = .Ready,
+    priv steps: u64 = 0,
+    priv visible: Visible = .Invalid,
+    priv mutate: bool,
+}
+
+priv fn publish(mut ctx: plasmaflow.Context, input: u64) -> Result<u64, plasmaflow.Exit> {
+    try {
+        ctx.report("state", "starting")?
+        let value = read(mut ctx, input)?
+        ctx.report("state", "ready")?
+        value
+    }
+}
+
+priv fn view_of(trace: Transcript, input: Case) -> Visible {
+    let owner = plasmaflow.reports.Owner { run: if input.authorized { 16 } else { 8 } }
+    let limit: u64 = if input.space { 2 } else { 0 }
+    match try trace.project(owner, .{ events: limit }) {
+        .Err(.Projection(.Limit)) => .Limit,
+        .Err(.Projection(.Denied)) => .Denied,
+        .Err(_) => .Invalid,
+        .Ok(index) => visible_head(index),
+    }
+}
+
+priv fn visible_head(index: plasmaflow.reports.Projection) -> Visible {
+    let .Some(last) = index.latest("", "state") else { return .Invalid }
+    if last.revision == 1 && last.previous.is_none() && index.len() == 1 { return .First }
+    if last.revision == 3 && last.previous == .Some(1) && index.len() == 2 { return .Replacement }
+    .Invalid
+}
+
+impl verify.Sut<bool, Case> for Observer {
+    fn reset(mut observer: Self) { observer.visible = .Invalid }
+
+    fn apply(mut observer: Self, input: Case) fails { verify.Refused } {
+        let scenario = example()
+        if input.cancel { scenario.cancel_ms = .Some(105) }
+        let outcome: plasmaflow.activation.Outcome = if input.confirmed { .Confirmed("8") } else { .Inconclusive }
+        scenario.stubs.push(fixture("", 0, 1, "7", 110, move outcome))
+        let script = Script.new(scenario) catch { _ => fail verify.Refused {} }
+        let trace = script.rehearse_result<u64, u64>(publish) catch { _ => fail verify.Refused {} }
+        let before = trace.clone()
+        observer.visible = view_of(trace, input)
+        trace.replay_result<u64, u64>(publish) catch { _ => fail verify.Refused {} }
+        if trace != before || trace.summary().dispatches != 1 { fail verify.Refused {} }
+        observer.status = trace.summary().status
+        observer.steps = trace.summary().steps
+        if observer.mutate && observer.visible == .Limit { observer.status = .Failed }
+    }
+
+    fn observe(_observer: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for Observer {
+    fn save(_observer: Self) -> bool { false }
+    fn restore(mut observer: Self, move _saved: bool) { observer.visible = .Invalid }
+}
+
+priv fn independent(_s: bool, input: Case, observer: Observer) -> bool {
+    let status: plasmaflow.api.Status = match (input.confirmed, input.cancel) {
+        (true, false) => .Complete,
+        (true, true) => .Cancelled,
+        (false, true) => .Cancelling,
+        (false, false) => .Executing,
+    }
+    let steps: u64 = if !input.confirmed { 1 } else if input.cancel { 2 } else { 3 }
+    if observer.status != status || observer.steps != steps { return false }
+    if !input.authorized { return observer.visible == .Denied }
+    if !input.space { return observer.visible == .Limit }
+    if status == .Complete { return observer.visible == .Replacement }
+    observer.visible == .First
+}
+
+priv fn check_replay(mutate: bool) -> verify.Proof<Case> needs { std.test.Asserts } {
+    let spec = verify.spec<Spec, bool, Case>(Spec {})
+    let found = spec.try_explore(.{ name: "independent projection" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 16, depth: 1, .. } }
+    let observer = Observer { mutate }
+    spec.try_refine_out(found.space, mut observer, .{ name: "rehearsal and restored owner" }, { s => s }, independent)
+}
+
+test "projection capacity and reader identity leave committed decisions and restored outcomes unchanged" {
+    check_replay(false).assert_proved()
+}
+
+test "turning a projection limit into workflow failure violates output refinement" {
+    assert check_replay(true) is .Violated { .. }
+}

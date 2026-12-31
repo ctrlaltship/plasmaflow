@@ -1,0 +1,88 @@
+namespace plasmaflow.scenarios
+
+/// Tasks have one claim. Same-time completions use declaration order.
+@derive(Eq, std.Json)
+pub struct TaskReply {
+    pub address: Address,
+    pub operation: plasmaflow.definition.Operation,
+    pub at_ms: u64,
+    pub outcome: plasmaflow.parallel.Outcome,
+}
+
+/// A candidate delivery for the named race. A task may still win first.
+@derive(Eq, std.Json)
+pub struct Offer {
+    pub address: Address,
+    pub wait: u64,
+    pub delivery: u64,
+    pub at_ms: u64,
+    pub outcome: plasmaflow.parallel.Outcome,
+}
+
+/// A simulated coordination owner acknowledges one exact request.
+@derive(Eq, std.Json)
+pub struct Exchange {
+    pub address: Address,
+    pub request: plasmaflow.interrun.Request,
+    pub at_ms: u64,
+    pub answer: plasmaflow.interrun.Answer,
+}
+
+priv fn validate_partial(partial: Option<str>) fails { Error } {
+    if partial is .Some(body) {
+        plasmaflow.codec.validate(body) catch { _ => fail .InvalidScript }
+    }
+}
+
+priv fn validate_outcome(outcome: plasmaflow.parallel.Outcome) fails { Error } {
+    match outcome {
+        .Value(body) => plasmaflow.codec.validate(body) catch { _ => fail .InvalidScript },
+        .Stopped(partial) => validate_partial(partial)?,
+        .Failed { reason, partial } => {
+            if !plasmaflow.definition.valid_name(reason) { fail .InvalidScript }
+            validate_partial(partial)?
+        },
+    }
+}
+
+priv fn index_tasks(tasks: Vec<TaskReply>, calls: Map<Target, u64>) -> Map<Target, u64> fails { Error } {
+    let positions: Map<Target, u64> = Map.new()
+    for index in 0..tasks.len() {
+        let task = tasks[index]
+        if !valid_address(task.address) || !plasmaflow.definition.valid_name(task.operation.name) {
+            fail .InvalidScript
+        }
+        plasmaflow.codec.validate(task.operation.input) catch { _ => fail .InvalidScript }
+        validate_outcome(task.outcome)?
+        let target = Target { address: task.address.clone(), operation: task.operation.name.clone() }
+        if positions.contains(target) || calls.contains(target) { fail .Duplicate(task.address.clone()) }
+        positions.insert(move target, index)
+    }
+    move positions
+}
+
+priv fn index_offers(offers: Vec<Offer>) -> Map<Address, u64> fails { Error } {
+    let positions: Map<Address, u64> = Map.new()
+    for index in 0..offers.len() {
+        let offer = offers[index]
+        if !valid_address(offer.address) || offer.address.item.is_some() { fail .InvalidScript }
+        validate_outcome(offer.outcome)?
+        if positions.contains(offer.address) { fail .Duplicate(offer.address.clone()) }
+        positions.insert(offer.address.clone(), index)
+    }
+    move positions
+}
+
+priv fn index_exchanges(exchanges: Vec<Exchange>) -> Map<Address, u64> fails { Error } {
+    let positions: Map<Address, u64> = Map.new()
+    for index in 0..exchanges.len() {
+        let exchange = exchanges[index]
+        if !valid_address(exchange.address) || exchange.address.item.is_some()
+            || !exchange.request.accepts(exchange.answer) { fail .InvalidScript }
+        if plasmaflow.codec.encoded_size(exchange.request) > plasmaflow.codec.MAX_PAYLOAD_BYTES
+            || plasmaflow.codec.encoded_size(exchange.answer) > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .ByteLimit }
+        if positions.contains(exchange.address) { fail .Duplicate(exchange.address.clone()) }
+        positions.insert(exchange.address.clone(), index)
+    }
+    move positions
+}

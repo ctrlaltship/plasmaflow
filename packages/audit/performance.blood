@@ -1,0 +1,61 @@
+namespace plasmaflow.audit
+
+priv const WORKLOAD_RECORDS: u64 = 64
+
+priv fn prepared_row(high: Anchor, revision: u64) -> plasmaflow.store.Record fails { Error } {
+    let prior = plasmaflow.types.Fence { revision: revision - 1, ..high.head }
+    let committed = plasmaflow.types.Fence { revision, ..high.head }
+    let event = if revision == 1 {
+        let start = plasmaflow.api.Start { handle: high.handle(), workflow: "loop", version: "v1", input: "1" }
+        plasmaflow.durable.encode(start) catch { reason => fail .InvalidRecord(reason) }
+    } else {
+        let command = plasmaflow.durable.Mutation {
+            expected: prior, command: revision, at_ms: 10,
+            event: .Propose(.Request(.{ name: "item", occurrence: revision - 2, action: .Record("1") })),
+        }
+        plasmaflow.durable.encode(command) catch { reason => fail .InvalidRecord(reason) }
+    }
+    plasmaflow.store.Record {
+        prior, committed, event, wake_at: .Some(0), command: if revision == 1 { 0 } else { revision },
+    }
+}
+
+priv fn workload() -> Checkpoint fails { Error } {
+    let high = Anchor { owner: .{ run: 1 }, head: .{ run: 1, program: 1, revision: WORKLOAD_RECORDS } }
+    let bundle = Checkpoint { seal: .{ anchor: high, format: FORMAT, bytes: 0, checksum: 0 }, frames: [] }
+    for revision in 1..=WORKLOAD_RECORDS {
+        let row = prepared_row(high, revision)?
+        let encoded = encode(high.owner, row, MAX_FRAME_BYTES)?
+        bundle.seal.bytes += encoded.len()
+        bundle.seal.checksum = std.hash.crc32c_from(bundle.seal.checksum, encoded)
+        bundle.frames.push(move encoded)
+    }
+    move bundle
+}
+
+/// Includes canonical decoding, both checksum layers and real durable restoration.
+pub fn bench_verify_checkpoint_64(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(bundle) = try workload() else { return 0 }
+    let sum: u64 = 0
+    while b.step() {
+        let checked = try verify_checkpoint(bundle.seal.anchor, .{}, bundle)
+        let .Ok(image) = move checked else { return 0 }
+        sum = sum.wrapping_add(image.inspect().history_bytes.black_box())
+        image.close()
+    }
+    sum
+}
+
+/// Inspect a previously checked image and its final command without a replay.
+pub fn bench_checkpoint_summary(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(bundle) = try workload() else { return 0 }
+    let checked = try verify_checkpoint(bundle.seal.anchor, .{}, bundle)
+    let .Ok(image) = move checked else { return 0 }
+    defer image.close()
+    let sum: u64 = 0
+    while b.step() {
+        if !image.has_command(WORKLOAD_RECORDS.black_box()) { return 0 }
+        sum = sum.wrapping_add(image.inspect().history_bytes.black_box())
+    }
+    sum
+}

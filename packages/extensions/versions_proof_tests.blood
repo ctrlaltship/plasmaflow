@@ -1,0 +1,111 @@
+namespace plasmaflow.extensions
+
+@derive(Copy, Eq)
+priv struct ReferenceCase {
+    priv kind: Kind,
+    priv same_space: bool,
+    priv current: bool,
+    priv exists: bool,
+}
+
+@derive(Copy)
+priv struct ReferenceSpec {}
+
+impl verify.Named<ReferenceCase> for ReferenceSpec {
+    fn action_name(_model: Self, input: ReferenceCase) -> str {
+        let kind = match input.kind { .Branch => "branch", .Local => "local", .Tag => "tag" }
+        "$kind owner=${input.same_space} expected=${input.current} exists=${input.exists}"
+    }
+}
+
+impl verify.Model<bool, ReferenceCase> for ReferenceSpec {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<ReferenceCase>) {
+        for kind in [Kind.Local, .Branch, .Tag] {
+            for mask in 0..8 {
+                out.push(.{ kind, same_space: mask & 1 != 0, current: mask & 2 != 0, exists: mask & 4 != 0 })
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _input: ReferenceCase) -> Option<bool> { .Some(state) }
+}
+
+priv struct ReferenceProbe {
+    priv head: Option<Head> = .None,
+    priv rejected: Option<Error> = .None,
+    priv mutate: bool,
+}
+
+impl verify.Snapshot<bool> for ReferenceProbe {
+    fn save(_probe: Self) -> bool { false }
+    fn restore(mut probe: Self, move _saved: bool) { probe.head = .None; probe.rejected = .None }
+}
+
+priv fn install(mut repo: MemoryVersions, kind: Kind, expected: Option<Head>, revision: Revision)
+    -> Head fails { verify.Refused } {
+    Versions.publish(mut repo, .{ name: name(kind), expected, revision }) catch { _ => fail verify.Refused {} }
+}
+
+impl verify.Sut<bool, ReferenceCase> for ReferenceProbe {
+    fn reset(mut probe: Self) { probe.head = .None; probe.rejected = .None }
+
+    fn apply(mut probe: Self, input: ReferenceCase) fails { verify.Refused } {
+        let repo = MemoryVersions.new(.{ space: space() })
+        let first = Versions.snapshot(mut repo, .{}) catch { _ => fail verify.Refused {} }
+        let second = Versions.snapshot(mut repo, .{ files: [file("x", "item")] }) catch { _ => fail verify.Refused {} }
+        let original = install(mut repo, input.kind, .None, first)?
+        let middle = install(mut repo, input.kind, .Some(original), second)?
+        let current = install(mut repo, input.kind, .Some(middle), first)?
+        let expected = if input.current || probe.mutate { current } else { original }
+        let target = second
+        if !input.same_space { target.space.owner.lineage = 3 }
+        if !input.exists { target.number = 3 }
+        let request = Publish { name: name(input.kind), expected: .Some(expected), revision: target }
+        let result = try Versions.publish(mut repo, request)
+        probe.head = Versions.resolve(repo, request.name) catch { _ => fail verify.Refused {} }
+        probe.rejected = .None
+        match move result {
+            .Ok(head) => if probe.head != .Some(head) { fail verify.Refused {} },
+            .Err(reason) => probe.rejected = .Some(move reason),
+        }
+        for kind in [Kind.Local, .Branch, .Tag] {
+            if kind == input.kind { continue }
+            let other = Versions.resolve(repo, name(kind)) catch { _ => fail verify.Refused {} }
+            if other.is_some() { fail verify.Refused {} }
+        }
+    }
+
+    fn observe(_probe: Self) -> bool { false }
+}
+
+priv fn expected_head(_s: bool, input: ReferenceCase, probe: ReferenceProbe) -> bool {
+    let .Some(head) = probe.head else { return false }
+    if head.revision.space != space() { return false }
+    if input.same_space && input.current && input.exists {
+        return probe.rejected.is_none() && head.revision.number == 2 && head.generation == 4
+    }
+    if head.revision.number != 1 || head.generation != 3 { return false }
+    if !input.same_space { return probe.rejected == .Some(.Denied) }
+    if !input.exists { return probe.rejected == .Some(.Missing) }
+    probe.rejected == .Some(.Stale)
+}
+
+priv fn check_references(mutate: bool) -> verify.Proof<ReferenceCase> needs { std.test.Asserts } {
+    let spec = verify.spec<ReferenceSpec, bool, ReferenceCase>(ReferenceSpec {})
+    let found = spec.try_explore(.{ name: "reference publication" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 24, depth: 1, .. } }
+    let probe = ReferenceProbe { mutate }
+    spec.try_refine_out(found.space, mut probe, .{ name: "version store" }, { state => state }, expected_head)
+}
+
+test "all reference kinds check ownership, revision existence and generation after ABA" {
+    check_references(false).assert_proved()
+}
+
+test "publishing on a stale generation violates reference refinement" {
+    assert check_references(true) is .Violated { .. }
+}

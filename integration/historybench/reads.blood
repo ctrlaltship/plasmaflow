@@ -1,0 +1,63 @@
+namespace historybench
+
+priv const QUERY_BATCH: u64 = 512
+priv const QUERY_SAMPLES: u64 = 16
+
+/// A replay observes one head, then exactly the pages covering this suffix.
+priv fn verify_reads(before: Counts, suffix: u64) needs { Measurements } fails { Failure } {
+    let size = plasmaflow.store.PAGE_SIZE.to_u64()
+    let expected = Counts {
+        heads: before.heads + 1,
+        pages: before.pages + (suffix + size - 1) / size,
+        rows: before.rows + suffix,
+        ..before
+    }
+    expect(Measurements.counts() == expected, "wrong journal reads or unexpected mutation")?
+}
+
+priv fn refresh(mut replica: plasmaflow.durable.Session, writer: plasmaflow.durable.Session, suffix: u64)
+    -> Sample needs { Counters, Measurements, plasmaflow.store.Journal }
+    fails { Failure, plasmaflow.durable.Error } {
+    let before = Measurements.counts()
+    expect(replica.fence().revision + suffix == writer.fence().revision, "incorrect follower lag")?
+    let span = Counters.sample()
+    let outcome = try replica.refresh()
+    let sample = elapsed(span)
+    outcome?
+    verify_reads(before, suffix)?
+    expect(replica.query() == writer.query() && replica.usage() == writer.usage(), "refresh diverged")?
+    sample
+}
+
+priv fn local_query(session: plasmaflow.durable.Session, expected: plasmaflow.api.View) -> std.perf.BenchStats
+    needs { Counters, Measurements } fails { Failure } {
+    let before = Measurements.counts()
+    let times = Series {}
+    for batch in 0..(QUERY_SAMPLES + 1) {
+        let correct: u64 = 0
+        let span = Counters.sample()
+        for _ in 0..QUERY_BATCH {
+            if (session.query() == expected).black_box() { correct += 1 }
+        }
+        let sample = elapsed(span)
+        expect(correct == QUERY_BATCH, "query returned a different view")?
+        if batch != 0 { collect(mut times, sample) }
+    }
+    expect(Measurements.counts() == before, "local query touched the journal")?
+    summary(times, QUERY_BATCH)
+}
+
+priv fn cold_open(scenario: Scenario, saved: Evidence) -> Sample
+    needs { Counters, Measurements, plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let handle = admission(scenario).handle
+    let before = Measurements.counts()
+    let span = Counters.sample()
+    let attempt = try plasmaflow.durable.open(handle)
+    let sample = elapsed(span)
+    let session = move attempt?
+    defer session.close()
+    verify_reads(before, frame_count(scenario))?
+    let history_bytes = check_session(session, scenario, saved.view.bytes)?
+    expect(history_bytes == saved.history_bytes && session.query() == saved.view, "cold reopen diverged")?
+    sample
+}

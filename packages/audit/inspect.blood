@@ -1,0 +1,133 @@
+namespace plasmaflow.audit
+
+/// These diagnostics exclude inputs, outputs, step names, provider requests,
+/// message text and artifact locators. Administrative usage is a subset of work.
+@derive(Eq, std.Json)
+pub struct Diagnostics {
+    pub anchor: Anchor,
+    pub status: plasmaflow.api.Status,
+    pub paused: bool,
+    pub steps: u64,
+    pub history_bytes: u64,
+    pub work_bytes: u64,
+    pub administrative_bytes: u64,
+    pub cleanup_bytes: u64,
+    pub recovery_bytes: u64,
+    pub deadline_ms: Option<u64>,
+    pub wake_at: Option<u64>,
+    pub active_tasks: u64,
+    pub next_task: Option<u64>,
+    pub parked_group: Option<u64>,
+    pub drive_ready: bool,
+    pub coordinating: bool,
+    pub closing: bool,
+}
+
+pub fn Image.inspect(image: Image) -> Diagnostics {
+    let session = image.reader.session
+    let history = session.history()
+    let usage = session.usage()
+    Diagnostics {
+        anchor: image.reader.anchor, status: session.status(), paused: session.paused(),
+        steps: history.len(), history_bytes: history.bytes_through(history.len()), work_bytes: usage.work,
+        administrative_bytes: usage.administrative, cleanup_bytes: usage.cleanup, recovery_bytes: usage.recovery,
+        deadline_ms: session.deadline(),
+        wake_at: session.wake_at(), active_tasks: session.active_tasks(),
+        next_task: session.next_claim(), parked_group: session.parked_id(),
+        drive_ready: session.drive_ready(), coordinating: session.obligation().is_some(), closing: session.closing().is_some(),
+    }
+}
+
+pub fn Image.has_command(image: Image, command: u64) -> bool { image.reader.commands.contains(command) }
+
+@derive(Copy, Eq, std.Json)
+pub enum Kind { Operation, Timer, Clock, Value, Signal, Inbox, Publication, Parallel, Coordination }
+
+@derive(Copy, Eq, std.Json)
+pub struct StepUsage {
+    pub ordinal: u64,
+    pub kind: Kind,
+    pub depth: u32,
+    pub occurrence: u64,
+    pub bytes: u64,
+}
+
+priv fn kind(action: plasmaflow.definition.Action) -> Kind {
+    match action {
+        .Call(_) => .Operation,
+        .Sleep(_) | .SleepUntil(_) => .Timer,
+        .Now => .Clock,
+        .Record(_) => .Value,
+        .Signal(_) => .Signal,
+        .Inbox(_) => .Inbox,
+        .Publish(_) => .Publication,
+        .Parallel(_) => .Parallel,
+        .Coordinate(_) => .Coordination,
+    }
+}
+
+priv fn footprint(entry: plasmaflow.history.Entry, ordinal: u64, bytes: u64) -> StepUsage {
+    StepUsage { ordinal, bytes, kind: kind(entry.step.action), depth: entry.step.depth, occurrence: entry.step.occurrence }
+}
+
+/// A receipt contains post-commit state and storage accounting. It carries no
+/// payload, provider request, response or authority to run an operation.
+@derive(Copy, Eq, std.Json)
+pub struct Receipt {
+    pub command: u64,
+    pub revision: u64,
+    pub epoch: u64,
+    pub wake_at: Option<u64>,
+    pub steps: u64,
+    pub bytes: u64,
+    pub status: plasmaflow.api.Status,
+    pub paused: bool,
+}
+
+priv fn receipt(row: plasmaflow.store.Record, session: plasmaflow.durable.Session) -> Receipt {
+    Receipt {
+        command: row.command, revision: row.committed.revision, epoch: row.committed.epoch, wake_at: row.wake_at,
+        steps: session.history().len(), bytes: row.event.len(), status: session.status(), paused: session.paused(),
+    }
+}
+
+pub fn Image.receipt(image: Image, command: u64) -> Option<view Receipt> {
+    image.reader.commands.get_view(command)
+}
+
+pub const MAX_PAGE: u64 = 256
+
+priv fn page_count(offset: u64, count: u64, length: u64) -> u64 fails { Error } {
+    if count == 0 || count > MAX_PAGE || offset > length { fail .Limit }
+    std.num.min(count, length - offset)
+}
+
+/// Command keys are inserted in committed order and never removed.
+pub fn Image.timeline(image: Image, offset: u64, count: u64) -> [Receipt] fails { Error } {
+    let events = image.reader.commands.values_view()
+    let take = page_count(offset, count, events.len())?
+    events[offset..(offset + take)]
+}
+
+/// Offset counts completed steps. Returned ordinals are one-based, matching
+/// the publication revisions of a workflow history.
+pub fn Image.steps(image: Image, offset: u64, count: u64) -> Vec<StepUsage> fails { Error } {
+    let history = image.reader.session.history()
+    let take = page_count(offset, count, history.len())?
+    let steps: Vec<StepUsage> = Vec.with_capacity(take)
+    let previous = history.bytes_through(offset)
+    for position in offset..(offset + take) {
+        let .Some(entry) = history.at(position) else { fail .Corrupt }
+        let total = history.bytes_through(position + 1)
+        steps.push(footprint(entry, position + 1, total - previous))
+        previous = total
+    }
+    move steps
+}
+
+/// The host separately authorizes access to report text and references.
+pub fn Image.project(image: Image, caller: plasmaflow.reports.Owner, budget: plasmaflow.reports.Budget)
+    -> plasmaflow.reports.Projection fails { Error } {
+    if caller != image.reader.anchor.owner { fail .Denied }
+    image.reader.session.history().project(caller, budget) catch { reason => fail .Projection(reason) }
+}

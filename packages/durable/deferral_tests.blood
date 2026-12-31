@@ -45,6 +45,10 @@ test "cancelling a deferred execution removes the wake without another attempt" 
     restore(mut session, entry(session.fence(), 7, .Control(.Cancel), .None)?)?
     assert session.status() == .Cancelled
     assert session.deadline().is_none() && session.pending().is_none()
-    let resume = entry(session.fence(), 900, .Operation(.{ identity, command: .Resume }), .None)?
-    assert (try restore(mut session, resume)) is .Err(.Operation(.Stale))
+    let ended = session.query()
+    assert (try session.cancellation(identity)) is .Err(.Operation(.Stale))
+    let resume = entry(ended.fence, 900, .Operation(.{ identity, command: .Resume }), .None)?
+    // No worker may mutate a terminal run, even with its former lease.
+    assert (try restore(mut session, resume)) is .Err(.Rejected(.WrongState))
+    assert session.query() == ended && session.wake_at().is_none()
 }

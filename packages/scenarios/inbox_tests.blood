@@ -1,0 +1,140 @@
+namespace plasmaflow.scenarios
+
+priv fn keyed(mut ctx: plasmaflow.Context, _input: u64) -> Result<u64, plasmaflow.Exit> {
+    try {
+        ctx.sleep_until("pause", 110)?
+        let early = ctx.wait_signal<u64>("approval", .{
+            channel: "release", key: .Some("one"), deadline_ms: .Some(125),
+        })?
+        let later = ctx.wait_signal<u64>("approval", .{
+            channel: "release", key: .Some("one"), deadline_ms: .Some(180),
+        })?
+        let news = ctx.wait_news("publish", .{ key: "index", after: 0 })?
+        if early != .Timeout { fail plasmaflow.Exit {} }
+        let .Delivered(value) = later else { fail plasmaflow.Exit {} }
+        let .Delivered(position) = news else { fail plasmaflow.Exit {} }
+        value + position
+    }
+}
+
+test "a queued signal survives timeout and duplicate delivery while news wakes a separate wait" {
+    let scenario = example()
+    let command = plasmaflow.inbox.Command.Signal(.{
+        id: "reply", channel: "release", key: .Some("one"), payload: "17", available_ms: 130,
+    })
+    scenario.inbox.push(.{ at_ms: 103, command: command.clone() })
+    scenario.inbox.push(.{ at_ms: 104, command })
+    scenario.inbox.push(.{ at_ms: 140, command: .Publish(.{ id: "refresh", key: "index" }) })
+    let trace = Script.new(scenario)?.rehearse_result<u64, u64>(keyed)?
+    assert trace.summary().output == .Some("18") && trace.summary().elapsed_ms == 40
+    assert trace.summary().steps == 4 && trace.summary().inbox_commands == 3
+    assert trace.delivery(scenario.owner(), "reply")? == .Some(.Queued)
+    assert trace.delivery(scenario.owner(), "refresh")? == .Some(.Delivered)
+    trace.replay_result<u64, u64>(keyed)?
+}
+
+priv fn approval(mut ctx: plasmaflow.Context, _input: u64) -> Result<u64, plasmaflow.Exit> {
+    try {
+        let reply = ctx.approval<u64>("check", .{
+            id: "review", choices: ["ok"], reviewers: ["owner"], schema: .Number,
+        })?
+        let .Delivered(answer) = reply else { fail plasmaflow.Exit {} }
+        answer.output
+    }
+}
+
+priv fn decision(actor: str) -> Scheduled {
+    Scheduled { at_ms: 100, after_activations: 1, command: .Decide(.{
+        id: "decide", approval: "review", actor: actor.clone(), choice: "ok", output: "42",
+    }) }
+}
+
+test "approval gates apply at a precise activation and retain the engine's authority checks" {
+    let scenario = example()
+    scenario.inbox.push(decision("owner"))
+    let trace = Script.new(scenario)?.rehearse_result<u64, u64>(approval)?
+    assert trace.summary().output == .Some("42") && trace.summary().elapsed_ms == 0
+    assert trace.delivery(scenario.owner(), "decide")? == .Some(.Delivered)
+    scenario.inbox[0] = decision("other")
+    let denied = try Script.new(scenario)?.rehearse_result<u64, u64>(approval)
+    assert denied is .Err(.Engine(.Inbox(.Unauthorized)))
+    scenario.inbox.clear()
+    let waiting = Script.new(scenario)?.rehearse_result<u64, u64>(approval)?
+    assert waiting.summary().status == .Waiting && waiting.summary().inbox_commands == 0
+    scenario.cancel_ms = .Some(112)
+    let cancelled = Script.new(scenario)?.rehearse_result<u64, u64>(approval)?
+    assert cancelled.summary().status == .Cancelled && cancelled.summary().elapsed_ms == 12
+}
+
+priv fn dialogue(mut ctx: plasmaflow.Context, _input: u64) -> Result<bool, plasmaflow.Exit> {
+    try {
+        let handle = ctx.participant("open", .{ id: "review", kind: .Human })?
+        let asks = ctx.asks("pending", handle)?
+        let .Some(question) = asks.get_view(0) else { fail plasmaflow.Exit {} }
+        let status = ctx.answer("reply", "local", question, true)?
+        let posts = ctx.messages("read", .{ handle })?
+        ctx.end_participant("end", handle)?
+        status == .AlreadyAnswered && posts.len() == 1 && posts[0].post.body == "verified"
+    }
+}
+
+test "participant questions, answers and messages follow recorded order across activations" {
+    let scenario = example()
+    let handle = plasmaflow.inbox.Handle { session: 1, generation: 1 }
+    let question = plasmaflow.inbox.Question { id: "q", handle, prompt: "Ready?", schema: .Bool }
+    scenario.inbox.push(.{ at_ms: 100, after_activations: 1, command: .Ask(question.clone()) })
+    scenario.inbox.push(.{ at_ms: 100, after_activations: 1, command: .Post(.{
+        id: "post", handle, author: "review", body: "verified",
+    }) })
+    scenario.inbox.push(.{ at_ms: 100, after_activations: 2,
+        command: .Answer(plasmaflow.inbox.answer("outside", question, true)),
+    })
+    let trace = Script.new(scenario)?.rehearse_result<u64, bool>(dialogue)?
+    assert trace.summary().inbox_commands == 3 && trace.summary().output == .Some("true")
+    assert trace.delivery(scenario.owner(), "outside")? == .Some(.Delivered)
+    assert trace.delivery(scenario.owner(), "local")? == .Some(.AlreadyAnswered)
+    trace.replay_result<u64, bool>(dialogue)?
+}
+
+priv fn attach(mut ctx: plasmaflow.Context, input: u64) -> Result<bool, plasmaflow.Exit> {
+    try {
+        let call = plasmaflow.operation<plasmaflow.reports.Capture, u64>("save", .Reconcile, input)
+        let result = ctx.step("upload", move call)?
+        let sources: Vec<plasmaflow.reports.Reference> = []
+        if result is .Saved(reference) { sources.push(reference.clone()) }
+        let available = !sources.is_empty()
+        ctx.artifact("record", move result)?
+        ctx.report("review", "completed", move sources)?
+        available
+    }
+}
+
+test "archive expiry preserves report identities, references and typed workflow decisions" {
+    let scenario = example()
+    scenario.namespace_id = 9
+    scenario.lineage = 3
+    let owner = scenario.owner()
+    let archive = plasmaflow.reports.Archive.new(owner, .{ allow_bytes: true, retention_ms: 5 })
+    defer archive.close()
+    let captured = archive.capture_bytes("upload", [0, 9])?
+    scenario.stubs.push(.{
+        target: .{ address: .{ name: "upload" }, operation: "save" }, input: "7", recovery: .Reconcile,
+        response: .{ outcome: .Confirmed(std.json.encode(captured)) },
+    })
+    let trace = Script.new(scenario)?.rehearse_result<u64, bool>(attach)?
+    assert trace.summary().output == .Some("true")
+    archive.seal(.{ outcome: .Completed, at_ms: 100 })?
+    assert archive.prune(105) == 2
+    trace.replay_result<u64, bool>(attach)?
+    let index = trace.project(owner, .{})?
+    let .Some(last) = index.latest("", "review") else { fail Error.InvalidScript }
+    let .Report(note) = last.entry.content else { fail Error.InvalidScript }
+    assert note.sources.len() == 1 && note.sources[0].bytes == 2
+    assert (try archive.read(owner, note.sources[0], 0, 1)) is .Err(.Expired)
+    let wrong = owner
+    wrong.lineage += 1
+    assert (try trace.project(wrong, .{})) is .Err(.Projection(.Denied))
+    wrong = owner
+    wrong.namespace_id += 1
+    assert (try trace.delivery(wrong, "unknown")) is .Err(.Projection(.Denied))
+}

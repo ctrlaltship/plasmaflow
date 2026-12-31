@@ -6,6 +6,7 @@ pub fn Run.lease(run: Run) -> Option<plasmaflow.leases.Lease> {
 }
 
 pub fn Run.authorize_worker(run: Run, at: u64, worker: u64) fails { Error } {
+    if terminal(run.phase) { fail .WrongState }
     run.authority.authorize(at, worker) catch { reason => fail .Lease(reason) }
 }
 

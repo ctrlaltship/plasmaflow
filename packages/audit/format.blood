@@ -1,0 +1,101 @@
+namespace plasmaflow.audit
+
+pub const FORMAT: u32 = 1
+priv const MAX_SEAL_BYTES: u64 = 1024
+priv const METADATA_ALLOWANCE: u64 = 2048
+priv const MAX_JSON_ESCAPE: u64 = 6
+pub const MAX_FRAME_BYTES: u64 = MAX_JSON_ESCAPE * plasmaflow.store.MAX_EVENT_BYTES + METADATA_ALLOWANCE
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    UnknownRun, Denied, Limit, UnsupportedVersion, Corrupt, Sequence, DuplicateCommand,
+    Incomplete, Poisoned, Cancelled, Output, Storage(plasmaflow.store.Fault), InvalidRecord(plasmaflow.durable.Error),
+    Projection(plasmaflow.reports.Error),
+}
+
+/// Independent reader limits apply before the workflow manifest can be trusted.
+@derive(Copy, Eq)
+pub struct Budget {
+    pub records: u64 = 100000,
+    pub bytes: u64 = 134217728,
+}
+
+/// The authority to select an archive and the exact database high-water mark
+/// are supplied by the host, separately from any serialized frames.
+@derive(Copy, Eq, std.Json)
+pub struct Anchor {
+    pub owner: plasmaflow.reports.Owner,
+    pub head: plasmaflow.types.Fence,
+}
+
+pub fn Anchor.handle(anchor: Anchor) -> plasmaflow.api.Handle {
+    plasmaflow.api.Handle { run: anchor.head.run, program: anchor.head.program }
+}
+
+priv fn check_anchor(anchor: Anchor, budget: Budget) fails { Error } {
+    let head = anchor.head
+    let limit = std.i64.MAX.to_u64()
+    if anchor.owner.run != head.run { fail .Denied }
+    if head.run == 0 || head.revision == 0 || head.run > limit || head.program > limit
+        || head.epoch > limit || head.revision > limit { fail .Corrupt }
+    if head.revision > budget.records || budget.bytes == 0 { fail .Limit }
+}
+
+/// CRC32C catches accidental changes. The host authenticates the seal and the
+/// backing archive. A checksum alone cannot establish provenance.
+@derive(Eq, std.Json)
+pub struct Seal {
+    pub format: u32,
+    pub anchor: Anchor,
+    pub bytes: u64,
+    pub checksum: u32,
+}
+
+pub fn Seal.decode(encoded: str) -> Seal fails { Error } {
+    if encoded.len() > MAX_SEAL_BYTES { fail .Limit }
+    let seal = plasmaflow.codec.decode<Seal>(encoded, MAX_SEAL_BYTES) catch { _ => fail .Corrupt }
+    if seal.format != FORMAT { fail .UnsupportedVersion }
+    move seal
+}
+
+/// The convenience collector keeps the frames separate. Streaming readers
+/// never need to decode an unbounded array of records.
+@derive(Eq)
+pub struct Checkpoint {
+    pub seal: Seal,
+    pub frames: Vec<str>,
+}
+
+@derive(Eq, std.Json)
+priv struct Frame {
+    priv format: u32,
+    priv owner: plasmaflow.reports.Owner,
+    priv record: plasmaflow.store.Record,
+}
+
+priv fn check_record(row: plasmaflow.store.Record) fails { Error } {
+    if row.event.len() > plasmaflow.store.MAX_EVENT_BYTES { fail .Limit }
+    let limit = std.i64.MAX.to_u64()
+    if row.command > limit || row.event.contains("\0") { fail .Corrupt }
+    if row.wake_at is .Some(due) && due > limit { fail .Corrupt }
+}
+
+priv fn encode(owner: plasmaflow.reports.Owner, row: plasmaflow.store.Record, remaining: u64)
+    -> str fails { Error } {
+    check_record(row)?
+    if row.event.len() > remaining { fail .Limit }
+    let frame = Frame { format: FORMAT, owner, record: row.clone() }
+    let size = plasmaflow.codec.encoded_size(frame)
+    if size > MAX_FRAME_BYTES || size > remaining { fail .Limit }
+    std.json.encode(frame)
+}
+
+priv fn decode(owner: plasmaflow.reports.Owner, encoded: str, remaining: u64)
+    -> plasmaflow.store.Record fails { Error } {
+    if encoded.len() > remaining || encoded.len() > MAX_FRAME_BYTES { fail .Limit }
+    let frame = plasmaflow.codec.decode<Frame>(encoded, MAX_FRAME_BYTES) catch { _ => fail .Corrupt }
+    if frame.format != FORMAT { fail .UnsupportedVersion }
+    if frame.owner != owner { fail .Denied }
+    check_record(frame.record)?
+    move frame.record
+}

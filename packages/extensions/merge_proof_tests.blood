@@ -1,0 +1,108 @@
+namespace plasmaflow.extensions
+
+@derive(Copy, Eq, std.Json)
+priv enum Content { Absent, First, Second, Conflict, Invalid }
+
+@derive(Copy, Eq, std.Json)
+priv struct Edits { priv base: Content, priv ours: Content, priv theirs: Content }
+
+@derive(Copy)
+priv struct MergeSpec {}
+
+impl verify.Model<bool, Edits> for MergeSpec {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<Edits>) {
+        let options = [Content.Absent, .First, .Second]
+        for base in options {
+            for ours in options {
+                for theirs in options { out.push(.{ base, ours, theirs }) }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _input: Edits) -> Option<bool> { .Some(state) }
+}
+
+impl verify.Named<Edits> for MergeSpec {
+    fn action_name(_model: Self, input: Edits) -> str { std.json.encode(input) }
+}
+
+priv fn manifest_for(content: Content) -> Manifest {
+    match content {
+        .First => .{ files: [file("x", "first")] },
+        .Second => .{ files: [file("x", "second")] },
+        _ => .{},
+    }
+}
+
+priv fn remember(mut repo: MemoryVersions, content: Content) -> Revision fails { verify.Refused } {
+    Versions.snapshot(mut repo, manifest_for(content)) catch { _ => fail verify.Refused {} }
+}
+
+priv fn contents(repo: MemoryVersions, revision: Revision) -> Content fails { verify.Refused } {
+    let source = Versions.materialize(repo, revision) catch { _ => fail verify.Refused {} }
+    for content in [Content.Absent, .First, .Second] {
+        if source == manifest_for(content) { return content }
+    }
+    .Invalid
+}
+
+@derive(Copy)
+priv struct MergeProbe {
+    priv mutate: bool,
+    priv result: Content = .Invalid,
+}
+
+impl verify.Snapshot<bool> for MergeProbe {
+    fn save(_probe: Self) -> bool { false }
+    fn restore(mut probe: Self, move _saved: bool) { probe.result = .Invalid }
+}
+
+impl verify.Sut<bool, Edits> for MergeProbe {
+    fn reset(mut probe: Self) { probe.result = .Invalid }
+
+    fn apply(mut probe: Self, input: Edits) fails { verify.Refused } {
+        let repo = MemoryVersions.new(.{ space: space(), max_files: 1, max_bytes: 2, max_versions: 4 })
+        let base = remember(mut repo, input.base)?
+        let ours = remember(mut repo, input.ours)?
+        let theirs = remember(mut repo, input.theirs)?
+        probe.result = match try merge(mut repo, base, ours, theirs) {
+            .Ok(result) if result.number == 4 => contents(repo, result)?,
+            .Err(.MergeConflict("x")) => {
+                let unused = remember(mut repo, .Absent)?
+                if unused.number != 4 { fail verify.Refused {} }
+                if probe.mutate { input.theirs } else { .Conflict }
+            },
+            _ => .Invalid,
+        }
+        if contents(repo, base)? != input.base || contents(repo, ours)? != input.ours
+            || contents(repo, theirs)? != input.theirs { probe.result = .Invalid }
+    }
+
+    fn observe(_probe: Self) -> bool { false }
+}
+
+priv fn reconciled(_state: bool, input: Edits, probe: MergeProbe) -> bool {
+    if input.ours == input.theirs || input.theirs == input.base { return probe.result == input.ours }
+    if input.ours == input.base { return probe.result == input.theirs }
+    probe.result == .Conflict
+}
+
+priv fn check_merge(mutate: bool) -> verify.Proof<Edits> needs { std.test.Asserts } {
+    let spec = verify.spec<MergeSpec, bool, Edits>(MergeSpec {})
+    let found = spec.try_explore(.{ name: "three-way file merge" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 27, depth: 1, .. } }
+    let probe = MergeProbe { mutate }
+    spec.try_refine_out(found.space, mut probe, .{ name: "workspace merge" }, { state => state }, reconciled)
+}
+
+test "all additions, deletions and edits of one path preserve immutable sources and reject conflicts" {
+    check_merge(false).assert_proved()
+}
+
+test "choosing a conflicting side silently violates file merge refinement" {
+    assert check_merge(true) is .Violated { .. }
+}

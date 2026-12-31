@@ -97,3 +97,17 @@ test "the finite value profile rejects an out-of-alphabet signal before replay" 
     restore(mut session, valid)?
     assert session.status() == .Ready
 }
+
+test "a terminal result ends the lease even before its deadline" {
+    let owner = restore_start(initial().handle, open_row()?)?
+    defer owner.close()
+    restore(mut owner, lease_entry(owner, 1, 23, .Claim(100), .Some(101))?)?
+    let base = owner.fence()
+    let last = entry(base, 2, .Propose(.Complete), .None)?
+    last.event = encode(Mutation {
+        expected: base, command: last.command, worker: 23, at_ms: 2, event: .Propose(.Complete),
+    })?
+    restore(mut owner, last)?
+    assert owner.lease().is_none()
+    assert (try owner.authorize_worker(3, 23)) is .Err(.Rejected(.WrongState))
+}

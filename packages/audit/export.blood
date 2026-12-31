@@ -1,0 +1,65 @@
+namespace plasmaflow.audit
+
+/// Pin the source once. Later commits cannot extend an export already in progress.
+pub fn pin(owner: plasmaflow.reports.Owner, program: u64) -> Anchor
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let current = plasmaflow.store.Journal.head(owner.run) catch { reason => fail .Storage(reason) }
+    let .Some(head) = current else { fail .UnknownRun }
+    if head.run != owner.run || head.program != program { fail .Denied }
+    Anchor { owner, head }
+}
+
+priv fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record>
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let rows = plasmaflow.store.Journal.page(run, after) catch { reason => fail .Storage(reason) }
+    if rows.is_empty() || rows.len() > plasmaflow.store.PAGE_SIZE.to_u64() { fail .Incomplete }
+    move rows
+}
+
+priv fn emit_page(mut reader: Reader, rows: Vec<plasmaflow.store.Record>, offset: u64,
+    emit: (move str) -> Result<(), Error>) fails { Error } {
+    for index in offset..rows.len() {
+        if reader.session.fence().revision == reader.anchor.head.revision { break }
+        let row = rows[index]
+        let encoded = encode(reader.anchor.owner, row, remaining(reader))?
+        fold(mut reader, encoded, row)?
+        emit(move encoded)?
+    }
+}
+
+priv fn write_tail(mut reader: Reader, emit: (move str) -> Result<(), Error>) -> Seal
+    needs { plasmaflow.store.Journal } fails { Error } {
+    while reader.session.fence().revision < reader.anchor.head.revision {
+        let cursor = reader.session.fence()
+        let rows = page(cursor.run, cursor.revision)?
+        emit_page(mut reader, rows, 0, emit)?
+    }
+    seal(reader)?
+}
+
+/// Stage each validated frame privately. Publish the entire result only after
+/// this function returns a seal. On error the sink must discard its staging area.
+pub fn write_to(anchor: Anchor, budget: Budget, emit: (move str) -> Result<(), Error>) -> Seal
+    needs { plasmaflow.store.Journal } fails { Error } {
+    check_anchor(anchor, budget)?
+    let rows = page(anchor.head.run, 0)?
+    let first = encode(anchor.owner, rows[0], budget.bytes)?
+    let reader = start(anchor, budget, first, rows[0])?
+    defer reader.close()
+    emit(move first)?
+    emit_page(mut reader, rows, 1, emit)?
+    write_tail(mut reader, emit)?
+}
+
+pub fn write_suffix(move image: Image, next: Anchor, emit: (move str) -> Result<(), Error>) -> Seal
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let reader = Image.extend(move image, next)?
+    defer reader.close()
+    write_tail(mut reader, emit)?
+}
+
+pub fn capture(anchor: Anchor, budget: Budget) -> Checkpoint needs { plasmaflow.store.Journal } fails { Error } {
+    let frames: Vec<str> = []
+    let result = write_to(anchor, budget, { move frame => frames.push(move frame); .Ok(()) })?
+    Checkpoint { seal: result, frames }
+}

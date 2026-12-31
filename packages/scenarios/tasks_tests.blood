@@ -1,0 +1,185 @@
+namespace plasmaflow.scenarios
+
+priv fn lookup(input: u64) -> plasmaflow.Call<u64> {
+    plasmaflow.operation("lookup", .Repeatable, input)
+}
+
+priv fn reply(move address: Address, input: u64, at_ms: u64, move outcome: plasmaflow.parallel.Outcome)
+    -> TaskReply {
+    TaskReply {
+        address, operation: .{ name: "lookup", input: std.json.encode(input), recovery: .Repeatable },
+        at_ms, outcome,
+    }
+}
+
+priv fn child_key(key: str) -> Address {
+    .{ scope: plasmaflow.definition.segment("", "c", "phase", 0), name: "batch", item: .Some(key.clone()) }
+}
+
+priv fn batch(mut ctx: plasmaflow.Context, _input: u64) -> Result<Vec<u64>, plasmaflow.Exit> {
+    try ctx.scope<Vec<u64>>("phase", { mut nested =>
+        try {
+            let results = nested.each("batch", 2, [
+                plasmaflow.item("red", lookup(1)), plasmaflow.item("blue", lookup(2)),
+                plasmaflow.item("green", lookup(3)),
+            ])?
+            let order: Vec<u64> = []
+            for item in results {
+                if item.outcome is .Failed { reason: "refused", partial: .Some("5") } { order.push(0) }
+                order.push(item.ordinal)
+            }
+            order.push(nested.now()?)
+            move order
+        }
+    })
+}
+
+priv fn batch_case() -> Scenario {
+    let scenario = example()
+    scenario.tasks.push(reply(child_key("blue"), 2, 110, .Value("22")))
+    scenario.tasks.push(reply(child_key("red"), 1, 150, .Value("11")))
+    scenario.tasks.push(reply(child_key("green"), 3, 120, .Value("33")))
+    move scenario
+}
+
+test "batch candidates preserve scoped keys and record completion order independently of result order" {
+    let scenario = batch_case()
+    let encoded = std.json.encode(scenario)
+    assert std.json.decode<Scenario>(encoded)? == scenario
+    let script = Script.new(scenario)?
+    let trace = script.rehearse_result<u64, Vec<u64>>(batch)?
+    assert trace.summary().output == .Some("[3,1,2,150]")
+    assert trace.summary().dispatches == 3 && trace.summary().observations == 3
+    assert trace.summary().elapsed_ms == 50 && trace.summary().steps == 2
+    trace.replay_result<u64, Vec<u64>>(batch)?
+    assert script.rehearse_result<u64, Vec<u64>>(batch)? == trace
+    scenario.tasks[1].at_ms = 110
+    let tied = Script.new(scenario)?.rehearse_result<u64, Vec<u64>>(batch)?
+    assert tied.summary().output == .Some("[2,1,3,120]")
+    scenario.tasks.swap(0, 1)
+    let swapped = Script.new(scenario)?.rehearse_result<u64, Vec<u64>>(batch)?
+    assert swapped.summary().output == .Some("[1,2,3,120]")
+}
+
+test "a failed item prevents further dispatch and the admitted prefix drains before replay" {
+    let scenario = batch_case()
+    let _ = scenario.tasks.pop()?
+    scenario.tasks[0].outcome = .Failed { reason: "refused", partial: .Some("5") }
+    let trace = Script.new(scenario)?.rehearse_result<u64, Vec<u64>>(batch)?
+    assert trace.summary().output == .Some("[2,0,1,150]")
+    assert trace.summary().dispatches == 2 && trace.summary().observations == 2
+    trace.replay_result<u64, Vec<u64>>(batch)?
+    scenario.tasks[0].outcome = .Value("22")
+    assert (try Script.new(scenario)?.rehearse_result<u64, Vec<u64>>(batch)) is .Err(.Missing(_))
+    scenario.tasks[0].operation.recovery = .Reconcile
+    assert (try Script.new(scenario)?.rehearse_result<u64, Vec<u64>>(batch)) is .Err(.RequestMismatch(_))
+}
+
+priv fn race(mut ctx: plasmaflow.Context, _input: u64) -> Result<str, plasmaflow.Exit> {
+    try {
+        let first = ctx.start("work", lookup(1))?
+        let second = ctx.start("work", lookup(2))?
+        let winner = ctx.race("first answer", [
+            first.entry("red"), second.entry("blue"), plasmaflow.wait_entry("external", 5),
+        ])?
+        ctx.stop("stop red", first)?
+        let results = ctx.join("settle", [first, second])?
+        if !(results[0].outcome is .Stopped(.Some("70"))) { fail plasmaflow.Exit {} }
+        if !(results[1].outcome is .Value(22)) { fail plasmaflow.Exit {} }
+        move winner.key
+    }
+}
+
+priv fn race_case() -> Scenario {
+    let scenario = example()
+    scenario.tasks.push(reply(.{ name: "work" }, 1, 150, .Stopped(.Some("70"))))
+    scenario.tasks.push(reply(.{ name: "work", occurrence: 1 }, 2, 120, .Value("22")))
+    scenario.offers.push(.{
+        address: .{ name: "first answer" }, wait: 5, delivery: 70, at_ms: 115, outcome: .Value("13"),
+    })
+    move scenario
+}
+
+test "a race accepts the earliest delivery, stops the loser and joins both issued handles" {
+    let scenario = race_case()
+    let offered = Script.new(scenario)?.rehearse_result<u64, str>(race)?
+    assert offered.summary().output == .Some("\"external\"")
+    assert offered.summary().elapsed_ms == 50 && offered.summary().deliveries == 1
+    offered.replay_result<u64, str>(race)?
+    scenario.offers[0].at_ms = 120
+    let task = Script.new(scenario)?.rehearse_result<u64, str>(race)?
+    assert task.summary().output == .Some("\"blue\"")
+    assert task.summary().elapsed_ms == 50 && task.summary().deliveries == 0
+    task.replay_result<u64, str>(race)?
+}
+
+test "same-time cancellation withdraws queued work and drains the one issued permission" {
+    let scenario = race_case()
+    scenario.start.limits.parallelism = 1
+    scenario.cancel_ms = .Some(150)
+    scenario.offers.clear()
+    let _ = scenario.tasks.pop()?
+    let trace = Script.new(scenario)?.rehearse_result<u64, str>(race)?
+    assert trace.summary().status == .Cancelled && trace.summary().steps == 2
+    assert trace.summary().dispatches == 1 && trace.summary().observations == 1
+    assert trace.summary().elapsed_ms == 50 && trace.summary().output.is_none()
+    trace.replay_result<u64, str>(race)?
+}
+
+priv fn overlap(mut ctx: plasmaflow.Context, input: u64) -> Result<u64, plasmaflow.Exit> {
+    try {
+        let _ = ctx.start("work", lookup(1))?
+        read(mut ctx, input)?
+    }
+}
+
+test "background work settles during a serial call or delays the release of a returned value" {
+    let scenario = example()
+    scenario.tasks.push(reply(.{ name: "work" }, 1, 115, .Value("11")))
+    scenario.stubs.push(fixture("", 0, 1, "7", 140, .Confirmed("8")))
+    let early = Script.new(scenario)?.rehearse_result<u64, u64>(overlap)?
+    assert early.summary().elapsed_ms == 40 && early.summary().output == .Some("8")
+    assert early.transitions()[3].event is .Parallel(.Finish { .. })
+    early.replay_result<u64, u64>(overlap)?
+    scenario.tasks[0].at_ms = 190
+    let late = Script.new(scenario)?.rehearse_result<u64, u64>(overlap)?
+    assert late.summary().elapsed_ms == 90 && late.summary().output == .Some("8")
+    assert late.transitions()[5].event is .Parallel(.Finish { .. })
+    late.replay_result<u64, u64>(overlap)?
+}
+
+test "invalid task evidence, duplicate keys and unsanctioned stopped results are refused" {
+    let scenario = batch_case()
+    scenario.tasks[0].outcome = .Failed { reason: "bad", partial: .Some("0 ") }
+    assert (try Script.new(scenario)) is .Err(.InvalidScript)
+    scenario.tasks[0].outcome = .Stopped(.None)
+    let invalid = try Script.new(scenario)?.rehearse_result<u64, Vec<u64>>(batch)
+    assert invalid is .Err(.Engine(.Parallel(.MissingStop)))
+    scenario.tasks[0].address = child_key("red")
+    assert (try Script.new(scenario)) is .Err(.Duplicate(_))
+}
+
+test "the benchmark workload issues and replays all 64 tasks through eight available slots" {
+    let scenario = scheduled_batch()
+    let trace = Script.new(scenario)?.rehearse_result<u64, u64>(batch_workflow)?
+    assert trace.summary().output == .Some("64") && trace.summary().dispatches == REPLAY_STEPS
+    assert trace.summary().elapsed_ms == REPLAY_STEPS && trace.summary().observations == REPLAY_STEPS
+    trace.replay_result<u64, u64>(batch_workflow)?
+}
+
+priv fn withdraw(mut ctx: plasmaflow.Context, input: u64) -> Result<bool, plasmaflow.Exit> {
+    try {
+        let handle = ctx.start("work", lookup(input))?
+        ctx.stop("withdraw", handle)?
+        let results = ctx.join("settle", [handle])?
+        results[0].outcome is .Stopped(.None)
+    }
+}
+
+test "stopping a queued handle before yielding consumes no operation response" {
+    let scenario = example()
+    let trace = Script.new(scenario)?.rehearse_result<u64, bool>(withdraw)?
+    assert trace.summary().output == .Some("true") && trace.summary().dispatches == 0
+    assert trace.summary().observations == 0 && trace.summary().steps == 3
+    trace.replay_result<u64, bool>(withdraw)?
+}

@@ -1,0 +1,99 @@
+namespace plasmaflow.scenarios
+
+priv const REPLAY_STEPS: u64 = 64
+priv const FIXTURE_COUNT: u64 = 1024
+priv const PROBES: u64 = 64
+
+priv fn workload() -> Scenario {
+    Scenario {
+        start: .{ handle: .{ run: 1, program: 1 }, workflow: "loop", version: "v1", input: "$REPLAY_STEPS" },
+    }
+}
+
+priv fn loop_workflow(mut ctx: plasmaflow.Context, count: u64) -> Result<(), plasmaflow.Exit> {
+    try {
+        for index in 0..count { ctx.sleep_until("item", index)? }
+    }
+}
+
+/// Rebuild a fresh run and rerun the workflow at every proposal boundary.
+pub fn bench_rehearsal_replay_64(mut b: std.perf.Bencher) -> u64 {
+    let scenario = workload()
+    let .Ok(script) = try Script.new(scenario) else { return 0 }
+    let .Ok(trace) = try script.rehearse<u64>(loop_workflow) else { return 0 }
+    let sum: u64 = 0
+    while b.step() {
+        let .Ok(_) = try trace.replay<u64>(loop_workflow) else { return 0 }
+        sum = sum.wrapping_add(trace.summary().steps.black_box())
+    }
+    sum
+}
+
+priv fn scripted_calls() -> Scenario {
+    let scenario = workload()
+    for occurrence in 0..FIXTURE_COUNT {
+        scenario.stubs.push(.{
+            target: .{ address: .{ name: "step", occurrence }, operation: "lookup" },
+            input: "null", recovery: .Repeatable,
+            response: .{ outcome: .Confirmed("true"), at_ms: .Some(occurrence) },
+        })
+    }
+    move scenario
+}
+
+priv fn inspect(script: Script) -> u64 {
+    let sum: u64 = 0
+    let target = Target { address: .{ name: "step" }, operation: "lookup" }
+    for i in 0..PROBES {
+        target.address.occurrence = i * (FIXTURE_COUNT / PROBES)
+        let .Ok(stub) = try script.select(target, "null", .Repeatable) else { return 0 }
+        sum += stub.response.at_ms ?? 0
+    }
+    sum
+}
+
+pub fn bench_select_64_of_1024(mut b: std.perf.Bencher) -> u64 {
+    let scenario = scripted_calls()
+    let .Ok(script) = try Script.new(scenario) else { return 0 }
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(inspect(script).black_box()) }
+    sum
+}
+
+priv const BATCH_WIDTH: u64 = 8
+
+priv fn scheduled_batch() -> Scenario {
+    let scenario = workload()
+    for i in 0..REPLAY_STEPS {
+        scenario.tasks.push(.{
+            address: .{ name: "work", item: .Some("part-$i") },
+            operation: .{ name: "lookup", input: "$i", recovery: .Repeatable },
+            at_ms: REPLAY_STEPS - i, outcome: .Value("$i"),
+        })
+    }
+    move scenario
+}
+
+priv fn batch_workflow(mut ctx: plasmaflow.Context, count: u64) -> Result<u64, plasmaflow.Exit> {
+    try {
+        let items: Vec<plasmaflow.ParallelItem<plasmaflow.Call<u64>>> = []
+        for i in 0..count {
+            let call = plasmaflow.operation<u64, u64>("lookup", .Repeatable, i)
+            items.push(plasmaflow.item("part-$i", move call))
+        }
+        let results = ctx.each("work", BATCH_WIDTH, move items)?
+        results.len()
+    }
+}
+
+/// Claim, observe and settle a width-limited batch through the engine.
+pub fn bench_rehearse_batch_64(mut b: std.perf.Bencher) -> u64 {
+    let scenario = scheduled_batch()
+    let .Ok(script) = try Script.new(scenario) else { return 0 }
+    let sum: u64 = 0
+    while b.step() {
+        let .Ok(trace) = try script.rehearse_result<u64, u64>(batch_workflow) else { return 0 }
+        sum = sum.wrapping_add(trace.summary().dispatches.black_box())
+    }
+    sum
+}

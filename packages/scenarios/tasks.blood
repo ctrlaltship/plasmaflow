@@ -1,0 +1,95 @@
+namespace plasmaflow.scenarios
+
+/// An entry exists only after the engine has committed its claim. The script
+/// index is the tie breaker, independent of hash order or numeric task IDs.
+@derive(Copy, Eq, Ord)
+priv struct Completion {
+    priv at_ms: u64,
+    priv index: u64,
+    priv id: u64,
+    priv execution: u64,
+}
+
+priv struct Group {
+    priv id: u64,
+    priv address: Address,
+    priv offer: Option<u64>,
+}
+
+priv struct Background {
+    priv script: view Script,
+    priv starts: Map<u64, Address> = Map.new(),
+    priv group: Option<Group> = .None,
+    priv pending: std.BinaryHeap<std.Reverse<Completion>> = std.BinaryHeap.new(),
+}
+
+/// A start returns its stable ID immediately. A batch or race keeps the
+/// enclosing address until its drive completes. A join needs no new address.
+priv fn register(mut work: Background, run: plasmaflow.engine.Run,
+    move address: Address, previous: u64) fails { Error } {
+    if run.parked_id() is .Some(id) {
+        let offer = work.script.offers.lookup(address)
+        work.group = .Some(Group { id, address, offer })
+        return
+    }
+    let .Some(entry) = run.history().at(previous) else { return }
+    let .Value(encoded) = entry.result else { fail .ReplayMismatch(run.fence().revision) }
+    let reply = std.json.decode<plasmaflow.parallel.Answer>(encoded) catch {
+        _ => fail .ReplayMismatch(run.fence().revision),
+    }
+    if reply is .Started(id) { work.starts.insert(id, move address) }
+}
+
+priv fn claim_address(mut work: Background, run: plasmaflow.engine.Run, id: u64)
+    -> Address fails { Error } {
+    if move work.starts.remove(id) is .Some(address) { return move address }
+    let .Some(group) = work.group else { fail .ReplayMismatch(run.fence().revision) }
+    if run.parked_id() != .Some(group.id) || id <= group.id { fail .ReplayMismatch(run.fence().revision) }
+    let .Some(task) = run.task_info(id) else { fail .ReplayMismatch(run.fence().revision) }
+    let address = group.address.clone()
+    address.item = .Some(task.name.clone())
+    move address
+}
+
+priv fn claim(mut log: Recording, mut run: plasmaflow.engine.Run, id: u64) fails { Error } {
+    let address = claim_address(mut log.work, run, id)?
+    let .Some(task) = record(mut log, mut run, .Parallel(.Claim(id)))? else {
+        fail .ReplayMismatch(run.fence().revision)
+    }
+    let target = Target { address, operation: task.operation.name.clone(), attempt: task.identity.attempt }
+    let .Some(index) = log.work.script.tasks.lookup(target) else { fail .Missing(move target) }
+    let reply = log.work.script.scenario.tasks[index]
+    if reply.operation != task.operation { fail .RequestMismatch(move target) }
+    let at_ms = std.num.max(log.now_ms, reply.at_ms)
+    if !log.dispatched.insert(target.clone()) { fail .Duplicate(move target.address) }
+    let completion = Completion { at_ms, index, id, execution: task.identity.execution }
+    log.work.pending.push(.{ value: completion })
+}
+
+priv fn complete_task(mut log: Recording, mut run: plasmaflow.engine.Run) fails { Error } {
+    let .Some(next) = log.work.pending.pop() else { fail .ReplayMismatch(run.fence().revision) }
+    let task = next.value
+    let outcome = log.work.script.scenario.tasks[task.index].outcome.clone()
+    let receipt = plasmaflow.parallel.Request.Finish { id: task.id, execution: task.execution, outcome }
+    passive(mut log, mut run, .Parallel(move receipt))?
+    log.observations += 1
+}
+
+priv fn next_offer(work: Background, run: plasmaflow.engine.Run) -> Option<u64> {
+    let .Some(group) = work.group else { return .None }
+    let .Some(index) = group.offer else { return .None }
+    if run.parked_id() != .Some(group.id) { return .None }
+    .Some(work.script.scenario.offers[index].at_ms)
+}
+
+priv fn offer_wait(mut log: Recording, mut run: plasmaflow.engine.Run) fails { Error } {
+    let .Some(group) = log.work.group else { fail .ReplayMismatch(run.fence().revision) }
+    let .Some(index) = group.offer else { fail .ReplayMismatch(run.fence().revision) }
+    let candidate = log.work.script.scenario.offers[index]
+    let receipt = plasmaflow.parallel.Request.Offer {
+        race: group.id, wait: candidate.wait, delivery: candidate.delivery, outcome: candidate.outcome.clone(),
+    }
+    let address = group.address.clone()
+    delivered(mut log, move address)?
+    passive(mut log, mut run, .Parallel(move receipt))?
+}

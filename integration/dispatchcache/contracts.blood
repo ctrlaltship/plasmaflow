@@ -1,0 +1,105 @@
+namespace dispatchcachecheck
+
+priv fn invoke(worker: u64, move method: plasmaflow.tasks.Method) -> plasmaflow.tasks.Receipt
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let reply = plasmaflow.tasks.call(worker, move method)?
+    let .Receipt(receipt) = move reply else { fail .Corrupt }
+    move receipt
+}
+
+priv fn apply(worker: u64, expected: plasmaflow.types.Fence, move action: plasmaflow.tasks.Action)
+    -> plasmaflow.tasks.Receipt needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    invoke(worker, .Act { expected, action })?
+}
+
+priv fn pause_and_resume() -> plasmaflow.types.Fence
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    let first = invoke(WORKER, .Read(target()))?
+    let base = first.state.view.fence
+    let paused = plasmaflow.api.Gateway.send(.{
+        key: 1, at_ms: NOW, request: .{ expected: base, command: .Pause },
+    })?
+    let actual = invoke(WORKER, .Read(target()))?
+    require(actual.state.view.paused && actual.state.view.fence == paused.fence, "stale pause")?
+    let stale = try apply(WORKER, base, .Propose(.Request(step(4))))
+    require(stale is .Err(.Stale), "old fence was accepted")?
+    let denied = try apply(WORKER, paused.fence, .Propose(.Request(step(4))))
+    require(denied is .Err(.Invalid), "paused workflow accepted a proposal")?
+    let resumed = plasmaflow.api.Gateway.send(.{
+        key: 2, at_ms: NOW, request: .{ expected: paused.fence, command: .Resume },
+    })?
+    let active = invoke(WORKER, .Read(target()))?
+    require(!active.state.view.paused && active.state.view.fence == resumed.fence, "stale resume")?
+    resumed.fence
+}
+
+priv fn outside_release() -> plasmaflow.types.Fence
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(target())?
+    defer session.close()
+    let released = session.advance(NOW, .Lease(.Release), WORKER)?
+    let _ = plasmaflow.durable.Applied.passive(move released)?
+    session.fence()
+}
+
+priv fn transfer(base: plasmaflow.types.Fence) -> plasmaflow.types.Fence
+    needs { plasmaflow.transport.Workers, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, plasmaflow.durable.Error, Failure } {
+    let released = outside_release()?
+    require((try invoke(WORKER, .Read(target()))) is .Err(.Stale), "external release was ignored")?
+    require((try apply(WORKER, base, .Lease(.Renew(TTL * 2)))) is .Err(.Stale), "released owner renewed")?
+    let next = apply(SECOND, released, .Lease(.Claim(TTL)))?
+    let held = next.state.view.fence
+    require(held.epoch == base.epoch + 2, "wrong replacement epoch")?
+    require((try invoke(WORKER, .Read(target()))) is .Err(.Stale), "peer read another worker's lease")?
+    require((try apply(WORKER, held, .Lease(.Release))) is .Err(.Stale), "peer released another worker")?
+    let vacant = apply(SECOND, held, .Lease(.Release))?
+    require(vacant.state.lease.is_none(), "retained a released lease")?
+    let original = apply(WORKER, vacant.state.view.fence, .Lease(.Claim(TTL)))?
+    require(original.state.view.fence.epoch == held.epoch + 2, "old identity reused its former lease")?
+    original.state.view.fence
+}
+
+priv fn one_shot(base: plasmaflow.types.Fence)
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error, Failure } {
+    let request = plasmaflow.tasks.Action.Propose(.Request(.{
+        name: "result", action: .Call(.{ name: "calculate", recovery: .Reconcile, input: "21" }),
+    }))
+    let sent = apply(WORKER, base, request.clone())?
+    let .Some(grant) = sent.fresh else { fail Failure { rule: "missing first dispatch" } }
+    require(grant.dispatch == .Some(sent.state.view.fence), "wrong dispatch fence")?
+    let inspected = invoke(WORKER, .Read(target()))?
+    require(inspected.fresh.is_none() && inspected.state == sent.state, "cached read granted execution")?
+    require((try apply(WORKER, base, move request)) is .Err(.Stale), "repeated a successful command")?
+    let vacant = apply(WORKER, sent.state.view.fence, .Lease(.Release))?
+    let owner = apply(SECOND, vacant.state.view.fence, .Lease(.Claim(TTL)))?
+    require(owner.fresh.is_none() && owner.state.pending == inspected.state.pending, "handoff granted a send")?
+    let next = owner.state.view.fence
+    let report = plasmaflow.tasks.Action.Observe { identity: grant.identity, outcome: .Confirmed("42") }
+    require((try apply(WORKER, next, report.clone())) is .Err(.Stale), "former owner submitted evidence")?
+    let done = apply(SECOND, next, move report)?
+    let finished = apply(SECOND, done.state.view.fence, .Propose(.Return("42")))?
+    require(finished.state.lease.is_none() && finished.state.view.output == .Some("42"), "terminal state")?
+    let page = plasmaflow.tasks.Method.Page { expected: finished.state.view.fence, offset: 0, limit: 1 }
+    require((try plasmaflow.tasks.call(SECOND, move page)) is .Err(.Stale), "terminal page remained readable")?
+    require((try invoke(SECOND, .Read(target()))) is .Err(.Stale), "terminal read retained old authority")?
+}
+
+priv fn lifecycle() needs { plasmaflow.transport.Workers, plasmaflow.api.Gateway, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, plasmaflow.durable.Error, Failure } {
+    let current = pause_and_resume()?
+    let owner = transfer(current)?
+    one_shot(owner)?
+}
+
+priv fn exercise(cached: bool) fails { plasmaflow.api.Error, plasmaflow.durable.Error, Failure } {
+    let grants: Vec<plasmaflow.dispatch.Program> = [registration(WORKER), registration(SECOND)]
+    provide { plasmaflow.memory.Journal, Fixed, plasmaflow.durable.TimedGateway, plasmaflow.dispatch.Registered(grants) } {
+        let _ = seed(target(), 4)?
+        if cached {
+            provide { plasmaflow.dispatch.CachedHost(.{ slots: 1 }) } { lifecycle()? }
+        } else {
+            provide { plasmaflow.dispatch.Host } { lifecycle()? }
+        }
+    }
+}

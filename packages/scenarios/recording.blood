@@ -1,0 +1,103 @@
+namespace plasmaflow.scenarios
+
+@derive(Eq, std.Json)
+pub struct Transition {
+    pub revision: u64,
+    pub at_ms: u64,
+    pub event: plasmaflow.engine.Event,
+}
+
+@derive(Eq, std.Json)
+pub struct Summary {
+    pub status: plasmaflow.api.Status,
+    pub steps: u64,
+    pub activations: u64,
+    pub dispatches: u64,
+    pub observations: u64,
+    pub deliveries: u64,
+    pub inbox_commands: u64,
+    pub elapsed_ms: u64,
+    pub output: Option<str>,
+    pub refusal: Option<plasmaflow.definition.Refusal>,
+}
+
+/// The immutable trace contains committed events only. No permit can be
+/// reconstructed by replaying or projecting a transcript.
+@derive(Eq)
+pub struct Transcript {
+    priv start: plasmaflow.api.Start,
+    priv owner: plasmaflow.reports.Owner,
+    priv start_ms: u64,
+    priv transitions: Vec<Transition>,
+    priv summary: Summary,
+}
+
+pub fn Transcript.summary(transcript: Transcript) -> view Summary { transcript.summary }
+pub fn Transcript.transitions(transcript: Transcript) -> [Transition] { transcript.transitions.view_of() }
+pub fn Transcript.start(transcript: Transcript) -> view plasmaflow.api.Start { transcript.start }
+
+priv struct Recording {
+    priv now_ms: u64,
+    priv remaining_bytes: u64,
+    priv remaining_events: u64,
+    priv cancel_ms: Option<u64>,
+    priv inbox: [Scheduled],
+    priv work: Background,
+    priv position: u64 = 0,
+    priv activations: u64 = 0,
+    priv dispatched: Set<Target>,
+    priv delivered: Set<Address>,
+    priv observations: u64 = 0,
+    priv transitions: Vec<Transition> = [],
+}
+
+priv fn begin(script: Script) -> Recording {
+    let scenario = script.scenario
+    Recording {
+        now_ms: scenario.start_ms, cancel_ms: scenario.cancel_ms, inbox: scenario.inbox.view_of(),
+        work: Background { script }, remaining_events: scenario.transition_limit,
+        remaining_bytes: scenario.start.limits.bytes - scenario.start.input.len(),
+        dispatched: Set.new(), delivered: Set.new(),
+    }
+}
+
+priv fn finish(script: Script, run: plasmaflow.engine.Run, move log: Recording) -> Transcript {
+    let output: Option<str> = .None
+    if run.output() is .Some(value) { output = .Some(value.to_owned()) }
+    let summary = Summary {
+        status: run.status(), steps: run.completed_steps(), activations: log.activations,
+        dispatches: log.dispatched.len(), deliveries: log.delivered.len(), observations: log.observations,
+        inbox_commands: log.position,
+        elapsed_ms: log.now_ms - script.scenario.start_ms, refusal: run.refusal(), output,
+    }
+    Transcript {
+        start: script.scenario.start.clone(), start_ms: script.scenario.start_ms, owner: script.scenario.owner(),
+        transitions: move log.transitions, summary,
+    }
+}
+
+priv fn prepare(run: plasmaflow.engine.Run, profile: plasmaflow.api.Profile, at_ms: u64,
+    event: plasmaflow.engine.Event) -> plasmaflow.engine.Update fails { Error } {
+    plasmaflow.durable.validate_event(profile, event) catch { reason => fail .Admission(reason) }
+    run.prepare(run.fence(), at_ms, event.clone()) catch { reason => fail .Engine(reason) }
+}
+
+priv fn record(mut log: Recording, mut run: plasmaflow.engine.Run, move event: plasmaflow.engine.Event)
+    -> Option<plasmaflow.activation.Pending> fails { Error } {
+    if log.remaining_events == 0 { fail .TransitionLimit }
+    let bytes = plasmaflow.codec.encoded_size(event)
+    if bytes > log.remaining_bytes { fail .ByteLimit }
+    let update = prepare(run, log.work.script.scenario.start.profile, log.now_ms, event)?
+    let target = update.target()
+    let permit = run.accept(move update, .Fresh(target)) catch { reason => fail .Engine(reason) }
+    log.remaining_bytes -= bytes
+    log.remaining_events -= 1
+    log.transitions.push(.{ revision: target.revision, at_ms: log.now_ms, event })
+    if move permit is .Some(work) { return .Some(plasmaflow.activation.Permit.into_request(move work)) }
+    .None
+}
+
+priv fn passive(mut log: Recording, mut run: plasmaflow.engine.Run, move event: plasmaflow.engine.Event)
+    fails { Error } {
+    if record(mut log, mut run, move event)?.is_some() { fail .ReplayMismatch(run.fence().revision) }
+}

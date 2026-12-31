@@ -1,0 +1,155 @@
+namespace plasmaflow.extensions
+
+@derive(Copy, Eq, Hash)
+priv enum Stage { Pending, Held, Released, Closed, Invalid }
+
+@derive(Copy, Eq, std.Name)
+priv enum Request { Retry, Alter, Stale, OtherSpace, Claim, Release, Close, OtherActor }
+
+@derive(Copy)
+priv struct ItemSpec {}
+
+impl verify.Named<Request> for ItemSpec {
+    fn action_name(_model: Self, request: Request) -> str { request.name().clone() }
+}
+
+impl verify.Model<Stage, Request> for ItemSpec {
+    fn init(_model: Self, mut out: Vec<Stage>) { out.push(.Pending) }
+
+    fn actions(_model: Self, stage: Stage, mut out: Vec<Request>) {
+        out.push(.Retry)
+        out.push(.Alter)
+        out.push(.Stale)
+        out.push(.OtherSpace)
+        match stage {
+            .Pending => { out.push(.Claim); out.push(.Close) },
+            .Held => { out.push(.Release); out.push(.Close); out.push(.OtherActor) },
+            .Released => out.push(.Close),
+            .Closed => out.push(.Claim),
+            .Invalid => (),
+        }
+    }
+
+    fn step(_model: Self, stage: Stage, request: Request) -> Option<Stage> {
+        .Some(match (stage, request) {
+            (.Pending, .Claim) => .Held,
+            (.Held, .Release) => .Released,
+            (.Held, .Close) => .Closed,
+            _ => stage,
+        })
+    }
+
+    fn check(_model: Self, stage: Stage, mut broken: Vec<verify.FailureId>) {
+        if stage == .Invalid { broken.push(verify.FailureId.invariant("items", .Custom("ownership"))) }
+    }
+}
+
+priv fn attempt(mut board: MemoryBoard, item: Item, request: Request) -> Item fails { Error } {
+    let ticket = item.ticket
+    match request {
+        .Retry => WorkItems.ensure_draft(mut board, draft("one"))?,
+        .Alter => {
+            let mismatch = draft("one")
+            mismatch.title = "changed"
+            WorkItems.ensure_draft(mut board, mismatch)?
+        },
+        .Stale => {
+            ticket.revision = 0
+            WorkItems.change(mut board, change(ticket, 7, .Claim))?
+        },
+        .OtherSpace => {
+            ticket.space.resource = 8
+            WorkItems.change(mut board, change(ticket, 7, .Claim))?
+        },
+        .Claim => WorkItems.change(mut board, change(ticket, 7, .Claim))?,
+        .Close => WorkItems.change(mut board, change(ticket, 7, .Close))?,
+        .Release => WorkItems.change(mut board, change(ticket, 7, .Release))?,
+        .OtherActor => WorkItems.change(mut board, change(ticket, 9, .Close))?,
+    }
+}
+
+priv fn identify(board: MemoryBoard, item: Item) -> Stage {
+    if board.revision() != item.ticket.revision || item.draft != draft("one") { return .Invalid }
+    match (item.state, board.revision()) {
+        (.Pending, 1) => .Pending,
+        (.Claimed(7), 2) => .Held,
+        (.Pending, 3) => .Released,
+        (.Closed, 3) => .Closed,
+        _ => .Invalid,
+    }
+}
+
+@derive(Eq)
+priv struct Prefix {
+    priv accepted: Vec<Request> = [],
+    priv stage: Stage = .Pending,
+}
+
+priv struct BoardProbe {
+    priv prefix: Prefix = .{},
+    priv last: Option<Error> = .None,
+    priv mutate: bool,
+}
+
+impl verify.Snapshot<Prefix> for BoardProbe {
+    fn save(probe: Self) -> Prefix { probe.prefix.clone() }
+    fn restore(mut probe: Self, move saved: Prefix) { probe.prefix = move saved }
+}
+
+impl verify.Sut<Stage, Request> for BoardProbe {
+    fn reset(mut probe: Self) { probe.prefix = Prefix {} }
+
+    fn apply(mut probe: Self, request: Request) fails { verify.Refused } {
+        let board = MemoryBoard.new(space(), 1)
+        let item = WorkItems.ensure_draft(mut board, draft("one")) catch { _ => fail verify.Refused {} }
+        for accepted in probe.prefix.accepted {
+            item = attempt(mut board, item, accepted) catch { _ => fail verify.Refused {} }
+        }
+        if identify(board, item) != probe.prefix.stage { fail verify.Refused {} }
+        let call: Request = if probe.mutate && request == .OtherActor { .Close } else { request }
+        let result = try attempt(mut board, item, call)
+        probe.last = .None
+        match move result {
+            .Err(reason) => probe.last = .Some(move reason),
+            .Ok(reply) => {
+                if request != .Retry { probe.prefix.accepted.push(call) }
+                item = move reply
+            },
+        }
+        let stored = WorkItems.ensure_draft(mut board, draft("one")) catch { _ => fail verify.Refused {} }
+        if stored != item { fail verify.Refused {} }
+        probe.prefix.stage = identify(board, stored)
+    }
+
+    fn observe(probe: Self) -> Stage { probe.prefix.stage }
+}
+
+priv fn justified(stage: Stage, request: Request, probe: BoardProbe) -> bool {
+    match request {
+        .Retry => probe.last.is_none(),
+        .Alter => probe.last == .Some(.Conflict),
+        .Stale => probe.last == .Some(.Stale),
+        .OtherSpace | .OtherActor => probe.last == .Some(.Denied),
+        .Claim if stage == .Pending => probe.last.is_none(),
+        .Release | .Close if stage == .Held => probe.last.is_none(),
+        _ => probe.last == .Some(.WrongState),
+    }
+}
+
+priv fn check_item(mutate: bool) -> verify.Proof<Request> needs { std.test.Asserts } {
+    let spec = verify.spec<ItemSpec, Stage, Request>(ItemSpec {})
+    let found = spec.try_explore(.{ name: "work ownership" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 4, edges: 23, depth: 3, .. } }
+    let probe = BoardProbe { mutate }
+    spec.try_refine_out(found.space, mut probe, .{ name: "board" }, { stage => stage }, justified)
+}
+
+test "one work claim and both release dispositions refine the pending item protocol" {
+    check_item(false).assert_proved()
+}
+
+test "closing an item as a different actor violates ownership refinement" {
+    assert check_item(true) is .Violated { .. }
+}

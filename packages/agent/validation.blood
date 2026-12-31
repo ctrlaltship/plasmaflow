@@ -15,9 +15,9 @@ priv fn validate_state(state: plasmaflow.tasks.State, limits: plasmaflow.api.Lim
     let status = state.view.status
     let fence = state.view.fence
     let max = std.i64.MAX.to_u64()
+    // Receipt bytes include separately reserved cleanup and recovery writes.
     if fence.revision == 0 || fence.revision > max || fence.epoch == 0 || fence.epoch > max
-        || state.now_ms > max || state.view.steps > limits.steps || state.view.steps >= fence.revision
-        || state.view.bytes > limits.bytes {
+        || state.now_ms > max || state.view.steps > limits.steps || state.view.steps >= fence.revision {
         fail .Corrupt
     }
     if terminal(status) && state.lease.is_some() { fail .Corrupt }

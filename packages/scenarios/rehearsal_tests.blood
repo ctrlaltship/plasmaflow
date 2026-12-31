@@ -1,0 +1,197 @@
+namespace plasmaflow.scenarios
+
+priv fn example() -> Scenario {
+    Scenario {
+        start: .{ handle: .{ run: 16, program: 8 }, workflow: "sum", version: "v1", input: "7" },
+        start_ms: 100,
+    }
+}
+
+priv fn fixture(scope: str, occurrence: u64, attempt: u32, input: str, at_ms: u64,
+    move outcome: plasmaflow.activation.Outcome) -> Stub {
+    Stub {
+        target: .{
+            address: .{ scope: scope.clone(), name: "value", occurrence }, operation: "read", attempt,
+        },
+        input: input.clone(), recovery: .Repeatable, response: .{ outcome, at_ms: .Some(at_ms) },
+    }
+}
+
+priv fn read(mut ctx: plasmaflow.Context, input: u64) -> Result<u64, plasmaflow.Exit> {
+    let request = plasmaflow.operation<u64, u64>("read", .Repeatable, input)
+    try ctx.step("value", move request)
+}
+
+priv fn sum(mut ctx: plasmaflow.Context, input: u64) -> Result<u64, plasmaflow.Exit> {
+    try calculate(mut ctx, input)
+}
+
+priv fn calculate(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let started = ctx.now()?
+    let answer = ctx.scope<u64>("phase", { mut nested =>
+        try {
+            nested.report("state", "reading")?
+            let first = read(mut nested, input)?
+            let second = read(mut nested, first)?
+            nested.report("state", "done")?
+            second
+        }
+    })?
+    ctx.sleep_until("deadline", started + 50)?
+    let adjustment = ctx.signal<u64>("credit", "amount")?
+    answer + adjustment + ctx.now()?
+}
+
+priv fn inputs() -> Scenario {
+    let scenario = example()
+    let scope = plasmaflow.definition.segment("", "c", "phase", 0)
+    scenario.stubs.push(fixture(scope, 0, 1, "7", 110, .FencedAbsent))
+    let pending = fixture(scope, 0, 2, "7", 120, .Inconclusive)
+    pending.evidence.push(.{ at_ms: .Some(130), outcome: .Confirmed("8") })
+    scenario.stubs.push(move pending)
+    scenario.stubs.push(fixture(scope, 1, 1, "8", 140, .Confirmed("9")))
+    scenario.signals.push(.{ address: .{ name: "credit" }, channel: "amount", at_ms: 102, payload: "5" })
+    move scenario
+}
+
+test "typed input drives scoped occurrences, retries, evidence, early delivery and replay" {
+    let scenario = inputs()
+    let serialized = std.json.encode(scenario)
+    assert std.json.decode<Scenario>(serialized)? == scenario
+    let script = Script.new(scenario)?
+    let trace = script.rehearse_result<u64, u64>(sum)?
+    let result = trace.summary()
+    assert result.status == .Complete && result.steps == 8 && result.activations == 9
+    assert result.dispatches == 3 && result.observations == 4 && result.deliveries == 1
+    assert result.elapsed_ms == 50 && result.output == .Some("164")
+    assert trace.transitions().len() == 15
+    trace.replay_result<u64, u64>(sum)?
+    let owner = plasmaflow.reports.Owner { run: 16 }
+    let index = trace.project(owner, .{})?
+    let scope = plasmaflow.definition.segment("", "c", "phase", 0)
+    assert index.latest(scope, "state") is .Some(last) && last.previous == .Some(2) && last.revision == 5
+    assert (try trace.project(owner, .{ events: 0 })) is .Err(.Projection(.Limit))
+    assert (try trace.project(.{ run: 17 }, .{})) is .Err(.Projection(.Denied))
+    assert script.rehearse_result<u64, u64>(sum)? == trace
+    assert (try trace.replay_result<u64, u64>(read)) is .Err(.ReplayMismatch(2))
+}
+
+test "a delivery after the wait advances the clock and missing input parks the workflow" {
+    let scenario = inputs()
+    scenario.signals[0].at_ms = 270
+    let late = Script.new(scenario)?.rehearse_result<u64, u64>(sum)?
+    assert late.summary().elapsed_ms == 170 && late.summary().output == .Some("284")
+    scenario.signals.clear()
+    let blocked = Script.new(scenario)?.rehearse_result<u64, u64>(sum)?
+    assert blocked.summary().status == .Waiting && blocked.summary().elapsed_ms == 50
+    blocked.replay_result<u64, u64>(sum)?
+}
+
+test "selector ambiguity, missing scripts and mismatched input fail before a stand-in can answer" {
+    let scenario = example()
+    assert (try Script.new(scenario)?.rehearse_result<u64, u64>(read)) is .Err(.Missing(_))
+    let stub = fixture("", 0, 1, "8", 100, .Confirmed("9"))
+    scenario.stubs.push(stub.clone())
+    assert (try Script.new(scenario)?.rehearse_result<u64, u64>(read)) is .Err(.RequestMismatch(_))
+    scenario.stubs.push(move stub)
+    assert (try Script.new(scenario)) is .Err(.Duplicate(_))
+    scenario.stubs[1].target.address.item = .Some("blue")
+    let script = Script.new(scenario)?
+    let blue = script.select(scenario.stubs[1].target, "8", .Repeatable)?
+    assert blue.target.address.item == .Some("blue")
+    assert (try script.select(scenario.stubs[1].target, "8", .Reconcile)) is .Err(.RequestMismatch(_))
+    scenario.stubs[1].evidence.push(.{ outcome: .Confirmed("10") })
+    assert (try Script.new(scenario)) is .Err(.InvalidScript)
+}
+
+test "unknown effects remain visible while cancellation drains later evidence" {
+    let scenario = example()
+    scenario.stubs.push(fixture("", 0, 1, "7", 110, .Inconclusive))
+    let parked = Script.new(scenario)?.rehearse_result<u64, u64>(read)?
+    assert parked.summary().status == .Executing && parked.summary().dispatches == 1
+    scenario.cancel_ms = .Some(120)
+    let cancelling = Script.new(scenario)?.rehearse_result<u64, u64>(read)?
+    assert cancelling.summary().status == .Cancelling && cancelling.summary().elapsed_ms == 20
+    scenario.stubs[0].evidence.push(.{ at_ms: .Some(130), outcome: .Confirmed("8") })
+    let cancelled = Script.new(scenario)?.rehearse_result<u64, u64>(read)?
+    cancelled.replay_result<u64, u64>(read)?
+    assert cancelled.summary().status == .Cancelled && cancelled.summary().elapsed_ms == 30
+    assert cancelled.summary().steps == 1 && cancelled.summary().dispatches == 1
+    assert cancelled.summary().observations == 2
+}
+
+priv fn timer(mut ctx: plasmaflow.Context, input: u64) -> Result<(), plasmaflow.Exit> {
+    try ctx.sleep("delay", .Milliseconds(input))
+}
+
+test "a simultaneous cancellation precedes a timer and both virtual budgets stop new work" {
+    let scenario = example()
+    scenario.cancel_ms = .Some(107)
+    let trace = Script.new(scenario)?.rehearse<u64>(timer)?
+    trace.replay<u64>(timer)?
+    assert trace.summary().status == .Cancelled && trace.summary().elapsed_ms == 7
+    assert trace.summary().steps == 0
+    scenario.cancel_ms = .Some(100)
+    let early = Script.new(scenario)?.rehearse<u64>(timer)?
+    assert early.summary().status == .Cancelled && early.summary().activations == 0
+    scenario.cancel_ms = .None
+    scenario.activation_limit = 1
+    assert (try Script.new(scenario)?.rehearse<u64>(timer)) is .Err(.ActivationLimit)
+    scenario.activation_limit = 2
+    scenario.transition_limit = 1
+    assert (try Script.new(scenario)?.rehearse<u64>(timer)) is .Err(.TransitionLimit)
+    scenario.transition_limit = 3
+    scenario.start.limits.bytes = 1
+    assert (try Script.new(scenario)?.rehearse<u64>(timer)) is .Err(.ByteLimit)
+}
+
+test "typed refusal and retry exhaustion preserve the failed trace" {
+    let scenario = example()
+    scenario.stubs.push(fixture("", 0, 1, "7", 100, .FencedAbsent))
+    scenario.stubs.push(fixture("", 0, 2, "7", 100, .FencedAbsent))
+    let exhausted = Script.new(scenario)?.rehearse_result<u64, u64>(read)?
+    assert exhausted.summary().status == .Failed && exhausted.summary().dispatches == 2
+    exhausted.replay_result<u64, u64>(read)?
+    scenario.stubs[0].response.outcome = .Confirmed("true")
+    let invalid = Script.new(scenario)?.rehearse_result<u64, u64>(read)?
+    assert invalid.summary().status == .Failed && invalid.summary().refusal == .Some(.InvalidResult)
+    invalid.replay_result<u64, u64>(read)?
+    scenario.start.input = "false"
+    assert (try Script.new(scenario)?.rehearse_result<u64, u64>(read)) is .Err(.InvalidInput)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn check_queries(script: Script) -> u64 { inspect(script) }
+
+test "all indexed selections borrow the script even as occurrences increase" {
+    let scenario = scripted_calls()
+    let script = Script.new(scenario)?
+    assert check_queries(script) == 32256
+}
+
+test "repeated timer occurrences replay every complete prefix identically across fresh runs" {
+    let scenario = workload()
+    let script = Script.new(scenario)?
+    let trace = script.rehearse<u64>(loop_workflow)?
+    assert trace.summary().steps == REPLAY_STEPS && trace.summary().elapsed_ms == REPLAY_STEPS - 1
+    assert trace.summary().activations == REPLAY_STEPS + 1
+    trace.replay<u64>(loop_workflow)?
+    assert script.rehearse<u64>(loop_workflow)? == trace
+}
+
+priv fn positive(mut _ctx: plasmaflow.Context, input: u64) -> Result<bool, plasmaflow.Exit> {
+    .Ok(input > 0)
+}
+
+test "the same finite profile admits Boolean output and refuses non-Boolean replies and parallel steps" {
+    let scenario = example()
+    scenario.start.profile = .Finite
+    let trace = Script.new(scenario)?.rehearse_result<u64, bool>(positive)?
+    assert trace.summary().output == .Some("true")
+    trace.replay_result<u64, bool>(positive)?
+    scenario.stubs.push(fixture("", 0, 1, "7", 110, .Confirmed("8")))
+    let refused = try Script.new(scenario)?.rehearse_result<u64, u64>(read)
+    assert refused is .Err(.Admission(.InvalidPayload))
+    let parallel = try Script.new(scenario)?.rehearse_result<u64, bool>(withdraw)
+    assert parallel is .Err(.Admission(.InvalidPayload))
+}
