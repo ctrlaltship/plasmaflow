@@ -1,0 +1,74 @@
+namespace settlementcheck
+
+priv const PROGRAM: u64 = 84
+priv const START_MS: u64 = 1800000000000
+priv const STEP: u64 = 1
+priv const ADDRESS: str = "c4:cart@0/s5:quote@0/"
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: PROGRAM } }
+
+priv fn launch(run: u64, input: Input, attempts: u32) -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let descriptor = binding()
+    let receipt = plasmaflow.durable.start(.{
+        handle: handle(run), workflow: move descriptor.workflow, version: move descriptor.version,
+        input: std.json.encode(input), limits: .{ attempts },
+    })?
+    require(receipt is .Fresh(_), "settlement run $run already exists")?
+    plasmaflow.durable.open(handle(run))?
+}
+
+priv fn passive(mut session: plasmaflow.durable.Session, now: u64, move event: plasmaflow.engine.Event)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let applied = session.advance(now, move event)?
+    let _ = plasmaflow.durable.Applied.passive(move applied)?
+}
+
+/// Reconstruct the terminal projection and ensure a later drive has no callback or commit.
+priv fn terminal(run: u64, expected: plasmaflow.api.Status)
+    -> plasmaflow.durable.Session needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let view = plasmaflow.durable.query(handle(run))?
+    require(view.status == expected && view.deadline_ms.is_none(), "wrong terminal status on $run")?
+    let session = plasmaflow.durable.open(handle(run))?
+    errdefer session.close()
+    let progress = drive(mut session, LAST_MS, 0, .Inconclusive)?
+    require(progress.reason == .Terminal && progress.activations == 0, "replayed terminal run $run")?
+    require(session.query() == view && session.pending().is_none(), "terminal state changed on $run")?
+    if expected != .Failed {
+        require(session.failure().is_none() && view.failure.is_none(), "failure leaked from $run")?
+    }
+    move session
+}
+
+pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    prepare() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "settlement setup failed with $reason" },
+    }
+}
+
+priv fn prepare() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    begin_propagation()?
+    begin_retries()?
+    begin_cancellations()?
+}
+
+pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
+    recover() catch {
+        Failure { rule } => fail Failure { rule },
+        reason => fail Failure { rule: "settlement recovery failed with $reason" },
+    }
+}
+
+priv fn recover() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    verify_propagation()?
+    finish_retries()?
+    finish_cancellations()?
+}

@@ -34,7 +34,7 @@ priv enum Phase {
 priv enum End {
     Complete(str),
     Cancelled,
-    Failed,
+    Failed(plasmaflow.definition.Failure),
     Rejected(plasmaflow.definition.Refusal),
 }
 
@@ -80,8 +80,14 @@ pub fn Run.status(run: Run) -> plasmaflow.api.Status {
         .Finishing(_) => .Cancelling,
         .Terminal(.Complete(_)) => .Complete,
         .Terminal(.Cancelled) => .Cancelled,
-        .Terminal(.Rejected(_)) | .Terminal(.Failed) => .Failed,
+        .Terminal(.Rejected(_)) | .Terminal(.Failed(_)) => .Failed,
     }
+}
+
+pub fn Run.failure(run: Run) -> Option<view plasmaflow.definition.Failure> {
+    if run.phase is .Terminal(.Failed(failure)) { return .Some(failure) }
+    if run.phase is .Terminal(.Rejected(_)) { return run.history.unhandled() }
+    .None
 }
 
 pub fn Run.refusal(run: Run) -> Option<plasmaflow.definition.Refusal> {
@@ -93,7 +99,6 @@ pub fn Run.snapshot(run: Run) -> plasmaflow.activation.Snapshot fails { Error } 
     if run.paused || !(run.phase is .Ready) { fail .WrongState }
     plasmaflow.activation.Snapshot { base: run.fence, history: run.history }
 }
-
 
 pub fn Run.output(run: Run) -> Option<view str> {
     if run.phase is .Terminal(.Complete(value)) { return .Some(value) }

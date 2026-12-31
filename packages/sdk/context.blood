@@ -13,11 +13,43 @@ pub fn Context.new(move replay: plasmaflow.runtime.Replay) -> Context {
     Context { replay, location: root_location() }
 }
 
-pub fn Context.step<T, C: Request<T>>(mut ctx: Context, name: str, move call: C) -> T fails { Exit } {
-    let step = plasmaflow.definition.Step { name: name.clone(), action: .Call(Request.describe(move call)) }
+/// An unhandled recorded failure yields Exit. The worker recovers its exact cause from replay.
+pub fn Context.step<T, C: Request<T>>(mut ctx: Context, name: str, move call: C,
+    retry: Option<plasmaflow.definition.Retry> = .None) -> T fails { Exit } {
+    let .Some(step) = move call_step(name, Request.describe(move call), false, retry) else {
+        fail invalid_step(mut ctx)
+    }
     let encoded = payload(mut ctx, move step)?
     let output: Option<T> = Request.read<C>(encoded)
     require_value<T>(mut ctx, move output)?
+}
+
+/// Return an admitted failure as data. Suspensions and replay refusals still exit the activation.
+pub fn Context.settle<T, C: Request<T>>(mut ctx: Context, name: str, move call: C,
+    retry: Option<plasmaflow.definition.Retry> = .None)
+    -> Result<T, plasmaflow.definition.Failure> fails { Exit } {
+    let .Some(step) = move call_step(name, Request.describe(move call), true, retry) else {
+        fail invalid_step(mut ctx)
+    }
+    let reply = consume(mut ctx, move step)?
+    if reply is .Failed(failure) { return .Err(failure.clone()) }
+    let .Value(encoded) = reply else { fail invalid_reply(mut ctx) }
+    let output: Option<T> = Request.read<C>(encoded)
+    .Ok(require_value<T>(mut ctx, move output)?)
+}
+
+priv fn invalid_step(mut ctx: Context) -> Exit {
+    ctx.replay.reject(.InvalidStep)
+    Exit {}
+}
+
+/// Only the workflow call site may opt in to settlement and delayed retries.
+priv fn call_step(name: str, move operation: plasmaflow.definition.Operation,
+    settle: bool, retry: Option<plasmaflow.definition.Retry>) -> Option<plasmaflow.definition.Step> {
+    if operation.settle.is_some() || operation.retry.is_some() { return .None }
+    if settle { operation.settle = .Some(true) }
+    operation.retry = retry
+    .Some(.{ name: name.clone(), action: .Call(move operation) })
 }
 
 pub fn Context.signal<T: std.Json>(mut ctx: Context, name: str, channel: str) -> T fails { Exit } {

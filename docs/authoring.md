@@ -40,6 +40,7 @@ Use `rehearse<I>` and `replay<I>` for unit workflows. The [executable scenarios]
 | `namespace_id`, `lineage` | Together with the start handle, these bind every projection and receipt read to the exact run owner. |
 | `target.address` | Exact step name, scope, zero-based same-name occurrence and optional item key. The root scope is empty. A nested scope can be built with `plasmaflow.definition.segment(parent, "c", name, occurrence)`. |
 | `target.operation`, `target.attempt` | Exact operation name and one-based attempt. A retry selects a new stub. |
+| `settle`, `retry` | Match the workflow's exact handling mode and retry schedule. Every attempt of the same call uses the same policy. |
 | `response`, `evidence` | One transmission and zero or more follow-up observations. Evidence may follow only an inconclusive observation. Evidence consumes no new dispatch. |
 | `tasks` | One conclusive reply for each issued start or batch item. Supply its exact operation and step address, including `item` for a batch. |
 | `offers` | An optional wait ID, delivery ID and candidate result at the address of a race. |
@@ -50,6 +51,14 @@ Use `rehearse<I>` and `replay<I>` for unit workflows. The [executable scenarios]
 | `activation_limit`, `transition_limit` | Bound workflow executions and recorded engine events separately. The input and encoded event bodies also consume the run byte limit. |
 
 All instants use Unix milliseconds. Time advances monotonically. An omitted reply time means the current instant. A reply already available at dispatch arrives immediately. Script preparation checks canonical JSON, selector uniqueness, evidence order and budgets. Missing operation stubs and changed request bytes have distinct errors. The serial driver matches `stubs` with an empty item key. The task driver matches `tasks` with the key assigned by the batch. A direct `Script.select` lookup can also include an item key.
+
+### Failure and delayed retries
+
+Use `.Failed` with a definitive cause when the provider knows the operation failed. A partial reply contains canonical JSON. Only the owner can derive exhaustion or child failure. Use `.Inconclusive` when the result remains unknown.
+
+A call through `ctx.step` propagates a recorded failure with the original ordinal, address, reason and partial reply. Read it through `trace.summary().failure`. For `ctx.settle`, set the matching stub's `settle` flag. The workflow receives the failure as data and can publish its own fallback report.
+
+The [failure examples](../packages/scenarios/failure_tests.blood) use a retryable result at 110 ms and a 10 ms backoff. The next reply is already available at 115 ms. Its attempt cannot begin before 120 ms. A cancellation at 120 ms prevents that dispatch.
 
 ### Parallel work and virtual time
 

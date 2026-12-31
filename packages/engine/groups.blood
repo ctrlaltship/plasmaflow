@@ -74,9 +74,10 @@ priv fn observe_task(run: Run, target: plasmaflow.types.Fence, identity: plasmaf
     let id = identity.step - TASK_BASE
     let .Some(task) = run.task(id) else { fail .WrongExecution }
     if task.identity != identity { fail .WrongExecution }
-    if evidence is .FencedAbsent && run.operations.has_receipt(identity) { fail .Operation(.ReceiptConflict) }
+    validate_outcome(run, identity, evidence)?
     let outcome: plasmaflow.parallel.Outcome = match move evidence {
         .Confirmed(value) => .Value(move value),
+        .Failed(cause) => .Failed { reason: move cause.reason, partial: move cause.partial },
         .Inconclusive => return Change { phase: run.phase.clone() },
         .FencedAbsent => if task.cancelling { .Stopped(.None) } else {
             .Failed { reason: "fenced absence", partial: .None }
@@ -86,3 +87,8 @@ priv fn observe_task(run: Run, target: plasmaflow.types.Fence, identity: plasmaf
 }
 
 pub fn Run.active_tasks(run: Run) -> u64 { run.group.active_count() }
+
+pub fn Run.owns_task(run: Run, identity: plasmaflow.activation.Identity) -> bool {
+    if identity.run != run.fence.run || identity.step < TASK_BASE || identity.attempt != 1 { return false }
+    run.group.execution(identity.step - TASK_BASE) == .Some(identity.execution)
+}

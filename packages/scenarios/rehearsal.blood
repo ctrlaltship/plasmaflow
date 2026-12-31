@@ -14,7 +14,8 @@ priv fn respond(script: Script, mut log: Recording, mut run: plasmaflow.engine.R
     let target = Target {
         address: address.clone(), operation: request.operation.name.clone(), attempt: request.identity.attempt,
     }
-    let stub = script.select(target, request.operation.input, request.operation.recovery)?
+    let call = request.operation
+    let stub = script.select(target, call.input, call.recovery, call.settles(), call.retry)?
     if !log.dispatched.insert(move target) { fail .Duplicate(address.clone()) }
     let next = observe(mut log, mut run, request.identity, stub.response)?
     for evidence in stub.evidence {
@@ -29,6 +30,11 @@ priv fn answer(script: Script, mut log: Recording, mut run: plasmaflow.engine.Ru
     let next = Option.Some(move first)
     while move next is .Some(request) {
         next = respond(script, mut log, mut run, address, request)?
+        if next.is_none() && run.status() == .Sleeping {
+            let .Some(due) = run.deadline() else { fail .ReplayMismatch(run.fence().revision) }
+            if !advance(mut log, mut run, .Some(due))? { return }
+            next = record(mut log, mut run, .Wake)?
+        }
     }
     if run.status() == .Executing { let _ = advance(mut log, mut run, .None)? }
 }

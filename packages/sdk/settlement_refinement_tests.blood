@@ -1,0 +1,256 @@
+namespace plasmaflow
+
+// A history prefix, an optional suffix and a fresh activation. Replay itself
+// never changes the history, even after a refused or interrupted callback.
+@derive(Copy, Eq, Hash, std.Json, std.Variants)
+priv enum Saved { Value, Final, Refused, Exhausted, WrongAddress, WrongOrdinal, Retryable, Malformed }
+
+@derive(Copy, Eq, Hash, std.Json)
+priv struct Source { priv settled: bool, priv reply: Saved }
+
+@derive(Copy, Eq, Hash)
+priv struct Prefix {
+    priv source: Option<Source> = .None,
+    priv suffix: bool = false,
+}
+
+@derive(Copy, Eq, std.Json, std.Variants)
+priv enum Callback { Propagate, Swallow, Continue, ForceExit }
+
+@derive(Copy, Eq, std.Json)
+priv enum Event {
+    Save(Source),
+    Append,
+    Interrupt,
+    Invoke { settled: bool, callback: Callback },
+}
+
+@derive(Copy)
+priv struct Settlement {}
+
+impl verify.Named<Event> for Settlement {
+    fn action_name(_model: Self, event: Event) -> str { std.json.encode(event) }
+}
+
+impl verify.Model<Prefix, Event> for Settlement {
+    fn init(_model: Self, mut out: Vec<Prefix>) { out.push(Prefix {}) }
+
+    fn actions(_model: Self, state: Prefix, mut out: Vec<Event>) {
+        out.push(.Interrupt)
+        if state.source.is_some() && !state.suffix { out.push(.Append) }
+        for settled in [false, true] {
+            if state.source.is_none() {
+                for reply in Saved.values() { out.push(.Save(.{ settled, reply })) }
+            }
+            for callback in Callback.values() { out.push(.Invoke { settled, callback }) }
+        }
+    }
+
+    fn step(_model: Self, state: Prefix, event: Event) -> Option<Prefix> {
+        match event {
+            .Save(source) => .Some(.{ source: .Some(source) }),
+            .Append => .Some(.{ suffix: true, ..state }),
+            .Invoke { .. } | .Interrupt => .Some(state),
+        }
+    }
+
+    fn check(_model: Self, state: Prefix, mut violations: Vec<verify.FailureId>) {
+        if state.suffix && state.source.is_none() {
+            violations.push(verify.FailureId.invariant("suffix", .Custom("missing first call")))
+        }
+    }
+}
+
+@derive(Eq)
+priv enum Feedback { Exited, Value(u64), Failure(plasmaflow.definition.Failure) }
+
+@derive(Eq)
+priv struct Observation {
+    priv decision: plasmaflow.definition.Decision,
+    priv received: Feedback = .Exited,
+    priv steps: u64 = 0,
+}
+
+priv fn refused(reason: plasmaflow.definition.Refusal) -> Observation { .{ decision: .Reject(reason) } }
+
+priv fn definitive(reply: Saved) -> bool {
+    reply == .Final || reply == .Refused || reply == .Exhausted
+}
+
+priv fn expected_failure(reply: Saved) -> plasmaflow.definition.Failure {
+    let disposition: plasmaflow.definition.Disposition = match reply {
+        .Refused => .Refused,
+        .Exhausted => .Exhausted,
+        _ => .Final,
+    }
+    .{
+        ordinal: 0, address: "s7:inspect@0/",
+        cause: .{ disposition, reason: "out of stock", partial: .Some(r#"{"reserved":2}"#) },
+    }
+}
+
+/// The recorded call determines whether the failure is data or terminates the callback.
+priv fn expected_replay(source: Source, suffix: bool, callback: Callback) -> Observation {
+    if source.reply != .Value && !definitive(source.reply) { return refused(.InvalidResult) }
+    let exits = !source.settled && source.reply != .Value
+    let received: Feedback = if exits { .Exited }
+        else if source.reply == .Value { .Value(27) } else { .Failure(expected_failure(source.reply)) }
+    let decision: plasmaflow.definition.Decision = if exits && callback == .Continue { .Reject(.InvalidExit) }
+        else if suffix { .Reject(.UnreadHistory) }
+        else if exits && callback == .Swallow { .Reject(.InvalidExit) }
+        else if exits { .Fail(expected_failure(source.reply)) }
+        else if callback == .ForceExit { .Reject(.InvalidExit) }
+        else { .Complete }
+    Observation { decision, received, steps: 1 }
+}
+
+priv fn expected_activation(state: Prefix, event: Event) -> Option<Observation> {
+    if event == .Interrupt {
+        return .Some(refused(if state.source.is_some() { .UnreadHistory } else { .InvalidExit }))
+    }
+    let .Invoke { settled, callback } = event else { return .None }
+    let .Some(source) = state.source else {
+        if callback == .Swallow || callback == .Continue { return .Some(refused(.InvalidExit)) }
+        return .Some(.{ decision: .Request(stock_step(settled)) })
+    }
+    if settled != source.settled { return .Some(refused(.ChangedStep)) }
+    .Some(expected_replay(source, state.suffix, callback))
+}
+
+priv fn save_reply(mut history: plasmaflow.history.History, source: Source) {
+    let step = stock_step(source.settled)
+    if source.reply == .Value {
+        history.append(.{ step, result: .Value("27") })
+        return
+    }
+    let failure = stock_failure(step, 0, .Final)
+    match source.reply {
+        .WrongAddress => failure.address = "different",
+        .WrongOrdinal => failure.ordinal = 1,
+        .Malformed => failure.cause.partial = .Some("1 2"),
+        .Refused => failure.cause.disposition = .Refused,
+        .Exhausted => failure.cause.disposition = .Exhausted,
+        .Retryable => failure.cause.disposition = .Retryable,
+        .Value | .Final => (),
+    }
+    history.append(.{ step, result: .Failed(move failure) })
+}
+
+priv fn classify(reply: plasmaflow.definition.Reply) -> Saved {
+    let .Failed(failure) = reply else { return .Value }
+    if failure.address == "different" { return .WrongAddress }
+    if failure.ordinal == 1 { return .WrongOrdinal }
+    if failure.cause.partial == .Some("1 2") { return .Malformed }
+    match failure.cause.disposition {
+        .Retryable => .Retryable,
+        .Refused => .Refused,
+        .Exhausted => .Exhausted,
+        .Final | .Child => .Final,
+    }
+}
+
+priv fn run_call(mut ctx: Context, settled: bool) -> Feedback fails { Exit } {
+    if !settled { return .Value(ctx.step("inspect", stock())?) }
+    let result = ctx.settle("inspect", stock())?
+    match move result {
+        .Ok(value) => .Value(value),
+        .Err(reason) => .Failure(move reason),
+    }
+}
+
+priv fn activate_history(history: plasmaflow.history.History, settled: bool, callback: Callback) -> Observation {
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    let response = try run_call(mut ctx, settled)
+    let received = match move response {
+        .Ok(reply) => move reply,
+        .Err(_) => Feedback.Exited,
+    }
+    let exited = received is .Exited
+    if exited && callback == .Continue { let _ = try ctx.now() }
+    let result: Result<(), Exit> = if callback == .ForceExit || (exited && callback != .Swallow) {
+        .Err(Exit {})
+    } else { .Ok(()) }
+    let steps = ctx.recorded_steps()
+    Observation { decision: ctx.finish(result), received, steps }
+}
+
+@derive(Copy, Eq)
+priv enum Mutation { None, Invent, OmitPartial, SkipSuffix }
+
+priv struct Machine {
+    priv history: plasmaflow.history.History,
+    priv mutation: Mutation,
+    priv output: Option<Observation> = .None,
+}
+
+impl verify.Snapshot<plasmaflow.history.History> for Machine {
+    fn save(sut: Self) -> plasmaflow.history.History { sut.history.clone() }
+    fn restore(mut sut: Self, move saved: plasmaflow.history.History) { sut.history = move saved; sut.output = .None }
+}
+
+priv fn corrupt(move result: Observation, mutation: Mutation) -> Observation {
+    if mutation == .Invent && result.decision == .Reject(.InvalidExit) {
+        result.decision = .Fail(expected_failure(.Final))
+    }
+    if mutation == .SkipSuffix && result.decision == .Reject(.UnreadHistory) {
+        result.decision = .Complete
+    }
+    if mutation == .OmitPartial && result.received is .Failure(cause) {
+        let changed = cause.clone()
+        changed.cause.partial = .None
+        result.received = .Failure(move changed)
+    }
+    move result
+}
+
+impl verify.Sut<Prefix, Event> for Machine {
+    fn reset(mut sut: Self) { sut.history = plasmaflow.history.History.new(); sut.output = .None }
+
+    fn apply(mut sut: Self, event: Event) fails { verify.Refused } {
+        sut.output = .None
+        let actual = match event {
+            .Save(source) => { save_reply(mut sut.history, source); return },
+            .Append => {
+                sut.history.append(.{ step: .{ name: "later", action: .Now }, result: .Value("3") })
+                return
+            },
+            .Interrupt => {
+                let ctx = Context.new(plasmaflow.runtime.Replay.new(sut.history))
+                Observation { decision: ctx.finish(.Err(Exit {})) }
+            },
+            .Invoke { settled, callback } => activate_history(sut.history, settled, callback),
+        }
+        sut.output = .Some(corrupt(move actual, sut.mutation))
+    }
+
+    fn observe(sut: Self) -> Prefix {
+        let .Some(entry) = sut.history.at(0) else { return Prefix {} }
+        let .Call(operation) = entry.step.action else { return Prefix { suffix: true } }
+        let source = Source { settled: operation.settles(), reply: classify(entry.result) }
+        Prefix { source: .Some(source), suffix: sut.history.len() > 1 }
+    }
+}
+
+priv fn prove_settlement(mutation: Mutation) -> verify.Proof<Event> needs { std.test.Asserts } {
+    let spec = verify.spec<Settlement, Prefix, Event>(Settlement {})
+    let graph = spec.try_explore(.{ name: "settlement and replay exits" })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    assert graph.verdict is .Proved { stats: .Graph { states: 33, edges: 329, depth: 3, .. } }
+    let machine = Machine { mutation, history: plasmaflow.history.History.new() }
+    spec.try_refine_out(
+        graph.space, mut machine, .{ name: "recorded step settlement" },
+        { state => state },
+        { state, event, sut => sut.output == expected_activation(state, event) },
+    )
+}
+
+test "all admitted prefixes and callback exits refine typed failure propagation" {
+    prove_settlement(.None).assert_proved()
+}
+
+test "inventing a failure, dropping its partial or ignoring unread history breaks refinement" {
+    for mutation in [Mutation.Invent, Mutation.OmitPartial, Mutation.SkipSuffix] {
+        assert prove_settlement(mutation) is .Violated { .. }
+    }
+}

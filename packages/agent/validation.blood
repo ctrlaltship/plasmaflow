@@ -23,6 +23,10 @@ priv fn validate_state(state: plasmaflow.tasks.State, limits: plasmaflow.api.Lim
     if terminal(status) && state.lease.is_some() { fail .Corrupt }
     if (status == .Complete) != state.view.output.is_some() { fail .Corrupt }
     if state.view.output is .Some(value) { plasmaflow.codec.validate(value) catch { _ => fail .Corrupt } }
+    if state.view.failure is .Some(failure) {
+        if status != .Failed || failure.ordinal > state.view.steps || failure.address.is_empty()
+            || failure.cause.disposition == .Retryable || !failure.cause.valid() { fail .Corrupt }
+    }
     if status == .Executing && state.pending.is_none() { fail .Corrupt }
     if state.pending.is_some() && !(status is .Executing | .Cancelling) { fail .Corrupt }
     if state.deferred && status != .Executing { fail .Corrupt }
@@ -31,7 +35,8 @@ priv fn validate_state(state: plasmaflow.tasks.State, limits: plasmaflow.api.Lim
         if id.run != fence.run || id.step != state.view.steps || id.attempt == 0 || id.attempt > limits.attempts
             || id.execution == 0 || id.execution > fence.revision || work.dispatch.is_some()
             || work.cancelling != (status == .Cancelling) { fail .Corrupt }
-        if !plasmaflow.api.valid_pin(work.operation.name) { fail .Corrupt }
+        if !work.operation.valid() { fail .Corrupt }
+        if work.operation.retry is .Some(policy) && id.attempt > policy.attempts { fail .Corrupt }
         plasmaflow.codec.validate(work.operation.input) catch { _ => fail .Corrupt }
     }
 }

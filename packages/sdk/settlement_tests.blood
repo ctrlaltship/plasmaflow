@@ -1,0 +1,184 @@
+namespace plasmaflow
+
+priv fn stock() -> Call<u64> { operation("stock", .Repeatable, 7u64) }
+
+priv fn stock_step(settle: bool, retry: Option<plasmaflow.definition.Retry> = .None)
+    -> plasmaflow.definition.Step {
+    let descriptor = plasmaflow.definition.Operation { name: "stock", input: "7", recovery: .Repeatable, retry }
+    if settle { descriptor.settle = .Some(true) }
+    .{ name: "inspect", action: .Call(move descriptor) }
+}
+
+priv fn stock_failure(step: plasmaflow.definition.Step, ordinal: u64,
+    disposition: plasmaflow.definition.Disposition) -> plasmaflow.definition.Failure {
+    .{
+        ordinal, address: step.address(),
+        cause: .{ disposition, reason: "out of stock", partial: .Some(r#"{"reserved":2}"#) },
+    }
+}
+
+priv fn failed_history(settle: bool, disposition: plasmaflow.definition.Disposition) -> plasmaflow.history.History {
+    let step = stock_step(settle)
+    let failure = stock_failure(step, 0, disposition)
+    let history = plasmaflow.history.History.new()
+    history.append(.{ step, result: .Failed(move failure) })
+    move history
+}
+
+test "step propagates the original ordinal, address, disposition and partial through Exit" {
+    for disposition in [plasmaflow.definition.Disposition.Final, plasmaflow.definition.Disposition.Refused,
+        plasmaflow.definition.Disposition.Exhausted, plasmaflow.definition.Disposition.Child] {
+        let history = failed_history(false, disposition)
+        let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+        assert (try ctx.step("inspect", stock())).is_err()
+        assert ctx.recorded_steps() == 1 && ctx.recorded_bytes() == history.bytes_through(1)
+        let decision = ctx.finish(.Err(Exit {}))
+        let expected = stock_failure(stock_step(false), 0, disposition)
+        assert decision == .Fail(expected.clone())
+        assert history.proves(expected)
+        expected.cause.partial = .Some("null")
+        assert !history.proves(expected)
+    }
+}
+
+test "settlement handles only the original cause and the next occurrence can fail independently" {
+    let history = failed_history(true, .Refused)
+    let first = stock_failure(stock_step(true), 0, .Refused)
+    assert history.unhandled().is_none() && !history.proves(first)
+    let second = plasmaflow.definition.Step { occurrence: 1, ..stock_step(false) }
+    let next = stock_failure(second, 1, .Exhausted)
+    history.append(.{ step: second, result: .Failed(next.clone()) })
+    for _ in 0..2 {
+        let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+        let result = ctx.settle("inspect", stock())?
+        assert result == .Err(first.clone())
+        assert ctx.recorded_steps() == 1 && ctx.recorded_bytes() == history.bytes_through(1)
+        assert (try ctx.step("inspect", stock())).is_err()
+        assert ctx.finish(.Err(Exit {})) == .Fail(next.clone())
+    }
+    assert history.proves(next) && !history.proves(first)
+}
+
+test "successful settlement uses the request's codec including a unit command" {
+    let history = plasmaflow.history.History.new()
+    history.append(.{ step: stock_step(true), result: .Value("22") })
+    let request = plasmaflow.definition.Operation {
+        name: "reserve", recovery: .Reconcile, input: "7", settle: .Some(true),
+    }
+    history.append(.{ step: .{ name: "write", action: .Call(move request) }, result: .Value("null") })
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert ctx.settle("inspect", stock())? == .Ok(22)
+    let result = ctx.settle("write", command("reserve", .Reconcile, 7u64))?
+    assert result is .Ok(_)
+    assert ctx.finish(.Ok(())) == .Complete
+}
+
+test "a handled failure permits a new request and cannot justify an unrelated Exit" {
+    let history = failed_history(true, .Final)
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert ctx.settle("inspect", stock())?.is_err()
+    assert (try ctx.sleep("delay", .Minutes(2))).is_err()
+    assert ctx.finish(.Err(Exit {})) == .Request(.{ name: "delay", action: .Sleep(.Minutes(2)) })
+    let another = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert another.settle("inspect", stock())?.is_err()
+    assert another.finish(.Err(Exit {})) == .Reject(.InvalidExit)
+}
+
+test "swallowing a terminal failure cannot complete or authorize later work" {
+    let history = failed_history(false, .Final)
+    let swallowed = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert (try swallowed.step("inspect", stock())).is_err()
+    assert swallowed.finish(.Ok(())) == .Reject(.InvalidExit)
+    let continued = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert (try continued.step("inspect", stock())).is_err()
+    assert (try continued.sleep("skip", .Seconds(1))).is_err()
+    assert continued.finish(.Err(Exit {})) == .Reject(.InvalidExit)
+}
+
+test "an unread suffix takes precedence over a recorded failure" {
+    let history = failed_history(false, .Refused)
+    history.append(.{ step: .{ name: "later", action: .Now }, result: .Value("8") })
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert (try ctx.step("inspect", stock())).is_err()
+    assert ctx.finish(.Err(Exit {})) == .Reject(.UnreadHistory)
+    assert history.unhandled().is_none()
+}
+
+test "scopes unwind on a terminal step failure while the original scoped address survives" {
+    let path = plasmaflow.definition.segment("", "c", "basket", 0)
+    let step = plasmaflow.definition.Step { scope: path, depth: 1, ..stock_step(false) }
+    let failure = stock_failure(step, 0, .Final)
+    let history = plasmaflow.history.History.new()
+    history.append(.{ step, result: .Failed(failure.clone()) })
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    let result = try ctx.scope("basket", { mut nested => try nested.step("inspect", stock()) })
+    assert result.is_err() && ctx.scope_id().is_empty()
+    assert ctx.finish(.Err(Exit {})) == .Fail(move failure)
+}
+
+test "source policy, backoff and settlement are exact replay identity" {
+    let policy = plasmaflow.definition.Retry { attempts: 4, initial_ms: 10, maximum_ms: 90, multiplier: 3 }
+    let history = plasmaflow.history.History.new()
+    let fresh = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert (try fresh.settle("inspect", stock(), .Some(policy))).is_err()
+    assert fresh.finish(.Err(Exit {})) == .Request(stock_step(true, .Some(policy)))
+    history.append(.{ step: stock_step(true, .Some(policy)), result: .Value("3") })
+    let changed = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert (try changed.step("inspect", stock(), .Some(policy))).is_err()
+    assert changed.finish(.Err(Exit {})) == .Reject(.ChangedStep)
+    for retry in [
+        plasmaflow.definition.Retry { attempts: 5, ..policy },
+        plasmaflow.definition.Retry { initial_ms: 11, ..policy },
+        plasmaflow.definition.Retry { maximum_ms: 91, ..policy },
+        plasmaflow.definition.Retry { multiplier: 2, ..policy },
+    ] {
+        let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+        assert (try ctx.settle("inspect", stock(), .Some(retry))).is_err()
+        assert ctx.finish(.Err(Exit {})) == .Reject(.ChangedStep)
+    }
+    let replay = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert replay.settle("inspect", stock(), .Some(policy))? == .Ok(3)
+    assert replay.finish(.Ok(())) == .Complete
+}
+
+test "malformed history never produces a settled failure" {
+    let step = stock_step(true)
+    let expected = stock_failure(step, 0, .Final)
+    for result in [
+        plasmaflow.definition.Reply.Failed(.{ ordinal: 1, ..expected.clone() }),
+        plasmaflow.definition.Reply.Failed(.{ address: "another", ..expected.clone() }),
+        plasmaflow.definition.Reply.Failed(stock_failure(step, 0, .Retryable)),
+        plasmaflow.definition.Reply.Failed(.{
+            cause: .{ disposition: .Final, reason: "invalid", partial: .Some("1 2") }, ..expected.clone()
+        }),
+        plasmaflow.definition.Reply.Value("true"),
+        plasmaflow.definition.Reply.Elapsed,
+    ] {
+        let history = plasmaflow.history.History.new()
+        history.append(.{ step: step.clone(), result: result.clone() })
+        let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+        assert (try ctx.settle("inspect", stock())).is_err()
+        assert ctx.finish(.Err(Exit {})) == .Reject(.InvalidResult)
+    }
+}
+
+test "a failed reply cannot impersonate a timer or enter a new operation via a custom request" {
+    let history = plasmaflow.history.History.new()
+    let step = plasmaflow.definition.Step { name: "timer", action: .Sleep(.Seconds(1)) }
+    let failure = stock_failure(step, 0, .Final)
+    history.append(.{ step, result: .Failed(move failure) })
+    let ctx = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert (try ctx.sleep("timer", .Seconds(1))).is_err()
+    assert ctx.finish(.Err(Exit {})) == .Reject(.InvalidResult)
+    let empty = plasmaflow.history.History.new()
+    for descriptor in [
+        stock_step(true),
+        stock_step(false, .Some(.{ attempts: 2 })),
+    ] {
+        let .Call(operation) = descriptor.action else { assert false; return }
+        let call = Call<u64> { operation: operation.clone() }
+        let fresh = Context.new(plasmaflow.runtime.Replay.new(empty))
+        assert (try fresh.step("inspect", move call)).is_err()
+        assert fresh.finish(.Err(Exit {})) == .Reject(.InvalidStep)
+    }
+}

@@ -1,0 +1,84 @@
+namespace plasmaflow.scenarios
+
+priv fn refusal(disposition: plasmaflow.definition.Disposition) -> plasmaflow.activation.Outcome {
+    .Failed(.{ disposition, reason: "unavailable", partial: .Some("5") })
+}
+
+priv fn handle_failure(mut ctx: plasmaflow.Context, input: u64) -> Result<bool, plasmaflow.Exit> {
+    try {
+        let request = plasmaflow.operation<u64, u64>("read", .Repeatable, input)
+        let result = ctx.settle("value", move request)?
+        let .Err(failure) = result else { fail plasmaflow.Exit {} }
+        ctx.report("fallback", failure.cause.reason)?
+        failure.cause.disposition == .Refused && failure.cause.partial == .Some("5")
+    }
+}
+
+test "a handled failure returns to the workflow and an unhandled one retains its original address" {
+    let scenario = example()
+    scenario.stubs.push(fixture("", 0, 1, "7", 110, refusal(.Refused)))
+    let trace = Script.new(scenario)?.rehearse_result<u64, u64>(read)?
+    assert trace.summary().status == .Failed && trace.summary().refusal.is_none()
+    let .Some(failure) = trace.summary().failure else { fail Error.InvalidScript }
+    assert failure.ordinal == 0 && failure.address == plasmaflow.definition.segment("", "s", "value", 0)
+    assert failure.cause.disposition == .Refused && failure.cause.partial == .Some("5")
+    trace.replay_result<u64, u64>(read)?
+    let wrong = try Script.new(scenario)?.rehearse_result<u64, bool>(handle_failure)
+    assert wrong is .Err(.RequestMismatch(_))
+    scenario.stubs[0].settle = true
+    let handled = Script.new(scenario)?.rehearse_result<u64, bool>(handle_failure)?
+    assert handled.summary().output == .Some("true") && handled.summary().failure.is_none()
+    assert handled.project(scenario.owner(), .{})?.latest("", "fallback").is_some()
+    handled.replay_result<u64, bool>(handle_failure)?
+}
+
+priv fn backoff() -> plasmaflow.definition.Retry {
+    .{ attempts: 2, initial_ms: 10, maximum_ms: 20 }
+}
+
+priv fn retry_read(mut ctx: plasmaflow.Context, input: u64) -> Result<u64, plasmaflow.Exit> {
+    let request = plasmaflow.operation<u64, u64>("read", .Repeatable, input)
+    try ctx.step("value", move request, .Some(backoff()))
+}
+
+priv fn attempts(move last: plasmaflow.activation.Outcome) -> Scenario {
+    let scenario = example()
+    let first = fixture("", 0, 1, "7", 110, refusal(.Retryable))
+    let second = fixture("", 0, 2, "7", 115, move last)
+    first.retry = .Some(backoff())
+    second.retry = .Some(backoff())
+    scenario.stubs.push(move first)
+    scenario.stubs.push(move second)
+    move scenario
+}
+
+test "a delayed retry consumes the next attempt only after the recorded deadline" {
+    let scenario = attempts(.Confirmed("8"))
+    let trace = Script.new(scenario)?.rehearse_result<u64, u64>(retry_read)?
+    assert trace.summary().output == .Some("8") && trace.summary().elapsed_ms == 20
+    assert trace.summary().dispatches == 2 && trace.summary().observations == 2
+    assert trace.transitions()[2].event is .Wake && trace.transitions()[2].at_ms == 120
+    trace.replay_result<u64, u64>(retry_read)?
+    scenario.cancel_ms = .Some(120)
+    let cancelled = Script.new(scenario)?.rehearse_result<u64, u64>(retry_read)?
+    assert cancelled.summary().status == .Cancelled && cancelled.summary().dispatches == 1
+    cancelled.replay_result<u64, u64>(retry_read)?
+}
+
+test "only the owner can derive exhaustion and retry policy mismatches cannot select a response" {
+    let scenario = attempts(refusal(.Retryable))
+    let trace = Script.new(scenario)?.rehearse_result<u64, u64>(retry_read)?
+    let .Some(failure) = trace.summary().failure else { fail Error.InvalidScript }
+    assert failure.cause.disposition == .Exhausted && failure.ordinal == 0
+    trace.replay_result<u64, u64>(retry_read)?
+    scenario.stubs[0].retry = .None
+    assert (try Script.new(scenario)?.rehearse_result<u64, u64>(retry_read)) is .Err(.RequestMismatch(_))
+    for disposition in [plasmaflow.definition.Disposition.Child, .Exhausted] {
+        scenario.stubs[0].response.outcome = refusal(disposition)
+        assert (try Script.new(scenario)) is .Err(.InvalidScript)
+    }
+    scenario.stubs[0].response.outcome = .Failed(.{
+        disposition: .Final, reason: "unavailable", partial: .Some("5 "),
+    })
+    assert (try Script.new(scenario)) is .Err(.InvalidScript)
+}

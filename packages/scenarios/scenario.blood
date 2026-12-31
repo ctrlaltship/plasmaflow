@@ -32,6 +32,8 @@ pub struct Stub {
     pub target: Target,
     pub input: str,
     pub recovery: plasmaflow.definition.Recovery,
+    pub settle: bool = false,
+    pub retry: Option<plasmaflow.definition.Retry> = .None,
     pub response: Response,
     pub evidence: Vec<Response> = [],
 }
@@ -91,8 +93,10 @@ priv fn valid_address(address: Address) -> bool {
 }
 
 priv fn validate_response(response: Response) fails { Error } {
-    if response.outcome is .Confirmed(value) {
-        plasmaflow.codec.validate(value) catch { _ => fail .InvalidScript }
+    match response.outcome {
+        .Confirmed(value) => plasmaflow.codec.validate(value) catch { _ => fail .InvalidScript },
+        .Failed(cause) => if !cause.reportable() { fail .InvalidScript },
+        .FencedAbsent | .Inconclusive => (),
     }
 }
 
@@ -100,6 +104,9 @@ priv fn validate_stub(stub: Stub, limits: plasmaflow.api.Limits) fails { Error }
     let target = stub.target
     if !valid_address(target.address) || !plasmaflow.definition.valid_name(target.operation)
         || target.attempt == 0 || target.attempt > limits.attempts { fail .InvalidScript }
+    if stub.retry is .Some(policy) && (!policy.valid() || target.attempt > policy.attempts) {
+        fail .InvalidScript
+    }
     plasmaflow.codec.validate(stub.input) catch { _ => fail .InvalidScript }
     validate_response(stub.response)?
     let unresolved = stub.response.outcome is .Inconclusive
@@ -171,11 +178,13 @@ pub fn Script.new(scenario: Scenario) -> Script fails { Error } {
     }
 }
 
-pub fn Script.select(script: Script, target: Target, input: str, recovery: plasmaflow.definition.Recovery)
-    -> view Stub from { script } fails { Error } {
+pub fn Script.select(script: Script, target: Target, input: str, recovery: plasmaflow.definition.Recovery,
+    settle: bool = false, retry: Option<plasmaflow.definition.Retry> = .None) -> view Stub from { script } fails { Error } {
     let .Some(index) = script.calls.lookup(target) else { fail .Missing(target.clone()) }
     let stub = script.scenario.stubs[index]
-    if stub.input != input || stub.recovery != recovery { fail .RequestMismatch(target.clone()) }
+    if stub.input != input || stub.recovery != recovery || stub.settle != settle || stub.retry != retry {
+        fail .RequestMismatch(target.clone())
+    }
     stub
 }
 

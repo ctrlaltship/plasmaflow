@@ -49,6 +49,7 @@ pub struct StepUsage {
     pub kind: Kind,
     pub depth: u32,
     pub occurrence: u64,
+    pub failure: Option<plasmaflow.definition.Disposition>,
     pub bytes: u64,
 }
 
@@ -67,7 +68,12 @@ priv fn kind(action: plasmaflow.definition.Action) -> Kind {
 }
 
 priv fn footprint(entry: plasmaflow.history.Entry, ordinal: u64, bytes: u64) -> StepUsage {
-    StepUsage { ordinal, bytes, kind: kind(entry.step.action), depth: entry.step.depth, occurrence: entry.step.occurrence }
+    let failure: Option<plasmaflow.definition.Disposition> = if entry.result is .Failed(problem) {
+        .Some(problem.cause.disposition)
+    } else { .None }
+    StepUsage {
+        ordinal, bytes, failure, kind: kind(entry.step.action), depth: entry.step.depth, occurrence: entry.step.occurrence,
+    }
 }
 
 /// A receipt contains post-commit state and storage accounting. It carries no

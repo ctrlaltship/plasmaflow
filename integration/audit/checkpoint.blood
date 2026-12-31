@@ -64,7 +64,10 @@ priv fn interruption() needs { plasmaflow.store.Journal } fails { Failure, plasm
 }
 
 pub fn before_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
-    prepare() catch {
+    try {
+        prepare()?
+        commit_claim(rehearse()?)?
+    } catch {
         Failure { rule } => fail Failure { rule },
         reason => fail Failure { rule: "preparing audit $reason" },
     }
@@ -114,11 +117,18 @@ pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
         Failure { rule } => fail Failure { rule },
         reason => fail Failure { rule: "reopening audit $reason" },
     }
-    reconcile() catch {
+    let trace = rehearse()?
+    try {
+        reconcile()?
+        finish_review(trace)?
+    } catch {
         Failure { rule } => fail Failure { rule },
         reason => fail Failure { rule: "resolving audit $reason" },
     }
-    verify_suffix(move prefix) catch {
+    try {
+        verify_suffix(move prefix)?
+        compare_review(trace)?
+    } catch {
         Failure { rule } => fail Failure { rule },
         reason => fail Failure { rule: "checking suffix $reason" },
     }

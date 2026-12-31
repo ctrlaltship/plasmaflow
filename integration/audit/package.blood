@@ -3,11 +3,13 @@ Package {
     caps: []
     test_caps: []
     deps: [
+        Dep { name: "plasmaflow" }
         Dep { name: "plasmaflow.activation" }
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.audit" }
         Dep { name: "plasmaflow.durable" }
         Dep { name: "plasmaflow.reports" }
+        Dep { name: "plasmaflow.scenarios" }
         Dep { name: "plasmaflow.store" }
     ]
 }

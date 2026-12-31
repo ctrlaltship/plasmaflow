@@ -2,7 +2,7 @@ namespace plasmaflow.scenarios
 
 priv fn matches(run: plasmaflow.engine.Run, summary: Summary) -> bool {
     if run.status() != summary.status || run.completed_steps() != summary.steps
-        || run.refusal() != summary.refusal { return false }
+        || run.refusal() != summary.refusal || final_failure(run) != summary.failure { return false }
     if run.output() is .Some(actual) {
         return summary.output is .Some(expected) && expected == actual
     }

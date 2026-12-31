@@ -26,7 +26,7 @@ priv fn policy() -> Vec<Rule> {
         .{
             name: "plasmaflow.definition",
             path: "packages/definition",
-            deps: ["plasmaflow.inbox", "plasmaflow.reports"],
+            deps: ["plasmaflow.codec", "plasmaflow.inbox", "plasmaflow.reports"],
         },
         .{ name: "plasmaflow.effects", path: "packages/effects" },
         .{ name: "plasmaflow.scheduler", path: "packages/scheduler" },
@@ -46,7 +46,11 @@ priv fn policy() -> Vec<Rule> {
             path: "packages/runtime",
             deps: ["plasmaflow.definition", "plasmaflow.history"],
         },
-        .{ name: "plasmaflow.api", path: "packages/api", deps: ["plasmaflow.inbox", "plasmaflow.types"] },
+        .{
+            name: "plasmaflow.api",
+            path: "packages/api",
+            deps: ["plasmaflow.definition", "plasmaflow.inbox", "plasmaflow.types"],
+        },
         .{
             name: "plasmaflow.interrun",
             path: "packages/interrun",
@@ -71,7 +75,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.reports",
                 "plasmaflow.runtime",
             ],
-            test_deps: ["plasmaflow.history"],
+            test_deps: ["plasmaflow.history", "verify"],
         },
         .{
             name: "plasmaflow.activation",
@@ -143,6 +147,7 @@ priv fn policy() -> Vec<Rule> {
             name: "plasmaflow.worker",
             path: "packages/worker",
             deps: ["plasmaflow", "plasmaflow.activation", "plasmaflow.runtime"],
+            test_deps: ["plasmaflow.history"],
         },
         .{
             name: "plasmaflow.triggers",
@@ -557,12 +562,31 @@ priv fn policy() -> Vec<Rule> {
             name: "auditcheck",
             path: "integration/audit",
             deps: [
+                "plasmaflow",
                 "plasmaflow.activation",
                 "plasmaflow.api",
                 "plasmaflow.audit",
                 "plasmaflow.durable",
                 "plasmaflow.reports",
+                "plasmaflow.scenarios",
                 "plasmaflow.store",
+            ],
+        },
+        .{
+            name: "settlementcheck",
+            path: "integration/settlement",
+            deps: [
+                "plasmaflow",
+                "plasmaflow.activation",
+                "plasmaflow.api",
+                "plasmaflow.definition",
+                "plasmaflow.durable",
+                "plasmaflow.engine",
+                "plasmaflow.history",
+                "plasmaflow.operations",
+                "plasmaflow.runner",
+                "plasmaflow.store",
+                "plasmaflow.worker",
             ],
         },
         .{
@@ -579,6 +603,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.types",
                 "recovery",
                 "relationscheck",
+                "settlementcheck",
             ],
         },
         .{

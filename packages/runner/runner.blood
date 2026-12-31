@@ -38,6 +38,27 @@ pub fn drive_with<I: std.Json, O: std.Json>(
     binding: Binding, now_ms: u64, budget: u64,
     workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
 ) -> Progress needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    run_slice(mut session, mut coordinator, binding, now_ms, budget, .Inline, workflow)?
+}
+
+/// Leave group claims in the journal queue for a structured concurrent executor.
+/// Serial operations and observations use the same path as an embedded runner.
+pub fn park_with<I: std.Json, O: std.Json>(
+    mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    binding: Binding, now_ms: u64, budget: u64,
+    workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
+) -> Progress needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    run_slice(mut session, mut coordinator, binding, now_ms, budget, .External, workflow)?
+}
+
+@derive(Copy, Eq)
+priv enum Claims { Inline, External }
+
+priv fn run_slice<I: std.Json, O: std.Json>(
+    mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    binding: Binding, now_ms: u64, budget: u64, claims: Claims,
+    workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
+) -> Progress needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     if !binding.matches(session.start_request()) { fail .WrongVersion }
     let input = plasmaflow.codec.decode<I>(session.start_request().input, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
         _ => fail .Invalid,
@@ -53,6 +74,7 @@ pub fn drive_with<I: std.Json, O: std.Json>(
             let .Some(event) = resume(session, mut coordinator, now_ms)? else { break }
             move event
         }
+        if claims == .External && next is .Parallel(.Claim(_)) { break }
         if session.coordinated() && requires_authority(next) {
             confirm_authority(session, mut coordinator, now_ms)?
         }
@@ -84,7 +106,7 @@ priv fn resume(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.
     .None
 }
 
-priv fn stopped(session: plasmaflow.durable.Session, spent: bool) -> Stop {
+pub fn stopped(session: plasmaflow.durable.Session, spent: bool) -> Stop {
     if session.paused() { return .Blocked }
     if session.drive_ready() || session.next_claim().is_some() { return .Yielded }
     if session.closing().is_some() || session.obligation().is_some() {

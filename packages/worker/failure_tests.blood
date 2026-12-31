@@ -1,0 +1,90 @@
+namespace plasmaflow.worker
+
+priv fn activation(history: plasmaflow.history.History) -> plasmaflow.activation.Snapshot {
+    .{ base: .{ run: 6, program: 8, revision: 14, epoch: 2 }, history }
+}
+
+priv fn declined(settle: bool) -> plasmaflow.history.History {
+    let history = plasmaflow.history.History.new()
+    let entry = plasmaflow.history.Entry {
+        step: .{
+            name: "ship",
+            action: .Call(.{
+                name: "deliver", input: "7", recovery: .Reconcile,
+                settle: if settle { .Some(true) } else { .None },
+            }),
+        },
+        result: .Failed(.{
+            ordinal: 0, address: "s4:ship@0/",
+            cause: .{ disposition: .Refused, reason: "out of range", partial: .Some("5") },
+        }),
+    }
+    history.append(move entry)
+    move history
+}
+
+priv fn ship() -> plasmaflow.Call<u64> { plasmaflow.operation("deliver", .Reconcile, 7u64) }
+
+priv fn order(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    let _ = ctx.step("ship", ship())?
+}
+
+priv fn total(mut ctx: plasmaflow.Context) -> u64 fails { plasmaflow.Exit } {
+    ctx.step("ship", ship())?
+}
+
+priv fn fallback(mut ctx: plasmaflow.Context) -> u64 fails { plasmaflow.Exit } {
+    let reply = ctx.settle("ship", ship())?
+    match reply {
+        .Ok(value) => value,
+        .Err(reason) => if reason.cause.disposition == .Refused { 12 } else { 0 },
+    }
+}
+
+test "unit and result workers preserve the same recorded failure and activation fence" {
+    let history = declined(false)
+    let snapshot = activation(history)
+    let unit = activate(snapshot, { mut ctx => try order(mut ctx) })
+    let typed = activate_result<u64>(snapshot, { mut ctx => try total(mut ctx) })
+    assert unit == typed && typed.base == snapshot.base
+    let .Fail(reason) = typed.decision else { assert false; return }
+    assert history.proves(reason)
+    assert std.json.decode<plasmaflow.activation.Proposal>(std.json.encode(typed))? == typed
+}
+
+test "explicit settlement permits a typed fallback after the whole history is consumed" {
+    let history = declined(true)
+    let result = activate_result<u64>(activation(history), { mut ctx => try fallback(mut ctx) })
+    assert result.decision == .Return("12")
+    history.append(.{ step: .{ name: "later", action: .Now }, result: .Value("9") })
+    let premature = activate_result<u64>(activation(history), { mut ctx => try fallback(mut ctx) })
+    assert premature.decision == .Reject(.UnreadHistory)
+}
+
+test "neither an interrupted callback nor a forged return can declare a workflow failure" {
+    let empty = plasmaflow.history.History.new()
+    let interrupted = activate(activation(empty), { mut _ctx => .Err(plasmaflow.Exit {}) })
+    assert interrupted.decision == .Reject(.InvalidExit)
+    let history = declined(false)
+    let forged = activate_result<u64>(activation(history), { mut ctx =>
+        let _ = try ctx.step("ship", ship())
+        .Ok(0)
+    })
+    assert forged.decision == .Reject(.InvalidExit)
+}
+
+test "a permit transports a definitive observation without assigning workflow identity" {
+    let permit = plasmaflow.activation.Permit.issue(
+        .{ run: 6, program: 8, revision: 14, epoch: 2 },
+        .{ run: 6, step: 0, attempt: 2, execution: 14 },
+        .{ name: "deliver", input: "7", recovery: .Reconcile },
+    )
+    let prior = permit.base
+    let reply = execute(move permit, { name, input =>
+        if name != "deliver" || input != "7" { return .Inconclusive }
+        .Failed(.{ disposition: .Retryable, reason: "busy", partial: .Some("0") })
+    })
+    assert reply.base == prior
+    assert reply.outcome == .Failed(.{ disposition: .Retryable, reason: "busy", partial: .Some("0") })
+    assert std.json.decode<plasmaflow.activation.Observation>(std.json.encode(reply))? == reply
+}

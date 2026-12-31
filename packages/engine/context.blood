@@ -7,9 +7,9 @@ pub fn Run.deferral(run: Run) -> Option<plasmaflow.operations.Wait> {
 
 pub fn Run.cancellation(run: Run, identity: plasmaflow.activation.Identity) -> bool fails { plasmaflow.operations.Error } {
     if identity.step >= TASK_BASE {
-        let .Some(task) = run.task(identity.step - TASK_BASE) else { fail .Stale }
-        if task.identity != identity { fail .Stale }
-        return task.cancelling
+        if !run.owns_task(identity) { fail .Stale }
+        let .Some(task) = run.task_info(identity.step - TASK_BASE) else { fail .Stale }
+        return task.stopping
     }
     let .Calling { identity: active, cancelling, .. } = run.phase else { fail .Stale }
     if active != identity { fail .Stale }

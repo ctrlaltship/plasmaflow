@@ -3,6 +3,7 @@ Package {
     caps: []
     test_caps: []
     deps: [
+        Dep { name: "plasmaflow.codec" }
         Dep { name: "plasmaflow.inbox" }
         Dep { name: "plasmaflow.reports" }
     ]

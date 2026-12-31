@@ -18,6 +18,7 @@ pub fn validate_event(profile: plasmaflow.api.Profile, event: plasmaflow.engine.
         .Propose(.Request(step)) => validate_step(step)?,
         .Propose(.Return(value)) => payload(value)?,
         .Observe { outcome: .Confirmed(value), .. } => payload(value)?,
+        .Observe { outcome: .Failed(cause), .. } => if !cause.reportable() { fail .InvalidPayload },
         .Control(.Signal { channel, payload: value }) => {
             if !plasmaflow.api.valid_pin(channel) { fail .InvalidPayload }
             payload(value)?
@@ -49,9 +50,11 @@ priv fn finite_event(event: plasmaflow.engine.Event) fails { Error } {
         .Observe { outcome: .Confirmed(value), .. } => {
             if value != "true" && value != "false" && value != "null" { fail .InvalidPayload }
         },
-        .Control(.Inbox(_)) | .Parallel(_) | .Coordinated(_) | .Closed => fail .InvalidPayload,
+        .Control(.Inbox(_)) | .Parallel(_) | .Coordinated(_) | .Closed
+        | .Propose(.Fail(_)) | .Observe { outcome: .Failed(_), .. } => fail .InvalidPayload,
         .Propose(.Request(step)) => match step.action {
-            .Call(_) | .Signal(_) | .Record(_) | .SleepUntil(_) => (),
+            .Call(operation) => if operation.settle.is_some() || operation.retry.is_some() { fail .InvalidPayload },
+            .Signal(_) | .Record(_) | .SleepUntil(_) => (),
             _ => fail .InvalidPayload,
         },
         _ => (),

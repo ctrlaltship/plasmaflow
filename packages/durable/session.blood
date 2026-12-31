@@ -24,12 +24,18 @@ pub fn Session.snapshot(session: Session) -> plasmaflow.activation.Snapshot fail
     session.run.snapshot() catch { reason => fail .Rejected(reason) }
 }
 
+pub fn Session.failure(session: Session) -> Option<view plasmaflow.definition.Failure> {
+    session.run.failure()
+}
+
 pub fn Session.query(session: Session) -> plasmaflow.api.View {
     let output: Option<str> = .None
     if session.run.output() is .Some(value) { output = .Some(value.to_owned()) }
+    let failure: Option<plasmaflow.definition.Failure> = .None
+    if session.failure() is .Some(cause) { failure = .Some(cause.to_owned()) }
     plasmaflow.api.View {
         fence: session.fence(), status: session.status(), paused: session.paused(), steps: session.run.completed_steps(),
-        bytes: session.usage.total(), deadline_ms: session.deadline(), output,
+        bytes: session.usage.total(), deadline_ms: session.deadline(), output, failure,
     }
 }
 

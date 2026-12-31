@@ -28,3 +28,7 @@ pub fn Session.closing(session: Session) -> Option<plasmaflow.engine.Closure> { 
 pub fn Session.completed_steps(session: Session) -> u64 { session.run.completed_steps() }
 
 pub fn Session.active_tasks(session: Session) -> u64 { session.run.active_tasks() }
+
+pub fn Session.owns_task(session: Session, identity: plasmaflow.activation.Identity) -> bool {
+    session.run.owns_task(identity)
+}

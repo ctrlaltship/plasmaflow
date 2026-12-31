@@ -37,8 +37,9 @@ pub linear struct Permit {
     pub operation: plasmaflow.definition.Operation,
 }
 
+/// Failed requires definitive evidence. The owner stamps the step and decides retry eligibility.
 @derive(Eq, std.Json)
-pub enum Outcome { Confirmed(str), FencedAbsent, Inconclusive }
+pub enum Outcome { Confirmed(str), FencedAbsent, Inconclusive, Failed(plasmaflow.definition.Cause) }
 
 @derive(Eq, std.Json)
 pub struct Observation {

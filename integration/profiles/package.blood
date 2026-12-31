@@ -13,5 +13,6 @@ Package {
         Dep { name: "plasmaflow.types" }
         Dep { name: "recovery" }
         Dep { name: "relationscheck" }
+        Dep { name: "settlementcheck" }
     ]
 }

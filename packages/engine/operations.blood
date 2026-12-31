@@ -9,39 +9,93 @@ priv fn identity_for(run: Run) -> plasmaflow.activation.Identity fails { Error }
     identity
 }
 
+priv fn validate_outcome(run: Run, identity: plasmaflow.activation.Identity,
+    outcome: plasmaflow.activation.Outcome) fails { Error } {
+    if outcome is .Failed(cause) && !cause.reportable() { fail .InvalidStep }
+    if outcome is .FencedAbsent | .Failed(_) && run.operations.has_receipt(identity) {
+        fail .Operation(.ReceiptConflict)
+    }
+}
+
+/// A retryable negative is a definitive observation. Uncertain provider state
+/// is always inconclusive, even when the operation has an attempt budget.
 priv fn evidence(outcome: plasmaflow.activation.Outcome) -> plasmaflow.effects.Evidence {
     match outcome {
         .Confirmed(_) => .Confirmed,
-        .FencedAbsent => .FencedAbsent,
+        .FencedAbsent | .Failed(_) => .FencedAbsent,
         .Inconclusive => .Inconclusive,
     }
 }
 
-priv fn observe(run: Run, target: plasmaflow.types.Fence, reported: plasmaflow.activation.Identity,
-    move outcome: plasmaflow.activation.Outcome) -> Change fails { Error } {
+priv fn observe(run: Run, target: plasmaflow.types.Fence, at: u64,
+    reported: plasmaflow.activation.Identity, move outcome: plasmaflow.activation.Outcome)
+    -> Change fails { Error } {
     if reported.step >= TASK_BASE { return observe_task(run, target, reported, move outcome)? }
     let .Calling { step, identity, cancelling } = run.phase else { fail .WrongState }
     if identity != reported { fail .WrongExecution }
     if run.deferral().is_some() { fail .Operation(.Deferred) }
-    if outcome is .FencedAbsent && run.operations.has_receipt(identity) { fail .Operation(.ReceiptConflict) }
-    let policy = plasmaflow.effects.Policy { cancelling, retry_available: identity.attempt < run.limits.attempts }
+    validate_outcome(run, identity, outcome)?
+    let .Call(operation) = step.action else { fail .InvalidStep }
+    if outcome is .Failed(cause) && cause.disposition != .Retryable {
+        return record_failure(step, identity.step, cause.clone(), cancelling)
+    }
+    let limit = if operation.retry is .Some(policy) {
+        std.num.min(run.limits.attempts, policy.attempts)
+    } else { run.limits.attempts }
+    let policy = plasmaflow.effects.Policy { cancelling, retry_available: identity.attempt < limit }
     let decision = plasmaflow.effects.resolve(evidence(outcome), policy)
     match decision {
         .Wait => Change { phase: run.phase.clone() },
-        .Retry => {
-            if run.paused {
-                return Change { phase: .Retrying { step: step.clone(), identity, due_ms: 0 } }
-            }
-            retry(step.clone(), identity, target)
-        },
+        .Retry => retry_or_wait(run, target, at, operation.retry, limit)?,
         .Cancel => Change { phase: .Finishing(.Cancelled) },
-        .Exhausted => Change { phase: .Finishing(.Failed) },
+        .Exhausted => exhausted(step, identity.step, operation.settles(), move outcome),
         .Complete | .CancelWithReceipt => {
             let .Confirmed(value) = move outcome else { fail .WrongState }
             let phase: Phase = if decision == .Complete { .Ready } else { .Finishing(.Cancelled) }
             record(step.clone(), .Value(move value), move phase)
         },
     }
+}
+
+priv fn record_failure(step: plasmaflow.definition.Step, ordinal: u64, move cause: plasmaflow.definition.Cause,
+    cancelling: bool) -> Change {
+    let failure = plasmaflow.definition.Failure { ordinal, address: step.address(), cause }
+    let phase: Phase = if cancelling { .Finishing(.Cancelled) } else { .Ready }
+    record(step.clone(), .Failed(move failure), move phase)
+}
+
+priv fn exhausted(step: plasmaflow.definition.Step, ordinal: u64, settles: bool,
+    move outcome: plasmaflow.activation.Outcome) -> Change {
+    if move outcome is .Failed(cause) {
+        cause.disposition = .Exhausted
+        return record_failure(step, ordinal, move cause, false)
+    }
+    let cause = plasmaflow.definition.Cause { disposition: .Exhausted, reason: "fenced absence" }
+    if settles { return record_failure(step, ordinal, move cause, false) }
+    let failure = plasmaflow.definition.Failure { ordinal, address: step.address(), cause }
+    Change { phase: .Finishing(.Failed(move failure)) }
+}
+
+priv fn retry_or_wait(run: Run, target: plasmaflow.types.Fence, at: u64,
+    retry_policy: Option<plasmaflow.definition.Retry>, limit: u32) -> Change fails { Error } {
+    let .Calling { step, identity, .. } = run.phase else { fail .WrongState }
+    let due_ms: u64 = 0
+    if retry_policy is .Some(policy) {
+        let backoff = plasmaflow.operations.Backoff {
+            initial_ms: policy.initial_ms, maximum_ms: policy.maximum_ms, multiplier: policy.multiplier,
+        }
+        let deadline = plasmaflow.operations.retry_at(at, identity.attempt, limit, backoff) catch {
+            plasmaflow.operations.Error.DeadlineOverflow => fail .DeadlineOverflow,
+            reason => fail .Operation(reason),
+        }
+        let .Some(due) = deadline else { fail .InvalidStep }
+        if due > std.i64.MAX.to_u64() { fail .DeadlineOverflow }
+        due_ms = due
+    }
+    if run.paused || retry_policy.is_some() {
+        return Change { phase: .Retrying { step: step.clone(), identity, due_ms } }
+    }
+    retry(step.clone(), identity, target)
 }
 
 priv fn retry(move step: plasmaflow.definition.Step, prior: plasmaflow.activation.Identity,

@@ -1,0 +1,78 @@
+namespace plasmaflow.definition
+
+priv fn lookup() -> Operation { .{ name: "lookup", input: "1", recovery: .Repeatable } }
+
+test "ordinary call bytes remain canonical and policy opt-ins round trip exactly" {
+    let legacy = r#"{"name":"lookup","input":"1","recovery":"Repeatable"}"#
+    assert std.json.encode(lookup()) == legacy
+    assert plasmaflow.codec.decode<Operation>(legacy, 256)? == lookup()
+    let retry = Retry { attempts: 3, initial_ms: 20, maximum_ms: 100, multiplier: 4 }
+    for operation in [
+        Operation { settle: .Some(true), ..lookup() },
+        Operation { retry: .Some(retry), ..lookup() },
+        Operation { settle: .Some(true), retry: .Some(retry), ..lookup() },
+    ] {
+        let wire = std.json.encode(operation)
+        assert operation.valid() && wire != legacy
+        assert wire.contains("settle") == operation.settles()
+        assert wire.contains("retry") == operation.retry.is_some()
+        assert plasmaflow.codec.decode<Operation>(wire, 256)? == operation
+    }
+    let alias = r#"{"name":"lookup","input":"1","recovery":"Repeatable","settle":null}"#
+    assert (try plasmaflow.codec.decode<Operation>(alias, 256)) is .Err(.NonCanonical)
+}
+
+test "invalid policy inputs and redundant source flags cannot enter a step" {
+    let operation = lookup()
+    operation.settle = .Some(false)
+    assert !operation.valid()
+    operation.settle = .None
+    for retry in [
+        Retry { attempts: 0 },
+        Retry { attempts: 1, initial_ms: 0 },
+        Retry { attempts: 2, initial_ms: 3, maximum_ms: 2 },
+        Retry { attempts: 3, multiplier: 0 },
+    ] {
+        operation.retry = .Some(retry)
+        let step = Step { name: "find", action: .Call(operation.clone()) }
+        assert !operation.valid() && !step.valid()
+    }
+    operation.retry = .Some(.{ attempts: 1, multiplier: 1, maximum_ms: 1000 })
+    assert operation.valid()
+}
+
+test "only conclusive provider observations may supply operation causes" {
+    for disposition in [Disposition.Final, Disposition.Refused, Disposition.Retryable,
+        Disposition.Exhausted, Disposition.Child] {
+        let cause = Cause { disposition, reason: "unavailable", partial: .Some("null") }
+        let owner_only = disposition == .Exhausted || disposition == .Child
+        assert cause.valid() && cause.reportable() != owner_only
+    }
+    let long = "x"
+    for _ in 0..10 { long.push(long.clone()) }
+    for reason in ["", "  ", "a\0b", long] {
+        let cause = Cause { disposition: .Final, reason: reason.clone() }
+        assert !cause.valid() && !cause.reportable()
+    }
+    for partial in ["", " true", "1 2", r#"{"x":1,"x":2}"#] {
+        let cause = Cause { disposition: .Retryable, reason: "declined", partial: .Some(partial.clone()) }
+        assert !cause.valid() && !cause.reportable()
+    }
+}
+
+test "a terminal failure is bound to the precise call occurrence and ordinal" {
+    let step = Step { name: "price", action: .Call(lookup()), scope: "batch/", depth: 1, occurrence: 2 }
+    let failure = Failure {
+        ordinal: 4, address: step.address(), cause: .{ disposition: .Final, reason: "sold out" },
+    }
+    assert failure.valid_for(step, 4)
+    assert !failure.valid_for(step, 3)
+    for wrong in [
+        Step { occurrence: 1, ..step.clone() },
+        Step { scope: "other/", ..step.clone() },
+        Step { action: .Now, ..step.clone() },
+        Step { depth: 0, ..step.clone() },
+    ] { assert !failure.valid_for(wrong, 4) }
+    failure.cause.disposition = .Retryable
+    assert !failure.valid_for(step, 4)
+}

@@ -42,7 +42,8 @@ A handler can be a database read, a provider request or an in-memory stand-in. T
 | :--- | :--- |
 | `plasmaflow.operation` | Construct an inert request for a typed value with a stable operation name. |
 | `plasmaflow.command` | Construct an inert request with unit output. |
-| `ctx.step` | Match the next recorded call or propose new work. Reject an incompatible recorded output. |
+| `ctx.step` | Match the recorded call, propose new work or propagate the exact recorded failure. The optional retry policy is part of the call identity. |
+| `ctx.settle` | Consume success or a definitive failure as a typed result. Suspension and replay refusal still exit the activation. [Example](../packages/sdk#handling-a-failed-step). |
 | `ctx.sleep` | Record a relative delay as one absolute deadline. Milliseconds, seconds, minutes, hours and days use fixed units. |
 | `ctx.sleep_until` | Wait for a Unix timestamp in milliseconds. An instant at or before the engine clock completes in the current scheduling decision. |
 | `ctx.now` | Observe the engine clock once at this position and reuse the saved timestamp during replay. |

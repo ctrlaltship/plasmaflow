@@ -1,0 +1,73 @@
+namespace settlementcheck
+
+@derive(Copy, std.Json)
+priv struct Input {
+    priv settle: bool = false,
+    priv retry: Option<plasmaflow.definition.Retry> = .None,
+}
+
+@derive(Eq, std.Json)
+priv enum Report { Price(u64), Handled(plasmaflow.definition.Failure) }
+
+priv fn binding() -> plasmaflow.runner.Binding {
+    .{ program: PROGRAM, workflow: "quote", version: "quote/v1" }
+}
+
+priv fn quote(mut ctx: plasmaflow.Context, input: Input, item: u64) -> Report fails { plasmaflow.Exit } {
+    let request: plasmaflow.Call<u64> = plasmaflow.operation("inventory", .Reconcile, item)
+    if !input.settle { return .Price(ctx.step("quote", move request, input.retry)?) }
+    let result = ctx.settle("quote", move request, input.retry)?
+    match move result {
+        .Ok(value) => .Price(value),
+        .Err(reason) => .Handled(move reason),
+    }
+}
+
+/// A real nonzero ordinal and nested address must survive a restart and an attempt change.
+priv fn workflow(mut ctx: plasmaflow.Context, input: Input) -> Report fails { plasmaflow.Exit } {
+    let item = ctx.record("item", 7u64)?
+    ctx.scope("cart", { mut nested => try quote(mut nested, input, item) })?
+}
+
+/// The lookup callback cannot obtain an execution grant. A wrong attempt will stay unresolved.
+priv layer Provider(expected: u32, reply: plasmaflow.activation.Outcome): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.identity.attempt != expected || request.identity.step != STEP { return .Inconclusive }
+        if request.dispatch.is_none() || request.cancelling { return .Inconclusive }
+        if request.operation.name != "inventory" || request.operation.input != "7" { return .Inconclusive }
+        reply.clone()
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_some() || !request.cancelling { return .Inconclusive }
+        if request.identity.attempt != expected || request.identity.step != STEP { return .Inconclusive }
+        reply.clone()
+    }
+}
+
+priv const SLICE: u64 = 6
+priv const THROUGH_OBSERVATION: u64 = 2
+
+priv fn drive(mut session: plasmaflow.durable.Session, now: u64, expected: u32,
+    move reply: plasmaflow.activation.Outcome, budget: u64 = SLICE) -> plasmaflow.runner.Progress
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let progress = provide { Provider(expected, reply) } {
+        plasmaflow.runner.drive<Input, Report>(mut session, binding(), now, budget,
+            { mut ctx, input => try workflow(mut ctx, input) }) catch { reason =>
+                fail Failure { rule: "settlement runner failed with $reason" }
+            }
+    }
+    let issued: u64 = if expected == 0 { 0 } else { 1 }
+    require(progress.dispatches == issued, "unexpected send count at attempt $expected")?
+    progress
+}
+
+priv fn reconcile(mut session: plasmaflow.durable.Session, move reply: plasmaflow.activation.Outcome)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    provide { Provider(1, reply) } {
+        let issued = plasmaflow.runner.reconcile(mut session, binding(), START_MS) catch { reason =>
+            fail Failure { rule: "cancellation reconciliation failed with $reason" }
+        }
+        require(issued == 0, "reconciliation retried a cancelled operation")?
+    }
+}

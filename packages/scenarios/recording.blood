@@ -19,6 +19,7 @@ pub struct Summary {
     pub elapsed_ms: u64,
     pub output: Option<str>,
     pub refusal: Option<plasmaflow.definition.Refusal>,
+    pub failure: Option<plasmaflow.definition.Failure>,
 }
 
 /// The immutable trace contains committed events only. No permit can be
@@ -61,6 +62,11 @@ priv fn begin(script: Script) -> Recording {
     }
 }
 
+priv fn final_failure(run: plasmaflow.engine.Run) -> Option<plasmaflow.definition.Failure> {
+    let .Some(failure) = run.failure() else { return .None }
+    .Some(failure.to_owned())
+}
+
 priv fn finish(script: Script, run: plasmaflow.engine.Run, move log: Recording) -> Transcript {
     let output: Option<str> = .None
     if run.output() is .Some(value) { output = .Some(value.to_owned()) }
@@ -68,7 +74,7 @@ priv fn finish(script: Script, run: plasmaflow.engine.Run, move log: Recording) 
         status: run.status(), steps: run.completed_steps(), activations: log.activations,
         dispatches: log.dispatched.len(), deliveries: log.delivered.len(), observations: log.observations,
         inbox_commands: log.position,
-        elapsed_ms: log.now_ms - script.scenario.start_ms, refusal: run.refusal(), output,
+        elapsed_ms: log.now_ms - script.scenario.start_ms, refusal: run.refusal(), failure: final_failure(run), output,
     }
     Transcript {
         start: script.scenario.start.clone(), start_ms: script.scenario.start_ms, owner: script.scenario.owner(),

@@ -94,3 +94,33 @@ test "handoff while draining a cancelled effect is charged separately from evide
     assert state.recovery_bytes == rows[5].event.len() && state.administrative_bytes == 0
     assert state.cleanup_bytes == rows[4].event.len() + rows[6].event.len()
 }
+
+test "the checked step page reports a disposition and omits the provider cause and partial body" {
+    let rows: Vec<plasmaflow.store.Record> = []
+    for revision in 1..=4 { rows.push(fixture_row(revision)?) }
+    let cause = plasmaflow.definition.Cause {
+        disposition: .Final, reason: "private-reason", partial: .Some("\"private-partial\""),
+    }
+    let failure = plasmaflow.definition.Failure {
+        ordinal: 2, address: plasmaflow.definition.segment("", "s", "internal-name", 0), cause: cause.clone(),
+    }
+    for revision in 5..=6 {
+        let request = plasmaflow.durable.Mutation {
+            expected: anchor(revision - 1).head, command: revision, at_ms: 20,
+            event: if revision == 5 {
+                .Observe { identity: .{ run: 5, step: 2, attempt: 1, execution: 4 }, outcome: .Failed(cause.clone()) }
+            } else { .Propose(.Fail(failure.clone())) },
+        }
+        rows.push(.{
+            prior: request.expected, committed: anchor(revision).head, command: revision,
+            event: plasmaflow.durable.encode(request)?, wake_at: if revision == 5 { .Some(0) } else { .None },
+        })
+    }
+    let source = bundle(anchor(6), rows)?
+    let image = verify_checkpoint(anchor(6), .{}, source)?
+    defer image.close()
+    let steps = image.steps(0, MAX_PAGE)?
+    assert image.inspect().status == .Failed && steps[2].failure == .Some(.Final)
+    let visible = std.json.encode(steps)
+    assert !visible.contains("private-reason") && !visible.contains("private-partial")
+}

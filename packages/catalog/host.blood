@@ -79,6 +79,7 @@ priv fn valid_receipt(expected: plasmaflow.certify.Output, result: plasmaflow.ac
             .Boolean => accepts(.Boolean, value),
         },
         .FencedAbsent | .Inconclusive => true,
+        .Failed(_) => false,
     }
 }
 

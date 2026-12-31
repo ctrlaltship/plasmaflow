@@ -26,6 +26,7 @@ priv fn check_json(body: str) fails { Error } {
 
 priv fn check_operation(operation: plasmaflow.definition.Operation) fails { Error } {
     if !plasmaflow.definition.valid_name(operation.name) { fail .InvalidName }
+    if operation.retry.is_some() || operation.settle.is_some() { fail .InvalidPayload }
     check_json(operation.input)?
 }
 

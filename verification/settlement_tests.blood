@@ -1,0 +1,384 @@
+namespace plasmaflow.proofs.settlement
+
+/// One typed call, two attempts, an explicit delay and both workflow handling modes.
+@derive(Copy, Eq, Hash)
+priv enum Phase { Fresh, Running, Delay, Cancelling, Replay, Complete, Cancelled, Failed, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv enum Fact { None, Value, Final, Refused, Exhausted, Absent, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv phase: Phase = .Fresh,
+    priv attempt: u32 = 0,
+    priv recorded: Fact = .None,
+    priv causal: Fact = .None,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Input {
+    Start, Confirm, Final, Refuse, Retryable, Absent, Early, Due, Cancel, Stale,
+    Replay, Forge, Bypass, Reject, Reopen,
+}
+
+@derive(Copy)
+priv struct Contract { priv settled: bool }
+
+impl verify.Named<Input> for Contract {
+    fn action_name(_contract: Self, event: Input) -> str { event.name().clone() }
+}
+
+priv fn unhandled(state: State, settled: bool) -> bool {
+    !settled && state.phase == .Replay && state.recorded != .Value
+}
+
+impl verify.Model<State, Input> for Contract {
+    fn init(_contract: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(contract: Self, state: State, mut out: Vec<Input>) {
+        out.push(.Reopen)
+        match state.phase {
+            .Fresh => { out.push(.Start); out.push(.Forge); out.push(.Cancel) },
+            .Running | .Cancelling => {
+                for input in [Input.Confirm, Input.Final, Input.Refuse, Input.Retryable, Input.Absent, Input.Stale] {
+                    out.push(input)
+                }
+                if state.phase == .Running { out.push(.Cancel) }
+            },
+            .Delay => { out.push(.Early); out.push(.Due); out.push(.Cancel) },
+            .Replay => {
+                out.push(.Replay)
+                out.push(.Forge)
+                if unhandled(state, contract.settled) { out.push(.Bypass); out.push(.Reject) }
+            },
+            _ => (),
+        }
+    }
+
+    fn step(contract: Self, state: State, event: Input) -> Option<State> {
+        .Some(successor(state, event, contract.settled))
+    }
+
+    fn check(contract: Self, state: State, mut violations: Vec<verify.FailureId>) {
+        if state.attempt > 2 || state.phase == .Invalid || state.recorded == .Invalid {
+            violations.push(verify.FailureId.invariant("settlement", .Custom("invalid operation prefix")))
+        }
+        let failed = state.phase == .Failed
+        if failed != (state.causal != .None) || (failed && contract.settled) {
+            violations.push(verify.FailureId.invariant("settlement", .Custom("unjustified causal failure")))
+        }
+    }
+}
+
+priv fn recorded_fact(event: Input) -> Fact {
+    match event {
+        .Confirm => .Value,
+        .Final => .Final,
+        .Refuse => .Refused,
+        .Retryable => .Exhausted,
+        .Absent => .Absent,
+        _ => .Invalid,
+    }
+}
+
+priv fn observe(state: State, event: Input, settled: bool) -> State {
+    let fact = recorded_fact(event)
+    let retryable = event == .Retryable || event == .Absent
+    if state.phase == .Cancelling {
+        return State { phase: .Cancelled, recorded: if retryable { .None } else { fact } }
+    }
+    if retryable && state.attempt == 1 { return State { phase: .Delay } }
+    if event == .Absent && !settled { return State { phase: .Failed, causal: .Absent } }
+    State { phase: .Replay, recorded: fact }
+}
+
+priv fn successor(state: State, event: Input, settled: bool) -> State {
+    match event {
+        .Start => State { phase: .Running, attempt: 1 },
+        .Due => State { phase: .Running, attempt: 2 },
+        .Confirm | .Final | .Refuse | .Retryable | .Absent => observe(state, event, settled),
+        .Cancel => if state.phase == .Running {
+            State { phase: .Cancelling, attempt: state.attempt }
+        } else { State { phase: .Cancelled } },
+        .Replay | .Reject => if unhandled(state, settled) {
+            State { phase: .Failed, recorded: state.recorded, causal: state.recorded }
+        } else { State { phase: .Complete, recorded: state.recorded } },
+        .Forge | .Bypass | .Stale | .Early | .Reopen => state,
+    }
+}
+
+priv const START: u64 = 10
+priv const DUE: u64 = 15
+
+priv fn workflow(mut ctx: plasmaflow.Context, settled: bool) fails { plasmaflow.Exit } {
+    let request: plasmaflow.Call<u64> = plasmaflow.operation("stock", .Reconcile, 7u64)
+    let retry = plasmaflow.definition.Retry { attempts: 2, initial_ms: 5, maximum_ms: 5 }
+    if settled {
+        let _ = ctx.settle("quote", move request, .Some(retry))?
+    } else {
+        let _ = ctx.step("quote", move request, .Some(retry))?
+    }
+}
+
+priv fn activate(run: plasmaflow.engine.Run, settled: bool) -> plasmaflow.engine.Event {
+    let ctx = plasmaflow.Context.new(plasmaflow.runtime.Replay.new(run.history()))
+    let result = try workflow(mut ctx, settled)
+    .Propose(ctx.finish(result))
+}
+
+priv fn cause(disposition: plasmaflow.definition.Disposition) -> plasmaflow.definition.Cause {
+    .{ disposition, reason: "unavailable", partial: .Some("2") }
+}
+
+priv fn observation(run: plasmaflow.engine.Run, input: Input) -> plasmaflow.engine.Event fails { verify.Refused } {
+    let .Some(task) = run.pending() else { fail verify.Refused {} }
+    let identity = task.identity
+    if input == .Stale { identity.execution += 1 }
+    let outcome: plasmaflow.activation.Outcome = match input {
+        .Confirm => .Confirmed("42"),
+        .Final | .Stale => .Failed(cause(.Final)),
+        .Refuse => .Failed(cause(.Refused)),
+        .Retryable => .Failed(cause(.Retryable)),
+        .Absent => .FencedAbsent,
+        _ => fail verify.Refused {},
+    }
+    .Observe { identity, outcome }
+}
+
+priv fn propose(run: plasmaflow.engine.Run, input: Input, settled: bool)
+    -> plasmaflow.engine.Event fails { verify.Refused } {
+    match input {
+        .Start | .Replay => activate(run, settled),
+        .Forge => .Propose(.Fail(.{ ordinal: 0, address: "s5:other@0/", cause: cause(.Final) })),
+        .Bypass => .Propose(.Complete),
+        .Reject => .Propose(.Reject(.ChangedStep)),
+        .Early | .Due => .Wake,
+        .Cancel => .Control(.Cancel),
+        _ => observation(run, input)?,
+    }
+}
+
+priv fn classify(failure: plasmaflow.definition.Failure) -> Fact {
+    if failure.address != "s5:quote@0/" || failure.ordinal != 0 { return .Invalid }
+    if failure.cause == cause(.Final) { return .Final }
+    if failure.cause == cause(.Refused) { return .Refused }
+    if failure.cause == cause(.Exhausted) { return .Exhausted }
+    if failure.cause == (plasmaflow.definition.Cause { disposition: .Exhausted, reason: "fenced absence" }) {
+        return .Absent
+    }
+    .Invalid
+}
+
+priv fn recorded(run: plasmaflow.engine.Run, settled: bool) -> Fact {
+    if run.completed_steps() > 1 { return .Invalid }
+    let .Some(entry) = run.history().at(0) else { return .None }
+    let .Call(operation) = entry.step.action else { return .Invalid }
+    if operation.settles() != settled || entry.step.address() != "s5:quote@0/" { return .Invalid }
+    match entry.result {
+        .Value("42") => .Value,
+        .Failed(failure) => classify(failure),
+        _ => .Invalid,
+    }
+}
+
+priv fn phase(run: plasmaflow.engine.Run) -> Phase {
+    match run.status() {
+        .Ready => if run.completed_steps() == 0 { .Fresh } else { .Replay },
+        .Executing => .Running,
+        .Sleeping => if run.deadline() == .Some(DUE) { .Delay } else { .Invalid },
+        .Cancelling => .Cancelling,
+        .Complete => .Complete,
+        .Failed => .Failed,
+        .Cancelled => .Cancelled,
+        _ => .Invalid,
+    }
+}
+
+priv fn project(run: plasmaflow.engine.Run, settled: bool) -> State {
+    let state = State { phase: phase(run), recorded: recorded(run, settled) }
+    if run.failure() is .Some(failure) { state.causal = classify(failure) }
+    if run.pending() is .Some(work) {
+        if work.dispatch.is_some() || work.identity.step != 0 || work.operation.settles() != settled
+            || work.cancelling != (state.phase == .Cancelling) { return State { phase: .Invalid } }
+        state.attempt = work.identity.attempt
+    }
+    state
+}
+
+@derive(Eq)
+priv struct Commit {
+    priv event: plasmaflow.engine.Event,
+    priv at: u64,
+    priv target: plasmaflow.types.Fence,
+}
+
+@derive(Eq)
+priv struct Snapshot {
+    priv log: Vec<Commit> = [],
+    priv state: State = .{},
+    priv refusal: Option<plasmaflow.definition.Refusal> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum Mutation { None, EarlyGrant, LostCause, RetryDuringCancellation, AcceptForgery, WrongError, LostRefusal }
+
+priv struct Machine {
+    priv settled: bool,
+    priv mutation: Mutation,
+    priv snapshot: Snapshot = .{},
+    priv permission: bool = false,
+    priv accepted: bool = false,
+    priv denied: Option<plasmaflow.engine.Error> = .None,
+}
+
+/// Restore exactly the saved engine events. Replaying a prefix never calls the workflow.
+priv fn rebuild(log: Vec<Commit>) -> plasmaflow.engine.Run fails { verify.Refused } {
+    let run = plasmaflow.engine.Run.admitted(5, 9, .{ attempts: 3 })
+    errdefer run.close()
+    for entry in log {
+        let update = run.prepare(run.fence(), entry.at, entry.event.clone()) catch { _ => fail verify.Refused {} }
+        run.restore(move update, entry.target) catch { _ => fail verify.Refused {} }
+    }
+    move run
+}
+
+priv fn timestamp(log: Vec<Commit>, input: Input) -> u64 {
+    if input == .Due { return DUE }
+    if input == .Early { return DUE - 1 }
+    if log.is_empty() { return START }
+    log[log.len() - 1].at
+}
+
+priv fn submit(mut machine: Machine, mut run: plasmaflow.engine.Run, input: Input) fails { verify.Refused } {
+    let event = propose(run, input, machine.settled)?
+    let at = timestamp(machine.snapshot.log, input)
+    let before = run.fence()
+    let update = run.prepare(before, at, event.clone()) catch { reason => {
+        if run.fence() != before { fail verify.Refused {} }
+        machine.denied = .Some(reason)
+        return
+    } }
+    let target = update.target()
+    let available = run.accept(move update, .Fresh(target)) catch { _ => fail verify.Refused {} }
+    if move available is .Some(permit) {
+        let request = plasmaflow.activation.Permit.into_request(move permit)
+        if request.dispatch != .Some(target) || request.identity.execution != target.revision {
+            fail verify.Refused {}
+        }
+        machine.permission = true
+    }
+    machine.accepted = true
+    machine.snapshot.log.push(.{ event, at, target })
+}
+
+priv fn mutate(mut sut: Machine, event: Input, previous: Phase) {
+    match sut.mutation {
+        .EarlyGrant => if event == .Early { sut.permission = true },
+        .LostCause => if sut.snapshot.state.phase == .Failed { sut.snapshot.state.causal = .None },
+        .RetryDuringCancellation => if previous == .Cancelling && event == .Retryable { sut.permission = true },
+        .AcceptForgery => if event == .Forge { sut.accepted = true },
+        .WrongError => if event == .Early { sut.denied = .Some(.WrongState) },
+        .LostRefusal => if event == .Reject { sut.snapshot.refusal = .None },
+        .None => (),
+    }
+}
+
+impl verify.Snapshot<Snapshot> for Machine {
+    fn save(sut: Self) -> Snapshot { sut.snapshot.clone() }
+    fn restore(mut sut: Self, move saved: Snapshot) { sut.snapshot = move saved }
+}
+
+/// A reopened terminal owner rejects a late response before considering its execution ID.
+priv fn check_closed(run: plasmaflow.engine.Run) fails { verify.Refused } {
+    if !(run.status() is .Complete | .Cancelled | .Failed) { return }
+    let fence = run.fence()
+    let late = plasmaflow.engine.Event.Observe {
+        identity: .{ run: fence.run, step: 0, attempt: 1, execution: 2 },
+        outcome: .Failed(cause(.Final)),
+    }
+    let result = try run.prepare(fence, DUE, move late)
+    if !(result is .Err(.WrongState)) { fail verify.Refused {} }
+}
+
+impl verify.Sut<State, Input> for Machine {
+    fn reset(mut sut: Self) { sut.snapshot = Snapshot {} }
+
+    fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
+        let run = rebuild(sut.snapshot.log)?
+        defer run.close()
+        if !matches(run, sut) { fail verify.Refused {} }
+        sut.accepted = false
+        sut.permission = false
+        sut.denied = .None
+        if input == .Reopen { return check_closed(run)? }
+        let previous = sut.snapshot.state.phase
+        submit(mut sut, mut run, input)?
+        sut.snapshot.state = project(run, sut.settled)
+        sut.snapshot.refusal = run.refusal()
+        let reopened = rebuild(sut.snapshot.log)?
+        defer reopened.close()
+        if !matches(reopened, sut) { fail verify.Refused {} }
+        mutate(mut sut, input, previous)
+    }
+
+    fn observe(sut: Self) -> State { sut.snapshot.state }
+}
+
+priv fn matches(run: plasmaflow.engine.Run, machine: Machine) -> bool {
+    project(run, machine.settled) == machine.snapshot.state && run.refusal() == machine.snapshot.refusal
+}
+
+priv fn denied(event: Input) -> Option<plasmaflow.engine.Error> {
+    match event {
+        .Early => .Some(.NotDue),
+        .Stale => .Some(.WrongExecution),
+        .Bypass | .Forge => .Some(.InvalidStep),
+        _ => .None,
+    }
+}
+
+priv fn authorized(event: Input, machine: Machine) -> bool {
+    if event != .Reopen {
+        let refusal: Option<plasmaflow.definition.Refusal> = if event == .Reject { .Some(.ChangedStep) } else { .None }
+        if machine.snapshot.refusal != refusal { return false }
+    }
+    let error = denied(event)
+    let accepted = error.is_none() && event != .Reopen
+    let send = event == .Start || event == .Due
+    machine.denied == error && machine.accepted == accepted && machine.permission == send
+}
+
+priv fn prove(settled: bool, mutation: Mutation) -> verify.Proof<Input> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, State, Input>(Contract { settled })
+    let graph = spec.try_explore(.{ name: "typed settlement and retry" })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    if settled {
+        assert graph.verdict is .Proved { stats: .Graph { states: 20, edges: 62, depth: 6, .. } }
+    } else {
+        assert graph.verdict is .Proved { stats: .Graph { states: 19, edges: 65, depth: 6, .. } }
+    }
+    let machine = Machine { settled, mutation }
+    spec.try_refine_out(
+        graph.space, mut machine, .{ name: "real engine settlement and reconstruction" },
+        { state => state },
+        { _state, event, sut => authorized(event, sut) },
+    )
+}
+
+test "typed settlement and unhandled failures refine the bounded two-attempt states and replay" {
+    prove(false, .None).assert_proved()
+    prove(true, .None).assert_proved()
+}
+
+test "settlement forbids an early grant, lost cause, forged proposal and retry during cancellation" {
+    assert prove(true, .EarlyGrant) is .Violated { .. }
+    assert prove(false, .LostCause) is .Violated { .. }
+    assert prove(true, .AcceptForgery) is .Violated { .. }
+    assert prove(false, .RetryDuringCancellation) is .Violated { .. }
+}
+
+test "settlement retains exact denial codes and replay refusal alongside the causal failure" {
+    assert prove(true, .WrongError) is .Violated { .. }
+    assert prove(false, .LostRefusal) is .Violated { .. }
+}

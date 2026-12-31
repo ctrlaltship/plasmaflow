@@ -9,6 +9,20 @@ pub struct Operation {
     pub name: str,
     pub input: str,
     pub recovery: Recovery,
+    /// Omit unset policies so an ordinary call retains its original wire bytes.
+    @std.Json(omit_empty)
+    pub settle: Option<bool> = .None,
+    @std.Json(omit_empty)
+    pub retry: Option<Retry> = .None,
+}
+
+pub fn Operation.settles(operation: Operation) -> bool { operation.settle == .Some(true) }
+
+/// Check the descriptor. Payload decoding and the run's attempt ceiling belong to admission.
+pub fn Operation.valid(operation: Operation) -> bool {
+    if !valid_name(operation.name) || operation.settle == .Some(false) { return false }
+    if operation.retry is .Some(policy) { return policy.valid() }
+    true
 }
 
 @derive(Copy, Eq, std.Json)
@@ -54,7 +68,7 @@ pub fn Step.valid(step: Step) -> bool {
     if !valid_name(step.name) || step.scope.len() > plasmaflow.reports.MAX_ADDRESS_BYTES { return false }
     if (step.depth == 0) != step.scope.is_empty() || step.scope.contains("\0") { return false }
     match step.action {
-        .Call(op) => valid_name(op.name),
+        .Call(op) => op.valid(),
         .Sleep(_) | .SleepUntil(_) | .Now | .Record(_) => true,
         .Signal(channel) => valid_name(channel),
         .Parallel(text) | .Coordinate(text) => !text.is_empty(),
@@ -67,7 +81,7 @@ pub fn Step.valid(step: Step) -> bool {
 pub enum Refusal { InvalidStep, ChangedStep, UnreadHistory, InvalidResult, InvalidExit }
 
 @derive(Eq, std.Json)
-pub enum Decision { Complete, Return(str), Request(Step), Reject(Refusal) }
+pub enum Decision { Complete, Return(str), Request(Step), Reject(Refusal), Fail(Failure) }
 
 @derive(Eq, std.Json)
-pub enum Reply { Value(str), Elapsed }
+pub enum Reply { Value(str), Elapsed, Failed(Failure) }

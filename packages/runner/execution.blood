@@ -35,15 +35,8 @@ priv fn dispatch(mut session: plasmaflow.durable.Session, mut coordinator: plasm
     let count: u64 = 0
     while move permit is .Some(work) {
         let identity = work.identity
-        if session.coordinated() {
-            confirm_authority(session, mut coordinator, now_ms) catch {
-                reason => {
-                    let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
-                    fail reason
-                },
-            }
-        }
-        let observation = plasmaflow.worker.dispatch(move work)
+        let checked = guarded(session, mut coordinator, now_ms, move work)?
+        let observation = plasmaflow.worker.dispatch(move checked)
         count += 1
         refresh(mut session, observation.base.epoch, identity)?
         if observation.outcome is .Inconclusive { return count }
@@ -63,4 +56,18 @@ priv fn commit(mut session: plasmaflow.durable.Session, now_ms: u64, move event:
     -> Option<plasmaflow.activation.Permit> needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     let applied = session.advance(now_ms, move event) catch { reason => fail plasmaflow.durable.public_error(reason) }
     plasmaflow.durable.Applied.take(move applied)
+}
+
+priv fn guarded(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64, move permit: plasmaflow.activation.Permit)
+    -> plasmaflow.activation.Permit needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    if session.coordinated() {
+        confirm_authority(session, mut coordinator, now_ms) catch {
+            reason => {
+                let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+                fail reason
+            },
+        }
+    }
+    move permit
 }

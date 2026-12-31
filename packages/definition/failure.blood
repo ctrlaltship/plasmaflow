@@ -1,0 +1,55 @@
+namespace plasmaflow.definition
+
+/// The first execution counts as an attempt. The run can impose a smaller ceiling.
+@derive(Copy, Eq, std.Json)
+pub struct Retry {
+    pub attempts: u32,
+    pub initial_ms: u64 = 1000,
+    pub maximum_ms: u64 = 60000,
+    pub multiplier: u32 = 2,
+}
+
+pub fn Retry.valid(policy: Retry) -> bool {
+    policy.attempts > 0 && policy.initial_ms > 0
+        && policy.maximum_ms >= policy.initial_ms && policy.multiplier > 0
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Disposition { Final, Retryable, Refused, Exhausted, Child }
+
+/// A definitive negative observation. Unknown provider state remains inconclusive.
+@derive(Eq, Show, std.Json)
+pub struct Cause {
+    pub disposition: Disposition,
+    pub reason: str,
+    pub partial: Option<str> = .None,
+}
+
+pub fn Cause.valid(cause: Cause) -> bool {
+    if !valid_name(cause.reason) { return false }
+    if cause.partial is .Some(body) { return (try plasmaflow.codec.validate(body)).is_ok() }
+    true
+}
+
+/// Exhaustion and child failure are conclusions reserved for the owner.
+pub fn Cause.reportable(cause: Cause) -> bool {
+    match cause.disposition {
+        .Final | .Retryable | .Refused => cause.valid(),
+        .Exhausted | .Child => false,
+    }
+}
+
+/// The owner supplies the zero-based history ordinal and scoped step address.
+@derive(Eq, Show, std.Json)
+pub struct Failure {
+    pub ordinal: u64,
+    pub address: str,
+    pub cause: Cause,
+}
+
+/// A retryable observation must first be retried or resolved to a terminal cause.
+pub fn Failure.valid_for(failure: Failure, step: Step, ordinal: u64) -> bool {
+    if failure.ordinal != ordinal || failure.cause.disposition == .Retryable { return false }
+    if !(step.action is .Call(_)) || !step.valid() { return false }
+    failure.address == step.address() && failure.cause.valid()
+}

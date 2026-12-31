@@ -73,7 +73,25 @@ The host supplies a `ServicePort` that maps declared names to live authority and
 
 The [workspace API](../packages/operations/workspace.blood) issues a linear read for a permitted relative path at an exact workspace revision. Empty or traversal components and alternate path separators fail. The adapter owns physical path resolution, symlink containment, immutable snapshot identity and bounded reads. It must protect those constraints through the actual I/O. [Example ports](../integration/operationcheck/capabilities.blood) run without host privileges.
 
+## Failure handling
+
+A provider may report `.Failed(cause)` only after it has a definitive answer for that execution. A reason is a bounded, nonempty name. Optional partial output must be canonical JSON. Both are retained as application data. Keep credentials and raw diagnostic dumps out of these fields.
+
+| Observation | Engine action |
+| :--- | :--- |
+| `.Inconclusive` | Keep the current execution pending. No new send is permitted. |
+| `.Failed` with `.Final` or `.Refused` | Record the original cause, scoped address and history ordinal. |
+| `.Failed` with `.Retryable` | Require definitive negative evidence. Consume another attempt only when permitted. On exhaustion, retain the original reason and partial output. |
+| `.FencedAbsent` | Apply the same attempt and timing rules. At exhaustion a plain step fails immediately. A settled step receives the exhausted cause for a workflow branch. |
+| A negative after a retained receipt | Reject the conflicting observation without changing the fence. |
+
+[`ctx.step` and `ctx.settle`](../packages/sdk#handling-a-failed-step) pin the policy and the choice of whether to handle failure. Only the exact latest unhandled cause can justify a failure proposal. The engine rejects an invented cause or a success that skips an unhandled failure. `Session.failure()` and `View.failure` expose the cause once the run ends in failure. An explicit replay refusal can preserve an earlier causal failure.
+
 ## Retry and polling
+
+The lower of the workflow and operation attempt limits applies. The initial call counts. For an explicit policy, a definitive retryable observation records the due time using the observation clock and capped exponential backoff. The scheduler grants a new execution only after committing a due wake. A missing policy retains immediate retries. Pausing postpones dispatch, and cancellation withdraws a parked retry. A late definitive result during cancellation can be retained without changing the cancelled outcome. A deadline outside the signed storage clock range is refused before a journal append.
+
+The checked finite profile and nested group descriptors exclude per-call settlement and retry policies. Group tasks use their own outcome and join rules.
 
 `retry_at(now_ms, attempt, limit, backoff)` computes the next absolute deadline after an authorized retry. The first retry uses the initial interval. Growth saturates before multiplication can overflow. Exhaustion returns `.None` and invalid or overflowing deadlines fail. This helper supplies timing only. The engine owns evidence, budget admission and the next attempt.
 

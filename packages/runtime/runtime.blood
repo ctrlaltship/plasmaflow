@@ -4,7 +4,7 @@ namespace plasmaflow.runtime
 pub struct Replay {
     priv history: view plasmaflow.history.History,
     priv index: u64 = 0,
-    priv pending: Option<plasmaflow.definition.Step> = .None,
+    priv pending: Option<plasmaflow.definition.Decision> = .None,
     priv refusal: Option<plasmaflow.definition.Refusal> = .None,
 }
 
@@ -20,7 +20,7 @@ pub fn Replay.reject(mut replay: Replay, reason: plasmaflow.definition.Refusal) 
     if replay.refusal.is_none() { replay.refusal = .Some(reason) }
 }
 
-/// The first unrecorded call yields. A caught yield cannot skip that call.
+/// A pending call or an unhandled failed step ends this activation.
 pub fn Replay.next(mut replay: Replay, move step: plasmaflow.definition.Step)
     -> Option<view plasmaflow.definition.Reply> from { replay } {
     if replay.refusal.is_some() { return .None }
@@ -33,12 +33,27 @@ pub fn Replay.next(mut replay: Replay, move step: plasmaflow.definition.Step)
         return .None
     }
     let .Some(entry) = replay.history.at(replay.index) else {
-        replay.pending = .Some(move step)
+        replay.pending = .Some(.Request(move step))
         return .None
     }
     if entry.step != step {
         replay.reject(.ChangedStep)
         return .None
+    }
+    if entry.result is .Failed(failure) {
+        if !failure.valid_for(step, replay.index) {
+            replay.reject(.InvalidResult)
+            return .None
+        }
+        let .Call(operation) = step.action else {
+            replay.reject(.InvalidResult)
+            return .None
+        }
+        if !operation.settles() {
+            replay.index += 1
+            replay.pending = .Some(.Fail(failure.clone()))
+            return .None
+        }
     }
     replay.index += 1
     .Some(entry.result)
@@ -48,6 +63,6 @@ pub fn Replay.finish(move replay: Replay, yielded: bool) -> plasmaflow.definitio
     if replay.refusal is .Some(reason) { return .Reject(reason) }
     if replay.index != replay.history.len() { return .Reject(.UnreadHistory) }
     if yielded != replay.pending.is_some() { return .Reject(.InvalidExit) }
-    if move replay.pending is .Some(step) { return .Request(move step) }
+    if move replay.pending is .Some(decision) { return move decision }
     .Complete
 }

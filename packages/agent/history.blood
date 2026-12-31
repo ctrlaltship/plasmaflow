@@ -32,6 +32,9 @@ priv fn append_entries(mut session: Session, move entries: Vec<plasmaflow.histor
         if !entry.step.valid() || entry.step.depth > session.start.limits.nesting { fail .Corrupt }
         let timer = entry.step.action is .Sleep(_) | .SleepUntil(_)
         if timer != (entry.result is .Elapsed) { fail .Corrupt }
+        if entry.result is .Failed(failure) && !failure.valid_for(entry.step, session.history.len()) {
+            fail .Corrupt
+        }
         // Aggregate replies can contain multiple individually bounded payloads.
         let aggregate = entry.step.action is .Inbox(_)
         if !aggregate && entry.result is .Value(value) {

@@ -49,7 +49,7 @@ priv fn index_tasks(tasks: Vec<TaskReply>, calls: Map<Target, u64>) -> Map<Targe
     let positions: Map<Target, u64> = Map.new()
     for index in 0..tasks.len() {
         let task = tasks[index]
-        if !valid_address(task.address) || !plasmaflow.definition.valid_name(task.operation.name) {
+        if !valid_address(task.address) || !task.operation.valid() {
             fail .InvalidScript
         }
         plasmaflow.codec.validate(task.operation.input) catch { _ => fail .InvalidScript }

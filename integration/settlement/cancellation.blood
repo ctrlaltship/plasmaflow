@@ -1,0 +1,121 @@
+namespace settlementcheck
+
+priv const CANCEL_FAILURE: u64 = 8420
+priv const BEFORE_CANCEL: u64 = 8421
+priv const AFTER_CANCEL: u64 = 8422
+priv const CANCEL_ABSENCE: u64 = 8423
+priv const CANCEL_RETRYABLE: u64 = 8424
+priv const CANCEL_REFUSED: u64 = 8425
+
+priv fn cancellations() -> Vec<u64> {
+    [CANCEL_FAILURE, BEFORE_CANCEL, AFTER_CANCEL, CANCEL_ABSENCE, CANCEL_RETRYABLE, CANCEL_REFUSED]
+}
+
+priv fn late_cause(run: u64) -> plasmaflow.definition.Cause {
+    if run == CANCEL_RETRYABLE { return cause(.Retryable, 2) }
+    if run == CANCEL_REFUSED { return cause(.Refused, 2) }
+    cause(.Final, 2)
+}
+
+priv fn pending(session: plasmaflow.durable.Session) -> plasmaflow.activation.Identity fails { Failure } {
+    let .Some(work) = session.pending() else { fail Failure { rule: "missing unresolved execution" } }
+    require(work.dispatch.is_none() && work.identity.step == STEP, "recovery returned send authority")?
+    require(work.cancelling == (session.status() == .Cancelling), "wrong cancellation flag")?
+    work.identity
+}
+
+priv fn refuse_invalid(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let identity = pending(session)?
+    let before = session.fence()
+    let malformed = plasmaflow.definition.Cause { disposition: .Final, reason: "bad", partial: .Some("1 2") }
+    for invalid in [cause(.Child, 0), cause(.Exhausted, 0), malformed] {
+        let event = plasmaflow.engine.Event.Observe { identity, outcome: .Failed(invalid.clone()) }
+        let result = try passive(mut session, START_MS, move event)
+        require(result is .Err(.InvalidPayload), "admitted a forged operation cause")?
+    }
+    let stale = plasmaflow.activation.Identity { execution: identity.execution + 1, ..identity }
+    let reply = plasmaflow.engine.Event.Observe { identity: stale, outcome: .Failed(cause(.Final, 0)) }
+    let result = try passive(mut session, START_MS, move reply)
+    require(result is .Err(.Rejected(.WrongExecution)), "accepted a stale operation failure")?
+    require(session.fence() == before, "invalid observation mutated the journal")?
+}
+
+priv fn receipt() -> plasmaflow.operations.Value fails { plasmaflow.durable.Error } {
+    plasmaflow.operations.Value.encode("reserved/v1", 42u64) catch { reason => fail .Operation(reason) }
+}
+
+priv fn write_receipt(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let identity = pending(session)?
+    let acknowledged = session.operation_write(.{ identity, command: .WriteReceipt(receipt()?) }, START_MS)?
+    require(acknowledged == .Accepted, "lost provider receipt")?
+}
+
+priv fn protect_receipt(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let identity = pending(session)?
+    let original = session.fence()
+    require(session.operation_read(identity, .Receipt)? == .Value(.Some(receipt()?)), "receipt changed")?
+    write_receipt(mut session)?
+    for disposition in [plasmaflow.definition.Disposition.Final, plasmaflow.definition.Disposition.Refused,
+        plasmaflow.definition.Disposition.Retryable] {
+        let event = plasmaflow.engine.Event.Observe { identity, outcome: .Failed(cause(disposition, 1)) }
+        let result = try passive(mut session, START_MS, move event)
+        require(result is .Err(.Operation(.ReceiptConflict)), "negative result contradicted a receipt")?
+    }
+    require(original == session.fence(), "contradictory observation consumed cleanup budget")?
+}
+
+priv fn begin_cancellations() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    for run in cancellations() {
+        let session = launch(run, delayed(run), 4)?
+        defer session.close()
+        let slice = drive(mut session, START_MS, 1, .Inconclusive)?
+        require(slice.reason == .NeedsEvidence && session.status() == .Executing, "lost uncertain call")?
+        if run == CANCEL_FAILURE { refuse_invalid(mut session)? }
+        if run == BEFORE_CANCEL {
+            write_receipt(mut session)?
+            protect_receipt(mut session)?
+        }
+        passive(mut session, START_MS, .Control(.Cancel))?
+        require(session.status() == .Cancelling, "unresolved execution closed before evidence")?
+        if run == AFTER_CANCEL { write_receipt(mut session)? }
+    }
+}
+
+priv fn resolve_cancel(run: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(run))?
+    defer session.close()
+    let before = session.fence()
+    let waiting = drive(mut session, START_MS, 0, .Inconclusive)?
+    require(waiting.reason == .NeedsEvidence && session.status() == .Cancelling, "cancel wait disappeared")?
+    reconcile(mut session, .Inconclusive)?
+    require(session.fence() == before, "uncertain lookup recorded a conclusion")?
+    if run == BEFORE_CANCEL || run == AFTER_CANCEL {
+        protect_receipt(mut session)?
+        reconcile(mut session, .Confirmed("42"))?
+    } else if run == CANCEL_ABSENCE {
+        reconcile(mut session, .FencedAbsent)?
+    } else {
+        reconcile(mut session, .Failed(late_cause(run)))?
+    }
+}
+
+priv fn finish_cancellations() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    for run in cancellations() {
+        resolve_cancel(run)?
+        let session = terminal(run, .Cancelled)?
+        defer session.close()
+        let view = session.query()
+        require(view.output.is_none(), "late evidence completed a cancelled workflow")?
+        if run == CANCEL_FAILURE || run == CANCEL_REFUSED {
+            require(recorded(session)? == expected(late_cause(run)), "lost late failure while cancelling")?
+        } else if run == CANCEL_ABSENCE || run == CANCEL_RETRYABLE {
+            require(view.steps == STEP, "cancellation invented a final reply")?
+        } else {
+            let .Some(entry) = session.history().at(STEP) else { fail Failure { rule: "missing receipt" } }
+            require(entry.result == .Value("42"), "cancelled run lost the confirmed result")?
+        }
+    }
+}

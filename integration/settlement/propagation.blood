@@ -1,0 +1,103 @@
+namespace settlementcheck
+
+priv const FINAL: u64 = 8401
+priv const REFUSED: u64 = 8402
+priv const UNHANDLED: u64 = 8403
+priv const HANDLED: u64 = 8404
+priv const REJECTED: u64 = 8405
+
+priv fn cause(disposition: plasmaflow.definition.Disposition, reserved: u64)
+    -> plasmaflow.definition.Cause {
+    .{ disposition, reason: "stock unavailable", partial: .Some("{\"reserved\":$reserved}") }
+}
+
+priv fn expected(cause: plasmaflow.definition.Cause) -> plasmaflow.definition.Failure {
+    .{ ordinal: STEP, address: ADDRESS, cause: cause.clone() }
+}
+
+priv fn recorded(session: plasmaflow.durable.Session) -> plasmaflow.definition.Failure fails { Failure } {
+    let .Some(entry) = session.history().at(STEP) else { fail Failure { rule: "missing failed call" } }
+    let .Failed(failure) = entry.result else { fail Failure { rule: "wrong operation result" } }
+    require(failure.valid_for(entry.step, STEP) && failure.address == ADDRESS, "failure changed step identity")?
+    failure.clone()
+}
+
+priv fn check_failure(session: plasmaflow.durable.Session, cause: plasmaflow.definition.Cause, settled: bool)
+    fails { Failure } {
+    let failure = recorded(session)?
+    require(failure == expected(cause), "lost failure cause or partial output")?
+    let view = session.query()
+    require(view.steps == STEP + 1, "wrong failed history length")?
+    if settled {
+        let report = Report.Handled(failure.clone())
+        require(view.status == .Complete && view.output == .Some(std.json.encode(report)), "wrong fallback")?
+        require(!session.history().proves(failure) && view.failure.is_none(), "handled failure became causal")?
+        return
+    }
+    let .Some(original) = session.failure() else { fail Failure { rule: "missing causal step" } }
+    require(session.history().proves(original) && original == failure, "wrong causal failure")?
+    require(view.status == .Failed && view.output.is_none(), "unhandled step returned a result")?
+    require(view.failure == .Some(move failure), "public projection changed the failure")?
+}
+
+priv fn assert_refused(mut session: plasmaflow.durable.Session, move decision: plasmaflow.definition.Decision)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let prior = session.fence()
+    let result = try passive(mut session, START_MS, .Propose(move decision))
+    require(result is .Err(.Rejected(.InvalidStep)) && session.fence() == prior, "accepted an unjustified proposal")?
+}
+
+priv fn begin_propagation() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    for run in [FINAL, REFUSED, UNHANDLED, HANDLED, REJECTED] {
+        let settled = run == REFUSED || run == HANDLED
+        let cause = cause(if settled { .Refused } else { .Final }, 2)
+        let session = launch(run, .{ settle: settled }, 2)?
+        defer session.close()
+        if run == REJECTED { assert_refused(mut session, .Fail(expected(cause)))? }
+        let terminal = run == FINAL || run == REFUSED
+        let budget = if terminal { SLICE } else { THROUGH_OBSERVATION }
+        let progress = drive(mut session, START_MS, 1, .Failed(cause.clone()), budget)?
+        if terminal {
+            require(progress.reason == .Terminal, "definitive result did not close")?
+            check_failure(session, cause, settled)?
+        } else {
+            require(progress.reason == .Yielded && session.status() == .Ready, "missed replay boundary")?
+            require(session.query().failure.is_none() && recorded(session)? == expected(cause), "early publication")?
+        }
+    }
+}
+
+priv fn replay_pending(run: u64, settled: bool)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(run))?
+    defer session.close()
+    let saved = recorded(session)?
+    let forged = saved.clone()
+    forged.cause.partial = .Some("null")
+    assert_refused(mut session, .Fail(move forged))?
+    if settled {
+        assert_refused(mut session, .Fail(saved.clone()))?
+    } else {
+        assert_refused(mut session, .Complete)?
+        assert_refused(mut session, .Return("null"))?
+    }
+    if run == REJECTED {
+        passive(mut session, START_MS, .Propose(.Reject(.ChangedStep)))?
+    } else {
+        let result = drive(mut session, START_MS, 0, .Inconclusive)?
+        require(result.reason == .Terminal, "replay requested the same operation again")?
+    }
+    check_failure(session, saved.cause, settled)?
+}
+
+priv fn verify_propagation() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    replay_pending(UNHANDLED, false)?
+    replay_pending(HANDLED, true)?
+    replay_pending(REJECTED, false)?
+    for run in [FINAL, REFUSED, UNHANDLED, HANDLED, REJECTED] {
+        let settled = run == REFUSED || run == HANDLED
+        let session = terminal(run, if settled { .Complete } else { .Failed })?
+        defer session.close()
+        check_failure(session, cause(if settled { .Refused } else { .Final }, 2), settled)?
+    }
+}

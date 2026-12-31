@@ -1,0 +1,26 @@
+namespace plasmaflow.runner
+
+/// A task can be handed to one callback only after the claim wins the journal CAS.
+pub fn claim_task(mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64, id: u64) -> plasmaflow.activation.Permit
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    if session.coordinated() { confirm_authority(session, mut coordinator, now_ms)? }
+    let permit = commit(mut session, now_ms, .Parallel(.Claim(id)))?
+    let .Some(work) = move permit else { fail .Corrupt }
+    guarded(session, mut coordinator, now_ms, move work)?
+}
+
+/// Reports can arrive out of order. A lost claim response still requires
+/// reconciliation. An inconclusive observation never issues a replacement.
+pub fn report_task(mut session: plasmaflow.durable.Session, now_ms: u64, identity: plasmaflow.activation.Identity,
+    move observation: plasmaflow.activation.Observation)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let dispatch = observation.base
+    if !session.start_request().handle.matches(dispatch) || dispatch.revision != identity.execution { fail .Stale }
+    refresh(mut session, dispatch.epoch, identity)?
+    if !session.owns_task(identity) { fail .Stale }
+    if observation.outcome is .Inconclusive { return }
+    let event = plasmaflow.engine.Event.Observe { identity, outcome: move observation.outcome }
+    let result = session.advance(now_ms, move event) catch { reason => fail plasmaflow.durable.public_error(reason) }
+    let _ = plasmaflow.durable.Applied.passive(move result) catch { reason => fail plasmaflow.durable.public_error(reason) }
+}

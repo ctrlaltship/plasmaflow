@@ -103,7 +103,7 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
     }
     let change = match move event {
         .Propose(decision) => propose(run, target, at, move decision)?,
-        .Observe { identity, outcome } => observe(run, target, identity, move outcome)?,
+        .Observe { identity, outcome } => observe(run, target, at, identity, move outcome)?,
         .Control(command) => control(run, at, move command)?,
         .Operation(request) => operation_change(run, at, move request)?,
         .Parallel(request) => group_event(run, target, move request)?,
@@ -127,7 +127,13 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
 priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision: plasmaflow.definition.Decision)
     -> Change fails { Error } {
     if !(run.phase is .Ready) { fail .WrongState }
+    if decision is .Fail(claimed) {
+        if !run.history.proves(claimed) { fail .InvalidStep }
+    } else if !(decision is .Reject(_)) && run.history.unhandled().is_some() {
+        fail .InvalidStep
+    }
     match move decision {
+        .Fail(failure) => Change { phase: .Finishing(.Failed(move failure)) },
         .Request(step) => schedule(run, target, move step, at)?,
         .Return(value) => Change { phase: .Finishing(.Complete(move value)) },
         .Complete => Change { phase: .Finishing(.Complete("null")) },

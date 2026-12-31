@@ -47,7 +47,7 @@ priv fn read_saved_value(history: plasmaflow.history.History) -> u64 {
     let .Some(reply) = cursor.next(read_request()) else { return 0 }
     let size = match reply {
         .Value(body) => body.len(),
-        .Elapsed => 0,
+        .Elapsed | .Failed(_) => 0,
     }
     if plasmaflow.runtime.Replay.finish(move cursor, false) != .Complete { return 0 }
     size

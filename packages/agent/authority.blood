@@ -18,6 +18,7 @@ priv fn expectation(action: plasmaflow.tasks.Action) -> Expected {
             .None
         },
         .Observe { outcome: .FencedAbsent, .. } => .Retry,
+        .Observe { outcome: .Failed(cause), .. } => if cause.disposition == .Retryable { .Retry } else { .None },
         .Wake => .Wake,
         .Resume(_) => .Resume,
         .Lease(change) => .Lease(change),
@@ -36,7 +37,7 @@ priv fn permits(expected: Expected, previous: plasmaflow.tasks.State,
             && identity.attempt == 1 && operation == work.operation,
         .Retry => {
             let .Some(prior) = previous.pending else { return false }
-            previous.view.status == .Executing && !previous.deferred && new_execution
+            previous.view.status == .Executing && !previous.deferred && new_execution && prior.operation.retry.is_none()
                 && identity.attempt > 1 && identity.attempt - 1 == prior.identity.attempt
                 && prior.operation == work.operation
         },

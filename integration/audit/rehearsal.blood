@@ -1,0 +1,106 @@
+namespace auditcheck
+
+priv const REVIEW: u64 = 7102
+priv const REVIEW_PROGRAM: u64 = 53
+
+priv fn review(mut ctx: plasmaflow.Context, input: u64) -> Result<u64, plasmaflow.Exit> {
+    try {
+        ctx.report("status", "reviewing")?
+        let call = plasmaflow.operation<u64, u64>("estimate", .Reconcile, input)
+        let task = ctx.start("calculate", move call)?
+        let approval = ctx.approval<u64>("approval", .{
+            id: "request", choices: ["ok"], reviewers: ["reviewer"], schema: .Number,
+        })?
+        let .Delivered(choice) = approval else { fail plasmaflow.Exit {} }
+        let values = ctx.join("settle", [task])?
+        let .Value(estimate) = values[0].outcome else { fail plasmaflow.Exit {} }
+        ctx.explain("evidence", "accepted by ${choice.actor}")?
+        ctx.report("status", "accepted")?
+        estimate + choice.output + ctx.now()?
+    }
+}
+
+priv fn fixture() -> plasmaflow.scenarios.Scenario {
+    .{
+        start: .{ handle: .{ run: REVIEW, program: REVIEW_PROGRAM }, workflow: "review", version: "v2", input: "7" },
+        lineage: REVIEW, start_ms: 100,
+        tasks: [.{
+            address: .{ name: "calculate" }, operation: .{ name: "estimate", recovery: .Reconcile, input: "7" },
+            at_ms: 115, outcome: .Value("11"),
+        }],
+        inbox: [.{ at_ms: 120, after_activations: 3, command: .Decide(.{
+            id: "verdict", approval: "request", actor: "reviewer", choice: "ok", output: "9",
+        }) }],
+    }
+}
+
+priv fn rehearse() -> plasmaflow.scenarios.Transcript fails { Failure } {
+    let inputs = fixture()
+    let script = plasmaflow.scenarios.Script.new(inputs) catch { _ => fail Failure { rule: "invalid review inputs" } }
+    let trace = script.rehearse_result<u64, u64>(review) catch { _ => fail Failure { rule: "rehearsal failed" } }
+    let summary = trace.summary()
+    require(summary.status == .Complete && summary.output == .Some("140"), "wrong rehearsed output")?
+    require(summary.dispatches == 1 && summary.inbox_commands == 1, "wrong task or approval count")?
+    trace.replay_result<u64, u64>(review) catch { _ => fail Failure { rule: "review replay diverged" } }
+    move trace
+}
+
+/// Test fixtures alone provide these decisions. The durable owner still admits
+/// every event, persists its wake plan and grants one fresh dispatch.
+priv fn commit_claim(trace: plasmaflow.scenarios.Transcript)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    require(plasmaflow.durable.start(trace.start())? is .Fresh(_), "review start refused")?
+    let session = plasmaflow.durable.open(trace.start().handle)?
+    defer session.close()
+    for point in trace.transitions() {
+        let written = session.advance(point.at_ms, point.event.clone())?
+        let next = plasmaflow.durable.Applied.take(move written)
+        if move next is .Some(permit) {
+            let task = plasmaflow.activation.Permit.into_request(move permit)
+            require(task.identity.execution == point.revision && task.operation.name == "estimate", "wrong task claim")?
+            require(session.question().is_some() && session.active_tasks() == 1, "approval lost before cut")?
+            return
+        }
+        require(session.fence().revision == point.revision, "review prefix drifted")?
+    }
+    fail Failure { rule: "review reached no task claim" }
+}
+
+priv fn finish_review(trace: plasmaflow.scenarios.Transcript)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(trace.start().handle)?
+    defer session.close()
+    let .Some(task) = session.task(1) else { fail Failure { rule: "reopen dropped claimed task" } }
+    let cut = session.fence().revision
+    require(task.dispatch.is_none() && task.identity.execution == cut, "reopen granted a second dispatch")?
+    require(session.question().is_some() && session.next_claim().is_none(), "approval or task changed at cut")?
+    for point in trace.transitions() {
+        if point.revision <= cut { continue }
+        let written = session.advance(point.at_ms, point.event.clone())?
+        let _ = plasmaflow.durable.Applied.passive(move written)?
+        require(session.fence().revision == point.revision, "review suffix drifted")?
+    }
+    let state = session.query()
+    require(state.status == .Complete && state.output == trace.summary().output, "durable review output changed")?
+    require(session.delivery("verdict") == .Some(.Delivered), "durable approval missing")?
+}
+
+priv fn publications(index: plasmaflow.reports.Projection) -> Vec<plasmaflow.reports.Publication> fails { Failure } {
+    let page = index.page(0, 3) catch { _ => fail Failure { rule: "cannot read review page" } }
+    require(index.len() == 3 && page.len() == 3 && page[2].previous == .Some(1), "missing report revision")?
+    page.to_vec()
+}
+
+priv fn compare_review(trace: plasmaflow.scenarios.Transcript)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.audit.Error } {
+    let caller = fixture().owner()
+    let anchor = plasmaflow.audit.pin(caller, REVIEW_PROGRAM)?
+    let checkpoint = plasmaflow.audit.capture(anchor, .{})?
+    let image = plasmaflow.audit.verify_checkpoint(anchor, .{}, checkpoint)?
+    defer image.close()
+    let state = image.inspect()
+    require(state.status == .Complete && state.steps == trace.summary().steps, "review checkpoint changed state")?
+    let expected = trace.project(caller, .{}) catch { _ => fail Failure { rule: "rehearsed projection refused" } }
+    let actual = image.project(caller, .{})?
+    require(publications(actual)? == publications(expected)?, "review publications diverged")?
+}

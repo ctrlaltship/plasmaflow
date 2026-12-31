@@ -42,6 +42,8 @@ pub struct View {
     pub bytes: u64,
     pub deadline_ms: Option<u64>,
     pub output: Option<str>,
+    @std.Json(omit_empty)
+    pub failure: Option<plasmaflow.definition.Failure> = .None,
 }
 
 pub fn Handle.matches(handle: Handle, fence: plasmaflow.types.Fence) -> bool {

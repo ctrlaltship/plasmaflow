@@ -1,0 +1,20 @@
+namespace plasmaflow.history
+
+/// Only an unhandled failure at the current tip can justify terminating a workflow.
+pub fn History.unhandled(history: History) -> Option<view plasmaflow.definition.Failure> {
+    if history.len() == 0 { return .None }
+    let ordinal = history.len() - 1
+    history.entries[ordinal].unhandled(ordinal)
+}
+
+priv fn Entry.unhandled(entry: Entry, ordinal: u64) -> Option<view plasmaflow.definition.Failure> {
+    if entry.result is .Failed(failure) && entry.step.action is .Call(operation) {
+        if !operation.settles() && failure.valid_for(entry.step, ordinal) { return .Some(failure) }
+    }
+    .None
+}
+
+pub fn History.proves(history: History, claimed: plasmaflow.definition.Failure) -> bool {
+    let .Some(actual) = history.unhandled() else { return false }
+    actual == claimed
+}

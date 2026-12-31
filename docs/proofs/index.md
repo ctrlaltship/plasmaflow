@@ -24,6 +24,9 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Race](../../verification/races_tests.blood) | Two registered entries, each a wait or independent start, worker replacement | 52 | 92 | 4 |
 | [Commit authority](../../verification/authority_tests.blood) | One open revision, two workers and epochs, wrong program, repeated replies | 10 | 70 | 3 |
 | [Engine fold and permissions](../../verification/fold_tests.blood) | One operation, two attempts, an absolute timer, acknowledgment loss, restart and cancellation | 22 | 53 | 7 |
+| [SDK failure propagation](../../packages/sdk/settlement_refinement_tests.blood) | Recorded response, changed call site, callback exit and unread suffix | 33 | 329 | 3 |
+| [Unhandled operation failure](../../verification/settlement_tests.blood) | Two attempts, delayed retry, cancellation, typed failure and propagation | 19 | 65 | 6 |
+| [Settled operation failure](../../verification/settlement_tests.blood) | Same evidence with an explicit handling branch | 20 | 62 | 6 |
 | [Resolver refinement](../../verification/resolution_tests.blood) | Three evidence classes × two cancellation states × two retry states | 1 | 12 | 0 |
 
 Depth describes the fully explored graph. It is not a trace-length cutoff. The graphs model different systems. Adding their sizes would convey no joint guarantee.
@@ -60,6 +63,12 @@ This model permits an epoch change without a revision change. It exercises why t
 The [serial engine refinement](../../verification/fold_tests.blood) independently specifies a workflow with a provider request and an absolute timer. The checker drives `Run.prepare`, `Run.accept` and `Run.restore` through the entire model. It rebuilds each accepted prefix under a new owner and compares the run phase, completed step count, attempt and revision. It checks the pending deadline, refusal of early wakes and concurrent proposals, and exactly which transitions issue a permission. A negative control that reports a grant after a lost acknowledgment must produce a violation.
 
 This profile includes one retry, definitive evidence, cancellation before and during the request, crash self-loops and timer delivery. The immutable log provided to the model stores typed actions. Encoding, journal I/O, arbitrary callbacks, corrupted records and concurrent database writers require separate evidence.
+
+### Operation failures and retry authority
+
+The [SDK refinement](../../packages/sdk/settlement_refinement_tests.blood) checks the real replay cursor, typed settlement and exit rules. Its three negative controls invent a failure, drop its partial output or accept an unread suffix. The [engine refinement](../../verification/settlement_tests.blood) runs every admitted transition against the owner and reconstructs its history. Six mutations grant a retry too early, discard a cause, accept a forged failure, retry during cancellation, alter an error code or forget a replay refusal.
+
+The [reopen contract](../../integration/settlement) exercises the runner and all three stores, including receipt conflicts, the smaller of two attempt limits and deadline overflow. The model assumes correct classification of external evidence. It does not prove that a provider actually excluded every delayed send.
 
 ### Resolver refinement
 

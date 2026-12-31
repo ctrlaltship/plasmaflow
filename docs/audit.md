@@ -36,11 +36,13 @@ To continue from a verified checkpoint, `Image.extend(move image, next_anchor)` 
 
 The [parallel checkpoint example](../packages/audit/obligations_tests.blood) verifies a claim, owner exchange and closure at each prefix. The [live contract](../integration/audit/checkpoint.blood) crosses a journal page boundary, interrupts export and reopens a pending operation. It verifies the old prefix after later writes. An exported suffix joined to that prefix must equal a fresh export byte for byte.
 
+The [rehearsal comparison](../integration/audit/rehearsal.blood) starts a task while a review is pending. The first process exits after claiming the task. Reopening must recover both the claim and the question, with no second permission. Once the journal accepts the task result and reviewer decision, the final result and all publication revisions must match deterministic rehearsal.
+
 ## Inspect without exposing payloads
 
 - `image.inspect()` returns the fence, state, pause flag, deadline, step count and byte counters. It distinguishes a queued task, a parked group, a ready group result, a pending coordination request and an outstanding close acknowledgement. These fields describe the pinned state and confer no permissions. Administrative bytes are included in work bytes. Cleanup bytes and recovery during cancellation have separate allowances.
 - `image.receipt(command)` and `image.timeline(offset, count)` expose command identity, post-commit status, epoch, wake plan and journal bytes in committed order.
-- `image.steps(offset, count)` reports one-based workflow ordinals, action categories, occurrence, nesting depth and exact canonical history bytes. Workflow steps and journal revisions count different events.
+- `image.steps(offset, count)` reports one-based workflow ordinals, action categories, occurrence, nesting depth, failure disposition and exact canonical history bytes. Failure reasons and partial results stay private. Workflow steps and journal revisions count different events.
 - `image.project(owner, budget)` is a separate, owner-checked read of user-authored text and artifact references. Protect it as application data. The checkpoint retains locators. Artifact bodies have their own [retention policy](authoring.md#artifact-ownership-and-retention).
 
 Both page APIs take a zero-based offset and a count from 1 through 256. At the end of the sequence they return an empty page. The receipt timeline borrows the image. Step usage is an owned, bounded result.

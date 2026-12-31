@@ -1,0 +1,167 @@
+namespace settlementcheck
+
+priv const RECOVERED: u64 = 8410
+priv const EXHAUSTED: u64 = 8411
+priv const SETTLED: u64 = 8412
+priv const ABSENT: u64 = 8413
+priv const SETTLED_ABSENCE: u64 = 8414
+priv const DEFAULT_ABSENCE: u64 = 8415
+priv const CANCEL_DELAY: u64 = 8416
+priv const RUN_LIMIT: u64 = 8417
+priv const STORAGE_OVERFLOW: u64 = 8418
+priv const CLOCK_OVERFLOW: u64 = 8419
+
+priv const FIRST_DUE: u64 = START_MS + 10
+priv const SECOND_DUE: u64 = FIRST_DUE + 15
+priv const LAST_MS: u64 = SECOND_DUE + 1
+
+priv fn delayed(run: u64) -> Input {
+    .{
+        settle: run == SETTLED || run == SETTLED_ABSENCE,
+        retry: .Some(.{ attempts: 3, initial_ms: 10, maximum_ms: 15, multiplier: 2 }),
+    }
+}
+
+/// A distinct partial per attempt exposes a stale or erased final observation.
+priv fn negative(run: u64, attempt: u64) -> plasmaflow.activation.Outcome {
+    if run == ABSENT || run == SETTLED_ABSENCE { return .FencedAbsent }
+    .Failed(cause(.Retryable, attempt))
+}
+
+priv fn check_delay(session: plasmaflow.durable.Session, deadline: u64) fails { Failure } {
+    let view = session.query()
+    require(view.status == .Sleeping && view.deadline_ms == .Some(deadline), "retry changed deadline")?
+    require(view.steps == STEP && session.pending().is_none(), "retry consumed a step or retained authority")?
+    require(view.output.is_none() && view.failure.is_none(), "intermediate attempt leaked a result")?
+    if view.paused {
+        require(session.wake_at().is_none(), "paused retry remained schedulable")?
+    } else {
+        require(session.wake_at() == .Some(deadline), "retry absent from the scheduler")?
+    }
+}
+
+priv fn begin_retries() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    for run in [RECOVERED, EXHAUSTED, SETTLED, ABSENT, SETTLED_ABSENCE, CANCEL_DELAY] {
+        let session = launch(run, delayed(run), 4)?
+        defer session.close()
+        let slice = drive(mut session, START_MS, 1, negative(run, 1))?
+        require(slice.reason == .Blocked, "first retry failed to park")?
+        if run == RECOVERED { passive(mut session, START_MS, .Control(.Pause))? }
+        check_delay(session, FIRST_DUE)?
+    }
+    check_attempt_limits()?
+    check_overflow(STORAGE_OVERFLOW, std.i64.MAX.to_u64())?
+    check_overflow(CLOCK_OVERFLOW, std.u64.MAX)?
+}
+
+priv fn check_attempt_limits() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let legacy = launch(DEFAULT_ABSENCE, .{}, 1)?
+    defer legacy.close()
+    let last = drive(mut legacy, START_MS, 1, .FencedAbsent)?
+    require(last.reason == .Terminal && last.activations == THROUGH_OBSERVATION, "default exhaustion replayed")?
+    let capped = launch(RUN_LIMIT, delayed(RUN_LIMIT), 1)?
+    defer capped.close()
+    let finished = drive(mut capped, START_MS, 1, negative(RUN_LIMIT, 1))?
+    require(finished.reason == .Terminal, "the step policy raised the admitted attempt limit")?
+}
+
+/// An impossible wake must preserve the unresolved execution and permit cleanup.
+priv fn check_overflow(run: u64, delay: u64)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let policy = plasmaflow.definition.Retry { attempts: 2, initial_ms: delay, maximum_ms: delay }
+    let session = launch(run, .{ retry: .Some(policy) }, 2)?
+    defer session.close()
+    let _ = drive(mut session, START_MS, 1, .Inconclusive)?
+    let identity = pending(session)?
+    let prior = session.fence()
+    let event = plasmaflow.engine.Event.Observe { identity, outcome: negative(run, 1) }
+    let result = try passive(mut session, START_MS, move event)
+    require(result is .Err(.Rejected(.DeadlineOverflow)), "out-of-range deadline accepted")?
+    require(prior == session.fence() && pending(session)? == identity, "failed retry consumed authority")?
+    passive(mut session, START_MS, .Control(.Cancel))?
+    reconcile(mut session, .FencedAbsent)?
+}
+
+priv fn refuse_early(mut session: plasmaflow.durable.Session, due: u64)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let before = session.fence()
+    let result = try passive(mut session, due - 1, .Wake)
+    require(result is .Err(.Rejected(.NotDue)), "accepted an early retry")?
+    let early = drive(mut session, due - 1, 0, .Inconclusive)?
+    require(early.reason == .Blocked && session.fence() == before, "early runner changed the prefix")?
+}
+
+priv fn retry_second(run: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(run))?
+    defer session.close()
+    check_delay(session, FIRST_DUE)?
+    if run == RECOVERED {
+        require(session.paused(), "pause was lost on recovery")?
+        let waiting = drive(mut session, FIRST_DUE, 0, .Inconclusive)?
+        require(waiting.reason == .Blocked, "due wake bypassed pause")?
+        passive(mut session, FIRST_DUE, .Control(.Resume))?
+    } else { refuse_early(mut session, FIRST_DUE)? }
+    let next = drive(mut session, FIRST_DUE, 2, negative(run, 2))?
+    require(next.reason == .Blocked, "second retry did not retain the slot")?
+    check_delay(session, SECOND_DUE)?
+}
+
+priv fn retry_last(run: u64) needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(handle(run))?
+    defer session.close()
+    check_delay(session, SECOND_DUE)?
+    refuse_early(mut session, SECOND_DUE)?
+    let outcome = if run == RECOVERED { plasmaflow.activation.Outcome.Confirmed("42") } else { negative(run, 3) }
+    let slice = drive(mut session, SECOND_DUE, 3, move outcome)?
+    require(slice.reason == .Terminal, "admitted a fourth call beyond the pinned attempt limit")?
+}
+
+priv fn verify_retries() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let success = terminal(RECOVERED, .Complete)?
+    defer success.close()
+    require(success.query().output == .Some(std.json.encode(Report.Price(42))), "wrong recovered result")?
+    let capped = terminal(RUN_LIMIT, .Failed)?
+    defer capped.close()
+    check_failure(capped, cause(.Exhausted, 1), false)?
+    for run in [STORAGE_OVERFLOW, CLOCK_OVERFLOW] {
+        let cancelled = terminal(run, .Cancelled)?
+        defer cancelled.close()
+        require(cancelled.query().steps == STEP, "overflow produced a spurious result")?
+    }
+    for run in [EXHAUSTED, SETTLED] {
+        let session = terminal(run, if run == SETTLED { .Complete } else { .Failed })?
+        defer session.close()
+        check_failure(session, cause(.Exhausted, 3), run == SETTLED)?
+    }
+    verify_absence()?
+}
+
+priv fn verify_absence() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    for run in [ABSENT, DEFAULT_ABSENCE] {
+        let session = terminal(run, .Failed)?
+        defer session.close()
+        let view = session.query()
+        require(view.steps == STEP, "default absence unexpectedly resumed the workflow")?
+        let .Some(failure) = session.failure() else { fail Failure { rule: "untyped exhaustion" } }
+        require(failure.ordinal == STEP && failure.address == ADDRESS, "wrong exhausted step identity")?
+        require(failure.cause == .{ disposition: .Exhausted, reason: "fenced absence" }, "wrong absence")?
+        require(view.failure == .Some(failure.to_owned()), "terminal cause missing from query")?
+    }
+    let fallback = terminal(SETTLED_ABSENCE, .Complete)?
+    defer fallback.close()
+    check_failure(fallback, .{ disposition: .Exhausted, reason: "fenced absence" }, true)?
+}
+
+priv fn finish_retries() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    for run in [RECOVERED, EXHAUSTED, SETTLED, ABSENT, SETTLED_ABSENCE] {
+        retry_second(run)?
+        retry_last(run)?
+    }
+    verify_retries()?
+    let session = plasmaflow.durable.open(handle(CANCEL_DELAY))?
+    defer session.close()
+    passive(mut session, FIRST_DUE - 1, .Control(.Cancel))?
+    let cancelled = terminal(CANCEL_DELAY, .Cancelled)?
+    defer cancelled.close()
+    require(cancelled.query().steps == STEP, "cancelled retry recorded an invented result")?
+}
