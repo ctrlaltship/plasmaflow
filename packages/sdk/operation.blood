@@ -1,0 +1,48 @@
+namespace plasmaflow
+
+/// A typed description. Constructing it never executes the operation.
+pub struct Call<T> {
+    priv operation: plasmaflow.definition.Operation,
+}
+
+pub fn operation<T: std.Json, I: std.Json>(
+    name: str, recovery: plasmaflow.definition.Recovery, input: I,
+) -> Call<T> {
+    Call { operation: encode_operation(name, recovery, input) }
+}
+
+/// An operation with no result payload. Its wire value is JSON null.
+pub fn command<I: std.Json>(
+    name: str, recovery: plasmaflow.definition.Recovery, input: I,
+) -> Command {
+    Command { operation: encode_operation(name, recovery, input) }
+}
+
+priv fn encode_operation<I: std.Json>(name: str, recovery: plasmaflow.definition.Recovery, input: I)
+    -> plasmaflow.definition.Operation {
+    plasmaflow.definition.Operation { name: name.clone(), recovery, input: std.json.encode(input) }
+}
+
+priv fn decode_json<T: std.Json>(text: str) -> Option<T> {
+    let result = try std.json.decode<T>(text)
+    result.ok()
+}
+
+pub struct Command { priv operation: plasmaflow.definition.Operation }
+
+pub trait Request<T> {
+    fn describe(move call: Self) -> plasmaflow.definition.Operation;
+    fn read(text: view str) -> Option<T> from {};
+}
+
+impl<T: std.Json> Request<T> for Call<T> {
+    fn describe(move call: Self) -> plasmaflow.definition.Operation { move call.operation }
+    fn read(text: view str) -> Option<T> { decode_json<T>(text) }
+}
+
+impl Request<()> for Command {
+    fn describe(move call: Self) -> plasmaflow.definition.Operation { move call.operation }
+    fn read(text: view str) -> Option<()> {
+        if text == "null" { .Some(()) } else { .None }
+    }
+}

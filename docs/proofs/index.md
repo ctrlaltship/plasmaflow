@@ -1,0 +1,94 @@
+# Verification ledger
+
+The verification target is the observable behavior of every admitted workflow and every accepted, refused or interrupted transition of the engine. Proofs live in Blood and use [`verify` from the pinned toolchain](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/verify/README.md).
+
+**Current evidence** covers three finite protocols and one output refinement against a real implementation. No row implies a proof of an entire distributed service. A test of a database, benchmark or diagram adds no formal coverage.
+
+[Run the suite](../testing.md) · [Execution protocol](../protocol.md) · [Delivery gates](../roadmap.md)
+
+## Reproduce
+
+```sh
+blood pkg fetch
+BLOOD_NO_VERDICT_CACHE=1 blood test verification --engine vm --frozen
+BLOOD_NO_VERDICT_CACHE=1 blood test verification --engine native --release --frozen
+```
+
+Every exhaustive check requires `Proved` and an exhausted graph. Expected graph sizes are assertions. A sampled, bounded, incomplete or unknown result cannot satisfy the gate. The suite also requires counterexamples against broken rules.
+
+## Checked properties
+
+| Subject | Exact domain | States | Edges | Maximum search depth |
+| :--- | :--- | ---: | ---: | ---: |
+| [Interrupted operation](../../verification/effect_tests.blood) | One logical effect, two attempts, sender, packet, provider, cancellation | 42 | 140 | 9 |
+| [Race](../../verification/races_tests.blood) | Two registered entries, each a wait or independent start, worker replacement | 52 | 92 | 4 |
+| [Commit authority](../../verification/authority_tests.blood) | One open revision, two workers and epochs, wrong program, repeated replies | 10 | 70 | 3 |
+| [Resolver refinement](../../verification/resolution_tests.blood) | Three evidence classes × two cancellation states × two retry states | 1 | 12 | 0 |
+
+Depth describes the fully explored graph. It is not a trace-length cutoff. The four graphs model different systems. Adding their sizes would convey no joint guarantee.
+
+### Interrupted operation
+
+The model tracks a durable journal separately from an unobservable world of paused senders, delayed packets and applied writes. A permission can move to a packet and then to a write. A definitive negative excludes all three. No reachable terminal state has a live sender or packet. At most one write applies, cancellation survives recovery and the receipt flag agrees with the applied result at closure.
+
+**Liveness is conditional.** The checker verifies eventual closure under weak fairness of the modeled worker, transport and evidence event classes. A continuously enabled class must eventually make progress. Removing evidence fairness yields a checked infinite cycle with an unresolved operation. The model neither promises a time bound nor assumes every provider can furnish a conclusive answer.
+
+A concrete counterexample for the unsafe retry policy is
+
+```text
+authorize → send → expire → lookup miss → authorize again
+          → send again → deliver old packet → deliver new packet
+```
+
+Two packets can both land. The broken rules for immediate cancellation and retry on an ordinary miss must each produce their own expected invariant failure.
+
+### Race
+
+All four wait/start pairs are initialized. Either side can finish first. A replacement can discard volatile observations. The committed winner must equal the first durable completion. A losing wait releases a held delivery or withdraws its registration. An independently started losing operation remains live or finished. The negative suite breaks winner selection, delivery return and ownership of the losing start separately.
+
+The model begins after registration. Aliases, simultaneous registration and delivery, more than two entries, cancellation and nested races still need composition proofs.
+
+### Commit authority
+
+A worker must present the current epoch, pinned program and base revision. Only a fresh acknowledgment can grant a send right. Repeating an earlier receipt or losing a commit acknowledgment grants nothing. A separate observer predicts the row and grant count independently of the modeled implementation. Five mutations remove one guard or mint permission incorrectly.
+
+This model permits an epoch change without a revision change. It exercises why the epoch comparison matters even if a particular backend also advances the revision. Model actions are abstract transactions. Real isolation, transport and session behavior remain obligations.
+
+### Resolver refinement
+
+The [production resolver](../../packages/effects/effects.blood) is called by a `verify.Sut` for every input in the domain. The specification runs in the opposite direction. Given an output, it states the necessary evidence, cancellation and budget predicates. `try_refine_out` checks those observations against every reachable edge. A mutant mapping uncertainty to retry must fail. This check covers the entire discrete input domain of the function, independent of how an adapter classified the raw evidence.
+
+[Additional executable checks](../../verification/core_tests.blood) cover all sixteen equality patterns of the four write preconditions, 256 equality patterns for original command receipts, counter boundaries, replay divergence and a swallowed yield. These are concrete and partition-based tests. They do not prove the implementation over every possible 64-bit input or arbitrary history.
+
+## Assumptions
+
+| Boundary | Required fact | What would break without it |
+| :--- | :--- | :--- |
+| Provider | Each transmission applies at most once or carries a provider-enforced idempotency key. A receipt is truthful, stable and correctly scoped. | A single send could produce several external actions or a false receipt. |
+| Negative evidence | The provider excludes every earlier application **and** every possible late application for the same key. | A delayed send could race an authorized retry. |
+| Store | A committed batch is atomic, serializes conflicting updates and remains readable after the modeled failure. | History, ownership, receipt and wake state could diverge. |
+| Runner | Only trusted code mints a permit. The runner consumes each fresh authorization once and isolates operation handlers. | Replayed messages could cause duplicate sends. |
+| Time | Recorded times are authoritative. Due work eventually becomes eligible under the stated scheduling assumptions. | A sleeping run could remain parked forever. |
+| Program | The registry binds immutable code, codecs and policy to a version. Replay uses that exact binding. | Equal addresses could execute different code. |
+| Toolchain | Blood compiler, runtime, first-party libraries, hardware and the verification checker preserve the semantics used by the proof. | A source-level result might not hold in an executable. |
+
+A pure Blood implementation still relies on this trusted base. An operating system, storage device, database server or third-party API needs its own assurance case. Unknown assumptions must be exposed as deployment constraints.
+
+## Closing the remaining gaps
+
+| Obligation | Evidence needed before claiming coverage |
+| :--- | :--- |
+| Program admission | Determinism check over the reachable call graph, unique addresses, bounded resources, valid codecs and a checked termination or progress argument for each admitted loop. |
+| Arbitrary histories | Inductive proof over prefix extension, including failures and rejection. Prove snapshot compaction produces the same observations as full replay. |
+| Wire and codecs | Round trip, normalization, malformed input, resource bounds, schema evolution and reject-without-mutation. Include invalid, ambiguous and non-canonical representations. |
+| Store refinement | Show successful, refused and ambiguous commits refine the abstract store, including conflicting transactions and restart after every durable boundary. Test both backends independently. |
+| Workers | Relate acquisition, renewal, expiry, graceful shutdown, lost replies, cleanup and duplicate delivery to authority consumption. Model worker restarts and session identity. |
+| Parallel work | Prove token conservation for mailbox delivery and locks. Extend the pair model to aliases, joins, fan-out and nested children. Bound or prove fairness and resource acquisition order. |
+| Scheduler | Timers cannot wake early. News cannot be lost. Trigger admission respects deduplication, overlap and placement under contention. State fairness requirements explicitly. |
+| End-to-end | Prove the abstraction maps compose for local and remote deployments. Include projection lag, adapter failures, crash recovery and cancellation at every transition. |
+
+For a finite profile, exhaust the exact reachable state space. For unbounded counters, payloads, queues or histories, supply a machine-checked inductive invariant or a proved abstraction and refinement map. Where the available Blood proof tools cannot establish a property, leave the claim open or restrict the admitted profile explicitly. A larger random test suite cannot close a missing proof.
+
+## Release evidence
+
+For every claim retain the statement, domain, assumptions, source revision, compiler and checker identity, machine result and a negative control. A modified transition invalidates all dependent claims until rerun. Require both the formal result and executable correspondence checks before using the word “verified” for a behavior. The [test instructions](../testing.md) separate model runs, live backend checks and performance measurements.

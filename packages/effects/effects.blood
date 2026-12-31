@@ -1,0 +1,26 @@
+namespace plasmaflow.effects
+
+/// FencedAbsent excludes a delayed first write as well as a past write.
+@derive(Copy, Eq, std.Variants)
+pub enum Evidence { Confirmed, FencedAbsent, Inconclusive }
+
+@derive(Copy, Eq)
+pub enum Resolution { Complete, Wait, Retry, Exhausted, Cancel, CancelWithReceipt }
+
+@derive(Copy)
+pub struct Policy {
+    pub cancelling: bool,
+    pub retry_available: bool,
+}
+
+/// Resolve a possibly non-repeatable operation without making a provider call.
+pub fn resolve(evidence: Evidence, policy: Policy) -> Resolution {
+    match evidence {
+        .Inconclusive => .Wait,
+        .Confirmed => if policy.cancelling { .CancelWithReceipt } else { .Complete },
+        .FencedAbsent => {
+            if policy.cancelling { return .Cancel }
+            if policy.retry_available { .Retry } else { .Exhausted }
+        },
+    }
+}

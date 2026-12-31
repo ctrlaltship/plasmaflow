@@ -1,0 +1,12 @@
+Package {
+    name: "plasmaflow.testing"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.local" }
+        Dep { name: "plasmaflow.engine" }
+    ]
+}

@@ -1,0 +1,43 @@
+namespace plasmaflow.testing
+
+pub const DEFAULT_ACTIVATION_LIMIT: u64 = 1000
+
+@derive(Copy)
+pub struct Options {
+    pub activation_limit: u64 = DEFAULT_ACTIVATION_LIMIT,
+    pub start: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub struct Summary {
+    pub status: plasmaflow.api.Status,
+    pub steps: u64,
+    pub activations: u64,
+    pub elapsed: u64,
+}
+
+@derive(Copy, Eq)
+pub enum Error { ActivationLimit, Engine(plasmaflow.engine.Error) }
+
+/// Advance virtual time only to a deadline recorded by the engine.
+pub fn rehearse(
+    options: Options,
+    workflow: (mut plasmaflow.Context) -> Result<(), plasmaflow.Exit>,
+    invoke: (str, str) -> plasmaflow.activation.Outcome,
+) -> Summary fails { Error } {
+    let run = plasmaflow.engine.Run.new(1, 1)
+    defer run.close()
+    let now = options.start
+    let activations: u64 = 0
+    while run.status() == .Ready {
+        if activations == options.activation_limit { fail .ActivationLimit }
+        plasmaflow.local.tick(mut run, now, workflow, invoke) catch { reason => fail .Engine(reason) }
+        activations += 1
+        if run.deadline() is .Some(deadline) {
+            now = deadline
+            let expected = run.fence()
+            run.wake(expected, now) catch { reason => fail .Engine(reason) }
+        }
+    }
+    Summary { status: run.status(), steps: run.completed_steps(), activations, elapsed: now - options.start }
+}

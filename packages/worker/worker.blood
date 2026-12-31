@@ -1,0 +1,22 @@
+namespace plasmaflow.worker
+
+/// Build a proposal from one activation. The engine is the only committer.
+pub fn activate(
+    move snapshot: plasmaflow.activation.Snapshot,
+    workflow: (mut plasmaflow.Context) -> Result<(), plasmaflow.Exit>,
+) -> plasmaflow.activation.Proposal {
+    let replay = plasmaflow.runtime.Replay.new(snapshot.history)
+    let ctx = plasmaflow.Context.new(move replay)
+    let result = workflow(mut ctx)
+    let decision = plasmaflow.Context.finish(move ctx, result)
+    plasmaflow.activation.Proposal { base: snapshot.base, decision }
+}
+
+/// Execute only after the submitting transaction has released its locks.
+pub fn execute(
+    move permit: plasmaflow.activation.Permit,
+    invoke: (str, str) -> plasmaflow.activation.Outcome,
+) -> plasmaflow.activation.Observation {
+    let outcome = invoke(permit.operation.name, permit.operation.input)
+    plasmaflow.activation.Permit.consume(move permit, move outcome)
+}

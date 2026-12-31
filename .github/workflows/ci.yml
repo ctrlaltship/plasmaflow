@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify workspace and storage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BLOOD_NO_VERDICT_CACHE: "1"
+      BLOOD_JOBS: "2"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Blood release
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          version="0.0.28"
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" -o "$archive"
+          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          clang --version
+
+      - name: Check manifests and direct package edges
+        run: |
+          blood --version
+          blood pkg fetch
+          git diff --exit-code -- package.lock
+          blood check --frozen
+          blood lint --frozen
+          blood run boundaries.main --frozen
+
+      - name: Verify models and run all tests
+        run: |
+          blood test --engine vm --frozen
+          blood test --engine native --frozen
+          blood test --engine native --release --frozen
+
+      - name: Exercise the README workflow
+        run: |
+          awk '/^```blood$/{printing=1; next} /^```$/{if(printing) exit} printing' README.md > "$RUNNER_TEMP/readme.blood"
+          sed -n '/^pub fn onboard/,$p' examples/onboarding/workflow.blood | diff -u "$RUNNER_TEMP/readme.blood" -
+          blood run onboarding.main --frozen
+
+      - name: Check SQLite across reopen
+        run: blood run sqlitecheck.main --release --frozen
+
+      - name: Check PostgreSQL across reconnect
+        run: |
+          set -euo pipefail
+          export POSTGRES_PASSWORD="$(openssl rand -hex 18)"
+          database="$(docker run --rm -d -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:16-alpine)"
+          trap 'docker stop "$database" >/dev/null' EXIT
+          timeout 90 bash -c 'until docker exec "$1" pg_isready -h 127.0.0.1 -U postgres >/dev/null; do sleep 1; done' _ "$database"
+          port="$(docker port "$database" 5432/tcp | cut -d: -f2)"
+          export PLASMAFLOW_TEST_POSTGRES="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres?sslmode=disable"
+          blood run pgcheck.main --release --frozen
+
+      - name: Exercise release benchmarks
+        run: blood bench benchmarks --frozen --samples 9 --warmup-ms 100 --min-ms 100

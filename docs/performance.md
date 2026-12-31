@@ -1,0 +1,63 @@
+# Performance
+
+Measure the cost of replay, a database commit and a full correctness check separately. Each has a different unit of work. All results below come from one shared Apple M4 Pro host with 48 GiB of RAM, macOS 26.7.5 on ARM64 and Blood 0.0.28 (`43475fb3`). The host ran other workloads during sampling. Treat the results as a reproducible snapshot. Production latency depends on the deployment.
+
+[Reproduction commands](testing.md#performance) · [Native samples](results/macos-arm64.json) · [Storage configuration](storage.md)
+
+## Decisions and replay
+
+```sh
+blood bench benchmarks --frozen --samples 21 --warmup-ms 100 --min-ms 200
+```
+
+Each row measures **one entire workload** in nanoseconds. The native harness calibrates batches and collects 21 samples. The percentiles describe the time per iteration across batches. They do not predict the tail latency of an individual request.
+
+| Workload | Median (ns) | p95 (ns) |
+| :--- | ---: | ---: |
+| Replay 10 timer results | 94.65 | 107.95 |
+| Replay 1,000 timer results | 8,712.79 | 10,135.40 |
+| Borrow one 4 KiB result | 18.98 | 55.88 |
+| Resolve 12 evidence and policy combinations | 4.18 | 11.71 |
+| Check 16 combinations of fence fields | 11.92 | 15.59 |
+| Check 32 delays near the deadline limit | 14.10 | 17.33 |
+
+[Replay](../benchmarks/replay.blood) starts with a prepared in-memory history. Each iteration creates a cursor, compares requests, consumes the results and checks for unread history. The 4 KiB case reads the saved value's length through a borrow. It excludes payload decoding, copying, storage, transport and application code. [Decision workloads](../benchmarks/decisions.blood) consume distinct outputs and use optimization barriers inside the loops.
+
+**Allocation limit.** All six workloads recorded zero heap allocations and zero buffer copies per iteration. A previous implementation cloned the saved reply and allocated 4,104 bytes for the 4 KiB case. The [regression test](../benchmarks/replay_tests.blood) enforces `@budget(max_heap_allocs: 0, max_buffer_copies: 0)` around replay of 1,000 prepared timer entries and the borrowed result. Building the history is outside this budget.
+
+## Acknowledged journal writes
+
+Each [storage run](../integration/conformance/measure.blood) first passes the [live contract](storage.md#run-the-contracts). It uses an open connection, a fresh run ID, ten warm-up commits and 100 measured commits in sequence. Timing begins immediately before `commit` and ends when the transaction returns. Each call must acknowledge a fresh event. The client sorts elapsed times and reports nearest-rank percentiles. Connection setup, schema creation and fixture checks are outside the timed interval.
+
+| Run | SQLite p50 (ms) | SQLite p95 (ms) | PostgreSQL p50 (ms) | PostgreSQL p95 (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.748 | 2.030 | 5.610 | 19.323 |
+| 2 | 0.789 | 1.672 | 6.024 | 24.497 |
+| 3 | 0.822 | 4.415 | 4.742 | 16.693 |
+
+SQLite uses a local temporary file, WAL and `synchronous = FULL`. PostgreSQL 16.14 runs in Docker over loopback. The latter timings include the driver, virtualization and network path. The workloads cover one writer and one event per transaction. They establish neither peak throughput nor a relative ranking of the two databases.
+
+## Development checks
+
+```sh
+BLOOD_JOBS=3 BLOOD_NO_VERDICT_CACHE=1 blood run measure.main --frozen
+```
+
+The [measurement program](../tools/measure/main.blood) warms each command once, then records five successful executions. Elapsed time includes process startup and all child processes. Build artifacts can be reused. Test verdict caching is disabled, so each test actually runs. The proof-only suite contains 28 checks. The full suite includes those checks and runs 49 tests in total.
+
+| Workload | Median (ms) | Range (ms) |
+| :--- | ---: | ---: |
+| Type and ownership check | 118 | 99–158 |
+| Lint | 1078 | 931–1490 |
+| Package boundaries | 4345 | 3654–5479 |
+| VM verification | 2839 | 2390–2914 |
+| Release verification | 775 | 708–1020 |
+| VM tests | 8952 | 7589–9945 |
+| Native tests | 1018 | 718–1255 |
+| Release tests | 1044 | 912–1525 |
+
+## Reviewing a performance change
+
+Use the same compiler, build mode, machine, power settings and fixture sizes on both revisions. Alternate measurements on an idle host and retain the batches with `--json`. Inspect the distribution and the output checksums before attributing a change to the code. CI runs a short benchmark and enforces the deterministic allocation budget. Wall-clock times on shared runners are observations only.
+
+The next workloads cover concurrent writers, long histories with checkpoints, crash recovery and end-to-end execution. See the [delivery gates](roadmap.md).

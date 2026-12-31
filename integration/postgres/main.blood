@@ -1,0 +1,23 @@
+namespace pgcheck
+
+@derive(Copy)
+priv struct MissingTestDatabase {}
+
+pub fn main() fails { std.sys.IoError, sql.Error, conformance.Failure, MissingTestDatabase } {
+    provide { std.sys.Host, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("PLASMAFLOW_TEST_POSTGRES") else { fail MissingTestDatabase {} }
+        let id = std.perf.now_ns()
+        {
+            let writer = sql.pg.Pool.open_url(url)?
+            defer writer.close()
+            provide { sql.pg.Pooled(writer) } { conformance.exercise(id)? }
+        }
+        let reader = sql.pg.Pool.open_url(url)?
+        defer reader.close()
+        provide { sql.pg.Pooled(reader) } {
+            conformance.verify_reopen(id)?
+            let result = conformance.measure(id + 1)?
+            std.sys.Stdio.write_out("PostgreSQL contract passed · $result\n")?
+        }
+    }
+}

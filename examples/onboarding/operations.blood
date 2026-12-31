@@ -1,0 +1,31 @@
+namespace onboarding
+
+@derive(std.Json)
+pub struct Signup { pub email: str }
+
+@derive(std.Json)
+priv struct Account { priv id: u64, priv email: str }
+
+@derive(Copy, Eq, std.Json)
+priv enum Plan { Trial, Paid }
+
+priv const CREATE: str = "accounts.create"
+priv const WELCOME: str = "mail.welcome"
+priv const PLAN: str = "accounts.plan"
+priv const REMINDER: str = "mail.reminder"
+
+priv fn create_account(signup: Signup) -> plasmaflow.Call<Account> {
+    plasmaflow.operation(CREATE, .Reconcile, signup)
+}
+
+priv fn send_welcome(account: Account) -> plasmaflow.Command {
+    plasmaflow.command(WELCOME, .Reconcile, account.email)
+}
+
+priv fn get_plan(account: Account) -> plasmaflow.Call<Plan> {
+    plasmaflow.operation(PLAN, .Repeatable, account.id)
+}
+
+priv fn send_reminder(account: Account) -> plasmaflow.Command {
+    plasmaflow.command(REMINDER, .Reconcile, account.email)
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "plasmaflow.client"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.types" }
+    ]
+}

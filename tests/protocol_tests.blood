@@ -1,0 +1,182 @@
+namespace suites
+
+priv const DAY: u64 = 86400
+priv const START: u64 = 1200
+
+priv fn wait_week(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    ctx.sleep("first-week", .Days(7))?
+}
+
+priv fn approval(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    let _ = ctx.signal<bool>("review", "approved")?
+}
+
+priv fn send(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    ctx.step("message", plasmaflow.command("mail", .Reconcile, "welcome"))?
+}
+
+priv fn not_called(_name: str, _input: str) -> plasmaflow.activation.Outcome {
+    .Inconclusive
+}
+
+priv fn no_permit(move candidate: Option<plasmaflow.activation.Permit>) -> bool {
+    if move candidate is .Some(permit) {
+        let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+        return false
+    }
+    true
+}
+
+test "a worker replacement on day six leaves the original deadline intact" {
+    let run = plasmaflow.engine.Run.new(1, 2)
+    defer run.close()
+    plasmaflow.local.tick(mut run, START, { mut ctx => try wait_week(mut ctx) }, not_called)?
+    let due = START + 7 * DAY
+    assert run.deadline() == .Some(due)
+    let fence = run.fence()
+    assert (try run.wake(fence, START + 6 * DAY)) is .Err(.NotDue)
+    assert run.fence() == fence
+    assert run.deadline() == .Some(due)
+    run.wake(fence, due)?
+    assert (try run.wake(fence, due)) is .Err(.Conflict(.StaleRevision))
+    plasmaflow.local.tick(mut run, due, { mut ctx => try wait_week(mut ctx) }, not_called)?
+    assert run.status() == .Complete
+    assert run.completed_steps() == 1
+}
+
+test "a timer overflow refuses the whole request" {
+    let run = plasmaflow.engine.Run.new(1, 2)
+    defer run.close()
+    let initial = run.fence()
+    let result = try plasmaflow.local.tick(mut run, std.u64.MAX, { mut ctx => try wait_week(mut ctx) }, not_called)
+    assert result is .Err(.DeadlineOverflow)
+    assert run.fence() == initial
+    assert run.status() == .Ready
+}
+
+test "remote signals share the local fence and cannot be consumed twice" {
+    let run = plasmaflow.engine.Run.new(3, 5)
+    defer run.close()
+    plasmaflow.local.tick(mut run, START, { mut ctx => try approval(mut ctx) }, not_called)?
+    let fence = run.fence()
+    let other = plasmaflow.wire.encode(plasmaflow.client.signal(fence, "other", true))?
+    assert (try plasmaflow.server.dispatch(mut run, other)) is .Err(.Refused(.WrongChannel))
+    assert run.fence() == fence
+    let frame = plasmaflow.wire.encode(plasmaflow.client.signal(fence, "approved", true))?
+    assert plasmaflow.server.dispatch(mut run, frame)? == .Ready
+    assert (try plasmaflow.server.dispatch(mut run, frame)) is .Err(.Refused(.Conflict(.StaleRevision)))
+    plasmaflow.local.tick(mut run, START, { mut ctx => try approval(mut ctx) }, not_called)?
+    assert run.status() == .Complete
+    assert run.completed_steps() == 1
+}
+
+test "cancelling an unresolved call waits for evidence and retains a late receipt" {
+    let run = plasmaflow.engine.Run.new(13, 17)
+    defer run.close()
+    plasmaflow.local.tick(mut run, START, { mut ctx => try send(mut ctx) }, not_called)?
+    assert run.status() == .Executing
+    let actual = run.fence()
+    run.control(plasmaflow.client.cancel(actual))?
+    assert run.status() == .Cancelling
+    let closing = run.fence()
+    assert no_permit(run.observe(.{ base: closing, outcome: .Inconclusive })?)
+    assert run.status() == .Cancelling
+    assert no_permit(run.observe(.{ base: closing, outcome: .Confirmed("null") })?)
+    assert run.status() == .Cancelled
+    assert run.completed_steps() == 1
+    assert (try run.snapshot()) is .Err(.WrongState)
+}
+
+test "a conclusive negative allows one retry and no more" {
+    let run = plasmaflow.engine.Run.new(4, 9)
+    defer run.close()
+    let sends: u64 = 0
+    plasmaflow.local.tick(mut run, START, { mut ctx => try send(mut ctx) }, { _name, _input =>
+        sends += 1
+        .FencedAbsent
+    })?
+    assert sends == 2
+    assert run.status() == .Failed
+    assert run.completed_steps() == 0
+}
+
+test "an expired proposal never issues a second dispatch" {
+    let run = plasmaflow.engine.Run.new(3, 4)
+    defer run.close()
+    let proposal = plasmaflow.worker.activate(run.snapshot()?, { mut ctx => try send(mut ctx) })
+    let original = proposal.clone()
+    assert !no_permit(run.submit(move original, START)?)
+    expect_stale(mut run, move proposal)
+}
+
+test "cancellation releases a waiting timer and is terminal" {
+    let run = plasmaflow.engine.Run.new(5, 6)
+    defer run.close()
+    plasmaflow.local.tick(mut run, START, { mut ctx => try wait_week(mut ctx) }, not_called)?
+    let expected = run.fence()
+    run.control(plasmaflow.client.cancel(expected))?
+    assert run.status() == .Cancelled
+    assert run.deadline().is_none()
+    assert (try run.wake(expected, START + 8 * DAY)) is .Err(.Conflict(.StaleRevision))
+}
+
+test "an unread result prevents an apparent early success" {
+    let run = plasmaflow.engine.Run.new(5, 6)
+    defer run.close()
+    plasmaflow.local.tick(mut run, START, { mut ctx => try send(mut ctx) }, { _name, _input => .Confirmed("null") })?
+    plasmaflow.local.tick(mut run, START, { _ctx => .Ok(()) }, not_called)?
+    assert run.status() == .Failed
+    assert run.refusal() == .Some(.UnreadHistory)
+}
+
+test "an incompatible saved response fails closed" {
+    let run = plasmaflow.engine.Run.new(5, 6)
+    defer run.close()
+    plasmaflow.local.tick(mut run, START, { mut ctx => try send(mut ctx) }, { _name, _input => .Confirmed("true") })?
+    plasmaflow.local.tick(mut run, START, { mut ctx => try send(mut ctx) }, not_called)?
+    assert run.refusal() == .Some(.InvalidResult)
+}
+
+test "bad frames and unsupported versions never reach the run" {
+    let run = plasmaflow.engine.Run.new(7, 11)
+    defer run.close()
+    let original = run.fence()
+    assert (try plasmaflow.server.dispatch(mut run, "{")) is .Err(.Frame(.Malformed))
+    let frame = plasmaflow.wire.encode(plasmaflow.client.cancel(original))?
+    let newer = frame.replace(r#""version":1"#, r#""version":2"#)
+    assert (try plasmaflow.server.dispatch(mut run, newer)) is .Err(.Frame(.UnsupportedVersion))
+    assert run.fence() == original
+    assert run.status() == .Ready
+}
+
+test "a rejected frame size precedes parsing" {
+    let huge = ""
+    for _ in 0..4097 { huge.push("0123456789abcdef") }
+    assert (try plasmaflow.wire.decode(huge)) is .Err(.TooLarge)
+    let run = plasmaflow.engine.Run.new(13, 14)
+    defer run.close()
+    let message = plasmaflow.client.signal(run.fence(), "data", huge)
+    assert (try plasmaflow.wire.encode(move message)) is .Err(.TooLarge)
+}
+
+test "a stopped run cannot dispatch a proposal prepared before cancellation" {
+    let run = plasmaflow.engine.Run.new(9, 10)
+    defer run.close()
+    let base = run.fence()
+    let proposal = plasmaflow.worker.activate(run.snapshot()?, { mut ctx => try send(mut ctx) })
+    run.control(plasmaflow.client.cancel(base))?
+    expect_stale(mut run, move proposal)
+    assert run.status() == .Cancelled
+}
+
+priv fn expect_stale(mut run: plasmaflow.engine.Run, move proposal: plasmaflow.activation.Proposal)
+    needs { std.test.Asserts } {
+    let result = try run.submit(move proposal, START)
+    match move result {
+        .Ok(candidate) => {
+            let _ = no_permit(move candidate)
+            assert false
+        },
+        .Err(reason) => assert reason == .Conflict(.StaleRevision),
+    }
+}

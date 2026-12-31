@@ -1,0 +1,9 @@
+Package {
+    name: "plasmaflow"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.runtime" }
+    ]
+}

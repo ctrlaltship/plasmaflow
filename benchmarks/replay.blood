@@ -1,0 +1,69 @@
+namespace performance
+
+priv fn timer() -> plasmaflow.definition.Step {
+    plasmaflow.definition.Step { name: "pause", action: .Sleep(.Seconds(1)) }
+}
+
+priv fn run_history(size: u64) -> plasmaflow.history.History {
+    let history = plasmaflow.history.History.new()
+    for _ in 0..size {
+        history.append(.{ step: timer(), result: .Elapsed })
+    }
+    move history
+}
+
+/// Includes full request comparison and final suffix validation.
+priv fn replay_all(history: plasmaflow.history.History) -> u64 {
+    let cursor = plasmaflow.runtime.Replay.new(history)
+    for _ in 0..history.len() {
+        let .Some(.Elapsed) = cursor.next(timer()) else { return 0 }
+    }
+    if plasmaflow.runtime.Replay.finish(move cursor, false) != .Complete { return 0 }
+    history.len()
+}
+
+priv fn time_history(mut b: std.perf.Bencher, size: u64) -> u64 {
+    let history = run_history(size)
+    let steps: u64 = 0
+    while b.step() {
+        steps = steps.wrapping_add(replay_all(history).black_box())
+    }
+    steps
+}
+
+pub fn bench_replay_10(mut b: std.perf.Bencher) -> u64 { time_history(mut b, 10) }
+
+pub fn bench_replay_1000(mut b: std.perf.Bencher) -> u64 { time_history(mut b, 1000) }
+
+priv fn read_request() -> plasmaflow.definition.Step {
+    plasmaflow.definition.Step {
+        name: "read",
+        action: .Call(.{ name: "fetch", input: "1", recovery: .Repeatable }),
+    }
+}
+
+priv fn read_saved_value(history: plasmaflow.history.History) -> u64 {
+    let cursor = plasmaflow.runtime.Replay.new(history)
+    let .Some(reply) = cursor.next(read_request()) else { return 0 }
+    let size = match reply {
+        .Value(body) => body.len(),
+        .Elapsed => 0,
+    }
+    if plasmaflow.runtime.Replay.finish(move cursor, false) != .Complete { return 0 }
+    size
+}
+
+priv fn large_result() -> plasmaflow.history.History {
+    let history = plasmaflow.history.History.new()
+    let body = ""
+    for _ in 0..256 { body.push("0123456789abcdef") }
+    history.append(.{ step: read_request(), result: .Value(move body) })
+    move history
+}
+
+pub fn bench_replay_4k_result(mut b: std.perf.Bencher) -> u64 {
+    let history = large_result()
+    let bytes: u64 = 0
+    while b.step() { bytes = bytes.wrapping_add(read_saved_value(history).black_box()) }
+    bytes
+}

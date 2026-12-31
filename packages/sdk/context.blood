@@ -1,0 +1,51 @@
+namespace plasmaflow
+
+/// Propagate this value to the worker with ? at every context call.
+@derive(Copy)
+pub struct Exit {}
+
+pub struct Context { priv replay: plasmaflow.runtime.Replay }
+
+pub fn Context.new(move replay: plasmaflow.runtime.Replay) -> Context {
+    Context { replay }
+}
+
+pub fn Context.step<T, C: Request<T>>(mut ctx: Context, name: str, move call: C) -> T fails { Exit } {
+    let step = plasmaflow.definition.Step { name: name.clone(), action: .Call(Request.describe(move call)) }
+    let encoded = payload(mut ctx, move step)?
+    let output: Option<T> = Request.read<C>(encoded)
+    require_value<T>(mut ctx, move output)?
+}
+
+pub fn Context.signal<T: std.Json>(mut ctx: Context, name: str, channel: str) -> T fails { Exit } {
+    let step = plasmaflow.definition.Step { name: name.clone(), action: .Signal(channel.clone()) }
+    let encoded = payload(mut ctx, move step)?
+    let output = decode_json<T>(encoded)
+    require_value<T>(mut ctx, move output)?
+}
+
+priv fn payload(mut ctx: Context, move step: plasmaflow.definition.Step) -> view str from { ctx } fails { Exit } {
+    let .Some(reply) = ctx.replay.next(move step) else { fail Exit {} }
+    if reply is .Value(encoded) { return encoded }
+    ctx.replay.reject(.InvalidResult)
+    fail Exit {}
+}
+
+priv fn require_value<T>(mut ctx: Context, move result: Option<T>) -> T fails { Exit } {
+    if move result is .Some(output) { return move output }
+    ctx.replay.reject(.InvalidResult)
+    fail Exit {}
+}
+
+pub fn Context.sleep(mut ctx: Context, name: str, delay: plasmaflow.definition.Delay) fails { Exit } {
+    let step = plasmaflow.definition.Step { name: name.clone(), action: .Sleep(delay) }
+    let .Some(reply) = ctx.replay.next(move step) else { fail Exit {} }
+    if reply != .Elapsed {
+        ctx.replay.reject(.InvalidResult)
+        fail Exit {}
+    }
+}
+
+pub fn Context.finish(move ctx: Context, result: Result<(), Exit>) -> plasmaflow.definition.Decision {
+    plasmaflow.runtime.Replay.finish(move ctx.replay, result.is_err())
+}

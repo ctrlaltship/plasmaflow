@@ -1,0 +1,16 @@
+namespace plasmaflow.api
+
+@derive(Eq, std.Json)
+pub enum Command {
+    Signal { channel: str, payload: str },
+    Cancel,
+}
+
+@derive(Eq, std.Json)
+pub struct Request {
+    pub expected: plasmaflow.types.Fence,
+    pub command: Command,
+}
+
+@derive(Copy, Eq)
+pub enum Status { Ready, Executing, Sleeping, Waiting, Cancelling, Complete, Cancelled, Failed }

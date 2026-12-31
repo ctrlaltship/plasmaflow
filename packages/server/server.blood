@@ -1,0 +1,11 @@
+namespace plasmaflow.server
+
+@derive(Copy, Eq)
+pub enum Error { Frame(plasmaflow.wire.Error), Refused(plasmaflow.engine.Error) }
+
+/// A host authenticates the connection and selects an authorized run first.
+pub fn dispatch(mut run: plasmaflow.engine.Run, frame: str) -> plasmaflow.api.Status fails { Error } {
+    let request = plasmaflow.wire.decode(frame) catch { reason => fail .Frame(reason) }
+    run.control(move request) catch { reason => fail .Refused(reason) }
+    run.status()
+}

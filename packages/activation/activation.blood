@@ -1,0 +1,35 @@
+namespace plasmaflow.activation
+
+@derive(Copy)
+pub struct Snapshot {
+    pub base: plasmaflow.types.Fence,
+    pub history: view plasmaflow.history.History,
+}
+
+pub struct Proposal {
+    pub base: plasmaflow.types.Fence,
+    pub decision: plasmaflow.definition.Decision,
+}
+
+/// Only the trusted host constructs this token after a fresh authorization.
+pub linear struct Permit {
+    pub base: plasmaflow.types.Fence,
+    pub operation: plasmaflow.definition.Operation,
+}
+
+@derive(Eq)
+pub enum Outcome { Confirmed(str), FencedAbsent, Inconclusive }
+
+pub struct Observation {
+    pub base: plasmaflow.types.Fence,
+    pub outcome: Outcome,
+}
+
+pub fn Permit.issue(base: plasmaflow.types.Fence, move operation: plasmaflow.definition.Operation) -> Permit {
+    Permit { base, operation }
+}
+
+pub fn Permit.consume(move permit: Permit, move outcome: Outcome) -> Observation {
+    let Permit { base, .. } = move permit
+    Observation { base, outcome }
+}

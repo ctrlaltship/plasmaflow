@@ -1,0 +1,26 @@
+namespace plasmaflow.wire
+
+pub const VERSION: u32 = 1
+pub const MAX_FRAME_BYTES: u64 = 65536
+
+@derive(std.Json)
+priv struct Envelope {
+    priv version: u32,
+    priv request: plasmaflow.api.Request,
+}
+
+@derive(Copy, Eq)
+pub enum Error { TooLarge, Malformed, UnsupportedVersion }
+
+pub fn encode(move request: plasmaflow.api.Request) -> str fails { Error } {
+    let encoded = std.json.encode(Envelope { version: VERSION, request })
+    if encoded.len() > MAX_FRAME_BYTES { fail .TooLarge }
+    move encoded
+}
+
+pub fn decode(frame: str) -> plasmaflow.api.Request fails { Error } {
+    if frame.len() > MAX_FRAME_BYTES { fail .TooLarge }
+    let envelope = std.json.decode<Envelope>(frame) catch { _ => fail .Malformed }
+    if envelope.version != VERSION { fail .UnsupportedVersion }
+    move envelope.request
+}

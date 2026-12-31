@@ -1,0 +1,88 @@
+namespace plasmaflow.proofs.core
+
+test "exactly one of the sixteen fence equality classes allows a write" {
+    let head = plasmaflow.types.Fence { run: 1, program: 2, revision: 3, epoch: 4 }
+    for mask in 0..16 {
+        let other = plasmaflow.types.Fence {
+            run: head.run + (mask & 1),
+            program: head.program + (mask & 2),
+            revision: head.revision + (mask & 4),
+            epoch: head.epoch + (mask & 8),
+        }
+        let result = try plasmaflow.store.advance(head, other)
+        assert result.is_ok() == (mask == 0)
+        if result is .Ok(successor) {
+            assert successor == plasmaflow.types.Fence { revision: 4, ..head }
+        }
+    }
+}
+
+test "revision, lease and deadline counters fail instead of wrapping" {
+    let last = plasmaflow.types.Fence { run: 1, program: 2, revision: std.u64.MAX }
+    assert (try plasmaflow.store.advance(last, last)) is .Err(.Overflow)
+    let epoch = plasmaflow.types.Fence { run: 1, program: 2, epoch: std.u64.MAX }
+    let transfer = plasmaflow.store.Change { expected: epoch, command: 3, event: "claim", replace_worker: true }
+    assert (try plasmaflow.store.next(epoch, transfer)) is .Err(.Overflow)
+    let timer = plasmaflow.scheduler.Timer.after(std.u64.MAX - 1, 1)?
+    assert !timer.ready(std.u64.MAX - 1)
+    assert timer.ready(std.u64.MAX)
+    assert (try plasmaflow.scheduler.Timer.after(std.u64.MAX, 1)).is_err()
+}
+
+priv fn call() -> plasmaflow.definition.Step {
+    plasmaflow.definition.Step {
+        name: "notice",
+        action: .Call(.{ name: "send", input: "1", recovery: .Reconcile }),
+    }
+}
+
+test "replay rejects a changed label, input, operation, recovery policy or action kind" {
+    let history = plasmaflow.history.History.new()
+    history.append(.{ step: call(), result: .Value("null") })
+    let variants: Vec<plasmaflow.definition.Step> = [
+        .{ name: "other", ..call() },
+        .{ name: "notice", action: .Call(.{ name: "send", input: "2", recovery: .Reconcile }) },
+        .{ name: "notice", action: .Call(.{ name: "other", input: "1", recovery: .Reconcile }) },
+        .{ name: "notice", action: .Call(.{ name: "send", input: "1", recovery: .Repeatable }) },
+        .{ name: "notice", action: .Sleep(.Seconds(1)) },
+    ]
+    for step in variants {
+        let replay = plasmaflow.runtime.Replay.new(history)
+        assert replay.next(step.clone()).is_none()
+        assert replay.next(call()).is_none()
+        assert plasmaflow.runtime.Replay.finish(move replay, true) == .Reject(.ChangedStep)
+    }
+}
+
+test "swallowing the first yield cannot authorize later work" {
+    let history = plasmaflow.history.History.new()
+    let replay = plasmaflow.runtime.Replay.new(history)
+    assert replay.next(call()).is_none()
+    assert replay.next(call()).is_none()
+    assert plasmaflow.runtime.Replay.finish(move replay, true) == .Reject(.InvalidExit)
+}
+
+test "only identical commands recover a past receipt across all 256 field equality patterns" {
+    let prior = plasmaflow.types.Fence { run: 2, program: 3, revision: 5, epoch: 7 }
+    let committed = plasmaflow.types.Fence { revision: 6, epoch: 8, ..prior }
+    let receipt = plasmaflow.store.Receipt {
+        prior, committed, command: 11, event: "claim", wake_at: .Some(13),
+    }
+    for mask in 0..256 {
+        let change = plasmaflow.store.Change {
+            expected: .{
+                run: prior.run + (mask & 1),
+                program: prior.program + (mask & 2),
+                revision: prior.revision + (mask & 4),
+                epoch: prior.epoch + (mask & 8),
+            },
+            command: receipt.command + (mask & 16),
+            event: if (mask & 32) == 0 { "claim" } else { "another event" },
+            wake_at: if (mask & 64) == 0 { .Some(13) } else { .None },
+            replace_worker: (mask & 128) == 0,
+        }
+        let result = receipt.replay(change)
+        if mask == 0 { assert result == .Duplicate(committed) }
+        else { assert result == .KeyReuse }
+    }
+}

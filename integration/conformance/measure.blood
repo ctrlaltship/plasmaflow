@@ -1,0 +1,26 @@
+namespace conformance
+
+priv const WARMUP: u64 = 10
+priv const SAMPLES: u64 = 100
+
+/// Measure acknowledged single-event commits on one already open connection.
+pub fn measure(id: u64) -> str needs { sql.Db } fails { sql.Error, Failure } {
+    require(plasmaflow.sql.create(id, PROGRAM)?, "benchmark run ID already in use")?
+    let samples: Vec<u64> = Vec.with_capacity(SAMPLES)
+    let change = plasmaflow.store.Change {
+        expected: .{ run: id, program: PROGRAM }, command: 0, event: "step committed",
+    }
+    for i in 0..(WARMUP + SAMPLES) {
+        change.command = i
+        let start = std.perf.now_ns()
+        let committed = plasmaflow.sql.commit(change)?
+        let duration = std.perf.now_ns() - start
+        let .Fresh(next) = committed else { fail Failure { rule: "missed benchmark commit" } }
+        change.expected = next
+        if i >= WARMUP { samples.push(duration) }
+    }
+    samples.sort()
+    let p50 = samples[(SAMPLES * 50 - 1) / 100]
+    let p95 = samples[(SAMPLES * 95 - 1) / 100]
+    "commits=$SAMPLES p50_ns=$p50 p95_ns=$p95"
+}

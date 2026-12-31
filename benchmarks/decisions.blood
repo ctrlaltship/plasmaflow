@@ -1,0 +1,73 @@
+namespace performance
+
+/// Consume each possible result distinctly so the compiler must preserve all cases.
+priv fn observation(resolution: plasmaflow.effects.Resolution) -> u64 {
+    match resolution {
+        .Complete => 1,
+        .Wait => 2,
+        .Retry => 3,
+        .Exhausted => 4,
+        .Cancel => 5,
+        .CancelWithReceipt => 6,
+    }
+}
+
+/// Three evidence classes crossed with cancellation and retry eligibility.
+pub fn bench_resolve_12(mut b: std.perf.Bencher) -> u64 {
+    let sum: u64 = 0
+    let inputs = plasmaflow.effects.Evidence.values()
+    while b.step() {
+        for evidence in inputs {
+            for cancelling in [false, true] {
+                for available in [false, true] {
+                    let policy = plasmaflow.effects.Policy {
+                        cancelling: cancelling.black_box(), retry_available: available.black_box(),
+                    }
+                    sum = sum.wrapping_add(observation(plasmaflow.effects.resolve(evidence, policy)).black_box())
+                }
+            }
+        }
+    }
+    sum
+}
+
+/// Include all combinations of matching and differing preconditions.
+pub fn bench_fences_16(mut b: std.perf.Bencher) -> u64 {
+    let head = plasmaflow.types.Fence { run: 1, program: 2, revision: 3, epoch: 4 }
+    let sum: u64 = 0
+    while b.step() {
+        for i in 0..16 {
+            let bits = i.black_box()
+            let expected = plasmaflow.types.Fence {
+                run: head.run + (bits & 1), program: head.program + (bits & 2),
+                revision: head.revision + (bits & 4), epoch: head.epoch + (bits & 8),
+            }
+            let value: u64 = match try plasmaflow.store.advance(head, expected) {
+                .Ok(target) => target.revision,
+                .Err(.WrongRun) => 11,
+                .Err(.WrongProgram) => 12,
+                .Err(.StaleRevision) => 13,
+                .Err(.StaleEpoch) => 14,
+                .Err(.Overflow) => 15,
+            }
+            sum = sum.wrapping_add(value.black_box())
+        }
+    }
+    sum
+}
+
+/// Check before, at and after deadlines on both sides of the overflow boundary.
+pub fn bench_timers_32(mut b: std.perf.Bencher) -> u64 {
+    let sum: u64 = 0
+    while b.step() {
+        for i in 0..32 {
+            let now = (std.u64.MAX - 24).black_box()
+            let value: u64 = match try plasmaflow.scheduler.Timer.after(now, i.black_box()) {
+                .Ok(timer) => if timer.ready((now + 12).black_box()) { 1 } else { 2 },
+                .Err(_) => 3,
+            }
+            sum = sum.wrapping_add(value.black_box())
+        }
+    }
+    sum
+}

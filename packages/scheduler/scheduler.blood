@@ -1,0 +1,17 @@
+namespace plasmaflow.scheduler
+
+/// Absolute times are in seconds on the engine clock.
+@derive(Copy, Eq)
+pub struct Timer { priv due: u64 }
+
+@derive(Copy, Eq)
+pub struct DeadlineOverflow {}
+
+pub fn Timer.after(now: u64, seconds: u64) -> Timer fails { DeadlineOverflow } {
+    if seconds > std.u64.MAX - now { fail DeadlineOverflow {} }
+    Timer { due: now + seconds }
+}
+
+pub fn Timer.due_at(timer: Timer) -> u64 { timer.due }
+
+pub fn Timer.ready(timer: Timer, now: u64) -> bool { now >= timer.due }

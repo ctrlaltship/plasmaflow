@@ -1,0 +1,15 @@
+Package {
+    name: "suites"
+    caps: []
+    test_caps: []
+    test_deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.client" }
+        Dep { name: "plasmaflow.engine" }
+        Dep { name: "plasmaflow.local" }
+        Dep { name: "plasmaflow.server" }
+        Dep { name: "plasmaflow.wire" }
+        Dep { name: "plasmaflow.worker" }
+    ]
+}

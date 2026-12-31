@@ -1,0 +1,37 @@
+namespace boundaries
+
+priv fn collect(root: str, mut paths: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(root)? {
+        if entry.name == "package.blood" {
+            paths.push(root.clone())
+        } else if entry.kind == .Dir && !entry.name.starts_with(".") {
+            let path = if root == "." { entry.name.clone() } else { "$root/${entry.name}" }
+            collect(path, mut paths)?
+        }
+    }
+}
+
+priv fn validate() -> u64 needs { std.sys.Fs, std.sys.Process } fails { Violation } {
+    let rules = policy()
+    check_order(rules, external_packages())?
+    let expected: Vec<str> = []
+    for rule in rules { expected.push(rule.path.clone()) }
+    let found: Vec<str> = []
+    collect(".", mut found) catch { _ => fail Violation { message: "Could not enumerate package manifests" } }
+    check_set("Workspace", "packages", expected, found)?
+    check_sources(rules)?
+    rules.len()
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let count = validate() catch {
+            Violation { message } => {
+                std.sys.Stdio.eprintln("Package check failed. $message")
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out("Verified $count packages, direct dependencies and capability bounds.\n")?
+        0
+    }
+}

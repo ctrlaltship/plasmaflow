@@ -1,0 +1,17 @@
+namespace performance
+
+test "replay workloads consume the complete prefix" {
+    assert replay_all(run_history(10)) == 10
+    assert replay_all(run_history(1000)) == 1000
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn check_borrows(prefix: plasmaflow.history.History, payload: plasmaflow.history.History) -> bool {
+    replay_all(prefix) == prefix.len() && read_saved_value(payload) == 4096
+}
+
+test "matching a thousand timers and borrowing a large result allocate nothing" {
+    let history = run_history(1000)
+    let payload = large_result()
+    assert check_borrows(history, payload)
+}

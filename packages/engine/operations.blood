@@ -1,0 +1,43 @@
+namespace plasmaflow.engine
+
+priv const ATTEMPT_LIMIT: u8 = 2
+
+priv fn authorize(mut run: Run, next: plasmaflow.types.Fence, move step: plasmaflow.definition.Step, attempts: u8)
+    -> plasmaflow.activation.Permit fails { Error } {
+    let .Call(operation) = step.action else { fail .InvalidStep }
+    let permit = plasmaflow.activation.Permit.issue(next, operation.clone())
+    commit(mut run, next, .Calling { step, attempts, cancelling: false })
+    move permit
+}
+
+priv fn evidence(outcome: plasmaflow.activation.Outcome) -> plasmaflow.effects.Evidence {
+    match outcome {
+        .Confirmed(_) => .Confirmed,
+        .FencedAbsent => .FencedAbsent,
+        .Inconclusive => .Inconclusive,
+    }
+}
+
+pub fn Run.observe(mut run: Run, move report: plasmaflow.activation.Observation)
+    -> Option<plasmaflow.activation.Permit> fails { Error } {
+    let next = checked_next(run, report.base)?
+    let .Calling { step, attempts, cancelling } = run.phase else { fail .WrongState }
+    let policy = plasmaflow.effects.Policy { cancelling, retry_available: attempts < ATTEMPT_LIMIT }
+    let decision = plasmaflow.effects.resolve(evidence(report.outcome), policy)
+    match decision {
+        .Wait => (),
+        .Retry => {
+            let request = step.clone()
+            return .Some(authorize(mut run, next, move request, attempts + 1)?)
+        },
+        .Cancel => commit(mut run, next, .Cancelled),
+        .Exhausted => commit(mut run, next, .Failed),
+        .Complete | .CancelWithReceipt => {
+            let .Confirmed(value) = move report.outcome else { fail .WrongState }
+            let phase: Phase = if decision == .Complete { .Ready } else { .Cancelled }
+            let request = step.clone()
+            record(mut run, next, move request, .Value(move value), move phase)
+        },
+    }
+    .None
+}

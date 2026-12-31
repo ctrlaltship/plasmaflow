@@ -1,0 +1,42 @@
+namespace onboarding
+
+priv const WEEK: u64 = 604800
+
+test "a week of replay sends each message once to the trial customer" {
+    let services = Services { plan: .Trial }
+    let summary = simulate(mut services, .{ email: "ada@example.com" })?
+    assert summary.status == .Complete
+    assert summary.steps == 5
+    assert summary.activations == 6
+    assert summary.elapsed == WEEK
+    assert services.created == 1
+    assert services.lookups == 1
+    assert services.mailbox.len() == 2
+    assert services.mailbox[0] == "mail.welcome to ada@example.com"
+    assert services.mailbox[1] == "mail.reminder to ada@example.com"
+}
+
+test "an upgrade removes the reminder branch after replay" {
+    let services = Services { plan: .Paid }
+    let summary = simulate(mut services, .{ email: "sam@example.com" })?
+    assert summary.status == .Complete
+    assert summary.steps == 4
+    assert summary.elapsed == WEEK
+    assert services.created == 1
+    assert services.lookups == 1
+    assert services.mailbox.len() == 1
+    assert services.mailbox[0] == "mail.welcome to sam@example.com"
+}
+
+test "the activation budget stops a rehearsal before starting more work" {
+    let signup = Signup { email: "test@example.com" }
+    let services = Services { plan: .Trial }
+    let reply = try plasmaflow.testing.rehearse(
+        .{ activation_limit: 1 },
+        { mut ctx => try onboard(mut ctx, signup) },
+        { name, input => handle(mut services, name, input) },
+    )
+    assert reply is .Err(.ActivationLimit)
+    assert services.created == 1
+    assert services.mailbox.is_empty()
+}

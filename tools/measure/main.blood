@@ -1,0 +1,51 @@
+namespace measure
+
+priv const REPETITIONS: u64 = 5
+priv const NS_PER_MS: u64 = 1000000
+
+priv struct Workload {
+    priv label: str,
+    priv arguments: Vec<str>,
+}
+
+priv fn checks() -> Vec<Workload> {
+    [
+        .{ label: "Type and ownership check", arguments: ["check"] },
+        .{ label: "Lint", arguments: ["lint"] },
+        .{ label: "Package boundaries", arguments: ["run", "boundaries.main"] },
+        .{ label: "VM verification", arguments: ["test", "verification", "--engine", "vm"] },
+        .{ label: "Release verification", arguments: ["test", "verification", "--engine", "native", "--release"] },
+        .{ label: "VM tests", arguments: ["test", "--engine", "vm"] },
+        .{ label: "Native tests", arguments: ["test", "--engine", "native"] },
+        .{ label: "Release tests", arguments: ["test", "--engine", "native", "--release"] },
+    ]
+}
+
+priv fn elapsed(work: Workload) -> u64 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("blood")
+    for arg in work.arguments { std.sys.arg(mut cmd, arg) }
+    std.sys.arg(mut cmd, "--frozen")
+    let started = std.perf.now_ns()
+    let _ = std.sys.Process.run(cmd)?
+    (std.perf.now_ns() - started) / NS_PER_MS
+}
+
+priv fn measure(work: Workload) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = elapsed(work)?
+    let samples: Vec<u64> = Vec.with_capacity(REPETITIONS)
+    for _ in 0..REPETITIONS { samples.push(elapsed(work)?) }
+    samples.sort()
+    "| ${work.label} | ${samples[REPETITIONS / 2]} | ${samples[0]}–${samples[REPETITIONS - 1]} |\n"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.sys.Nonzero } {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("BLOOD_NO_VERDICT_CACHE") != .Some("1") {
+            std.sys.Stdio.eprintln("Set BLOOD_NO_VERDICT_CACHE=1 to measure actual test executions.")
+            return 1
+        }
+        std.sys.Stdio.write_out("| Workload | Median (ms) | Range (ms) |\n| :--- | ---: | ---: |\n")?
+        for work in checks() { std.sys.Stdio.write_out(measure(work)?)? }
+        0
+    }
+}

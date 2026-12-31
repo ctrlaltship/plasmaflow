@@ -1,0 +1,66 @@
+namespace plasmaflow.sql
+
+@derive(Copy, sql.Row)
+priv struct Head {
+    priv run_id: u64,
+    priv program: u64,
+    priv revision: u64,
+    priv epoch: u64,
+}
+
+priv fn Head.fence(row: Head) -> plasmaflow.types.Fence {
+    plasmaflow.types.Fence { run: row.run_id, program: row.program, revision: row.revision, epoch: row.epoch }
+}
+
+pub fn load(run: u64) -> Option<plasmaflow.types.Fence> needs { sql.Db } fails { sql.Error } {
+    check_integer(run)?
+    let row = sql"SELECT run_id, program, revision, epoch FROM pf_runs WHERE run_id = $run".query_opt<Head>()?
+    if row is .Some(head) { return .Some(head.fence()) }
+    .None
+}
+
+priv fn lock_run(tx: sql.Tx, run: u64) -> Option<Head> needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() == .Postgres {
+        return tx.query_opt<Head>(sql"SELECT run_id, program, revision, epoch
+            FROM pf_runs WHERE run_id = $run FOR UPDATE")?
+    }
+    // SQLite takes the writer lock in tx_write, before the first read.
+    if sql.Db.dialect() != .Sqlite { fail .Usage }
+    tx.query_opt<Head>(sql"SELECT run_id, program, revision, epoch FROM pf_runs WHERE run_id = $run")?
+}
+
+pub fn commit(change: plasmaflow.store.Change) -> plasmaflow.store.Commit
+    needs { sql.Db } fails { sql.Error } {
+    check_integer(change.expected.run)?
+    check_integer(change.command)?
+    if change.wake_at is .Some(at) { check_integer(at)? }
+    sql.tx_write({ mut tx => append(tx, change)? })?
+}
+
+priv fn append(tx: sql.Tx, change: plasmaflow.store.Change) -> plasmaflow.store.Commit
+    needs { sql.Db } fails { sql.Error } {
+    let run = change.expected.run
+    let .Some(head) = lock_run(tx, run)? else { return .UnknownRun }
+    let prior = tx.query_opt<Entry>(sql"SELECT revision, epoch, prior_epoch, command_id, event_data, wake_at
+        FROM pf_events WHERE run_id = $run AND command_id = ${change.command}")?
+    if prior is .Some(entry) { return receipt(head, entry)?.replay(change) }
+    let target = plasmaflow.store.next(head.fence(), change) catch { conflict => return .Refused(conflict) }
+    check_integer(target.revision)?
+    check_integer(target.epoch)?
+    write(tx, target, change)?
+    .Fresh(target)
+}
+
+priv fn write(tx: sql.Tx, target: plasmaflow.types.Fence, change: plasmaflow.store.Change)
+    needs { sql.Db } fails { sql.Error } {
+    let base = change.expected
+    let updated = tx.exec(sql"UPDATE pf_runs SET revision = ${target.revision}, epoch = ${target.epoch}
+        WHERE run_id = ${base.run} AND revision = ${base.revision}
+        AND epoch = ${base.epoch} AND program = ${base.program}")?
+    if updated != 1 { fail .Transaction }
+    let inserted = tx.exec(sql"INSERT INTO pf_events
+        (run_id, revision, epoch, command_id, prior_epoch, event_data, wake_at)
+        VALUES (${base.run}, ${target.revision}, ${target.epoch}, ${change.command},
+            ${base.epoch}, ${change.event}, ${change.wake_at})")?
+    if inserted != 1 { fail .Transaction }
+}

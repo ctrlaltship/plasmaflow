@@ -1,0 +1,36 @@
+namespace plasmaflow.sql
+
+@derive(sql.Row)
+pub struct Entry {
+    pub revision: u64,
+    pub epoch: u64,
+    pub prior_epoch: u64,
+    pub command_id: u64,
+    pub event_data: str,
+    pub wake_at: Option<u64>,
+}
+
+priv fn receipt(head: Head, entry: Entry) -> plasmaflow.store.Receipt from { entry } fails { sql.Error } {
+    if entry.revision == 0 { fail .Decode }
+    let prior = plasmaflow.types.Fence {
+        run: head.run_id,
+        program: head.program,
+        revision: entry.revision - 1,
+        epoch: entry.prior_epoch,
+    }
+    plasmaflow.store.Receipt {
+        prior,
+        committed: .{ revision: entry.revision, epoch: entry.epoch, ..prior },
+        command: entry.command_id,
+        event: entry.event_data,
+        wake_at: entry.wake_at,
+    }
+}
+
+pub fn read_after(run: u64, revision: u64, limit: u32) -> Vec<Entry> needs { sql.Db } fails { sql.Error } {
+    check_integer(run)?
+    check_integer(revision)?
+    sql"SELECT revision, epoch, prior_epoch, command_id, event_data, wake_at
+        FROM pf_events WHERE run_id = $run AND revision > $revision
+        ORDER BY revision LIMIT $limit".query_as<Entry>()?
+}

@@ -1,0 +1,15 @@
+namespace plasmaflow.store
+
+@derive(Copy, Eq)
+pub enum Conflict { WrongRun, WrongProgram, StaleEpoch, StaleRevision, Overflow }
+
+/// Compare inside the same transaction that installs the next revision.
+pub fn advance(current: plasmaflow.types.Fence, expected: plasmaflow.types.Fence)
+    -> plasmaflow.types.Fence fails { Conflict } {
+    if current.run != expected.run { fail .WrongRun }
+    if current.program != expected.program { fail .WrongProgram }
+    if current.epoch != expected.epoch { fail .StaleEpoch }
+    if current.revision != expected.revision { fail .StaleRevision }
+    if current.revision == std.u64.MAX { fail .Overflow }
+    plasmaflow.types.Fence { revision: current.revision + 1, ..current }
+}

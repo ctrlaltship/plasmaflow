@@ -1,0 +1,101 @@
+namespace plasmaflow.proofs.resolution
+
+@derive(Copy)
+priv struct Contract {}
+
+@derive(Copy, Eq)
+priv struct Input {
+    priv evidence: plasmaflow.effects.Evidence,
+    priv cancelling: bool,
+    priv available: bool,
+}
+
+// Resolution is stateless. Every input belongs to the single state's alphabet.
+impl verify.Model<bool, Input> for Contract {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<Input>) {
+        for evidence in plasmaflow.effects.Evidence.values() {
+            for cancelling in [false, true] {
+                for available in [false, true] {
+                    out.push(Input { evidence, cancelling, available })
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, s: bool, _input: Input) -> Option<bool> { .Some(s) }
+
+    fn check(_model: Self, _s: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Input> for Contract {
+    fn action_name(_model: Self, input: Input) -> str {
+        let kind = match input.evidence {
+            .Confirmed => "confirmed",
+            .FencedAbsent => "absent",
+            .Inconclusive => "unknown",
+        }
+        "$kind cancel=${input.cancelling} available=${input.available}"
+    }
+}
+
+@derive(Copy)
+priv struct Resolver {
+    priv mutate: bool,
+    priv last: plasmaflow.effects.Resolution = .Wait,
+}
+
+impl verify.Sut<bool, Input> for Resolver {
+    fn reset(mut sut: Self) { sut.last = .Wait }
+
+    fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
+        let policy = plasmaflow.effects.Policy {
+            cancelling: input.cancelling,
+            retry_available: input.available,
+        }
+        sut.last = plasmaflow.effects.resolve(input.evidence, policy)
+        if sut.mutate && input.evidence == .Inconclusive { sut.last = .Retry }
+    }
+
+    fn observe(_sut: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for Resolver {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _snap: bool) { sut.last = .Wait }
+}
+
+// Inverse specification. Each observable result must justify its own preconditions.
+priv fn justified(input: Input, output: plasmaflow.effects.Resolution) -> bool {
+    match output {
+        .Complete => !input.cancelling && input.evidence == .Confirmed,
+        .CancelWithReceipt => input.cancelling && input.evidence == .Confirmed,
+        .Cancel => input.cancelling && input.evidence == .FencedAbsent,
+        .Wait => input.evidence == .Inconclusive,
+        .Retry => input.available && !input.cancelling && input.evidence == .FencedAbsent,
+        .Exhausted => !input.available && !input.cancelling && input.evidence == .FencedAbsent,
+    }
+}
+
+priv fn examine(mutate: bool) -> verify.Proof<Input> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, bool, Input>(Contract {})
+    let found = spec.try_explore(.{ name: "resolution" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 12, .. } }
+    let resolver = Resolver { mutate }
+    spec.try_refine_out(
+        found.space, mut resolver, .{ name: "implementation" },
+        { state => state },
+        { _state, input, sut => justified(input, sut.last) },
+    )
+}
+
+test "the Blood resolver justifies its answer for every possible input" {
+    examine(false).assert_proved()
+}
+
+test "a resolver that retries an inconclusive outcome fails output refinement" {
+    assert examine(true) is .Violated { .. }
+}

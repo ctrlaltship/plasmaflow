@@ -1,0 +1,15 @@
+Package {
+    name: "plasmaflow.proofs"
+    caps: []
+    test_caps: []
+    test_deps: [
+        Dep { name: "plasmaflow.effects" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.types" }
+        Dep { name: "plasmaflow.runtime" }
+        Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.scheduler" }
+        Dep { name: "verify", source: .Blood }
+    ]
+}

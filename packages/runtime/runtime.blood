@@ -1,0 +1,49 @@
+namespace plasmaflow.runtime
+
+/// An activation borrows the history snapshot and owns only its disposable cursor.
+pub struct Replay {
+    priv history: view plasmaflow.history.History,
+    priv index: u64 = 0,
+    priv pending: Option<plasmaflow.definition.Step> = .None,
+    priv refusal: Option<plasmaflow.definition.Refusal> = .None,
+}
+
+pub fn Replay.new(history: plasmaflow.history.History) -> Replay {
+    Replay { history }
+}
+
+pub fn Replay.reject(mut replay: Replay, reason: plasmaflow.definition.Refusal) {
+    if replay.refusal.is_none() { replay.refusal = .Some(reason) }
+}
+
+/// The first unrecorded call yields. A caught yield cannot skip that call.
+pub fn Replay.next(mut replay: Replay, move step: plasmaflow.definition.Step)
+    -> Option<view plasmaflow.definition.Reply> from { replay } {
+    if replay.refusal.is_some() { return .None }
+    if replay.pending.is_some() {
+        replay.reject(.InvalidExit)
+        return .None
+    }
+    if !step.valid() {
+        replay.reject(.InvalidStep)
+        return .None
+    }
+    let .Some(entry) = replay.history.at(replay.index) else {
+        replay.pending = .Some(move step)
+        return .None
+    }
+    if entry.step != step {
+        replay.reject(.ChangedStep)
+        return .None
+    }
+    replay.index += 1
+    .Some(entry.result)
+}
+
+pub fn Replay.finish(move replay: Replay, yielded: bool) -> plasmaflow.definition.Decision {
+    if replay.refusal is .Some(reason) { return .Reject(reason) }
+    if replay.index != replay.history.len() { return .Reject(.UnreadHistory) }
+    if yielded != replay.pending.is_some() { return .Reject(.InvalidExit) }
+    if move replay.pending is .Some(step) { return .Request(move step) }
+    .Complete
+}

@@ -1,0 +1,24 @@
+namespace plasmaflow.history
+
+/// A slot is addressed by its ordinal in a single run.
+@derive(Eq)
+pub struct Entry {
+    pub step: plasmaflow.definition.Step,
+    pub result: plasmaflow.definition.Reply,
+}
+
+pub struct History {
+    priv entries: Vec<Entry> = [],
+}
+
+pub fn History.new() -> History { History {} }
+
+pub fn History.len(history: History) -> u64 { history.entries.len() }
+
+pub fn History.at(history: History, index: u64) -> Option<view Entry> {
+    history.entries.get_view(index)
+}
+
+pub fn History.append(mut history: History, move entry: Entry) {
+    history.entries.push(move entry)
+}

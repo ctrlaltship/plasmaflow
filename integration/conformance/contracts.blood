@@ -1,0 +1,78 @@
+namespace conformance
+
+priv const PROGRAM: u64 = 7
+priv const DEADLINE: u64 = 604800
+
+@derive(Show)
+pub struct Failure { pub rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+pub fn exercise(id: u64) needs { sql.Db } fails { sql.Error, Failure } {
+    plasmaflow.sql.initialize()?
+    require(plasmaflow.sql.create(id, PROGRAM)?, "test run ID already in use")?
+    require(!plasmaflow.sql.create(id, PROGRAM + 1)?, "a duplicate start replaced the pin")?
+    let base = plasmaflow.types.Fence { run: id, program: PROGRAM }
+    let schedule = plasmaflow.store.Change {
+        expected: base, command: 1, event: "timer scheduled", wake_at: .Some(DEADLINE),
+    }
+    let scheduled = plasmaflow.types.Fence { revision: 1, ..base }
+    require(plasmaflow.sql.commit(schedule)? == .Fresh(scheduled), "schedule")?
+    require(plasmaflow.sql.commit(schedule)? == .Duplicate(scheduled), "duplicate minted a new receipt")?
+    let changed = schedule.clone()
+    changed.wake_at = .None
+    require(plasmaflow.sql.commit(changed)? == .KeyReuse, "reused key accepted a different deadline")?
+    check_guards(scheduled)?
+    exercise_rollback(scheduled)?
+    let replace = plasmaflow.store.Change { expected: scheduled, command: 2, event: "new lease", replace_worker: true }
+    let current = plasmaflow.types.Fence { revision: 2, epoch: 1, ..scheduled }
+    require(plasmaflow.sql.commit(replace)? == .Fresh(current), "worker transfer")?
+    require(plasmaflow.sql.commit(schedule)? == .Duplicate(scheduled), "lost historical receipt")?
+    let stale = plasmaflow.store.Change { expected: .{ epoch: 0, ..current }, command: 3, event: "late write" }
+    require(plasmaflow.sql.commit(stale)? == .Refused(.StaleEpoch), "expired worker wrote")?
+}
+
+priv fn check_guards(expected: plasmaflow.types.Fence) needs { sql.Db } fails { sql.Error, Failure } {
+    let bad = plasmaflow.store.Change { expected, command: 2, event: "ignore" }
+    bad.expected.program += 1
+    require(plasmaflow.sql.commit(bad)? == .Refused(.WrongProgram), "version mismatch")?
+    bad.expected = expected
+    bad.expected.revision = 0
+    require(plasmaflow.sql.commit(bad)? == .Refused(.StaleRevision), "old revision committed")?
+    require(plasmaflow.sql.load(expected.run)? == .Some(expected), "refusal mutated head")?
+}
+
+@derive(Copy)
+priv struct Abort {}
+
+priv fn exercise_rollback(expected: plasmaflow.types.Fence) needs { sql.Db } fails { sql.Error, Failure } {
+    let tentative = plasmaflow.store.Change { expected, command: 2, event: "roll back" }
+    let rolled_back: bool = sql.tx_write({ mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let committed = plasmaflow.sql.commit(tentative)?
+            if committed is .Fresh(_) { fail Abort {} }
+        }
+        false
+    }) catch { Abort {} => true, _ => ? }
+    require(rolled_back, "nested write did not roll back")?
+    require(plasmaflow.sql.load(expected.run)? == .Some(expected), "rollback changed head")?
+    let entries = plasmaflow.sql.read_after(expected.run, 0, 10)?
+    require(entries.len() == 1, "rollback left a visible event")?
+}
+
+/// Called only after dropping the first connection or pool and opening a second.
+pub fn verify_reopen(id: u64) needs { sql.Db } fails { sql.Error, Failure } {
+    let current = plasmaflow.types.Fence { run: id, program: PROGRAM, revision: 2, epoch: 1 }
+    require(plasmaflow.sql.load(id)? == .Some(current), "reopened head")?
+    let page = plasmaflow.sql.read_after(id, 0, 1)?
+    require(page.len() == 1, "bounded read")?
+    require(page[0].revision == 1 && page[0].wake_at == .Some(DEADLINE), "deadline changed across reopen")?
+    let tail = plasmaflow.sql.read_after(id, page[0].revision, 10)?
+    require(tail.len() == 1 && tail[0].event_data == "new lease", "journal suffix")?
+    let first = plasmaflow.store.Change {
+        expected: .{ run: id, program: PROGRAM }, command: 1, event: "timer scheduled", wake_at: .Some(DEADLINE),
+    }
+    require(plasmaflow.sql.commit(first)? is .Duplicate(_), "receipt lost across reopen")?
+}

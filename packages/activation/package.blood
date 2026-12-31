@@ -1,0 +1,10 @@
+Package {
+    name: "plasmaflow.activation"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.types" }
+        Dep { name: "plasmaflow.history" }
+    ]
+}

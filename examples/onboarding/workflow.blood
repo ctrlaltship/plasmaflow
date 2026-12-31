@@ -1,0 +1,13 @@
+namespace onboarding
+
+pub fn onboard(mut ctx: plasmaflow.Context, signup: Signup) fails { plasmaflow.Exit } {
+    let account = ctx.step("create-account", create_account(signup))?
+    ctx.step("welcome", send_welcome(account))?
+
+    ctx.sleep("first-week", .Days(7))?
+
+    let plan = ctx.step("check-plan", get_plan(account))?
+    if plan == .Trial {
+        ctx.step("reminder", send_reminder(account))?
+    }
+}

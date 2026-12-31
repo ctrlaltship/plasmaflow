@@ -1,0 +1,174 @@
+namespace plasmaflow.proofs.races
+
+// Both entries have registered. A wait can reserve a delivery. An independently
+// started operation belongs to the run even after another entry wins the race.
+@derive(Copy, Eq, Hash, std.Variants)
+priv enum Kind { Wait, Started }
+
+@derive(Copy, Eq, Hash)
+priv enum Side { Neither, Left, Right }
+
+@derive(Copy, Eq, Hash)
+priv enum Status { Pending, Held, Consumed, Released, Withdrawn, Finished }
+
+@derive(Copy, Eq, Hash)
+priv struct Entry {
+    priv kind: Kind,
+    priv status: Status = .Pending,
+    priv order: u8 = 0,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Contest {
+    priv left: Entry,
+    priv right: Entry,
+    priv winner: Side = .Neither,
+    // Volatile. Replacing a worker can lose its observed candidate.
+    priv candidate: Side = .Neither,
+    // Observer only. A worker reconstructs the winner from committed ordinals.
+    priv first_seen: Side = .Neither,
+}
+
+@derive(Copy, Eq, std.Variants, std.Name)
+priv enum Event { LeftReady, RightReady, ReplaceWorker, CommitWinner, Replay }
+
+@derive(Copy, Eq)
+priv enum Rule { InOrder, PreferLeftOnRestart, StrandDelivery, StopLoser }
+
+@derive(Copy)
+priv struct Race { priv rule: Rule = .InOrder }
+
+priv fn enabled(s: Contest, event: Event) -> bool {
+    match event {
+        .LeftReady => s.left.status == .Pending,
+        .RightReady => s.right.status == .Pending,
+        .ReplaceWorker => s.candidate != .Neither,
+        .CommitWinner => s.winner == .Neither && (s.left.order > 0 || s.right.order > 0),
+        .Replay => s.winner != .Neither,
+    }
+}
+
+priv fn arrive(mut entry: Entry, other: Entry) {
+    entry.order = if other.order == 0 { 1 } else { 2 }
+    entry.status = if entry.kind == .Wait { .Held } else { .Finished }
+}
+
+priv fn complete(mut s: Contest, side: Side) {
+    let old_left = s.left
+    let old_right = s.right
+    let first = old_left.order == 0 && old_right.order == 0
+    if side == .Left { arrive(mut s.left, old_right) }
+    else { arrive(mut s.right, old_left) }
+    if first {
+        s.candidate = side
+        s.first_seen = side
+    }
+}
+
+priv fn select_winner(s: Contest, rule: Rule) -> Side {
+    if s.candidate != .Neither { return s.candidate }
+    if rule == .PreferLeftOnRestart && s.left.order > 0 { return .Left }
+    if s.left.order == 1 { .Left } else { .Right }
+}
+
+priv fn settle(mut entry: Entry, won: bool, rule: Rule) {
+    if entry.kind == .Started {
+        if rule == .StopLoser && !won { entry.status = .Withdrawn }
+        return
+    }
+    if won { entry.status = .Consumed }
+    else if entry.status == .Pending { entry.status = .Withdrawn }
+    else if rule != .StrandDelivery { entry.status = .Released }
+}
+
+// A single proposed transaction binds the winner and settles losing wait claims.
+priv fn commit(mut s: Contest, rule: Rule) {
+    let choice = select_winner(s, rule)
+    s.winner = choice
+    s.candidate = .Neither
+    settle(mut s.left, choice == .Left, rule)
+    settle(mut s.right, choice == .Right, rule)
+}
+
+priv fn audit_entry(entry: Entry, won: bool, mut broken: Vec<verify.FailureId>) {
+    if entry.kind == .Started {
+        if entry.status != .Pending && entry.status != .Finished {
+            broken.push(verify.FailureId.invariant("race", .Custom("started-work-withdrawn")))
+        }
+        return
+    }
+    let expected: Status = if won { .Consumed }
+        else if entry.order == 0 { .Withdrawn }
+        else { .Released }
+    if entry.status != expected {
+        broken.push(verify.FailureId.invariant("race", .Custom("wrong-wait-disposition")))
+    }
+}
+
+impl verify.Model<Contest, Event> for Race {
+    fn init(_m: Self, mut out: Vec<Contest>) {
+        for left in Kind.values() {
+            for right in Kind.values() {
+                out.push(Contest { left: Entry { kind: left }, right: Entry { kind: right } })
+            }
+        }
+    }
+
+    fn actions(_m: Self, s: Contest, mut out: Vec<Event>) {
+        for event in Event.values() {
+            if enabled(s, event) { out.push(event) }
+        }
+    }
+
+    fn step(m: Self, s: Contest, event: Event) -> Option<Contest> {
+        if !enabled(s, event) { return .None }
+        let next = s
+        match event {
+            .LeftReady => complete(mut next, .Left),
+            .RightReady => complete(mut next, .Right),
+            .ReplaceWorker => next.candidate = .Neither,
+            .CommitWinner => commit(mut next, m.rule),
+            .Replay => (),
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Contest, mut broken: Vec<verify.FailureId>) {
+        if s.winner == .Neither { return }
+        if s.winner != s.first_seen {
+            broken.push(verify.FailureId.invariant("race", .Custom("wrong-winner")))
+        }
+        audit_entry(s.left, s.winner == .Left, mut broken)
+        audit_entry(s.right, s.winner == .Right, mut broken)
+    }
+}
+
+impl verify.Named<Event> for Race {
+    fn action_name(_m: Self, event: Event) -> str { event.name().clone() }
+}
+
+test "all wait and started pairs preserve completion order and disposal on restart" {
+    let spec = verify.spec<Race, Contest, Event>(Race {})
+    let found = spec.try_explore(.{ name: "races", deadlock: true })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 52, edges: 92, depth: 4, .. } }
+}
+
+priv fn reject(rule: Rule, reason: str) needs { std.test.Asserts } {
+    let spec = verify.spec<Race, Contest, Event>(Race { rule: rule })
+    let verdict = spec.try_explore(.{ name: "race-mutation" }).verdict
+    verify.breaks("race", verdict, op: .Some("race"), kind: .Some(.Custom(reason.clone()))).assert_caught()
+}
+
+test "registration order cannot pick a different winner after worker loss" {
+    reject(.PreferLeftOnRestart, "wrong-winner")
+}
+
+test "a losing wait must return its previously reserved delivery" {
+    reject(.StrandDelivery, "wrong-wait-disposition")
+}
+
+test "a losing start must not be implicitly stopped" {
+    reject(.StopLoser, "started-work-withdrawn")
+}

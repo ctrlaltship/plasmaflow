@@ -1,0 +1,13 @@
+namespace plasmaflow.client
+
+pub fn signal<T: std.Json>(expected: plasmaflow.types.Fence, channel: str, value: T)
+    -> plasmaflow.api.Request {
+    plasmaflow.api.Request {
+        expected,
+        command: .Signal { channel: channel.clone(), payload: std.json.encode(value) },
+    }
+}
+
+pub fn cancel(expected: plasmaflow.types.Fence) -> plasmaflow.api.Request {
+    plasmaflow.api.Request { expected, command: .Cancel }
+}

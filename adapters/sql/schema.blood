@@ -1,0 +1,38 @@
+namespace plasmaflow.sql
+
+/// Run once in a dedicated database or schema, before accepting work.
+pub fn initialize() needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() != .Postgres && sql.Db.dialect() != .Sqlite { fail .Usage }
+    sql.tx_write({ mut tx =>
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS pf_runs (
+            run_id BIGINT PRIMARY KEY,
+            program BIGINT NOT NULL,
+            revision BIGINT NOT NULL,
+            epoch BIGINT NOT NULL
+        )")?
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS pf_events (
+            run_id BIGINT NOT NULL REFERENCES pf_runs(run_id),
+            revision BIGINT NOT NULL,
+            epoch BIGINT NOT NULL,
+            command_id BIGINT NOT NULL,
+            prior_epoch BIGINT NOT NULL,
+            event_data TEXT NOT NULL,
+            wake_at BIGINT,
+            PRIMARY KEY (run_id, revision),
+            UNIQUE (run_id, command_id)
+        )")?
+    })?
+}
+
+/// False means that the run ID was already allocated.
+pub fn create(run: u64, program: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    check_integer(run)?
+    check_integer(program)?
+    let rows = sql"INSERT INTO pf_runs(run_id, program, revision, epoch)
+        VALUES ($run, $program, 0, 0) ON CONFLICT (run_id) DO NOTHING".exec()?
+    rows == 1
+}
+
+priv fn check_integer(value: u64) fails { sql.Error } {
+    if value > std.i64.MAX.to_u64() { fail .Usage }
+}

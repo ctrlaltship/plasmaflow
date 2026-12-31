@@ -1,0 +1,48 @@
+namespace boundaries
+
+priv struct Rule {
+    priv name: str,
+    priv path: str,
+    priv deps: Vec<str> = [],
+    priv test_deps: Vec<str> = [],
+    priv caps: Vec<str> = [],
+}
+
+priv struct Violation { priv message: str }
+
+/// An edge to a strictly smaller index cannot belong to a cycle.
+priv fn check_order(rules: Vec<Rule>, leaves: Vec<str>) fails { Violation } {
+    let seen: Set<str> = Set.new()
+    for leaf in leaves { let _ = seen.insert(leaf.clone()) }
+    for rule in rules {
+        for target in rule.deps { require_predecessor(rule.name, target, seen)? }
+        for target in rule.test_deps { require_predecessor(rule.name, target, seen)? }
+        if !seen.insert(rule.name.clone()) {
+            fail Violation { message: "Duplicate package ${rule.name}" }
+        }
+    }
+}
+
+priv fn require_predecessor(source: str, target: str, seen: Set<str>) fails { Violation } {
+    if !seen.contains(target) {
+        fail Violation { message: "$source depends on an unknown, later or cyclic package $target" }
+    }
+}
+
+priv fn same_set(left: Vec<str>, right: Vec<str>) -> bool {
+    if left.len() != right.len() { return false }
+    for item in left {
+        if !right.contains(item) { return false }
+    }
+    for item in right {
+        if !left.contains(item) { return false }
+    }
+    true
+}
+
+priv fn check_set(name: str, field: str, allowed: Vec<str>, actual: Vec<str>) fails { Violation } {
+    if same_set(allowed, actual) { return }
+    let want = std.text.join(allowed, ", ")
+    let got = std.text.join(actual, ", ")
+    fail Violation { message: "$name $field expected [$want], found [$got]" }
+}

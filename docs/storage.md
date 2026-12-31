@@ -1,0 +1,98 @@
+# Storage contract
+
+[SQL adapter](../adapters/sql) · [Decision rules](../packages/store) · [Shared live suite](../integration/conformance) · [Recovery protocol](protocol.md)
+
+SQLite and PostgreSQL implement the same journal operations through Blood's [`sql.Db` interface](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/sql/README.md). Select a driver at the composition boundary. The runtime has no database dependency.
+
+| Property | SQLite | PostgreSQL |
+| :--- | :--- | :--- |
+| Typical deployment | Embedded host or single-host service | Multiple service instances sharing one store |
+| Driver | [`sql.sqlite`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/sql/sqlite/README.md) with [`bsqlite`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/bsqlite/README.md) | [`sql.pg`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/sql/pg/README.md) with [`pg`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/pg/README.md) |
+| Write serialization | Acquire the writer before reading the head | Lock the run row with `SELECT … FOR UPDATE` |
+| Test setup | Temporary file, WAL, `synchronous = FULL` on both opens | Local test database with two successive connection pools |
+| Current unit of atomicity | One run | One run |
+
+The shared adapter, decision code and test programs are Blood. A PostgreSQL deployment requires an external PostgreSQL service. The [first-party PostgreSQL client](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/pg/README.md) documents limitations of the current crypto and TLS libraries. The integration executable uses the development crypto provider and disables TLS for a disposable local database. Keep it confined to that environment.
+
+## Journal layout
+
+```mermaid
+erDiagram
+    PF_RUNS ||--o{ PF_EVENTS : owns
+    PF_RUNS {
+        bigint run_id PK
+        bigint program
+        bigint revision
+        bigint epoch
+    }
+    PF_EVENTS {
+        bigint run_id PK, FK
+        bigint revision PK
+        bigint epoch
+        bigint command_id
+        bigint prior_epoch
+        text event_data
+        bigint wake_at
+    }
+```
+
+`(run_id, revision)` orders committed facts. `(run_id, command_id)` is also unique. The event row doubles as the receipt and stores the optional absolute wake time. The head records the only current revision and epoch. The previous revision is one less than the event revision. Head and event update together.
+
+The current profile uses one isolated namespace per database or schema, opaque UTF-8 event text usable in both engines, and nonnegative numbers representable by signed SQL `BIGINT`. Use canonical JSON to encode application data and escape embedded zero bytes. Reject counters or deadlines that exceed the storage range. The profile does not store a live execution permission.
+
+## Operations
+
+| Function | Contract |
+| :--- | :--- |
+| `initialize` | Create both journal tables in a dedicated empty database or schema. Reopening does not erase state. Schema upgrades require a separate migration protocol. |
+| `create` | Reserve a unique run ID at revision and epoch zero. A duplicate cannot overwrite a version pin. |
+| `load` | Read the current fence, or return no run. |
+| `commit` | Compare identity, revision and lease epoch. Append an event, save its receipt and optionally advance the lease epoch. |
+| `read_after` | Read an ordered, limited suffix, strictly after the supplied revision. |
+
+## Conditional append
+
+1. Start a write transaction. SQLite uses an immediate write transaction. PostgreSQL locks the run head. Missing runs return `UnknownRun`.
+2. Look up the command under that run. An identical prior request returns `Duplicate` with its original fence, even after later commits. Changed bytes, wake time, pin, revision or transfer intent under that key return `KeyReuse`.
+3. For a fresh command, validate the fence and advance the counters with checked arithmetic. A refusal leaves the journal unchanged.
+4. Update exactly one matching head and append exactly one corresponding event. Any SQL error invalidates the batch. Report a fresh result only after the outer commit succeeds.
+5. On an uncertain acknowledgment, discard any transient authorization and resolve the same command key through a healthy connection. If the event committed, its prior receipt supplies the result. A duplicate cannot trigger a new dispatch.
+
+A host may compose this operation inside a larger transaction. An inner success remains tentative until the owner commits the outer transaction. The common suite explicitly aborts an outer transaction after a nested append and checks both tables.
+
+[SQLite isolation](https://sqlite.org/isolation.html) and [PostgreSQL transaction isolation](https://www.postgresql.org/docs/current/transaction-iso.html) differ. Row serialization is sufficient for the current single-run preconditions. Cross-run lock queues, subject uniqueness, capacity and parent-child arbitration need additional transactional constraints, deterministic lock order or serializable transactions with retry of the entire decision. Never retry a provider call inside a transaction retry loop.
+
+## Run the contracts
+
+```sh
+blood pkg fetch
+blood run sqlitecheck.main --release --frozen
+```
+
+The SQLite executable owns and deletes its temporary directory. For PostgreSQL, supply the URL of a **disposable local database** in `PLASMAFLOW_TEST_POSTGRES`. The executable creates tables and inserts test data. It never drops an existing database or rewrites an existing run. This example starts a short-lived local PostgreSQL container on a dynamically assigned loopback port.
+
+```sh
+(
+  set -eu
+  export POSTGRES_PASSWORD="$(openssl rand -hex 18)"
+  database="$(docker run --rm -d -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:16-alpine)"
+  trap 'docker stop "$database" >/dev/null' EXIT
+  until docker exec "$database" pg_isready -h 127.0.0.1 -U postgres >/dev/null
+  do
+    sleep 1
+  done
+  port="$(docker port "$database" 5432/tcp | cut -d: -f2)"
+  export PLASMAFLOW_TEST_POSTGRES="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres?sslmode=disable"
+  blood run pgcheck.main --release --frozen
+)
+```
+
+Both executables use [one contract suite](../integration/conformance/contracts.blood). They exercise duplicate starts, duplicate writes, changed request identity, wrong program, stale revision, worker transfer, stale epoch, rollback, paged reads, receipt recovery and close/reopen. They also [measure committed writes](performance.md). Close/reopen tests do not establish power-loss safety, database failover behavior or arbitrary concurrent histories.
+
+## Connecting full workflow recovery
+
+The present adapter implements the transactional journal primitive. The example uses an in-memory run owner. The next integration step must persist a complete versioned run transition and rehydrate its state from history.
+
+The required persistent state extends beyond the current schema. It includes immutable input, definition and codec identities, step outcomes, attempts, pending effect requests, receipts, wait registrations, ordered deliveries, reservations, child links, lock owners, cancellations and a transactional outbox. A materialized view is rebuildable. A pending effect and its authorization evidence are authoritative. Validate replay after every crash cut before enabling automatic external dispatch from a reopened run.
+
+[Verification obligations](proofs/index.md) · [Delivery plan](roadmap.md)

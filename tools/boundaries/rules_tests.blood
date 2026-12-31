@@ -1,0 +1,30 @@
+namespace boundaries
+
+test "the approved graph has a strict topological order" {
+    check_order(policy(), external_packages())?
+}
+
+test "a dependency cycle of length three is rejected" {
+    let rules: Vec<Rule> = [
+        .{ name: "a", path: "a", deps: ["c"] },
+        .{ name: "b", path: "b", deps: ["a"] },
+        .{ name: "c", path: "c", deps: ["b"] },
+    ]
+    assert (try check_order(rules, [])).is_err()
+}
+
+test "self cycles and cycles through test dependencies are rejected" {
+    let self_edge: Vec<Rule> = [.{ name: "a", path: "a", deps: ["a"] }]
+    assert (try check_order(self_edge, [])).is_err()
+    let test_edge: Vec<Rule> = [
+        .{ name: "a", path: "a", test_deps: ["b"] },
+        .{ name: "b", path: "b", deps: ["a"] },
+    ]
+    assert (try check_order(test_edge, [])).is_err()
+}
+
+test "an added capability or unused dependency fails the same exact-set check" {
+    assert (try check_set("core", "caps", [], ["Net"])).is_err()
+    assert (try check_set("core", "dependencies", ["a", "b"], ["a"])).is_err()
+    check_set("core", "dependencies", ["a", "b"], ["b", "a"])?
+}

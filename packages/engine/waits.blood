@@ -1,0 +1,69 @@
+namespace plasmaflow.engine
+
+priv const SECONDS_PER_MINUTE: u64 = 60
+priv const SECONDS_PER_HOUR: u64 = 60 * SECONDS_PER_MINUTE
+priv const SECONDS_PER_DAY: u64 = 24 * SECONDS_PER_HOUR
+
+priv fn seconds(delay: plasmaflow.definition.Delay) -> u64 {
+    match delay {
+        .Seconds(n) => n.to_u64(),
+        .Minutes(n) => n.to_u64() * SECONDS_PER_MINUTE,
+        .Hours(n) => n.to_u64() * SECONDS_PER_HOUR,
+        .Days(n) => n.to_u64() * SECONDS_PER_DAY,
+    }
+}
+
+priv fn schedule(mut run: Run, next: plasmaflow.types.Fence, move step: plasmaflow.definition.Step, now: u64)
+    -> Option<plasmaflow.activation.Permit> fails { Error } {
+    if !step.valid() { fail .InvalidStep }
+    match step.action {
+        .Call(_) => return .Some(authorize(mut run, next, move step, 1)?),
+        .Sleep(delay) => {
+            let timer = plasmaflow.scheduler.Timer.after(now, seconds(delay)) catch { _ => fail .DeadlineOverflow }
+            commit(mut run, next, .Sleeping { step, timer })
+        },
+        .Signal(_) => commit(mut run, next, .Waiting(move step)),
+    }
+    .None
+}
+
+pub fn Run.deadline(run: Run) -> Option<u64> {
+    if run.phase is .Sleeping { timer, .. } { return .Some(timer.due_at()) }
+    .None
+}
+
+pub fn Run.wake(mut run: Run, expected: plasmaflow.types.Fence, now: u64) fails { Error } {
+    let next = checked_next(run, expected)?
+    let .Sleeping { step, timer } = run.phase else { fail .WrongState }
+    if !timer.ready(now) { fail .NotDue }
+    let elapsed = step.clone()
+    record(mut run, next, move elapsed, .Elapsed, .Ready)
+}
+
+pub fn Run.control(mut run: Run, move request: plasmaflow.api.Request) fails { Error } {
+    let next = checked_next(run, request.expected)?
+    match move request.command {
+        .Cancel => cancel(mut run, next)?,
+        .Signal { channel, payload } => deliver(mut run, next, channel, move payload)?,
+    }
+}
+
+priv fn deliver(mut run: Run, next: plasmaflow.types.Fence, channel: str, move payload: str) fails { Error } {
+    let .Waiting(step) = run.phase else { fail .WrongState }
+    let .Signal(expected) = step.action else { fail .InvalidStep }
+    if channel != expected { fail .WrongChannel }
+    let waiting = step.clone()
+    record(mut run, next, move waiting, .Value(move payload), .Ready)
+}
+
+priv fn cancel(mut run: Run, next: plasmaflow.types.Fence) fails { Error } {
+    match run.phase {
+        .Calling { step, attempts, cancelling } => {
+            if cancelling { fail .WrongState }
+            let closing = Phase.Calling { step: step.clone(), attempts, cancelling: true }
+            commit(mut run, next, move closing)
+        },
+        .Ready | .Sleeping { .. } | .Waiting(_) => commit(mut run, next, .Cancelled),
+        .Complete | .Cancelled | .Failed | .Rejected(_) => fail .WrongState,
+    }
+}

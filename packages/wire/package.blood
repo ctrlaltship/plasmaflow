@@ -1,0 +1,8 @@
+Package {
+    name: "plasmaflow.wire"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.api" }
+    ]
+}

@@ -1,0 +1,11 @@
+Package {
+    name: "conformance"
+    caps: [.Clock]
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.sql", caps: [.Clock] }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.types" }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+}

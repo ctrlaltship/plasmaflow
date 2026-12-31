@@ -1,0 +1,47 @@
+namespace plasmaflow.store
+
+/// The command key is scoped to one run. Its bytes and preconditions are immutable.
+@derive(Eq)
+pub struct Change {
+    pub expected: plasmaflow.types.Fence,
+    pub command: u64,
+    pub event: str,
+    pub wake_at: Option<u64> = .None,
+    pub replace_worker: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum Commit {
+    Fresh(plasmaflow.types.Fence),
+    Duplicate(plasmaflow.types.Fence),
+    Refused(Conflict),
+    UnknownRun,
+    KeyReuse,
+}
+
+/// Only Fresh distinguishes a newly committed decision from a lookup.
+pub fn next(current: plasmaflow.types.Fence, change: Change) -> plasmaflow.types.Fence fails { Conflict } {
+    let target = advance(current, change.expected)?
+    if change.replace_worker {
+        if current.epoch == std.u64.MAX { fail .Overflow }
+        target.epoch += 1
+    }
+    target
+}
+
+/// The adapter lends the recorded event. Comparing it never reissues permission.
+pub struct Receipt {
+    pub prior: plasmaflow.types.Fence,
+    pub committed: plasmaflow.types.Fence,
+    pub command: u64,
+    pub event: view str,
+    pub wake_at: Option<u64>,
+}
+
+pub fn Receipt.replay(receipt: Receipt, change: Change) -> Commit {
+    if receipt.command != change.command || receipt.wake_at != change.wake_at { return .KeyReuse }
+    if receipt.event != change.event { return .KeyReuse }
+    let .Ok(proposed) = try next(receipt.prior, change) else { return .KeyReuse }
+    if proposed != receipt.committed { return .KeyReuse }
+    .Duplicate(receipt.committed)
+}

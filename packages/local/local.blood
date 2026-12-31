@@ -1,0 +1,16 @@
+namespace plasmaflow.local
+
+/// Replay one turn and deliver each fresh permission once, outside the engine.
+pub fn tick(
+    mut run: plasmaflow.engine.Run,
+    now: u64,
+    workflow: (mut plasmaflow.Context) -> Result<(), plasmaflow.Exit>,
+    invoke: (str, str) -> plasmaflow.activation.Outcome,
+) fails { plasmaflow.engine.Error } {
+    let proposal = plasmaflow.worker.activate(run.snapshot()?, workflow)
+    let next = run.submit(move proposal, now)?
+    while move next is .Some(permit) {
+        let report = plasmaflow.worker.execute(move permit, invoke)
+        next = run.observe(move report)?
+    }
+}

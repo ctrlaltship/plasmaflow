@@ -1,0 +1,18 @@
+namespace onboarding
+
+pub fn main() fails { std.sys.IoError, plasmaflow.testing.Error } {
+    provide { std.sys.Host } {
+        run_case(.Trial, "Trial", "ada@example.com")?
+        run_case(.Paid, "Upgraded", "sam@example.com")?
+    }
+}
+
+priv fn run_case(plan: Plan, label: str, email: str) needs { std.sys.Stdio }
+    fails { std.sys.IoError, plasmaflow.testing.Error } {
+    let services = Services { plan }
+    let summary = simulate(mut services, .{ email: email.clone() })?
+    std.sys.Stdio.write_out("$label · ${summary.steps} steps · ${summary.elapsed} virtual seconds\n")?
+    for message in services.mailbox {
+        std.sys.Stdio.write_out("  $message\n")?
+    }
+}

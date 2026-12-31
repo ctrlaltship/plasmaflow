@@ -1,0 +1,10 @@
+Package {
+    name: "plasmaflow.server"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.engine" }
+        Dep { name: "plasmaflow.wire" }
+    ]
+}

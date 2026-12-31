@@ -1,0 +1,6 @@
+Package {
+    name: "boundaries"
+    entry: "boundaries.main"
+    caps: [.Process, .Fs, .Stdio]
+    test_caps: []
+}

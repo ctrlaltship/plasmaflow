@@ -1,0 +1,15 @@
+Package {
+    name: "plasmaflow.engine"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.effects" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.scheduler" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.types" }
+    ]
+}

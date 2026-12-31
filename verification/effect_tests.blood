@@ -1,0 +1,302 @@
+namespace plasmaflow.proofs.effects
+
+// One logical effect. An attempt can leave behind a paused sender or a packet.
+priv const ATTEMPT_LIMIT: u8 = 2
+
+@derive(Copy, Eq, Hash)
+priv enum Phase { Ready, Authorized, Resolving, Succeeded, Cancelled, Exhausted }
+
+@derive(Copy, Eq, Hash)
+priv struct Journal {
+    priv phase: Phase = .Ready,
+    priv attempts: u8 = 0,
+    priv cancelling: bool = false,
+    priv receipt: bool = false,
+}
+
+// Ghost state of the environment. The worker cannot inspect these counters.
+@derive(Copy, Eq, Hash)
+priv struct Outside {
+    priv permits: u8 = 0,
+    priv packets: u8 = 0,
+    priv applied: u8 = 0,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv log: Journal = Journal {},
+    priv outside: Outside = Outside {},
+}
+
+@derive(Copy, Eq, std.Variants, std.Name)
+priv enum Event {
+    CommitAndAck, LoseCommitAck, Expire, Cancel,
+    Send, AbandonPermit, Deliver, DropPacket,
+    ObserveReceipt, FencedAbsent, LookupMiss, Idle,
+}
+
+@derive(Copy, Eq)
+priv enum Policy { Strict, RetryOnMiss, CancelImmediately }
+
+@derive(Copy)
+priv struct Effect { priv policy: Policy = .Strict }
+
+priv fn terminal(phase: Phase) -> bool {
+    match phase {
+        .Succeeded | .Cancelled | .Exhausted => true,
+        .Ready | .Authorized | .Resolving => false,
+    }
+}
+
+priv fn can_still_write(outside: Outside) -> bool {
+    outside.permits > 0 || outside.packets > 0
+}
+
+// Conditions for an event to exist, including assumptions on the provider's evidence.
+priv fn possible(s: State, e: Event) -> bool {
+    let phase = s.log.phase
+    match e {
+        .CommitAndAck | .LoseCommitAck => phase == .Ready && s.log.attempts < ATTEMPT_LIMIT,
+        .Expire => phase == .Authorized,
+        .Cancel => !s.log.cancelling && !terminal(phase),
+        .Send | .AbandonPermit => s.outside.permits > 0,
+        .Deliver | .DropPacket => s.outside.packets > 0,
+        .ObserveReceipt => (phase == .Authorized || phase == .Resolving) && s.outside.applied > 0,
+        .FencedAbsent => phase == .Resolving && !can_still_write(s.outside) && s.outside.applied == 0,
+        .LookupMiss => phase == .Resolving,
+        .Idle => true,
+    }
+}
+
+priv fn close_absent(mut log: Journal) {
+    log.phase = if log.cancelling { .Cancelled }
+        else if log.attempts == ATTEMPT_LIMIT { .Exhausted }
+        else { .Ready }
+}
+
+priv fn cancel(mut log: Journal, policy: Policy) {
+    log.cancelling = true
+    if log.phase == .Ready || policy == .CancelImmediately { log.phase = .Cancelled }
+}
+
+priv fn advance(mut s: State, e: Event, policy: Policy) {
+    match e {
+        .CommitAndAck | .LoseCommitAck => {
+            s.log.attempts += 1
+            s.log.phase = .Authorized
+            if e == .CommitAndAck { s.outside.permits += 1 }
+        },
+        .Expire => s.log.phase = .Resolving,
+        .Cancel => cancel(mut s.log, policy),
+        .AbandonPermit => s.outside.permits -= 1,
+        .Send => {
+            s.outside.permits -= 1
+            s.outside.packets += 1
+        },
+        .DropPacket => s.outside.packets -= 1,
+        .Deliver => {
+            s.outside.packets -= 1
+            s.outside.applied += 1
+        },
+        .ObserveReceipt => {
+            s.log.receipt = true
+            s.log.phase = if s.log.cancelling { .Cancelled } else { .Succeeded }
+        },
+        .FencedAbsent => close_absent(mut s.log),
+        .LookupMiss => {
+            if policy == .RetryOnMiss { close_absent(mut s.log) }
+        },
+        .Idle => (),
+    }
+}
+
+priv fn violation(name: str) -> verify.FailureId {
+    verify.FailureId.invariant("effect", .Custom(name.clone()))
+}
+
+// Sending moves a single right from permit to packet. Delivery turns it into a
+// write. A subsequent authorization is safe only when that right is gone.
+priv fn audit(s: State, mut failures: Vec<verify.FailureId>) {
+    let rights = s.outside.permits + s.outside.packets + s.outside.applied
+    if s.outside.applied > 1 { failures.push(violation("duplicate-write")) }
+    else if rights > 1 { failures.push(violation("overlapping-rights")) }
+    if s.log.phase == .Ready {
+        if s.log.cancelling { failures.push(violation("retry-after-cancel")) }
+        if rights > 0 { failures.push(violation("unsafe-reopen")) }
+    }
+    if !terminal(s.log.phase) { return }
+    audit_closure(s, mut failures)
+}
+
+priv fn audit_closure(s: State, mut failures: Vec<verify.FailureId>) {
+    if can_still_write(s.outside) { failures.push(violation("live-after-terminal")) }
+    if s.log.receipt != (s.outside.applied == 1) { failures.push(violation("bad-receipt")) }
+    if s.log.cancelling != (s.log.phase == .Cancelled) { failures.push(violation("lost-cancel")) }
+    if s.log.phase == .Succeeded && !s.log.receipt { failures.push(violation("empty-success")) }
+    if s.log.phase == .Exhausted && (s.log.attempts != ATTEMPT_LIMIT || s.log.receipt) {
+        failures.push(violation("bad-exhaustion"))
+    }
+}
+
+impl verify.Model<State, Event> for Effect {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_m: Self, s: State, mut out: Vec<Event>) {
+        for event in Event.values() {
+            if possible(s, event) { out.push(event) }
+        }
+    }
+
+    fn step(m: Self, s: State, e: Event) -> Option<State> {
+        if !possible(s, e) { return .None }
+        let next = s
+        advance(mut next, e, m.policy)
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: State, mut failures: Vec<verify.FailureId>) {
+        audit(s, mut failures)
+    }
+}
+
+impl verify.Named<Event> for Effect {
+    fn action_name(_m: Self, e: Event) -> str { e.name().clone() }
+}
+
+test "every reachable journal is consistent with the world" {
+    let spec = verify.spec<Effect, State, Event>(Effect {})
+    let found = spec.try_explore(.{ name: "effect" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 42, edges: 140, depth: 9, .. } }
+}
+
+@derive(Copy)
+priv enum Goal { Closed }
+
+@derive(Copy, Eq)
+priv enum Fair { Worker, Transport, Evidence }
+
+impl verify.Temporal<State, Event, Goal, Fair> for Effect {
+    fn holds(_m: Self, _g: Goal, s: State) -> bool { terminal(s.log.phase) }
+
+    fn law(_m: Self, e: Event) -> Option<Fair> {
+        match e {
+            .CommitAndAck | .LoseCommitAck | .Expire => .Some(.Worker),
+            .Send | .AbandonPermit | .Deliver | .DropPacket => .Some(.Transport),
+            .ObserveReceipt | .FencedAbsent => .Some(.Evidence),
+            .Cancel | .Idle | .LookupMiss => .None,
+        }
+    }
+
+    fn law_bit(_m: Self, law: Fair) -> u8 {
+        match law {
+            .Worker => 0,
+            .Transport => 1,
+            .Evidence => 2,
+        }
+    }
+}
+
+priv fn eventually_closed(require_evidence: bool) -> verify.Proof<Event> needs { std.test.Asserts } {
+    let spec = verify.spec<Effect, State, Event>(Effect {})
+    let found = spec.try_explore(.{ name: "effect" })
+    found.verdict.assert_proved()
+    let props: Vec<verify.Property<Goal>> = [.Eventually { pred: .Closed }]
+    let fair: Vec<verify.Fairness<Fair>> = [.Weak { law: .Worker }, .Weak { law: .Transport }]
+    if require_evidence { fair.push(.Weak { law: .Evidence }) }
+    spec.try_liveness_of(found.space, props, fair, .{ name: "resolution" })
+}
+
+test "fair scheduling, settled transmissions and conclusive evidence suffice for closure" {
+    eventually_closed(true).assert_proved()
+}
+
+test "a permanently inconclusive provider admits an infinite unresolved execution" {
+    let assert .Violated { id, witness: .Lasso { cycle, .. }, .. } = eventually_closed(false)
+    assert id.kind == .Liveness
+    assert cycle.len() > 0
+}
+
+priv fn check_mutation(policy: Policy, expected: str) needs { std.test.Asserts } {
+    let spec = verify.spec<Effect, State, Event>(Effect { policy: policy })
+    let verdict = spec.try_explore(.{ name: "mutation" }).verdict
+    verify.breaks("unsafe policy", verdict, op: .Some("effect"), kind: .Some(.Custom(expected.clone()))).assert_caught()
+}
+
+test "terminal cancellation with a live sender is detected" {
+    check_mutation(.CancelImmediately, "live-after-terminal")
+}
+
+test "ordinary lookup misses cannot authorize another write" {
+    check_mutation(.RetryOnMiss, "unsafe-reopen")
+}
+
+// Witnesses complement the exhaustive walk. Each must be an enabled trace.
+priv fn trace(policy: Policy, events: Vec<Event>) -> State needs { std.test.Asserts } {
+    let model = Effect { policy: policy }
+    let current = State {}
+    for event in events {
+        let assert .Some(next) = verify.Model.step(model, current, event)
+        current = next
+    }
+    current
+}
+
+test "a sender may outlive its lease, a cancel, and multiple empty lookups" {
+    let final_state = trace(.Strict, [
+        .CommitAndAck, .Expire, .LookupMiss, .Cancel, .Send,
+        .LookupMiss, .Deliver, .LookupMiss, .ObserveReceipt,
+    ])
+    assert final_state.log.phase == .Cancelled
+    assert final_state.log.receipt
+    assert final_state.log.attempts == 1
+}
+
+test "a commit with no ack cannot create a send permission during recovery" {
+    let waiting = trace(.Strict, [.LoseCommitAck, .Expire, .LookupMiss])
+    assert !possible(waiting, .Send)
+    assert !possible(waiting, .CommitAndAck)
+    assert possible(waiting, .FencedAbsent)
+}
+
+test "a conclusive fence permits a successful second attempt" {
+    let done = trace(.Strict, [
+        .CommitAndAck, .Send, .Expire, .DropPacket, .FencedAbsent,
+        .CommitAndAck, .Send, .Deliver, .ObserveReceipt,
+    ])
+    assert done.log.phase == .Succeeded
+    assert done.log.attempts == ATTEMPT_LIMIT
+    assert done.outside.applied == 1
+}
+
+test "early cancellation cannot be followed by authorization" {
+    let cancelled = trace(.Strict, [.Cancel])
+    assert cancelled.log.phase == .Cancelled
+    assert !possible(cancelled, .CommitAndAck)
+    assert !possible(cancelled, .LoseCommitAck)
+}
+
+test "two conclusive negatives exhaust the budget without a write" {
+    let stopped = trace(.Strict, [
+        .LoseCommitAck, .Expire, .FencedAbsent,
+        .CommitAndAck, .AbandonPermit, .Expire, .FencedAbsent,
+    ])
+    assert stopped.log.phase == .Exhausted
+    assert stopped.outside.applied == 0
+    assert !possible(stopped, .CommitAndAck)
+}
+
+test "two packets can land if retry treats a lookup miss as final" {
+    let safe = trace(.Strict, [.CommitAndAck, .Send, .Expire, .LookupMiss])
+    assert !possible(safe, .CommitAndAck)
+    let unsafe_state = trace(.RetryOnMiss, [
+        .CommitAndAck, .Send, .Expire, .LookupMiss,
+        .CommitAndAck, .Send, .Deliver, .Deliver,
+    ])
+    assert unsafe_state.outside.applied == 2
+    let failures: Vec<verify.FailureId> = []
+    audit(unsafe_state, mut failures)
+    assert failures.len() == 1
+    assert failures[0].kind == .Custom("duplicate-write")
+}

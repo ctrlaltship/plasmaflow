@@ -1,0 +1,149 @@
+namespace plasmaflow.proofs.authority
+
+// Two workers compete for one not-yet-authorized step. They have separate
+// command IDs, the same base revision, and distinct lease epochs. A transfer
+// advances only the epoch, so a revision check alone cannot fence the old owner.
+@derive(Copy, Eq, Hash)
+priv enum Epoch { First, Second }
+
+@derive(Copy, Eq, Hash)
+priv enum Row { Open, Cancelled, FirstCommitted, SecondCommitted }
+
+@derive(Copy, Eq, Hash)
+priv enum Fault { None, WrongWrite, WrongGrant }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv owner: Epoch = .First,
+    priv row: Row = .Open,
+    // Observations of the trace. Neither is used by the authorization rule.
+    priv grants: u8 = 0,
+    priv fault: Fault = .None,
+}
+
+@derive(Copy, Eq, std.Variants, std.Name)
+priv enum Event { Transfer, Cancel, FirstAck, FirstLost, SecondAck, SecondLost, OtherVersion }
+
+@derive(Copy, Eq)
+priv enum Rule { Strict, IgnoreLease, IgnoreVersion, IgnoreRevision, MintOnDuplicate, MintOnLoss }
+
+@derive(Copy)
+priv struct Gate { priv rule: Rule = .Strict }
+
+@derive(Copy)
+priv struct Request {
+    priv epoch: Epoch,
+    priv pinned: bool = true,
+    priv acknowledged: bool = true,
+}
+
+priv fn request(s: State, e: Event) -> Option<Request> {
+    match e {
+        .FirstAck => .Some(Request { epoch: .First }),
+        .FirstLost => .Some(Request { epoch: .First, acknowledged: false }),
+        .SecondAck => .Some(Request { epoch: .Second }),
+        .SecondLost => .Some(Request { epoch: .Second, acknowledged: false }),
+        .OtherVersion => .Some(Request { epoch: s.owner, pinned: false }),
+        .Cancel | .Transfer => .None,
+    }
+}
+
+priv fn submit(mut s: State, req: Request, rule: Rule) {
+    if !req.pinned && rule != .IgnoreVersion { return }
+    if req.epoch != s.owner && rule != .IgnoreLease { return }
+    let committed: Row = if req.epoch == .First { .FirstCommitted } else { .SecondCommitted }
+    if s.row == committed {
+        if rule == .MintOnDuplicate && req.acknowledged { s.grants += 1 }
+        return
+    }
+    if s.row != .Open && rule != .IgnoreRevision { return }
+    s.row = committed
+    if req.acknowledged || rule == .MintOnLoss { s.grants += 1 }
+}
+
+// Independent observable specification. All other events leave the run row alone.
+priv fn expected_row(s: State, e: Event) -> Row {
+    if s.row != .Open { return s.row }
+    match (s.owner, e) {
+        (_, .Cancel) => .Cancelled,
+        (.First, .FirstAck) | (.First, .FirstLost) => .FirstCommitted,
+        (.Second, .SecondAck) | (.Second, .SecondLost) => .SecondCommitted,
+        _ => .Open,
+    }
+}
+
+priv fn observe(before: State, after: State, e: Event) -> Fault {
+    if after.row != expected_row(before, e) { return .WrongWrite }
+    let new_commit = before.row == .Open && after.row != .Open
+    let grant = new_commit && (e == .FirstAck || e == .SecondAck)
+    let expected = before.grants + if grant { 1u8 } else { 0u8 }
+    if after.grants != expected || after.grants > 1 { .WrongGrant } else { .None }
+}
+
+impl verify.Model<State, Event> for Gate {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    // Submitting a stale, duplicate or unpinned request is legal. Its outcome is checked.
+    fn actions(_m: Self, _s: State, mut out: Vec<Event>) {
+        for event in Event.values() { out.push(event) }
+    }
+
+    fn step(m: Self, s: State, e: Event) -> Option<State> {
+        let next = s
+        if request(s, e) is .Some(req) {
+            submit(mut next, req, m.rule)
+        } else if e == .Transfer {
+            next.owner = .Second
+        } else if s.row == .Open {
+            next.row = .Cancelled
+        }
+        next.fault = observe(s, next, e)
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        match s.fault {
+            .WrongWrite => broken.push(verify.FailureId.invariant("gate", .Custom("invalid-commit"))),
+            .WrongGrant => broken.push(verify.FailureId.invariant("gate", .Custom("invalid-permission"))),
+            .None => (),
+        }
+    }
+}
+
+impl verify.Named<Event> for Gate {
+    fn action_name(_m: Self, e: Event) -> str { e.name().clone() }
+}
+
+test "every request after transfer, cancellation or lost acknowledgement is checked" {
+    let spec = verify.spec<Gate, State, Event>(Gate {})
+    let found = spec.try_explore(.{ name: "authority" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 10, edges: 70, depth: 3, .. } }
+}
+
+priv fn reject(rule: Rule, name: str) needs { std.test.Asserts } {
+    let spec = verify.spec<Gate, State, Event>(Gate { rule: rule })
+    let verdict = spec.try_explore(.{ name: "broken-authority" }).verdict
+    verify.breaks("gate", verdict, op: .Some("gate"), kind: .Some(.Custom(name.clone()))).assert_caught()
+}
+
+test "a revision cannot substitute for a lease epoch" {
+    reject(.IgnoreLease, "invalid-commit")
+}
+
+test "a current worker may carry the wrong program" {
+    reject(.IgnoreVersion, "invalid-commit")
+}
+
+test "a valid lease still requires a matching base revision" {
+    reject(.IgnoreRevision, "invalid-commit")
+}
+
+test "receipt replay must not recreate a volatile permission" {
+    reject(.MintOnDuplicate, "invalid-permission")
+}
+
+test "an uncertain commit cannot issue a permission" {
+    reject(.MintOnLoss, "invalid-permission")
+}

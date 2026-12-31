@@ -1,0 +1,156 @@
+namespace boundaries
+
+// Workspace edges must point to an earlier entry. Keep external leaves explicit.
+priv fn external_packages() -> Vec<str> {
+    ["crypto", "sql", "sql.pg", "sql.sqlite", "tls", "verify"]
+}
+
+priv fn policy() -> Vec<Rule> {
+    [
+        .{ name: "plasmaflow.types", path: "packages/types" },
+        .{ name: "plasmaflow.definition", path: "packages/definition" },
+        .{ name: "plasmaflow.effects", path: "packages/effects" },
+        .{ name: "plasmaflow.scheduler", path: "packages/scheduler" },
+        .{ name: "plasmaflow.store", path: "packages/store", deps: ["plasmaflow.types"] },
+        .{
+            name: "plasmaflow.history",
+            path: "packages/history",
+            deps: ["plasmaflow.definition"],
+        },
+        .{
+            name: "plasmaflow.runtime",
+            path: "packages/runtime",
+            deps: ["plasmaflow.definition", "plasmaflow.history"],
+        },
+        .{
+            name: "plasmaflow",
+            path: "packages/sdk",
+            deps: ["plasmaflow.definition", "plasmaflow.runtime"],
+        },
+        .{ name: "plasmaflow.api", path: "packages/api", deps: ["plasmaflow.types"] },
+        .{
+            name: "plasmaflow.activation",
+            path: "packages/activation",
+            deps: ["plasmaflow.definition", "plasmaflow.history", "plasmaflow.types"],
+        },
+        .{
+            name: "plasmaflow.client",
+            path: "packages/client",
+            deps: ["plasmaflow.api", "plasmaflow.types"],
+        },
+        .{
+            name: "plasmaflow.engine",
+            path: "packages/engine",
+            deps: [
+                "plasmaflow.activation",
+                "plasmaflow.api",
+                "plasmaflow.definition",
+                "plasmaflow.effects",
+                "plasmaflow.history",
+                "plasmaflow.scheduler",
+                "plasmaflow.store",
+                "plasmaflow.types",
+            ],
+        },
+        .{
+            name: "plasmaflow.worker",
+            path: "packages/worker",
+            deps: ["plasmaflow", "plasmaflow.activation", "plasmaflow.runtime"],
+        },
+        .{
+            name: "plasmaflow.local",
+            path: "packages/local",
+            deps: ["plasmaflow", "plasmaflow.activation", "plasmaflow.engine", "plasmaflow.worker"],
+        },
+        .{
+            name: "plasmaflow.testing",
+            path: "packages/testing",
+            deps: [
+                "plasmaflow",
+                "plasmaflow.activation",
+                "plasmaflow.api",
+                "plasmaflow.engine",
+                "plasmaflow.local",
+            ],
+        },
+        .{ name: "plasmaflow.wire", path: "packages/wire", deps: ["plasmaflow.api"] },
+        .{
+            name: "plasmaflow.server",
+            path: "packages/server",
+            deps: ["plasmaflow.api", "plasmaflow.engine", "plasmaflow.wire"],
+        },
+        .{
+            name: "plasmaflow.sql",
+            path: "adapters/sql",
+            deps: ["plasmaflow.store", "plasmaflow.types", "sql"],
+            caps: ["Clock"],
+        },
+        .{
+            name: "plasmaflow.proofs",
+            path: "verification",
+            test_deps: [
+                "plasmaflow.definition",
+                "plasmaflow.effects",
+                "plasmaflow.history",
+                "plasmaflow.runtime",
+                "plasmaflow.scheduler",
+                "plasmaflow.store",
+                "plasmaflow.types",
+                "verify",
+            ],
+        },
+        .{
+            name: "performance",
+            path: "benchmarks",
+            deps: [
+                "plasmaflow.definition",
+                "plasmaflow.effects",
+                "plasmaflow.history",
+                "plasmaflow.runtime",
+                "plasmaflow.scheduler",
+                "plasmaflow.store",
+                "plasmaflow.types",
+            ],
+        },
+        .{
+            name: "conformance",
+            path: "integration/conformance",
+            deps: ["plasmaflow.sql", "plasmaflow.store", "plasmaflow.types", "sql"],
+            caps: ["Clock"],
+        },
+        .{
+            name: "sqlitecheck",
+            path: "integration/sqlite",
+            deps: ["conformance", "sql", "sql.sqlite"],
+            caps: ["Clock", "Env", "Fs", "Random", "Stdio"],
+        },
+        .{
+            name: "pgcheck",
+            path: "integration/postgres",
+            deps: ["conformance", "crypto", "sql", "sql.pg", "tls"],
+            caps: ["Clock", "Env", "Fs", "Net", "Random", "Stdio"],
+        },
+        .{
+            name: "onboarding",
+            path: "examples/onboarding",
+            deps: ["plasmaflow", "plasmaflow.activation", "plasmaflow.testing"],
+            caps: ["Stdio"],
+        },
+        .{
+            name: "suites",
+            path: "tests",
+            test_deps: [
+                "plasmaflow",
+                "plasmaflow.activation",
+                "plasmaflow.client",
+                "plasmaflow.engine",
+                "plasmaflow.local",
+                "plasmaflow.server",
+                "plasmaflow.wire",
+                "plasmaflow.worker",
+            ],
+        },
+        .{ name: "boundaries", path: "tools/boundaries", caps: ["Fs", "Process", "Stdio"] },
+        .{ name: "measure", path: "tools/measure", caps: ["Env", "Process", "Stdio"] },
+    ]
+}

@@ -1,0 +1,40 @@
+namespace onboarding
+
+priv const ACCOUNT_ID: u64 = 42
+
+priv struct Services {
+    priv plan: Plan,
+    priv created: u64 = 0,
+    priv lookups: u64 = 0,
+    priv mailbox: Vec<str> = [],
+}
+
+priv fn simulate(mut services: Services, signup: Signup) -> plasmaflow.testing.Summary
+    fails { plasmaflow.testing.Error } {
+    plasmaflow.testing.rehearse(
+        .{},
+        { mut ctx => try onboard(mut ctx, signup) },
+        { name, input => handle(mut services, name, input) },
+    )?
+}
+
+priv fn handle(mut services: Services, name: str, input: str) -> plasmaflow.activation.Outcome {
+    if name == CREATE {
+        let decoded = try std.json.decode<Signup>(input)
+        let .Ok(signup) = move decoded else { return .Inconclusive }
+        let account = Account { id: ACCOUNT_ID, email: signup.email }
+        services.created += 1
+        return .Confirmed(std.json.encode(account))
+    }
+    if name == PLAN && input == std.json.encode(ACCOUNT_ID) {
+        services.lookups += 1
+        return .Confirmed(std.json.encode(services.plan))
+    }
+    if name == WELCOME || name == REMINDER {
+        let decoded = try std.json.decode<str>(input)
+        let .Ok(address) = move decoded else { return .Inconclusive }
+        services.mailbox.push("$name to $address")
+        return .Confirmed("null")
+    }
+    .Inconclusive
+}

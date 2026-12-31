@@ -1,0 +1,96 @@
+namespace boundaries
+
+@derive(std.Json)
+priv struct Source {
+    priv path: str,
+    priv hash: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct PackageInfo {
+    priv name: str,
+    priv source: Source,
+    priv deps: Vec<str>,
+    priv test_deps: Vec<str> = [],
+    priv caps: Vec<str>,
+    priv allow_ffi: bool,
+}
+
+@derive(std.Json)
+priv struct Edge {
+    priv r#from: str,
+    priv to: str,
+}
+
+@derive(std.Json)
+priv struct Graph {
+    priv deps_total: u64,
+    priv deps: Vec<Edge>,
+}
+
+priv fn query<T: std.Json>(move args: Vec<str>) -> T needs { std.sys.Process } fails { Violation } {
+    let cmd = std.sys.argv_command(args)
+    cmd.stdout = .Capture
+    let reply = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail Violation { message: "${output.stderr}${output.stdout}" },
+        _ => fail Violation { message: "Could not start the Blood compiler" },
+    }
+    std.json.decode<T>(reply.stdout) catch {
+        err => fail Violation { message: "Invalid response for ${std.text.join(args, " ")}. ${err.format()}" },
+    }
+}
+
+priv fn describe(name: str) -> PackageInfo needs { std.sys.Process } fails { Violation } {
+    query<PackageInfo>(["blood", "pkg", "info", name.clone(), "--json"])?
+}
+
+priv fn check_manifest(rule: Rule, info: PackageInfo) fails { Violation } {
+    if info.name != rule.name || info.source.path != rule.path || info.allow_ffi {
+        fail Violation { message: "Invalid source path, name or FFI grant for ${rule.name}" }
+    }
+    check_set(rule.name, "dependencies", rule.deps, info.deps)?
+    check_set(rule.name, "test dependencies", rule.test_deps, info.test_deps)?
+    check_set(rule.name, "capabilities", rule.caps, info.caps)?
+}
+
+priv fn owners(rules: Vec<Rule>) -> Map<str, str> needs { std.sys.Process } fails { Violation } {
+    let paths: Map<str, str> = Map.new()
+    for rule in rules {
+        check_manifest(rule, describe(rule.name)?)?
+        paths.insert(rule.path.clone(), rule.name.clone())
+    }
+    for name in external_packages() {
+        let info = describe(name)?
+        let .Some(hash) = info.source.hash else {
+            fail Violation { message: "Expected a locked dependency for $name" }
+        }
+        let key = hash.replace("blake3:", "")
+        paths.insert(".blood/pkgs/$key", name.clone())
+    }
+    move paths
+}
+
+priv fn direct_dependencies(rule: Rule, graph: Graph, paths: Map<str, str>)
+    -> Vec<str> fails { Violation } {
+    let actual: Vec<str> = []
+    for edge in graph.deps {
+        if edge.r#from != rule.path || edge.to.starts_with("std/") || edge.to == "std" { continue }
+        let .Some(name) = paths.get_view(edge.to) else {
+            fail Violation { message: "${rule.name} references an unclassified module ${edge.to}" }
+        }
+        if !actual.contains(name) { actual.push(name.to_owned()) }
+    }
+    move actual
+}
+
+priv fn check_sources(rules: Vec<Rule>) needs { std.sys.Process } fails { Violation } {
+    let paths = owners(rules)?
+    let graph = query<Graph>(["blood", "map", "--json", "--deps", "--limit", "10000", "--frozen"])?
+    if graph.deps_total != graph.deps.len() {
+        fail Violation { message: "Compiler dependency graph was truncated" }
+    }
+    for rule in rules {
+        let direct = direct_dependencies(rule, graph, paths)?
+        check_set(rule.name, "compiled dependencies", rule.deps, direct)?
+    }
+}

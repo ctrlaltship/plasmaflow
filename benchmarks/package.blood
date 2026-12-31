@@ -1,0 +1,14 @@
+Package {
+    name: "performance"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.effects" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.runtime" }
+        Dep { name: "plasmaflow.scheduler" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.types" }
+    ]
+}

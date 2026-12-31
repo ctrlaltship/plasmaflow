@@ -1,0 +1,19 @@
+namespace sqlitecheck
+
+pub fn main() fails { std.sys.IoError, sql.Error, conformance.Failure } {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("plasmaflow")?
+        defer temp.close_quiet()
+        let path = temp.join("workflows.db")?
+        provide { sql.sqlite.Open(path, .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            conformance.exercise(1)?
+        }
+        provide { sql.sqlite.Open(path, .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            conformance.verify_reopen(1)?
+            let result = conformance.measure(2)?
+            std.sys.Stdio.write_out("SQLite contract passed · $result\n")?
+        }
+    }
+}

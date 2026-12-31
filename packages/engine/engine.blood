@@ -1,0 +1,91 @@
+namespace plasmaflow.engine
+
+@derive(Copy, Eq)
+pub enum Error {
+    Conflict(plasmaflow.store.Conflict),
+    WrongState,
+    WrongChannel,
+    DeadlineOverflow,
+    NotDue,
+    InvalidStep,
+}
+
+priv enum Phase {
+    Ready,
+    Calling { step: plasmaflow.definition.Step, attempts: u8, cancelling: bool },
+    Sleeping { step: plasmaflow.definition.Step, timer: plasmaflow.scheduler.Timer },
+    Waiting(plasmaflow.definition.Step),
+    Complete,
+    Cancelled,
+    Failed,
+    Rejected(plasmaflow.definition.Refusal),
+}
+
+/// The single-run, in-memory owner. Every mutation checks the caller's fence.
+pub linear struct Run {
+    priv fence: plasmaflow.types.Fence,
+    priv history: plasmaflow.history.History,
+    priv phase: Phase = .Ready,
+}
+
+pub fn Run.new(id: u64, program: u64) -> Run {
+    Run { fence: .{ run: id, program }, history: plasmaflow.history.History.new() }
+}
+
+/// Release the in-memory owner. This does not cancel a run or perform external work.
+pub fn Run.close(move run: Run) {
+    let Run { .. } = move run
+}
+
+pub fn Run.fence(run: Run) -> plasmaflow.types.Fence { run.fence }
+
+pub fn Run.completed_steps(run: Run) -> u64 { run.history.len() }
+
+pub fn Run.status(run: Run) -> plasmaflow.api.Status {
+    match run.phase {
+        .Ready => .Ready,
+        .Calling { cancelling, .. } => if cancelling { .Cancelling } else { .Executing },
+        .Sleeping { .. } => .Sleeping,
+        .Waiting(_) => .Waiting,
+        .Complete => .Complete,
+        .Cancelled => .Cancelled,
+        .Rejected(_) | .Failed => .Failed,
+    }
+}
+
+pub fn Run.refusal(run: Run) -> Option<plasmaflow.definition.Refusal> {
+    if run.phase is .Rejected(reason) { return .Some(reason) }
+    .None
+}
+
+pub fn Run.snapshot(run: Run) -> plasmaflow.activation.Snapshot fails { Error } {
+    if !(run.phase is .Ready) { fail .WrongState }
+    plasmaflow.activation.Snapshot { base: run.fence, history: run.history }
+}
+
+priv fn checked_next(run: Run, expected: plasmaflow.types.Fence) -> plasmaflow.types.Fence fails { Error } {
+    plasmaflow.store.advance(run.fence, expected) catch { reason => fail .Conflict(reason) }
+}
+
+priv fn commit(mut run: Run, next: plasmaflow.types.Fence, move phase: Phase) {
+    run.fence = next
+    run.phase = move phase
+}
+
+priv fn record(mut run: Run, next: plasmaflow.types.Fence, move step: plasmaflow.definition.Step,
+    move result: plasmaflow.definition.Reply, move phase: Phase) {
+    run.history.append(.{ step, result })
+    commit(mut run, next, move phase)
+}
+
+pub fn Run.submit(mut run: Run, move proposal: plasmaflow.activation.Proposal, now: u64)
+    -> Option<plasmaflow.activation.Permit> fails { Error } {
+    let next = checked_next(run, proposal.base)?
+    if !(run.phase is .Ready) { fail .WrongState }
+    match move proposal.decision {
+        .Request(step) => return schedule(mut run, next, move step, now)?,
+        .Complete => commit(mut run, next, .Complete),
+        .Reject(reason) => commit(mut run, next, .Rejected(reason)),
+    }
+    .None
+}
