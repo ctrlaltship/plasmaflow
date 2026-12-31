@@ -1,0 +1,158 @@
+namespace plasmaflow.proofs.approval
+
+/// A journal expectation is just a value. Even duplicate lookups reconstruct
+/// the exact canonical mutation without retaining a session or host reference.
+@derive(Copy, Eq)
+priv enum Fact {
+    Gate, Publish, Done(bool), Cancel, Vote(bool), Confirm(plasmaflow.activation.Identity),
+    Absent(plasmaflow.activation.Identity), Forbidden,
+}
+
+@derive(Copy, Eq)
+priv struct Expected {
+    priv revision: u64,
+    priv fact: Fact,
+    priv ready: bool,
+}
+
+@derive(Eq)
+priv struct Frame {
+    priv expected: Expected,
+    priv row: plasmaflow.store.Record,
+}
+
+@derive(Eq)
+priv struct Prefix {
+    priv frames: Vec<Frame> = [],
+    priv state: State = .{},
+}
+
+priv fn reopen(host: Worker, prefix: Prefix) -> plasmaflow.durable.Session fails { verify.Refused } {
+    let session = plasmaflow.durable.restore_start(host.admission.start_request().handle, host.start) catch {
+        _ => fail verify.Refused {},
+    }
+    errdefer session.close()
+    if session.start_request() != host.admission.start_request() { fail verify.Refused {} }
+    for frame in prefix.frames {
+        plasmaflow.durable.restore(mut session, frame.row) catch { _ => fail verify.Refused {} }
+    }
+    move session
+}
+
+priv fn pending_identity(state: State) -> plasmaflow.activation.Identity {
+    let execution = if state.phase == .Closing { state.revision - 1 } else { state.revision }
+    .{ run: RUN, step: 1, attempt: state.attempt, execution }
+}
+
+priv fn fact(state: State, action: Action) -> Fact {
+    match action {
+        .Activate | .LostPublish => {
+            if state.approved.is_none() { return .Gate }
+            if state.published || state.approved == .Some(false) { return .Done(state.published) }
+            .Publish
+        },
+        .Confirm => .Confirm(pending_identity(state)),
+        .Absent | .LostRetry => .Absent(pending_identity(state)),
+        .Cancel => .Cancel,
+        .Approve | .Reject => .Vote(action == .Approve),
+        _ => .Forbidden,
+    }
+}
+
+priv fn expectation(state: State, action: Action) -> Expected {
+    let ready = action is .Approve | .Reject || (action == .Confirm && state.phase != .Closing)
+    .{ revision: state.revision, fact: fact(state, action), ready }
+}
+
+priv fn recorded(fact: Fact) -> plasmaflow.engine.Event fails { plasmaflow.store.Fault } {
+    match fact {
+        .Gate => .Propose(.Request(gate_step())),
+        .Publish => .Propose(.Request(publish_step())),
+        .Done(value) => .Propose(.Return(std.json.encode(value))),
+        .Confirm(id) => .Observe { identity: id, outcome: .Confirmed("null") },
+        .Absent(id) => .Observe { identity: id, outcome: .FencedAbsent },
+        .Cancel => .Control(.Cancel),
+        .Vote(value) => .Control(.Signal { channel: "reviewed", payload: std.json.encode(value) }),
+        .Forbidden => fail .InvalidData,
+    }
+}
+
+priv fn mutation(base: plasmaflow.types.Fence, move event: plasmaflow.engine.Event) -> plasmaflow.durable.Mutation {
+    .{ expected: base, command: base.revision, at_ms: NOW, event }
+}
+
+priv fn record(expected: Expected) -> plasmaflow.store.Record fails { plasmaflow.store.Fault } {
+    let prior = fence(expected.revision)
+    let write = mutation(prior, recorded(expected.fact)?)
+    let bytes = plasmaflow.durable.encode(write) catch { _ => fail .InvalidData }
+    .{
+        prior, committed: fence(expected.revision + 1), command: write.command,
+        event: bytes, wake_at: if expected.ready { .Some(0) } else { .None },
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Mode { Commit, LoseReply, ReadOnly }
+
+/// Each write may commit exactly one predicted frame. Withholding the
+/// acknowledgment leaves the row visible only to the replacement owner.
+priv layer Journal(expected: Expected, mode: Mode): plasmaflow.store.Journal {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        if run == RUN { .Some(fence(expected.revision + 1)) } else { .None }
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        let row = record(expected)?
+        if mode != .ReadOnly || run != row.committed.run || command != row.command { fail .InvalidData }
+        .Some(move row)
+    }
+
+    fn page(_run: u64, _after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate(change, create)?
+        if create || mode == .ReadOnly { fail .InvalidData }
+        let row = record(expected)?
+        if row.receipt().replay(change) != .Duplicate(row.committed) { fail .InvalidData }
+        if mode == .LoseReply { fail .AmbiguousCommit }
+        .Fresh(row.committed)
+    }
+}
+
+@derive(Eq)
+priv enum Output {
+    Passive, Duplicate, Denied, InvalidReply, WrongChannel, Malformed, Unknown,
+    Dispatch(plasmaflow.activation.Pending),
+}
+
+priv fn response(move applied: plasmaflow.durable.Applied, target: plasmaflow.types.Fence)
+    -> Output fails { verify.Refused } {
+    let receipt = applied.receipt
+    let permission = applied.take()
+    if move permission is .Some(work) {
+        let request = plasmaflow.activation.Permit.into_request(move work)
+        if receipt != .Fresh(target) { fail verify.Refused {} }
+        return .Dispatch(move request)
+    }
+    if receipt == .Duplicate(target) { return .Duplicate }
+    if receipt != .Fresh(target) { fail verify.Refused {} }
+    .Passive
+}
+
+priv fn submit(mut session: plasmaflow.durable.Session, expected: Expected,
+    move request: plasmaflow.durable.Mutation, mode: Mode)
+    -> Output fails { verify.Refused } {
+    let target = fence(expected.revision + 1)
+    provide { Journal(expected, mode) } {
+        let applied = session.apply(move request) catch {
+            plasmaflow.durable.Error.Storage(.AmbiguousCommit) => return .Unknown,
+            plasmaflow.durable.Error.Rejected(.WrongChannel) => return .WrongChannel,
+            plasmaflow.durable.Error.InvalidPayload => return .Malformed,
+            _ => fail verify.Refused {},
+        }
+        response(move applied, target)?
+    }
+}

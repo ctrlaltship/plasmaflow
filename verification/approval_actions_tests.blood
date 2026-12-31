@@ -1,0 +1,107 @@
+namespace plasmaflow.proofs.approval
+
+priv fn activation(host: Worker, session: plasmaflow.durable.Session)
+    -> plasmaflow.engine.Event fails { verify.Refused } {
+    let snapshot = session.snapshot() catch { _ => fail verify.Refused {} }
+    let proposal = host.admission.activate(snapshot, host.authority) catch { _ => fail verify.Refused {} }
+    host.admission.validate_proposal(snapshot, host.authority, proposal) catch { _ => fail verify.Refused {} }
+    .Propose(move proposal.decision)
+}
+
+priv fn observation(host: Worker, session: plasmaflow.durable.Session, action: Action)
+    -> plasmaflow.engine.Event fails { verify.Refused } {
+    let .Some(work) = session.pending() else { fail verify.Refused {} }
+    let outcome: plasmaflow.activation.Outcome = if action == .Confirm { .Confirmed("null") } else { .FencedAbsent }
+    host.admission.validate_reply(work, host.authority, outcome) catch { _ => fail verify.Refused {} }
+    .Observe { identity: work.identity, outcome }
+}
+
+priv fn event(host: Worker, session: plasmaflow.durable.Session, action: Action)
+    -> plasmaflow.engine.Event fails { verify.Refused } {
+    match action {
+        .Activate | .LostPublish => activation(host, session)?,
+        .Confirm | .Absent | .LostRetry => observation(host, session, action)?,
+        .Cancel => .Control(.Cancel),
+        .Approve | .Reject => .Control(.Signal { channel: "reviewed", payload: std.json.encode(action == .Approve) }),
+        .WrongChannel => .Control(.Signal { channel: "other", payload: "true" }),
+        .Malformed => .Control(.Signal { channel: "reviewed", payload: "null" }),
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn restart(host: Worker, session: plasmaflow.durable.Session) -> Output fails { verify.Refused } {
+    let fresh = host.registry.restore(session.start_request()) catch { _ => fail verify.Refused {} }
+    if fresh.evidence() != host.admission.evidence() || !fresh.permits(host.authority) { fail verify.Refused {} }
+    if session.pending() is .Some(work) {
+        fresh.validate_request(work, host.authority) catch { _ => fail verify.Refused {} }
+    }
+    .Passive
+}
+
+priv fn forged(host: Worker, session: plasmaflow.durable.Session) -> Output fails { verify.Refused } {
+    let snapshot = session.snapshot() catch { _ => fail verify.Refused {} }
+    let proposal = plasmaflow.activation.Proposal { base: snapshot.base, decision: .Request(publish_step()) }
+    host.admission.validate_proposal(snapshot, host.authority, proposal) catch {
+        plasmaflow.api.Error.Denied => return .Denied,
+        _ => fail verify.Refused {},
+    }
+    .Passive
+}
+
+priv fn wrong_reply(host: Worker, session: plasmaflow.durable.Session) -> Output fails { verify.Refused } {
+    let .Some(work) = session.pending() else { fail verify.Refused {} }
+    host.admission.validate_reply(work, host.authority, .Confirmed("true")) catch {
+        plasmaflow.api.Error.Invalid => return .InvalidReply,
+        _ => fail verify.Refused {},
+    }
+    .Passive
+}
+
+priv layer Uncertain: plasmaflow.worker.Operations {
+    fn execute(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Confirmed("null") }
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+}
+
+priv fn lookup(host: Worker, mut session: plasmaflow.durable.Session, last: Frame)
+    -> Output fails { verify.Refused } {
+    let .Some(work) = session.pending() else { fail verify.Refused {} }
+    host.admission.validate_reply(work, host.authority, .Inconclusive) catch { _ => fail verify.Refused {} }
+    provide { Journal(last.expected, .ReadOnly), Uncertain } {
+        let sends = plasmaflow.runner.reconcile(mut session, host.authority.binding, NOW) catch { _ => fail verify.Refused {} }
+        if sends != 0 { fail verify.Refused {} }
+        Output.Passive
+    }
+}
+
+priv fn advance(host: Worker, mut session: plasmaflow.durable.Session, mut prefix: Prefix,
+    action: Action) -> Output fails { verify.Refused } {
+    let expected = expectation(prefix.state, action)
+    let write = mutation(session.fence(), event(host, session, action)?)
+    let mode: Mode = if action is .LostPublish | .LostRetry { .LoseReply } else { .Commit }
+    let output = submit(mut session, expected, move write, mode)?
+    if output is .Passive | .Dispatch(_) | .Unknown {
+        let row = record(expected) catch { _ => fail verify.Refused {} }
+        prefix.frames.push(.{ expected, row })
+    }
+    move output
+}
+
+priv fn execute(host: Worker, mut session: plasmaflow.durable.Session, mut prefix: Prefix,
+    action: Action) -> Output fails { verify.Refused } {
+    match action {
+        .Restart => restart(host, session)?,
+        .ForgedPublish => forged(host, session)?,
+        .WrongReply => wrong_reply(host, session)?,
+        .Duplicate | .Uncertain => {
+            if prefix.frames.is_empty() { fail verify.Refused {} }
+            let last = prefix.frames[prefix.frames.len() - 1]
+            if action == .Duplicate {
+                let original = recorded(last.expected.fact) catch { _ => fail verify.Refused {} }
+                let request = mutation(last.row.prior, move original)
+                return submit(mut session, last.expected, move request, .ReadOnly)?
+            }
+            lookup(host, mut session, last)?
+        },
+        _ => advance(host, mut session, mut prefix, action)?,
+    }
+}

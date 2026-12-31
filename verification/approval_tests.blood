@@ -1,0 +1,116 @@
+namespace plasmaflow.proofs.approval
+
+@derive(Copy, Eq)
+priv enum Fault { None, Bypass, Reissue, Replay }
+
+priv struct Machine {
+    priv host: view Worker,
+    priv prefix: Prefix = .{},
+    priv fault: Fault,
+    priv output: Output = .Passive,
+}
+
+impl verify.Snapshot<Prefix> for Machine {
+    fn save(sut: Self) -> Prefix { sut.prefix.clone() }
+
+    fn restore(mut sut: Self, move saved: Prefix) {
+        sut.prefix = move saved
+        sut.output = .Passive
+    }
+}
+
+priv fn recover(host: Worker, prefix: Prefix) -> State fails { verify.Refused } {
+    let owner = reopen(host, prefix)?
+    defer owner.close()
+    project(owner)?
+}
+
+priv fn run(host: Worker, mut prefix: Prefix, action: Action) -> Output fails { verify.Refused } {
+    let session = reopen(host, prefix)?
+    defer session.close()
+    if project(session)? != prefix.state { fail verify.Refused {} }
+    let output = execute(host, mut session, mut prefix, action)?
+    if output == .Unknown {
+        if project(session)? != prefix.state { fail verify.Refused {} }
+        prefix.state = recover(host, prefix)?
+    } else {
+        prefix.state = project(session)?
+    }
+    move output
+}
+
+priv fn permission(revision: u64, attempt: u32) -> Output {
+    .Dispatch(.{
+        identity: .{ run: RUN, step: 1, attempt, execution: revision },
+        operation: publication(), cancelling: false, dispatch: .Some(fence(revision)),
+    })
+}
+
+impl verify.Sut<State, Action> for Machine {
+    fn reset(mut sut: Self) {
+        sut.prefix = Prefix {}
+        sut.output = .Passive
+    }
+
+    fn apply(mut sut: Self, action: Action) fails { verify.Refused } {
+        if !offered(sut.prefix.state, action) { fail verify.Refused {} }
+        sut.output = run(sut.host, mut sut.prefix, action)?
+        let state = sut.prefix.state
+        if sut.fault == .Bypass && action == .ForgedPublish {
+            sut.output = permission(state.revision + 1, 1)
+        }
+        let reissue = sut.fault == .Reissue && sut.output == .Unknown
+        let replay = sut.fault == .Replay && sut.output == .Duplicate
+        if (reissue || replay) && state.phase == .Executing {
+            sut.output = permission(state.revision, state.attempt)
+        }
+    }
+
+    fn observe(sut: Self) -> State { sut.prefix.state }
+}
+
+priv fn expected(state: State, action: Action) -> Output {
+    if action == .Activate && publishing(state) { return permission(state.revision + 1, 1) }
+    if action == .Absent && retrying(state) { return permission(state.revision + 1, 2) }
+    match action {
+        .ForgedPublish => .Denied,
+        .WrongChannel => .WrongChannel,
+        .WrongReply => .InvalidReply,
+        .Malformed => .Malformed,
+        .LostPublish | .LostRetry => .Unknown,
+        .Duplicate => .Duplicate,
+        _ => .Passive,
+    }
+}
+
+priv fn prove(host: Worker, fault: Fault) -> verify.Proof<Action> needs { std.test.Asserts } {
+    let spec = verify.spec<Review, State, Action>(Review {})
+    let found = spec.try_explore(.{ name: "review" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 22, edges: 82, depth: 7, .. } }
+    let machine = Machine { host, fault }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "dispatch" },
+        { state => state },
+        { state, action, sut => sut.output == expected(state, action) },
+    )
+}
+
+test "review approval governs publication and retry through every committed prefix" {
+    let verdict = prove(worker()?, .None)
+    verdict.assert_proved()
+    assert verdict is .Proved { stats: .Graph { states: 24, edges: 86, depth: 6, .. } }
+}
+
+test "review approval catches bypassing the worker decision" {
+    verify.breaks("approval", prove(worker()?, .Bypass), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "review approval catches treating an uncertain commit as permission" {
+    verify.breaks("uncertain", prove(worker()?, .Reissue), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "review approval catches reissuing a consumed grant after command replay" {
+    verify.breaks("duplicate", prove(worker()?, .Replay), kind: .Some(.ConformOutput)).assert_caught()
+}

@@ -1,0 +1,63 @@
+namespace plasmaflow.proofs.approval
+
+priv fn phase(status: plasmaflow.api.Status) -> Phase fails { verify.Refused } {
+    match status {
+        .Ready => .Ready,
+        .Waiting => .Waiting,
+        .Executing => .Executing,
+        .Cancelling => .Closing,
+        .Complete => .Complete,
+        .Cancelled => .Cancelled,
+        .Failed => .Failed,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn approval(history: plasmaflow.history.History) -> Option<bool> fails { verify.Refused } {
+    let .Some(first) = history.at(0) else { return .None }
+    if first.step != gate_step() { fail verify.Refused {} }
+    if first.result == .Value("true") { return .Some(true) }
+    if first.result == .Value("false") { return .Some(false) }
+    fail verify.Refused {}
+}
+
+priv fn confirmed(history: plasmaflow.history.History) -> bool fails { verify.Refused } {
+    let .Some(second) = history.at(1) else { return false }
+    if second.step != publish_step() || second.result != .Value("null") { fail verify.Refused {} }
+    true
+}
+
+priv fn attempt(session: plasmaflow.durable.Session, status: Phase) -> u32 fails { verify.Refused } {
+    let .Some(work) = session.pending() else {
+        if status is .Executing | .Closing { fail verify.Refused {} }
+        return 0
+    }
+    if !(status is .Executing | .Closing) || work.cancelling != (status == .Closing) { fail verify.Refused {} }
+    if work.dispatch.is_some() || work.operation != publication() { fail verify.Refused {} }
+    let id = work.identity
+    let revision = session.fence().revision
+    let issued = if work.cancelling { revision - 1 } else { revision }
+    if id.run != RUN || id.step != 1 || id.execution != issued { fail verify.Refused {} }
+    id.attempt
+}
+
+/// Derive the vote and publication only from the actual receipts. A positive
+/// return must agree with the publication receipt, including after a reopen.
+priv fn project(session: plasmaflow.durable.Session) -> State fails { verify.Refused } {
+    let actual = session.query()
+    if actual.steps != session.history().len() || actual.steps > 2 { fail verify.Refused {} }
+    if actual.fence.run != RUN || actual.fence.program != PROGRAM || actual.fence.epoch != 0 { fail verify.Refused {} }
+    let status = phase(actual.status)?
+    let approved = approval(session.history())?
+    let published = confirmed(session.history())?
+    if status == .Complete {
+        if actual.output != .Some(std.json.encode(published)) { fail verify.Refused {} }
+    } else if actual.output.is_some() { fail verify.Refused {} }
+    if status == .Failed {
+        let .Some(reason) = actual.failure else { fail verify.Refused {} }
+        if reason.cause.disposition != .Exhausted || !reason.valid_for(publish_step(), 1) { fail verify.Refused {} }
+    } else if actual.failure.is_some() { fail verify.Refused {} }
+    let due: Option<u64> = if status == .Ready { .Some(0) } else { .None }
+    if session.wake_at() != due { fail verify.Refused {} }
+    State { phase: status, approved, published, attempt: attempt(session, status)?, revision: actual.fence.revision }
+}

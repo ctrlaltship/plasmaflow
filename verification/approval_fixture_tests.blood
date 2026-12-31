@@ -1,0 +1,78 @@
+namespace plasmaflow.proofs.approval
+
+priv const RUN: u64 = 11
+priv const PROGRAM: u64 = 41
+priv const NOW: u64 = 100
+
+priv fn fence(revision: u64) -> plasmaflow.types.Fence { .{ run: RUN, program: PROGRAM, revision } }
+
+priv fn gate_step() -> plasmaflow.definition.Step { .{ name: "gate", action: .Signal("reviewed") } }
+
+priv fn publication() -> plasmaflow.definition.Operation {
+    .{ name: "publish-article", recovery: .Reconcile, input: r#""unpublished-draft""# }
+}
+
+priv fn publish_step() -> plasmaflow.definition.Step { .{ name: "publish", action: .Call(publication()) } }
+
+priv fn contract() -> plasmaflow.certify.Operation {
+    .{ name: "publish-article", version: "1", recovery: .Reconcile, input: .String, output: .Unit }
+}
+
+priv fn release() -> plasmaflow.catalog.Release { .{ id: "publications", version: "1" } }
+
+priv fn review() -> plasmaflow.catalog.Workflow {
+    .{
+        id: "review", version: "1", program: PROGRAM,
+        inputs: [.{ name: "article", kind: .String }], operations: ["publish-article"],
+        entry: .Finite([
+            .Signal { name: "gate", channel: "reviewed", branch: .{ yes: 1, no: 2 } },
+            .Call { name: "publish", operation: "publish-article", input: .Input("article"), resume: .Unit(3) },
+            .Return(false), .Return(true),
+        ]),
+        invariants: [
+            .{ name: "reject-stops-success", when: .Success, rule: .Forbid(.{ step: "gate", branch: .Some(false) }) },
+            .{ name: "approval-first", when: .Before("publish"), rule: .Require(.{ step: "gate", branch: .Some(true) }) },
+            .{ name: "published-on-success", when: .Success, rule: .Require(.{ step: "publish" }) },
+        ],
+    }
+}
+
+priv struct Worker {
+    priv registry: plasmaflow.catalog.Registry,
+    priv admission: plasmaflow.catalog.Admission,
+    priv authority: plasmaflow.catalog.Authority,
+    priv start: plasmaflow.store.Record,
+}
+
+priv fn worker() -> Worker fails { plasmaflow.catalog.Error, plasmaflow.durable.Error } {
+    let registry = plasmaflow.catalog.Registry.new()
+    registry.publish(.{
+        release: release(), default_workflow: "review", workflows: [review()],
+        operations: [.{ contract: contract() }],
+    })?
+    let input = plasmaflow.catalog.Submission {
+        values: [.{ name: "article", value: .String("unpublished-draft") }],
+    }
+    let admission = registry.admit(.{ project: release() }, input, RUN, .Checked)?
+    let authority = plasmaflow.catalog.Authority {
+        binding: admission.binding(), environment: "local", pool: "default", operations: [contract()],
+    }
+    let start = plasmaflow.store.Record {
+        prior: fence(0), committed: fence(1), command: 0,
+        event: plasmaflow.durable.encode(admission.start_request())?, wake_at: .Some(0),
+    }
+    Worker { registry, admission, authority, start }
+}
+
+test "review approval binds all three nonvacuous rules to the durable submission" {
+    let host = worker()?
+    assert host.admission.permits(host.authority)
+    let .Some(evidence) = host.admission.evidence() else { assert false; return }
+    assert evidence.prefixes == 4 && evidence.transitions == 3 && evidence.terminals == 2
+    let rules: Vec<plasmaflow.certify.Confirmation> = [
+        .{ name: "reject-stops-success", checks: 1 },
+        .{ name: "approval-first", checks: 1 },
+        .{ name: "published-on-success", checks: 1 },
+    ]
+    assert evidence.confirmations == rules
+}

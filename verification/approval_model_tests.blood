@@ -1,0 +1,103 @@
+namespace plasmaflow.proofs.approval
+
+/// The review decision and confirmed publication are separate facts. A
+/// cancellation may still leave both in the history of the cancelled run.
+@derive(Copy, Eq, Hash)
+priv enum Phase { Ready, Waiting, Executing, Closing, Complete, Cancelled, Failed }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv phase: Phase = .Ready,
+    priv approved: Option<bool> = .None,
+    priv published: bool = false,
+    priv attempt: u32 = 0,
+    priv revision: u64 = 1,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Action {
+    Restart, Duplicate, Activate, ForgedPublish, LostPublish,
+    Approve, Reject, WrongChannel, Malformed, Cancel,
+    Confirm, Absent, LostRetry, WrongReply, Uncertain,
+}
+
+priv fn publishing(state: State) -> bool {
+    state.phase == .Ready && state.approved == .Some(true) && !state.published
+}
+
+priv fn retrying(state: State) -> bool { state.phase == .Executing && state.attempt == 1 }
+
+/// Actions include refused requests as self-loops. Only offer stimuli with
+/// the necessary arguments, e.g. a provider reply needs an outstanding call.
+priv fn offered(state: State, action: Action) -> bool {
+    match action {
+        .Restart => true,
+        .Duplicate => state.revision > 1,
+        .Activate => state.phase == .Ready,
+        .ForgedPublish => state.phase == .Ready && !publishing(state),
+        .LostPublish => publishing(state),
+        .Approve | .Reject | .WrongChannel | .Malformed => state.phase == .Waiting,
+        .Cancel => state.phase is .Ready | .Waiting | .Executing,
+        .Confirm | .Absent | .WrongReply | .Uncertain => state.phase is .Executing | .Closing,
+        .LostRetry => retrying(state),
+    }
+}
+
+priv fn activated(state: State) -> State {
+    if state.approved.is_none() { return .{ phase: .Waiting, ..state } }
+    if publishing(state) { return .{ phase: .Executing, attempt: 1, ..state } }
+    .{ phase: .Complete, ..state }
+}
+
+priv fn successor(state: State, action: Action) -> State {
+    let next = State { revision: state.revision + 1, ..state }
+    match action {
+        .Restart | .Duplicate | .ForgedPublish | .WrongChannel | .Malformed | .WrongReply | .Uncertain => state,
+        .Activate | .LostPublish => activated(next),
+        .Approve | .Reject => .{ phase: .Ready, approved: .Some(action == .Approve), ..next },
+        .Cancel => .{ phase: if state.phase == .Executing { .Closing } else { .Cancelled }, ..next },
+        .Confirm => .{
+            phase: if state.phase == .Closing { .Cancelled } else { .Ready },
+            attempt: 0, published: true, ..next
+        },
+        .Absent | .LostRetry => {
+            if retrying(state) { return .{ attempt: 2, ..next } }
+            .{ phase: if state.phase == .Closing { .Cancelled } else { .Failed }, attempt: 0, ..next }
+        },
+    }
+}
+
+@derive(Copy)
+priv struct Review {}
+
+impl verify.Named<Action> for Review {
+    fn action_name(_model: Self, action: Action) -> str { action.name().clone() }
+}
+
+impl verify.Model<State, Action> for Review {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(.{}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Action>) {
+        for action in Action.values() {
+            if offered(state, action) { out.push(action) }
+        }
+    }
+
+    fn step(_model: Self, state: State, action: Action) -> Option<State> {
+        if !offered(state, action) { return .None }
+        .Some(successor(state, action))
+    }
+
+    fn check(_model: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        let pending = state.phase is .Executing | .Closing
+        if (pending || state.published || state.phase == .Failed) && state.approved != .Some(true) {
+            broken.push(verify.FailureId.invariant("review", .Custom("approval-first")))
+        }
+        if pending != (state.attempt > 0) || state.attempt > 2 || (pending && state.published) {
+            broken.push(verify.FailureId.invariant("review", .Custom("attempt")))
+        }
+        if state.phase == .Complete && state.approved != .Some(state.published) {
+            broken.push(verify.FailureId.invariant("review", .Custom("result")))
+        }
+    }
+}

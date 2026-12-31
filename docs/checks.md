@@ -16,6 +16,8 @@ blood run plasmaflow.cli.main --frozen -- replay examples/checks/broken.json
 
 The first workflow allows publication only after a positive review. It checks three properties over four reachable prefixes and two terminal paths. The second command intentionally exits 1. Its rejection branch also leads to publication. The shortest violation consists of a single `gate=false` observation, with the worker stopped before `publish`. The third command reproduces that endpoint and exits 0.
 
+The [approval proof](proofs/index.md#approval-and-dispatch) follows the passing review through a lost commit reply, restart, retry and cancellation. It checks which transitions may issue a permission to publish. Run that bounded example with `blood test verification --engine vm --frozen -k "review approval"`.
+
 Select a different failure, replay an indexed coverage path, or supply a saved prefix with
 
 ```sh
