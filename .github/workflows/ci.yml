@@ -13,7 +13,11 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify workspace and storage
+    name: Verify ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [workspace, native, hosts, storage]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -37,22 +41,31 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           clang --version
 
-      - name: Check manifests and direct package edges
+      - name: Resolve locked packages
         run: |
           blood --version
           blood pkg fetch
           git diff --exit-code -- package.lock
+
+      - name: Check manifests and direct package edges
+        if: matrix.suite == 'workspace'
+        run: |
           blood check --frozen
           blood lint --frozen
           blood run boundaries.main --frozen
 
-      - name: Verify models and run all tests
+      - name: Run VM tests and finite proofs
+        if: matrix.suite == 'workspace'
+        run: blood test --engine vm --frozen --slowest 10
+
+      - name: Check native debug and release builds
+        if: matrix.suite == 'native'
         run: |
-          blood test --engine vm --frozen
-          blood test --engine native --frozen
-          blood test --engine native --release --frozen
+          blood test --engine native --frozen --slowest 10
+          blood test --engine native --release --frozen --slowest 10
 
       - name: Check workflow properties, progress and replayable cases
+        if: matrix.suite == 'workspace'
         run: |
           set -euo pipefail
           checker="$RUNNER_TEMP/plasmaflow"
@@ -83,6 +96,7 @@ jobs:
           "$checker" test "$broken" --expect-violation approval-first --cases "$RUNNER_TEMP/violation.json"
 
       - name: Exercise the README workflow
+        if: matrix.suite == 'workspace'
         run: |
           awk '/^```blood$/{printing=1; next} /^```$/{if(printing) exit} printing' README.md > "$RUNNER_TEMP/readme.blood"
           sed -n '/^pub fn onboard/,$p' examples/onboarding/workflow.blood | diff -u "$RUNNER_TEMP/readme.blood" -
@@ -90,6 +104,7 @@ jobs:
           blood run supervisiondemo.main --frozen
 
       - name: Check the in-memory journal across owner replacement
+        if: matrix.suite == 'hosts'
         run: |
           blood run memorycheck.main --release --frozen
           blood run relationsproof.main --release --frozen
@@ -97,20 +112,24 @@ jobs:
           blood run historybench.main --release --frozen
 
       - name: Check authenticated loopback calls and bounded shutdown
+        if: matrix.suite == 'hosts'
         run: |
           blood run transportcheck.main --release --frozen
           blood run agentcheck.main --release --frozen
           blood run dispatchcachecheck.main --release --frozen
 
       - name: Exercise SQLite power loss, queue migration and recovery
+        if: matrix.suite == 'storage'
         run: blood run powercut.main --release --frozen
 
       - name: Check SQLite across reopen
+        if: matrix.suite == 'storage'
         run: |
           blood run sqlitecheck.main --release --frozen
           blood run contention.main --release --frozen
 
       - name: Check PostgreSQL across reconnect
+        if: matrix.suite == 'storage'
         run: |
           set -euo pipefail
           export POSTGRES_PASSWORD="$(openssl rand -hex 18)"
@@ -124,4 +143,5 @@ jobs:
           blood run contention.main --release --frozen -- postgres
 
       - name: Exercise release benchmarks
-        run: blood bench benchmarks --frozen --samples 9 --warmup-ms 100 --min-ms 100
+        if: matrix.suite == 'native'
+        run: blood bench benchmarks packages integration/transport --frozen --samples 9 --warmup-ms 100 --min-ms 100
