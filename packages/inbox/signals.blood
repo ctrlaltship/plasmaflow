@@ -1,0 +1,68 @@
+namespace plasmaflow.inbox
+
+@derive(Eq, Hash)
+priv struct Route { priv channel: str, priv key: Option<str> }
+
+/// The append index breaks ties independently of lexical ID order.
+@derive(Copy, Eq, Ord)
+priv struct Slot { priv available_ms: u64, priv index: u64 }
+
+priv struct Mailbox {
+    priv capacity: u32,
+    priv count: u64 = 0,
+    priv routes: Map<Route, std.BinaryHeap<std.Reverse<Slot>>> = Map.new(),
+}
+
+priv fn route(item: Delivery) -> Route { Route { channel: item.channel.clone(), key: item.key.clone() } }
+
+priv fn head(mail: Mailbox, wait: Wait) -> Option<Slot> {
+    let key = Route { channel: wait.channel.clone(), key: wait.key.clone() }
+    let .Some(queue) = mail.routes.get_view(key) else { return .None }
+    let .Some(first) = queue.peek_cloned() else { return .None }
+    .Some(first.value)
+}
+
+priv fn enqueue(mut mail: Mailbox, item: Delivery, index: u64, now: u64) {
+    let slot = Slot { available_ms: std.num.max(item.available_ms, now), index }
+    let key = mail.routes.ensure(route(item), std.BinaryHeap.new())
+    mail.routes.with_value_mut(key, { mut queue => queue.push(.{ value: slot }) })
+    mail.count += 1
+}
+
+priv fn consume(mut mail: Mailbox, item: Delivery) {
+    let key = route(item)
+    let _ = mail.routes.modify(key, { mut queue => { let _ = queue.pop() } })
+    if mail.routes.get_view(key) is .Some(queue) && queue.is_empty() {
+        let _ = mail.routes.remove(key)
+    }
+    mail.count -= 1
+}
+
+priv fn earlier(deadline: Option<u64>, available: u64) -> Option<u64> {
+    if deadline is .Some(at) && at <= available { return deadline }
+    .Some(available)
+}
+
+priv fn signal(state: State, wait: Wait, now: u64) -> Outcome fails { Error } {
+    if expired(wait.deadline_ms, now) { return completed(.Timeout) }
+    let .Some(first) = head(state.signals, wait) else { return Outcome { deadline_ms: wait.deadline_ms } }
+    if first.available_ms > now { return Outcome { deadline_ms: earlier(wait.deadline_ms, first.available_ms) } }
+    let .Command(.Signal(item)) = state.records[first.index].event else { fail .Corrupt }
+    completed(.Signal(item.clone()))
+}
+
+priv fn deliver(state: State, item: Delivery, now: u64, mut outcome: Outcome) fails { Error } {
+    if outcome.reply.is_none() && state.pending() is .Some(.Signal(wait))
+        && wait.channel == item.channel && wait.key == item.key {
+        if item.available_ms <= now {
+            outcome.reply = .Some(.Signal(item.clone()))
+            outcome.disposition = .Delivered
+            outcome.deadline_ms = .None
+            return
+        }
+        outcome.deadline_ms = earlier(outcome.deadline_ms, item.available_ms)
+    }
+    let releases_item = outcome.reply is .Some(.Signal(_))
+    if !releases_item && state.queued() >= state.signals.capacity.to_u64() { fail .Limit }
+    outcome.disposition = .Queued
+}

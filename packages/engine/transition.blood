@@ -16,6 +16,7 @@ priv struct Change {
     priv append: Option<plasmaflow.history.Entry> = .None,
     priv dispatch: bool = false,
     priv operation: Option<plasmaflow.operations.Update> = .None,
+    priv inbox: Option<plasmaflow.inbox.Update> = .None,
 }
 
 /// A candidate owns the change only. It never clones the history or borrows the run.
@@ -38,11 +39,16 @@ pub fn Update.wake_at(update: Update) -> Option<u64> {
 }
 
 pub fn Run.wake_at(run: Run) -> Option<u64> {
+    if run.phase is .Waiting(_) { return run.inbox.deadline() }
     if run.deferral() is .Some(wait) { return wait.wake_at() }
     wake_time(run.phase)
 }
 
 priv fn next_wake(run: Run, change: Change) -> Option<u64> {
+    if change.phase is .Waiting(_) {
+        if change.inbox is .Some(delivery) { return delivery.deadline() }
+        return run.inbox.deadline()
+    }
     if change.operation is .Some(update) {
         if update.waiting() is .Some(wait) { return wait.wake_at() }
     } else if change.phase is .Calling { .. } && !change.dispatch {
@@ -65,7 +71,7 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
     let change = match move event {
         .Propose(decision) => propose(run, target, at, move decision)?,
         .Observe { identity, outcome } => observe(run, target, identity, move outcome)?,
-        .Control(command) => control(run, move command)?,
+        .Control(command) => control(run, at, move command)?,
         .Operation(request) => operation_change(run, at, move request)?,
         .Wake => wake(run, at)?,
         .Handoff => {
@@ -95,7 +101,10 @@ priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision
 
 priv fn install(mut run: Run, move update: Update) fails { Error } {
     if run.fence != update.base { fail .InvalidCommit }
-    let Change { phase, append, operation, .. } = move update.change
+    let Change { phase, append, operation, inbox, .. } = move update.change
+    if move inbox is .Some(delivery) {
+        run.inbox.apply(move delivery) catch { _ => fail .InvalidCommit }
+    }
     if move operation is .Some(prepared) { run.operations.apply(move prepared) }
     if phase is .Cancelled && run.phase is .Calling { identity, .. } {
         run.operations.clear_wait(identity)

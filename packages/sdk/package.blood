@@ -4,7 +4,11 @@ Package {
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.inbox" }
         Dep { name: "plasmaflow.reports" }
         Dep { name: "plasmaflow.runtime" }
+    ]
+    test_deps: [
+        Dep { name: "plasmaflow.history" }
     ]
 }

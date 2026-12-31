@@ -1,0 +1,166 @@
+namespace plasmaflow.inbox
+
+/// Derived indexes store ordinals into one immutable sequence of accepted inputs.
+pub struct State {
+    priv records: Vec<Frame> = [],
+    priv retained: u64 = 0,
+    priv receipts: Map<str, Receipt> = Map.new(),
+    priv active: Option<u64> = .None,
+    priv deadline: Option<u64> = .None,
+    priv closed: bool = false,
+    priv signals: Mailbox,
+    priv reviews: Map<str, Review> = Map.new(),
+    priv sessions: Vec<Session> = [],
+    priv answers: Map<str, u64> = Map.new(),
+    priv news: Map<str, u64> = Map.new(),
+}
+
+@derive(Copy)
+priv struct Receipt { priv index: u64, priv disposition: Disposition }
+
+@derive(Eq)
+pub struct Outcome {
+    pub reply: Option<Reply> = .None,
+    pub disposition: Disposition = .Committed,
+    pub duplicate: bool = false,
+    pub deadline_ms: Option<u64> = .None,
+}
+
+/// A candidate carries only the new frame and its observations.
+pub struct Update {
+    priv base: u64,
+    priv frame: Frame,
+    priv bytes: u64,
+    priv outcome: Outcome,
+}
+
+pub fn State.new(signals: u32) -> State {
+    State { signals: .{ capacity: signals } }
+}
+
+pub fn State.revision(state: State) -> u64 { state.records.len() }
+
+pub fn State.waiting(state: State) -> bool { state.active.is_some() }
+
+pub fn State.closed(state: State) -> bool { state.closed }
+
+pub fn State.queued(state: State) -> u64 { state.signals.count }
+
+pub fn State.deadline(state: State) -> Option<u64> { state.deadline }
+
+pub fn State.pending(state: State) -> Option<view Step> {
+    let .Some(index) = state.active else { return .None }
+    if state.records[index].event is .Step(step) { return .Some(step) }
+    .None
+}
+
+pub fn State.position(state: State, key: str) -> u64 { state.news.get(key) ?? 0 }
+
+pub fn State.receipt(state: State, id: str) -> Option<Disposition> {
+    if state.receipts.get_view(id) is .Some(entry) { return .Some(entry.disposition) }
+    .None
+}
+
+pub fn Update.reply(update: Update) -> Option<view Reply> {
+    if update.outcome.reply is .Some(reply) { return .Some(reply) }
+    .None
+}
+
+pub fn Update.deadline(update: Update) -> Option<u64> { update.outcome.deadline_ms }
+
+pub fn Update.disposition(update: Update) -> Disposition { update.outcome.disposition }
+
+pub fn Update.duplicate(update: Update) -> bool { update.outcome.duplicate }
+
+priv fn last_time(state: State) -> u64 {
+    if state.records.is_empty() { return 0 }
+    state.records[state.revision() - 1].at_ms
+}
+
+pub fn State.prepare(state: State, at_ms: u64, move event: Event) -> Update fails { Error } {
+    validate(event)?
+    let frame = Frame { at_ms: std.num.max(at_ms, last_time(state)), event }
+    let outcome = transition(state, frame)?
+    let bytes = if outcome.duplicate { 0 } else { frame_size(frame)? }
+    check_capacity(state, frame.event, bytes)?
+    Update { base: state.revision(), frame, bytes, outcome }
+}
+
+/// Recheck the read set. Two unrelated owners can have the same revision.
+pub fn State.apply(mut state: State, move update: Update) fails { Error } {
+    if state.revision() != update.base || last_time(state) > update.frame.at_ms { fail .StaleUpdate }
+    let observed = transition(state, update.frame) catch { _ => fail .StaleUpdate }
+    if observed != update.outcome { fail .StaleUpdate }
+    check_capacity(state, update.frame.event, update.bytes)?
+    install(mut state, move update.frame, update.bytes, update.outcome)
+}
+
+/// Use when the caller owns the transaction and needs no separate publication step.
+pub fn State.commit(mut state: State, at_ms: u64, move event: Event) -> Outcome fails { Error } {
+    let update = state.prepare(at_ms, move event)?
+    install(mut state, move update.frame, update.bytes, update.outcome)
+    move update.outcome
+}
+
+priv fn identity(event: Event) -> Option<view str> {
+    match event {
+        .Command(.Signal(item)) => .Some(item.id),
+        .Command(.Decide(item)) => .Some(item.id),
+        .Command(.Ask(item)) => .Some(item.id),
+        .Command(.Publish(item)) => .Some(item.id),
+        .Command(.Answer(item)) | .Step(.Answer(item)) => .Some(item.id),
+        .Command(.Post(item)) | .Step(.Post(item)) => .Some(item.id),
+        _ => .None,
+    }
+}
+
+priv fn previous(state: State, event: Event) -> Option<Outcome> fails { Error } {
+    let .Some(id) = identity(event) else { return .None }
+    let .Some(entry) = state.receipts.lookup(id) else { return .None }
+    if state.records[entry.index].event != event { fail .IdConflict }
+    let reply: Option<Reply> = match event {
+        .Step(.Answer(_)) => .Some(.Answer(answer_status(entry.disposition))),
+        .Step(.Post(post)) => .Some(.Posted(post_ordinal(state, post.handle, entry.index)?)),
+        _ => .None,
+    }
+    .Some(.{ reply, disposition: entry.disposition, duplicate: true, deadline_ms: state.deadline })
+}
+
+priv fn transition(state: State, frame: Frame) -> Outcome fails { Error } {
+    if frame.event is .Step(_) {
+        if state.closed { fail .Closed }
+        if state.waiting() { fail .Busy }
+    }
+    if previous(state, frame.event)? is .Some(outcome) { return outcome.clone() }
+    if state.closed { fail .Closed }
+    match frame.event {
+        .Step(step) => issue(state, step, frame.at_ms)?,
+        .Command(command) => receive(state, command, frame.at_ms)?,
+        .Wake => wake(state, frame.at_ms)?,
+        .Cancel => Outcome {},
+    }
+}
+
+priv fn install(mut state: State, move frame: Frame, bytes: u64, outcome: Outcome) {
+    if outcome.duplicate { return }
+    let index = state.revision()
+    settle_wait(mut state, frame.event, outcome)
+    if identity(frame.event) is .Some(id) {
+        state.receipts.insert(id.to_owned(), .{ index, disposition: outcome.disposition })
+    }
+    match frame.event {
+        .Step(step) => {
+            if outcome.reply.is_none() { state.active = .Some(index) }
+            install_step(mut state, step, index, outcome)
+        },
+        .Command(command) => install_command(mut state, command, index, frame.at_ms, outcome),
+        .Cancel => {
+            state.closed = true
+            state.signals = Mailbox { capacity: state.signals.capacity }
+        },
+        .Wake => (),
+    }
+    state.deadline = outcome.deadline_ms
+    state.retained += bytes
+    state.records.push(move frame)
+}

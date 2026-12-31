@@ -1,0 +1,57 @@
+namespace plasmaflow.inbox
+
+/// Match the static reply contract at replay. The authoritative fold also checks dynamic ownership.
+pub fn Step.accepts(step: Step, reply: Reply) -> bool {
+    match step {
+        .Signal(wait) => match reply {
+            .Signal(item) => wait.channel == item.channel && wait.key == item.key && valid_delivery(item),
+            .Timeout => wait.deadline_ms.is_some(),
+            _ => false,
+        },
+        .Approval(offer) => match reply {
+            .Approved(choice) => valid_decision(choice) && (try authorize(offer, choice)).is_ok(),
+            .Timeout => offer.deadline_ms.is_some(),
+            _ => false,
+        },
+        .Participant(_) => reply is .Participant(handle) && valid_handle(handle) && handle.generation == 1,
+        .Resume(old) => reply is .Participant(handle) && handle.session == old.session
+            && old.generation < std.u64.MAX && handle.generation == old.generation + 1,
+        .Asks(handle) => reply is .Asks(items) && valid_pending(handle, items),
+        .Answer(_) => reply is .Answer(_),
+        .Messages(page) => reply is .Messages(items) && valid_page(page, items),
+        .Post(_) => reply is .Posted(ordinal) && ordinal > 0,
+        .End(_) => reply is .Ended,
+        .News(subscription) => match reply {
+            .News(position) => position > subscription.after,
+            .Timeout => subscription.deadline_ms.is_some(),
+            _ => false,
+        },
+        .Position(_) => reply is .News(_),
+    }
+}
+
+priv fn valid_pending(handle: Handle, items: Vec<Question>) -> bool {
+    if items.len() > MAX_PENDING_QUESTIONS { return false }
+    let ids: Set<str> = Set.new()
+    for item in items {
+        if !valid_question(item) || item.handle != handle || !ids.insert(item.id.clone()) { return false }
+    }
+    true
+}
+
+priv fn valid_page(page: Page, items: Vec<Message>) -> bool {
+    if items.len() > page.limit.to_u64() || items.len() > std.u64.MAX - page.after { return false }
+    let expected = page.after
+    for item in items {
+        expected += 1
+        if !valid_post(item.post) || item.ordinal != expected || item.post.handle.session != page.handle.session
+            || item.post.handle.generation > page.handle.generation { return false }
+    }
+    true
+}
+
+pub fn Step.decode_reply(step: Step, encoded: str) -> Reply fails { Error } {
+    let reply = plasmaflow.codec.decode<Reply>(encoded, MAX_FRAME_BYTES) catch { _ => fail .InvalidOutput }
+    if !step.accepts(reply) { fail .InvalidOutput }
+    move reply
+}

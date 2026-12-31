@@ -1,0 +1,51 @@
+namespace plasmaflow.inbox
+
+priv fn subscription(after: u64) -> Event {
+    .Step(.News(.{ key: "stock", after, deadline_ms: .Some(50) }))
+}
+
+priv fn publication(id: str) -> Event { .Command(.Publish(.{ id: id.clone(), key: "stock" })) }
+
+test "subscribe rechecks the observed position and exact duplicates never advance news" {
+    let inbox = State.new(1)
+    assert inbox.commit(1, .Step(.Position("stock")))?.reply == .Some(.News(0))
+    let _ = inbox.commit(2, publication("one"))?
+    let _ = inbox.commit(3, publication("two"))?
+    let stale = inbox.commit(4, subscription(0))?
+    assert stale.reply == .Some(.News(2)) && !inbox.waiting()
+    assert (try inbox.commit(5, subscription(3))) is .Err(.FutureCursor)
+    let wait = inbox.commit(6, subscription(2))?
+    assert wait.reply.is_none() && inbox.deadline() == .Some(50)
+    assert inbox.commit(7, publication("two"))?.duplicate && inbox.position("stock") == 2
+    let _ = inbox.commit(8, .Command(.Publish(.{ id: "elsewhere", key: "other" })))?
+    assert inbox.position("other") == 1 && inbox.waiting()
+    let resumed = State.restore(inbox.snapshot())?
+    assert resumed.commit(9, publication("three"))?.reply == .Some(.News(3))
+    assert !resumed.waiting() && resumed.position("stock") == 3
+}
+
+test "concurrent registration and publication cannot lose a wake" {
+    for register_first in [true, false] {
+        let inbox = State.new(1)
+        let register = inbox.prepare(10, subscription(0))?
+        let publish = inbox.prepare(10, publication("one"))?
+        if register_first {
+            inbox.apply(move register)?
+            assert (try inbox.apply(move publish)) is .Err(.StaleUpdate)
+            assert inbox.commit(10, publication("one"))?.reply == .Some(.News(1))
+        } else {
+            inbox.apply(move publish)?
+            assert (try inbox.apply(move register)) is .Err(.StaleUpdate)
+            assert inbox.commit(10, subscription(0))?.reply == .Some(.News(1))
+        }
+        assert !inbox.waiting() && inbox.position("stock") == 1
+    }
+}
+
+test "a late publication advances news without overriding expiry" {
+    let inbox = State.new(1)
+    let _ = inbox.commit(10, subscription(0))?
+    let late = inbox.commit(50, publication("one"))?
+    assert late.reply == .Some(.Timeout) && inbox.position("stock") == 1
+    assert inbox.commit(50, .Step(.News(.{ key: "stock", after: 0 })))?.reply == .Some(.News(1))
+}

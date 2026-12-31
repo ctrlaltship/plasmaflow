@@ -1,0 +1,95 @@
+namespace plasmaflow.inbox
+
+priv fn framed(body: str, records: u64) -> str {
+    let header = Header { version: FORMAT_VERSION, signals: 2, records, checksum: checksum(2, records, body) }
+    "${std.json.encode(header)}\n$body"
+}
+
+priv fn line(at_ms: u64, move event: Event) -> str {
+    "${std.json.encode(Frame { at_ms, event })}\n"
+}
+
+test "snapshot round trips pending queues, session generations, approval and news" {
+    let inbox = State.new(4)
+    assert State.restore(inbox.snapshot())?.snapshot() == inbox.snapshot()
+    let handle = open_session(mut inbox)?
+    let _ = inbox.commit(1, question(handle, "ask"))?
+    let _ = inbox.commit(2, .Command(.Post(post(handle, "post"))))?
+    let _ = inbox.commit(3, publication("news"))?
+    let _ = inbox.commit(4, review())?
+    let _ = inbox.commit(5, .Command(.Decide(decision("vote"))))?
+    let _ = inbox.commit(6, delivery("due", 30))?
+    let _ = inbox.commit(7, request(.Some(40)))?
+    let snapshot = inbox.snapshot()
+    let reopened = State.restore(snapshot)?
+    assert reopened.snapshot() == snapshot
+    assert reopened.receipt("due") == .Some(.Queued) && reopened.deadline() == .Some(30)
+    assert reopened.asks(handle)? == inbox.asks(handle)? && reopened.messages(.{ handle })? == inbox.messages(.{ handle })?
+    assert reopened.position("stock") == 1 && reopened.review_status("publish") == .Some(.Approved)
+    assert reopened.commit(30, .Wake)? == inbox.commit(30, .Wake)?
+    assert reopened.snapshot() == inbox.snapshot()
+}
+
+test "restore rejects modified headers, truncated bodies and unknown formats" {
+    let inbox = State.new(2)
+    let _ = inbox.commit(1, delivery("original", 2))?
+    let snapshot = inbox.snapshot()
+    let changed = snapshot.replace("original", "substitute")
+    assert (try State.restore(changed)) is .Err(.Corrupt)
+    assert (try State.restore(snapshot.replace("\"signals\":2", "\"signals\":3"))) is .Err(.Corrupt)
+    assert (try State.restore(snapshot.replace("\"version\":1", "\"version\":2"))) is .Err(.UnsupportedVersion)
+    assert (try State.restore(snapshot[0..(snapshot.len() - 1)])) is .Err(.Corrupt)
+    assert (try State.restore("missing header")) is .Err(.Corrupt)
+    assert (try State.restore(framed("", MAX_RECORDS + 1))) is .Err(.Limit)
+}
+
+test "a recomputed checksum cannot bypass the fold, canonical encoding or event count" {
+    let valid = line(1, delivery("x", 0))
+    let backwards = line(0, request(.None))
+    let invalid = line(2, .Wake)
+    let duplicate = line(2, delivery("x", 0))
+    let wrong = line(2, .Step(.Signal(.{ channel: "" })))
+    let trailing = "$valid$valid"
+    for body in ["$valid$backwards", "$valid$invalid", "$valid$duplicate", "$valid$wrong"] {
+        assert (try State.restore(framed(body, 2))) is .Err(.Corrupt)
+    }
+    assert (try State.restore(framed(trailing, 1))) is .Err(.Corrupt)
+    assert (try State.restore(framed(valid, 2))) is .Err(.Corrupt)
+    assert (try State.restore(framed(" $valid", 1))) is .Err(.Corrupt)
+}
+
+test "bad payloads, duplicate object fields and oversized requests leave no receipt" {
+    let inbox = State.new(2)
+    for payload in ["", " null", "x", r#"{"x":1,"x":2}"#] {
+        let item = Delivery { id: "x", channel: "alerts", payload: payload.clone() }
+        assert (try inbox.commit(1, .Command(.Signal(move item)))) is .Err(.InvalidCommand)
+    }
+    let long = ""
+    for _ in 0..(MAX_NAME_BYTES + 1) { long.push("x") }
+    assert (try inbox.commit(1, .Step(.Position(move long)))) is .Err(.InvalidStep)
+    assert inbox.revision() == 0 && inbox.receipt("x").is_none()
+}
+
+test "cleanup remains available at both retained-byte and record boundaries" {
+    let inbox = State.new(1)
+    let _ = inbox.commit(1, request(.Some(2)))?
+    inbox.retained = MAX_RETAINED_BYTES - CLEANUP_BYTES
+    assert (try inbox.commit(1, delivery("arrive", 0))) is .Err(.Limit)
+    assert inbox.commit(2, .Wake)?.reply == .Some(.Timeout)
+    let _ = inbox.commit(3, .Cancel)?
+    assert inbox.closed() && inbox.retained <= MAX_RETAINED_BYTES
+    let full = State.new(1)
+    full.records = Vec.filled(MAX_RECORDS - CLEANUP_RECORDS, Frame { at_ms: 0, event: .Wake })
+    assert (try full.commit(1, request(.None))) is .Err(.Limit)
+    let _ = full.commit(1, .Cancel)?
+    assert full.closed()
+}
+
+test "backward timestamps cannot reopen elapsed waits or schedule deliveries in the past" {
+    let inbox = State.new(1)
+    let _ = inbox.commit(10, publication("one"))?
+    assert inbox.commit(1, request(.Some(10)))?.reply == .Some(.Timeout)
+    let _ = inbox.commit(2, delivery("available", 9))?
+    assert inbox.commit(3, request(.None))?.reply is .Some(.Signal(_))
+    assert State.restore(inbox.snapshot())?.snapshot() == inbox.snapshot()
+}

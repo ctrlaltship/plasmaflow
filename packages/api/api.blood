@@ -3,6 +3,7 @@ namespace plasmaflow.api
 @derive(Eq, std.Json)
 pub enum Command {
     Signal { channel: str, payload: str },
+    Inbox(plasmaflow.inbox.Command),
     Cancel,
 }
 

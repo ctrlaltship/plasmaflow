@@ -1,0 +1,136 @@
+namespace plasmaflow.inbox
+
+priv fn delivery(id: str, due: u64) -> Event {
+    .Command(.Signal(.{ id: id.clone(), channel: "orders", key: .Some("A"), payload: "null", available_ms: due }))
+}
+
+priv fn request(deadline_ms: Option<u64>) -> Event {
+    .Step(.Signal(.{ channel: "orders", key: .Some("A"), deadline_ms }))
+}
+
+test "preparation is read only and stale candidates cannot settle a later wait" {
+    let inbox = State.new(4)
+    let request = inbox.prepare(10, request(.Some(30)))?
+    assert request.deadline() == .Some(30)
+    assert request.reply().is_none()
+    assert inbox.revision() == 0 && !inbox.waiting()
+    inbox.apply(move request)?
+    let first = inbox.prepare(20, delivery("one", 0))?
+    let stale = inbox.prepare(21, delivery("two", 0))?
+    assert first.reply() is .Some(.Signal(item)) && item.id == "one" && item.payload == "null"
+    assert first.disposition() == .Delivered && !first.duplicate()
+    assert inbox.waiting() && inbox.receipt("one").is_none()
+    inbox.apply(move first)?
+    assert !inbox.waiting() && inbox.deadline().is_none()
+    assert (try inbox.apply(move stale)) is .Err(.StaleUpdate)
+    assert inbox.receipt("two").is_none() && inbox.revision() == 2
+}
+
+test "same revision candidates are checked against the receiving wait" {
+    let left = State.new(2)
+    let right = State.new(2)
+    let _ = left.commit(1, request(.None))?
+    let _ = right.commit(1, .Step(.Signal(.{ channel: "other" })))?
+    let candidate = left.prepare(2, delivery("one", 0))?
+    assert (try right.apply(move candidate)) is .Err(.StaleUpdate)
+    assert right.waiting() && right.revision() == 1 && right.queued() == 0
+}
+
+test "a keyless route is distinct and unrelated deliveries cannot wake a keyed consumer" {
+    let inbox = State.new(2)
+    let _ = inbox.commit(10, request(.Some(20)))?
+    let unkeyed = inbox.commit(11, .Command(.Signal(.{ id: "bare", channel: "orders", payload: "1" })))?
+    let other = inbox.commit(12, .Command(.Signal(.{
+        id: "other", channel: "orders", key: .Some("B"), payload: "2",
+    })))?
+    assert unkeyed.disposition == .Queued && other.disposition == .Queued
+    assert inbox.waiting() && inbox.queued() == 2 && inbox.deadline() == .Some(20)
+    assert (try inbox.commit(13, delivery("overflow", 14))) is .Err(.Limit)
+    let direct = inbox.commit(14, delivery("match", 0))?
+    assert direct.reply is .Some(.Signal(item)) && item.id == "match"
+    let bare = inbox.commit(15, .Step(.Signal(.{ channel: "orders" })))?
+    assert bare.reply is .Some(.Signal(item)) && item.id == "bare"
+    assert inbox.queued() == 1
+}
+
+test "earliest availability wins with stable commit order for equal instants" {
+    let inbox = State.new(4)
+    for id in ["z", "a", "m"] { let _ = inbox.commit(3, delivery(id, 50))? }
+    let _ = inbox.commit(4, delivery("first", 25))?
+    let step = inbox.commit(5, request(.Some(100)))?
+    assert step.deadline_ms == .Some(25) && step.reply.is_none()
+    assert (try inbox.commit(24, .Wake)) is .Err(.NotDue)
+    let first = inbox.commit(25, .Wake)?
+    assert first.reply is .Some(.Signal(item)) && item.id == "first"
+    for expected in ["z", "a", "m"] {
+        let next = inbox.commit(50, request(.None))?
+        assert next.reply is .Some(.Signal(item)) && item.id == expected
+    }
+    assert inbox.queued() == 0 && !inbox.waiting()
+    assert (try inbox.commit(100, .Wake)) is .Err(.NotWaiting)
+}
+
+test "a delayed signal can bring a wake forward while an equal deadline still expires" {
+    let inbox = State.new(2)
+    let _ = inbox.commit(1, request(.Some(20)))?
+    let scheduled = inbox.commit(2, delivery("later", 20))?
+    assert scheduled.deadline_ms == .Some(20)
+    let earlier = inbox.commit(4, delivery("earlier", 10))?
+    assert earlier.deadline_ms == .Some(10)
+    let due = inbox.commit(10, .Wake)?
+    assert due.reply is .Some(.Signal(item)) && item.id == "earlier"
+    let _ = inbox.commit(11, request(.Some(20)))?
+    assert inbox.commit(20, .Wake)?.reply == .Some(.Timeout)
+    assert inbox.queued() == 1
+    let retained = inbox.commit(21, request(.None))?
+    assert retained.reply is .Some(.Signal(item)) && item.id == "later"
+}
+
+test "timeout wins before a late command even when the wake has not been consumed" {
+    for arrival in [20u64, 21, std.u64.MAX] {
+        let inbox = State.new(2)
+        let _ = inbox.commit(1, request(.Some(20)))?
+        let late = inbox.commit(arrival, delivery("late", 0))?
+        assert late.reply == .Some(.Timeout) && late.disposition == .Queued
+        assert !inbox.waiting() && inbox.queued() == 1
+        assert (try inbox.commit(arrival, .Wake)) is .Err(.NotWaiting)
+        let next = inbox.commit(arrival, request(.None))?
+        assert next.reply is .Some(.Signal(item)) && item.id == "late"
+    }
+}
+
+test "a full mailbox exchanges an eligible item for a new one in a single transaction" {
+    let inbox = State.new(1)
+    let _ = inbox.commit(1, delivery("first", 10))?
+    let _ = inbox.commit(2, request(.Some(100)))?
+    let swap = inbox.commit(10, delivery("second", 0))?
+    assert swap.reply is .Some(.Signal(item)) && item.id == "first"
+    assert swap.disposition == .Queued && inbox.queued() == 1
+    assert inbox.commit(11, request(.None))?.reply is .Some(.Signal(item)) && item.id == "second"
+}
+
+test "a consumed delivery still deduplicates and conflicting reuse leaves the prefix intact" {
+    let inbox = State.new(1)
+    let _ = inbox.commit(2, delivery("once", 0))?
+    let _ = inbox.commit(3, request(.None))?
+    let before = inbox.snapshot()
+    let duplicate = inbox.commit(4, delivery("once", 0))?
+    assert duplicate.duplicate && duplicate.disposition == .Queued && duplicate.reply.is_none()
+    assert (try inbox.commit(4, delivery("once", 1))) is .Err(.IdConflict)
+    assert (try inbox.commit(4, .Command(.Publish(.{ id: "once", key: "orders" })))) is .Err(.IdConflict)
+    assert inbox.snapshot() == before && inbox.queued() == 0
+}
+
+test "cancellation revokes a pending wait and discards queued reservations without erasing receipts" {
+    let inbox = State.new(2)
+    let _ = inbox.commit(1, request(.Some(10)))?
+    let _ = inbox.commit(2, delivery("later", 5))?
+    let wake = inbox.prepare(5, .Wake)?
+    let _ = inbox.commit(3, .Cancel)?
+    assert (try inbox.apply(move wake)) is .Err(.StaleUpdate)
+    assert inbox.closed() && !inbox.waiting() && inbox.deadline().is_none() && inbox.queued() == 0
+    assert inbox.receipt("later") == .Some(.Queued)
+    assert (try inbox.commit(5, .Wake)) is .Err(.Closed)
+    assert (try inbox.commit(5, request(.None))) is .Err(.Closed)
+    assert (try inbox.commit(5, delivery("new", 0))) is .Err(.Closed)
+}

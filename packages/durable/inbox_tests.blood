@@ -1,0 +1,58 @@
+namespace plasmaflow.durable
+
+priv fn signal_wait(deadline_ms: u64) -> plasmaflow.engine.Event {
+    .Propose(.Request(.{
+        name: "order", action: .Inbox(.Signal(.{ channel: "purchase", deadline_ms: .Some(deadline_ms) })),
+    }))
+}
+
+priv fn early_delivery(at: u64) -> plasmaflow.engine.Event {
+    .Control(.Inbox(.Signal(.{ id: "delivery", channel: "purchase", payload: "2", available_ms: at })))
+}
+
+test "fold retains a delayed early signal while a workflow timer owns the wake" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let timer = plasmaflow.engine.Event.Propose(.Request(.{ name: "pause", action: .SleepUntil(40) }))
+    restore(mut session, entry(session.fence(), 1, move timer, .Some(40))?)?
+    restore(mut session, entry(session.fence(), 2, early_delivery(50), .Some(40))?)?
+    assert session.status() == .Sleeping && session.delivery("delivery") == .Some(.Queued)
+    restore(mut session, entry(session.fence(), 40, .Wake, .Some(0))?)?
+    restore(mut session, entry(session.fence(), 41, signal_wait(90), .Some(50))?)?
+    assert session.status() == .Waiting && session.deadline() == .Some(50)
+    assert session.question() is .Some(.Signal(_))
+    restore(mut session, entry(session.fence(), 50, .Wake, .Some(0))?)?
+    assert session.status() == .Ready && session.question().is_none()
+    assert session.query().steps == 2
+}
+
+test "an unauthorized approval cannot consume a wait or its decision key" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let request = plasmaflow.inbox.Step.Approval(.{
+        id: "offer", choices: ["ok"], reviewers: ["reviewer"], deadline_ms: .Some(11),
+    })
+    let proposal = plasmaflow.engine.Event.Propose(.Request(.{ name: "review", action: .Inbox(move request) }))
+    restore(mut session, entry(session.fence(), 5, move proposal, .Some(11))?)?
+    let base = session.fence()
+    let decision = plasmaflow.inbox.Decision { id: "ticket", approval: "offer", actor: "reader", choice: "ok" }
+    let invalid = entry(base, 6, .Control(.Inbox(.Decide(decision.clone()))), .Some(0))?
+    assert (try restore(mut session, invalid)) is .Err(.Rejected(.Inbox(.Unauthorized)))
+    assert session.fence() == base && session.delivery("ticket").is_none()
+    decision.actor = "reviewer"
+    restore(mut session, entry(base, 7, .Control(.Inbox(.Decide(move decision))), .Some(0))?)?
+    assert session.status() == .Ready && session.delivery("ticket") == .Some(.Delivered)
+}
+
+test "deadline ties complete a timeout and preserve the late signal for the next wait" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    restore(mut session, entry(session.fence(), 1, signal_wait(50), .Some(50))?)?
+    restore(mut session, entry(session.fence(), 50, early_delivery(50), .Some(0))?)?
+    assert session.delivery("delivery") == .Some(.Queued)
+    restore(mut session, entry(session.fence(), 51, signal_wait(52), .Some(0))?)?
+    assert session.status() == .Ready && session.query().steps == 2
+    let snapshot = session.snapshot()?
+    let .Some(first) = snapshot.history.at(0) else { assert false; return }
+    assert first.result == .Value(std.json.encode(plasmaflow.inbox.Reply.Timeout))
+}

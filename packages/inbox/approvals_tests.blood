@@ -1,0 +1,92 @@
+namespace plasmaflow.inbox
+
+priv fn review() -> Event {
+    .Step(.Approval(.{
+        id: "publish", choices: ["approve", "deny"], reviewers: ["Ada", "Bo"],
+        schema: .Object, detail: "Inspect release notes", evidence: ["draft-4"],
+        report: .Some("notes"), deadline_ms: .Some(100),
+    }))
+}
+
+priv fn decision(id: str) -> Decision {
+    .{
+        id: id.clone(), approval: "publish", actor: "Ada", choice: "approve",
+        output: r#"{"revision":4}"#, evidence: ["inspection-4"],
+    }
+}
+
+test "only the authorized actor and offered choice with the required schema can resolve an approval" {
+    let inbox = State.new(1)
+    let _ = inbox.commit(1, review())?
+    let before = inbox.snapshot()
+    let unauthorized = Decision { actor: "other", ..decision("opinion") }
+    assert (try inbox.commit(10, .Command(.Decide(move unauthorized)))) is .Err(.Unauthorized)
+    let forged = Decision { choice: "substitute", ..decision("opinion") }
+    assert (try inbox.commit(10, .Command(.Decide(move forged)))) is .Err(.InvalidChoice)
+    let malformed = Decision { output: "false", ..decision("opinion") }
+    assert (try inbox.commit(10, .Command(.Decide(move malformed)))) is .Err(.InvalidOutput)
+    let unknown = Decision { approval: "another", ..decision("opinion") }
+    assert (try inbox.commit(10, .Command(.Decide(move unknown)))) is .Err(.UnknownApproval)
+    assert inbox.snapshot() == before && inbox.review_status("publish") == .Some(.Pending)
+    let accepted = inbox.commit(20, .Command(.Decide(decision("opinion"))))?
+    assert accepted.disposition == .Delivered && accepted.reply == .Some(.Approved(decision("opinion")))
+    assert inbox.approval("publish") is .Some(offer) && offer.report == .Some("notes")
+        && offer.evidence == ["draft-4"] && offer.detail == "Inspect release notes"
+    assert inbox.review_status("publish") == .Some(.Approved) && inbox.deadline().is_none()
+    assert inbox.decision("publish") is .Some(choice) && choice.actor == "Ada" && choice.evidence == ["inspection-4"]
+}
+
+test "approval receipts distinguish duplicates from changed keys and later votes" {
+    let inbox = State.new(1)
+    let _ = inbox.commit(1, review())?
+    let _ = inbox.commit(2, .Command(.Decide(decision("vote"))))?
+    let reopened = State.restore(inbox.snapshot())?
+    let duplicate = reopened.commit(3, .Command(.Decide(decision("vote"))))?
+    assert duplicate.duplicate && duplicate.disposition == .Delivered && duplicate.reply.is_none()
+    let changed = Decision { choice: "deny", ..decision("vote") }
+    assert (try reopened.commit(4, .Command(.Decide(move changed)))) is .Err(.IdConflict)
+    let second = Decision { actor: "Bo", choice: "deny", ..decision("vote2") }
+    let previous = reopened.commit(5, .Command(.Decide(move second)))?
+    assert previous.disposition == .AlreadyAnswered && previous.reply.is_none()
+    assert reopened.decision("publish") is .Some(choice) && choice.choice == "approve"
+    assert (try reopened.commit(6, review())) is .Err(.IdConflict)
+}
+
+test "a decision reaching the deadline is retained as ended and can never displace a timeout" {
+    for wake_first in [false, true] {
+        let inbox = State.new(1)
+        let _ = inbox.commit(1, review())?
+        if wake_first { assert inbox.commit(100, .Wake)?.reply == .Some(.Timeout) }
+        let late = inbox.commit(100, .Command(.Decide(decision("late"))))?
+        assert late.disposition == .Ended
+        assert late.reply == if wake_first { .None } else { .Some(.Timeout) }
+        assert inbox.review_status("publish") == .Some(.Expired)
+        assert !inbox.waiting() && inbox.decision("publish").is_none()
+        let repeat = inbox.commit(101, .Command(.Decide(decision("late"))))?
+        assert repeat.duplicate && repeat.disposition == .Ended && repeat.reply.is_none()
+    }
+}
+
+test "an approval can expire on registration and cancellation preserves its offered metadata" {
+    let expired = State.new(1)
+    assert expired.commit(100, review())?.reply == .Some(.Timeout)
+    assert expired.review_status("publish") == .Some(.Expired)
+    let inbox = State.new(1)
+    let _ = inbox.commit(2, review())?
+    let _ = inbox.commit(3, .Cancel)?
+    assert inbox.review_status("publish") == .Some(.Cancelled)
+    assert inbox.approval("publish").is_some() && inbox.decision("publish").is_none()
+    assert (try inbox.commit(4, .Command(.Decide(decision("after"))))) is .Err(.Closed)
+}
+
+test "invalid offers and malformed evidence cannot consume an approval identity" {
+    let inbox = State.new(1)
+    let invalid = Approval { id: "publish", choices: ["approve", "approve"], reviewers: ["Ada"] }
+    assert (try inbox.commit(1, .Step(.Approval(move invalid)))) is .Err(.InvalidStep)
+    let missing = Approval { id: "publish", choices: ["approve"], reviewers: [] }
+    assert (try inbox.commit(1, .Step(.Approval(move missing)))) is .Err(.InvalidStep)
+    let _ = inbox.commit(1, review())?
+    let duplicated = Decision { evidence: ["x", "x"], ..decision("attempt") }
+    assert (try inbox.commit(2, .Command(.Decide(move duplicated)))) is .Err(.InvalidCommand)
+    assert inbox.revision() == 1 && inbox.waiting()
+}

@@ -1,0 +1,49 @@
+namespace plasmaflow.engine
+
+pub fn Run.delivery(run: Run, id: str) -> Option<plasmaflow.inbox.Disposition> {
+    run.inbox.receipt(id)
+}
+
+pub fn Run.question(run: Run) -> Option<view plasmaflow.inbox.Step> {
+    run.inbox.pending()
+}
+
+priv fn prepare_delivery(run: Run, at: u64, move event: plasmaflow.inbox.Event)
+    -> plasmaflow.inbox.Update fails { Error } {
+    run.inbox.prepare(at, move event) catch {
+        plasmaflow.inbox.Error.NotDue => fail .NotDue,
+        reason => fail .Inbox(reason),
+    }
+}
+
+priv fn begin_wait(run: Run, at: u64, move request: plasmaflow.inbox.Step,
+    move step: plasmaflow.definition.Step) -> Change fails { Error } {
+    let update = prepare_delivery(run, at, .Step(move request))?
+    finish_wait(move step, move update)
+}
+
+priv fn finish_wait(move step: plasmaflow.definition.Step, move update: plasmaflow.inbox.Update) -> Change {
+    let change = if update.reply() is .Some(reply) {
+        record(move step, .Value(std.json.encode(reply.to_owned())), .Ready)
+    } else {
+        Change { phase: .Waiting(move step) }
+    }
+    change.inbox = .Some(move update)
+    move change
+}
+
+/// An early message may arrive during a timer or an operation. It changes only
+/// the inbox until the workflow reaches a matching wait.
+priv fn inbox_event(run: Run, at: u64, move event: plasmaflow.inbox.Event) -> Change fails { Error } {
+    match run.status() {
+        .Cancelled | .Cancelling | .Complete | .Failed => fail .WrongState,
+        _ => (),
+    }
+    let update = prepare_delivery(run, at, move event)?
+    if run.inbox.waiting() {
+        let .Waiting(step) = run.phase else { fail .InvalidCommit }
+        return finish_wait(step.clone(), move update)
+    }
+    if update.reply().is_some() { fail .InvalidCommit }
+    Change { phase: run.phase.clone(), inbox: .Some(move update) }
+}

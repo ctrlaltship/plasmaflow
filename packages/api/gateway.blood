@@ -24,3 +24,8 @@ pub service Gateway {
     fn inspect(handle: Handle) -> View fails { Error }
     fn send(control: Control) -> Ack fails { Error }
 }
+
+/// Trusted Unix milliseconds for inbound calls from an untrusted client.
+pub service Clock {
+    fn now_ms() -> u64
+}

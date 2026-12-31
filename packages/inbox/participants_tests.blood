@@ -1,0 +1,122 @@
+namespace plasmaflow.inbox
+
+priv fn participant() -> Event {
+    .Step(.Participant(.{
+        id: "reviewer", kind: .Human, tools: ["reader"], inputs: "42",
+        budget: 5, permissions: ["read"],
+    }))
+}
+
+priv fn open_session(mut inbox: State) -> Handle fails { Error } {
+    let result = inbox.commit(0, participant())?
+    let .Some(.Participant(handle)) = result.reply else { fail .Corrupt }
+    handle
+}
+
+priv fn question(handle: Handle, id: str) -> Event {
+    .Command(.Ask(.{ id: id.clone(), handle, prompt: "Continue?", schema: .Bool }))
+}
+
+priv fn response(handle: Handle, id: str, question: str) -> Answer {
+    .{ id: id.clone(), handle, question: question.clone(), payload: "true" }
+}
+
+priv fn post(handle: Handle, id: str) -> Post {
+    .{ id: id.clone(), handle, author: "reviewer", body: "message $id" }
+}
+
+test "fresh sessions isolate questions and resume fences the previous generation" {
+    let inbox = State.new(1)
+    let first = open_session(mut inbox)?
+    let second = open_session(mut inbox)?
+    assert first.session != second.session
+    let _ = inbox.commit(1, question(first, "q1"))?
+    let _ = inbox.commit(2, question(first, "q2"))?
+    assert inbox.asks(first)?.len() == 2 && inbox.asks(second)?.is_empty()
+    assert (try inbox.commit(3, .Command(.Answer(response(second, "no", "q1"))))) is .Err(.UnknownQuestion)
+    let resumed = inbox.commit(4, .Step(.Resume(first)))?
+    let .Some(.Participant(current)) = resumed.reply else { assert false; return }
+    assert current.session == first.session && current.generation == first.generation + 1
+    assert (try inbox.commit(5, question(first, "stale"))) is .Err(.StaleHandle)
+    assert (try inbox.commit(5, .Step(.Resume(first)))) is .Err(.StaleHandle)
+    assert (try inbox.asks(first)) is .Err(.StaleHandle)
+    let pending = inbox.asks(current)?
+    assert pending[0].id == "q1" && pending[0].handle == current && pending[1].id == "q2"
+    let profile = inbox.profile(current)?
+    assert profile.tools == ["reader"] && profile.inputs == "42" && profile.budget == 5
+    assert profile.permissions == ["read"] && profile.kind == .Human
+    let resolved = inbox.commit(6, .Step(.Answer(response(current, "yes", "q1"))))?
+    assert resolved.reply == .Some(.Answer(.Delivered))
+    assert inbox.asks(current)?.len() == 1 && inbox.asks(current)?[0].id == "q2"
+    assert inbox.answer("q1") is .Some(reply) && reply.payload == "true" && reply.handle == current
+}
+
+test "answer validation precedes consumption and duplicate responses preserve the first value" {
+    let inbox = State.new(1)
+    let handle = open_session(mut inbox)?
+    let _ = inbox.commit(1, question(handle, "q"))?
+    let wrong = Answer { payload: "123", ..response(handle, "bad", "q") }
+    assert (try inbox.commit(2, .Step(.Answer(move wrong)))) is .Err(.InvalidOutput)
+    let first = inbox.commit(3, .Command(.Answer(response(handle, "a", "q"))))?
+    assert first.disposition == .Delivered && inbox.asks(handle)?.is_empty()
+    let duplicate = inbox.commit(4, .Command(.Answer(response(handle, "a", "q"))))?
+    assert duplicate.duplicate && duplicate.disposition == .Delivered
+    let changed = Answer { payload: "false", ..response(handle, "a", "q") }
+    assert (try inbox.commit(5, .Command(.Answer(move changed)))) is .Err(.IdConflict)
+    let other = Answer { payload: "false", ..response(handle, "b", "q") }
+    assert inbox.commit(6, .Step(.Answer(move other)))?.reply == .Some(.Answer(.AlreadyAnswered))
+    assert inbox.answer("q") is .Some(reply) && reply.payload == "true"
+}
+
+test "messages are in commit order across resumption with exclusive bounded cursors" {
+    let inbox = State.new(1)
+    let handle = open_session(mut inbox)?
+    let _ = inbox.commit(1, .Command(.Post(post(handle, "z"))))?
+    assert inbox.commit(2, .Step(.Post(post(handle, "b"))))?.reply == .Some(.Posted(2))
+    let resumed = inbox.commit(3, .Step(.Resume(handle)))?
+    let .Some(.Participant(current)) = resumed.reply else { assert false; return }
+    let _ = inbox.commit(4, .Command(.Post(post(current, "a"))))?
+    let restored = State.restore(inbox.snapshot())?
+    let first = restored.messages(.{ handle: current, limit: 2 })?
+    assert first.len() == 2 && first[0].ordinal == 1 && first[0].post.id == "z"
+    assert first[1].ordinal == 2 && first[1].post.id == "b"
+    let last = restored.messages(.{ handle: current, after: 2 })?
+    assert last.len() == 1 && last[0].ordinal == 3 && last[0].post.id == "a"
+    assert restored.messages(.{ handle: current, after: 3 })?.is_empty()
+    assert (try restored.messages(.{ handle: current, after: std.u64.MAX })) is .Err(.FutureCursor)
+    assert (try restored.messages(.{ handle: current, limit: MAX_PAGE_SIZE + 1 })) is .Err(.InvalidStep)
+    assert (try restored.messages(.{ handle: current, limit: 0 })) is .Err(.InvalidStep)
+    let duplicate = restored.commit(5, .Step(.Post(post(handle, "b"))))?
+    assert duplicate.duplicate && duplicate.reply == .Some(.Posted(2))
+}
+
+test "ended and cancelled sessions release open questions while retaining ordered evidence" {
+    for cancel in [false, true] {
+        let inbox = State.new(1)
+        let handle = open_session(mut inbox)?
+        let _ = inbox.commit(1, question(handle, "q"))?
+        let _ = inbox.commit(2, .Command(.Post(post(handle, "note"))))?
+        if cancel { let _ = inbox.commit(3, .Cancel)? }
+        else { let _ = inbox.commit(3, .Command(.End(handle)))? }
+        let restored = State.restore(inbox.snapshot())?
+        assert restored.ended(handle)? && restored.asks(handle)?.is_empty()
+        assert restored.messages(.{ handle })?.len() == 1
+        if !cancel {
+            let after = restored.commit(4, .Step(.Answer(response(handle, "a", "q"))))?
+            assert after.reply == .Some(.Answer(.Ended)) && restored.answer("q").is_none()
+            assert (try restored.commit(5, .Step(.Resume(handle)))) is .Err(.Ended)
+            assert (try restored.commit(5, question(handle, "new"))) is .Err(.Ended)
+            assert (try restored.commit(5, .Command(.Post(post(handle, "later"))))) is .Err(.Ended)
+        }
+    }
+}
+
+test "per-session pending limits release one slot per accepted answer" {
+    let inbox = State.new(1)
+    let handle = open_session(mut inbox)?
+    for index in 0..MAX_PENDING_QUESTIONS { let _ = inbox.commit(1, question(handle, "q$index"))? }
+    assert (try inbox.commit(2, question(handle, "extra"))) is .Err(.Limit)
+    let _ = inbox.commit(3, .Step(.Answer(response(handle, "response", "q0"))))?
+    let _ = inbox.commit(4, question(handle, "extra"))?
+    assert inbox.asks(handle)?.len() == MAX_PENDING_QUESTIONS
+}

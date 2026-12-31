@@ -47,8 +47,8 @@ pub fn drive<I: std.Json, O: std.Json>(
                 let request = plasmaflow.operations.Request { identity: work.identity, command: .Resume }
                 plasmaflow.engine.Event.Operation(move request)
             },
-            .Sleeping => {
-                let .Some(deadline) = session.deadline() else { fail .Corrupt }
+            .Sleeping | .Waiting => {
+                let .Some(deadline) = session.deadline() else { break }
                 if now_ms < deadline { break }
                 plasmaflow.engine.Event.Wake
             },

@@ -1,0 +1,129 @@
+namespace plasmaflow.inbox
+
+priv fn completed(move reply: Reply) -> Outcome { Outcome { reply: .Some(move reply) } }
+
+priv fn expired(deadline: Option<u64>, at_ms: u64) -> bool {
+    if deadline is .Some(at) { return at_ms >= at }
+    false
+}
+
+priv fn issue(state: State, step: Step, now: u64) -> Outcome fails { Error } {
+    match step {
+        .Signal(wait) => signal(state, wait, now)?,
+        .Approval(offer) => {
+            if state.reviews.contains(offer.id) { fail .IdConflict }
+            suspend(offer.deadline_ms, now)
+        },
+        .News(subscription) => subscribe(state, subscription, now)?,
+        .Position(key) => completed(.News(state.position(key))),
+        .Participant(_) => completed(.Participant(.{ session: state.sessions.len() + 1, generation: 1 })),
+        .Resume(handle) => completed(.Participant(resume(state, handle)?)),
+        .Asks(handle) => completed(.Asks(state.asks(handle)?)),
+        .Answer(answer) => {
+            let status = answer_disposition(state, answer)?
+            Outcome { reply: .Some(.Answer(answer_status(status))), disposition: status }
+        },
+        .Messages(page) => completed(.Messages(state.messages(page)?)),
+        .Post(post) => completed(.Posted(next_ordinal(state, post.handle)?)),
+        .End(handle) => {
+            let _ = session(state, handle)?
+            completed(.Ended)
+        },
+    }
+}
+
+priv fn suspend(deadline: Option<u64>, now: u64) -> Outcome {
+    if expired(deadline, now) { return completed(.Timeout) }
+    Outcome { deadline_ms: deadline }
+}
+
+priv fn subscribe(state: State, subscription: Subscription, now: u64) -> Outcome fails { Error } {
+    let position = state.position(subscription.key)
+    if subscription.after > position { fail .FutureCursor }
+    if expired(subscription.deadline_ms, now) { return completed(.Timeout) }
+    if subscription.after < position { return completed(.News(position)) }
+    Outcome { deadline_ms: subscription.deadline_ms }
+}
+
+priv fn wake(state: State, now: u64) -> Outcome fails { Error } {
+    let .Some(step) = state.pending() else { fail .NotWaiting }
+    if !expired(state.deadline, now) { fail .NotDue }
+    if step is .Signal(wait) { return signal(state, wait, now)? }
+    completed(.Timeout)
+}
+
+/// A valid command observes any already-due wake in the same transaction.
+/// An expired wait cannot be claimed even when the scheduler has yet to run.
+priv fn receive(state: State, command: Command, now: u64) -> Outcome fails { Error } {
+    let outcome = if expired(state.deadline, now) { wake(state, now)? }
+        else { Outcome { deadline_ms: state.deadline } }
+    match command {
+        .Signal(item) => deliver(state, item, now, mut outcome)?,
+        .Decide(choice) => decide(state, choice, mut outcome)?,
+        .Ask(question) => check_question(state, question)?,
+        .Answer(answer) => outcome.disposition = answer_disposition(state, answer)?,
+        .Post(post) => { let _ = next_ordinal(state, post.handle)? },
+        .End(handle) => {
+            let current = session(state, handle)?
+            if current.ended { outcome.disposition = .Ended }
+        },
+        .Publish(publication) => publish(state, publication.key, mut outcome),
+    }
+    move outcome
+}
+
+priv fn publish(state: State, key: str, mut outcome: Outcome) {
+    if outcome.reply.is_some() { return }
+    if state.pending() is .Some(.News(subscription)) && subscription.key == key {
+        outcome.reply = .Some(.News(state.position(key) + 1))
+        outcome.disposition = .Delivered
+        outcome.deadline_ms = .None
+    }
+}
+
+priv fn settle_wait(mut state: State, event: Event, outcome: Outcome) {
+    if outcome.reply is .Some(.Signal(delivery)) {
+        let immediate = event is .Command(.Signal(_)) && outcome.disposition == .Delivered
+        if !immediate { consume(mut state.signals, delivery) }
+    }
+    if outcome.reply.is_none() && !(event is .Cancel) { return }
+    if state.pending() is .Some(.Approval(offer)) {
+        let id = offer.id.clone()
+        let status: ReviewStatus = if event is .Cancel { .Cancelled }
+            else if outcome.reply is .Some(.Approved(_)) { .Approved }
+            else { .Expired }
+        let index = state.revision()
+        let _ = state.reviews.modify(id, { mut review => {
+            review.status = status
+            if status == .Approved { review.decision = .Some(index) }
+        } })
+    }
+    state.active = .None
+}
+
+priv fn install_step(mut state: State, step: Step, index: u64, outcome: Outcome) {
+    match step {
+        .Approval(offer) => {
+            let status: ReviewStatus = if outcome.reply.is_some() { .Expired } else { .Pending }
+            state.reviews.insert(offer.id.clone(), .{ index, status })
+        },
+        .Participant(_) => state.sessions.push(.{ profile: index }),
+        .Resume(handle) => state.sessions[handle.session - 1].generation += 1,
+        .Answer(answer) => install_answer(mut state, answer, index, outcome.disposition),
+        .Post(post) => state.sessions[post.handle.session - 1].posts.push(index),
+        .End(handle) => end_session(mut state, handle),
+        _ => (),
+    }
+}
+
+priv fn install_command(mut state: State, command: Command, index: u64, now: u64, outcome: Outcome) {
+    match command {
+        .Signal(item) => if outcome.disposition == .Queued { enqueue(mut state.signals, item, index, now) },
+        .Decide(_) => (),
+        .Ask(question) => state.sessions[question.handle.session - 1].pending.push(index),
+        .Answer(answer) => install_answer(mut state, answer, index, outcome.disposition),
+        .Post(post) => state.sessions[post.handle.session - 1].posts.push(index),
+        .End(handle) => end_session(mut state, handle),
+        .Publish(publication) => state.news.insert(publication.key.clone(), state.position(publication.key) + 1),
+    }
+}

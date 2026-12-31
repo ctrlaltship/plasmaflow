@@ -1,0 +1,33 @@
+namespace plasmaflow.client
+
+test "typed deliveries and decisions preserve the fence, delivery identity and encoded body" {
+    let expected = plasmaflow.types.Fence { run: 1, program: 2, revision: 3, epoch: 4 }
+    let request = deliver(expected, .{ id: "notice", channel: "news", key: .Some("a"), available_ms: 10 }, true)
+    assert request.expected == expected
+    assert request.command == .Inbox(.Signal(.{
+        id: "notice", channel: "news", key: .Some("a"), available_ms: 10, payload: "true",
+    }))
+    let choice = decide(expected, .{
+        id: "vote", approval: "review", actor: "Ada", choice: "yes", evidence: ["reason"],
+    }, "accepted")
+    assert choice.expected == expected
+    assert choice.command == .Inbox(.Decide(.{
+        id: "vote", approval: "review", actor: "Ada", choice: "yes", evidence: ["reason"], output: "\"accepted\"",
+    }))
+}
+
+test "participant and publication commands keep session ownership and ordered payloads" {
+    let expected = plasmaflow.types.Fence { run: 1, program: 2 }
+    let handle = plasmaflow.inbox.Handle { session: 4, generation: 3 }
+    let question = plasmaflow.inbox.Question { id: "q", handle, prompt: "How many?" }
+    let message = plasmaflow.inbox.Post { id: "m", handle, author: "Ada", body: "complete" }
+    assert ask(expected, question.clone()).command == .Inbox(.Ask(question.clone()))
+    assert answer(expected, "a", question, 42u64).command == .Inbox(.Answer(.{
+        id: "a", handle, question: "q", payload: "42",
+    }))
+    assert post(expected, message.clone()).command == .Inbox(.Post(move message))
+    assert end_participant(expected, handle).command == .Inbox(.End(handle))
+    assert publish(expected, .{ id: "notice", key: "stock" }).command == .Inbox(.Publish(.{
+        id: "notice", key: "stock",
+    }))
+}

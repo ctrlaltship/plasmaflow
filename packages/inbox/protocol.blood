@@ -1,0 +1,165 @@
+namespace plasmaflow.inbox
+
+/// A workflow records one reply for each resolved step. Waiting uses no execution slot.
+@derive(Eq, std.Json)
+pub enum Step {
+    Signal(Wait),
+    Approval(Approval),
+    Participant(Profile),
+    Resume(Handle),
+    Asks(Handle),
+    Answer(Answer),
+    Messages(Page),
+    Post(Post),
+    End(Handle),
+    News(Subscription),
+    Position(str),
+}
+
+/// A host authenticates the caller and binds actor and author before submitting a command.
+@derive(Eq, std.Json)
+pub enum Command {
+    Signal(Delivery),
+    Decide(Decision),
+    Ask(Question),
+    Answer(Answer),
+    Post(Post),
+    End(Handle),
+    Publish(Publication),
+}
+
+@derive(Eq, std.Json)
+pub enum Event { Step(Step), Command(Command), Wake, Cancel }
+
+@derive(Eq, std.Json)
+pub enum Reply {
+    Signal(Delivery),
+    Approved(Decision),
+    Timeout,
+    Participant(Handle),
+    Asks(Vec<Question>),
+    Answer(AnswerStatus),
+    Messages(Vec<Message>),
+    Posted(u64),
+    Ended,
+    News(u64),
+}
+
+/// Delivery receipts describe the original commit, even after the consumer advances.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Disposition { Committed, Queued, Delivered, AlreadyAnswered, Ended }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidStep, InvalidCommand, Busy, NotWaiting, NotDue, Closed, StaleUpdate,
+    IdConflict, Limit, UnknownApproval, Unauthorized, InvalidChoice, InvalidOutput,
+    UnknownSession, StaleHandle, Ended, UnknownQuestion, FutureCursor,
+    UnsupportedVersion, Corrupt,
+}
+
+/// An absent key names its own route. It never matches every key.
+@derive(Eq, std.Json)
+pub struct Wait {
+    pub channel: str,
+    pub key: Option<str> = .None,
+    pub deadline_ms: Option<u64> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Delivery {
+    pub id: str,
+    pub channel: str,
+    pub key: Option<str> = .None,
+    pub payload: str,
+    pub available_ms: u64 = 0,
+}
+
+@derive(Eq, std.Json)
+pub struct Subscription {
+    pub key: str,
+    pub after: u64,
+    pub deadline_ms: Option<u64> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Publication { pub id: str, pub key: str }
+
+/// The admitted top-level JSON kind. A narrower application codec can validate the result too.
+@derive(Copy, Eq, std.Json)
+pub enum Schema { Any, Null, Bool, Number, String, Array, Object }
+
+@derive(Eq, std.Json)
+pub struct Approval {
+    pub id: str,
+    pub choices: Vec<str>,
+    pub reviewers: Vec<str>,
+    pub schema: Schema = .Any,
+    pub detail: str = "",
+    pub evidence: Vec<str> = [],
+    pub report: Option<str> = .None,
+    pub deadline_ms: Option<u64> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Decision {
+    pub id: str,
+    pub approval: str,
+    pub actor: str,
+    pub choice: str,
+    pub output: str = "null",
+    pub evidence: Vec<str> = [],
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Kind { Human, Automated }
+
+/// The host enforces the pinned profile when it starts or resumes work.
+@derive(Eq, std.Json)
+pub struct Profile {
+    pub id: str,
+    pub kind: Kind,
+    pub tools: Vec<str> = [],
+    pub inputs: str = "null",
+    pub budget: u64 = 1,
+    pub permissions: Vec<str> = [],
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Handle { pub session: u64, pub generation: u64 }
+
+@derive(Eq, std.Json)
+pub struct Question {
+    pub id: str,
+    pub handle: Handle,
+    pub prompt: str,
+    pub schema: Schema = .Any,
+}
+
+@derive(Eq, std.Json)
+pub struct Answer {
+    pub id: str,
+    pub handle: Handle,
+    pub question: str,
+    pub payload: str,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum AnswerStatus { Delivered, AlreadyAnswered, Ended }
+
+@derive(Eq, std.Json)
+pub struct Post {
+    pub id: str,
+    pub handle: Handle,
+    pub author: str,
+    pub body: str,
+}
+
+@derive(Eq, std.Json)
+pub struct Message { pub ordinal: u64, pub post: Post }
+
+@derive(Copy, Eq, std.Json)
+pub struct Page {
+    pub handle: Handle,
+    pub after: u64 = 0,
+    pub limit: u32 = 64,
+}

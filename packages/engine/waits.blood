@@ -33,6 +33,7 @@ priv fn schedule(run: Run, target: plasmaflow.types.Fence, move step: plasmaflow
         },
         .Now => record(move step, .Value(std.json.encode(now)), .Ready),
         .Record(_) | .Publish(_) => record(move step, .Value("null"), .Ready),
+        .Inbox(request) => begin_wait(run, now, request.clone(), move step)?,
         .Signal(_) => Change { phase: .Waiting(move step) },
     }
 }
@@ -43,20 +44,29 @@ priv fn park(move step: plasmaflow.definition.Step, now: u64, timer: plasmaflow.
 }
 
 pub fn Run.deadline(run: Run) -> Option<u64> {
+    if run.phase is .Waiting(_) { return run.inbox.deadline() }
     if run.deferral() is .Some(wait) { return wait.wake_at() }
     if run.phase is .Sleeping { timer, .. } { return .Some(timer.due_at()) }
     .None
 }
 
 priv fn wake(run: Run, now: u64) -> Change fails { Error } {
+    if run.inbox.waiting() { return inbox_event(run, now, .Wake)? }
     let .Sleeping { step, timer } = run.phase else { fail .WrongState }
     if !timer.ready(now) { fail .NotDue }
     record(step.clone(), .Elapsed, .Ready)
 }
 
-priv fn control(run: Run, move command: plasmaflow.api.Command) -> Change fails { Error } {
+priv fn control(run: Run, at: u64, move command: plasmaflow.api.Command) -> Change fails { Error } {
     match move command {
-        .Cancel => cancel(run)?,
+        .Cancel => {
+            let change = cancel(run)?
+            if run.inbox.revision() > 0 {
+                change.inbox = .Some(prepare_delivery(run, at, .Cancel)?)
+            }
+            move change
+        },
+        .Inbox(message) => inbox_event(run, at, .Command(move message))?,
         .Signal { channel, payload } => deliver(run, channel, move payload)?,
     }
 }

@@ -12,6 +12,7 @@ pub enum Error {
     WrongExecution,
     StepLimit,
     Operation(plasmaflow.operations.Error),
+    Inbox(plasmaflow.inbox.Error),
 }
 
 @derive(Eq, std.Json)
@@ -32,6 +33,7 @@ pub linear struct Run {
     priv history: plasmaflow.history.History,
     priv phase: Phase = .Ready,
     priv operations: plasmaflow.operations.State,
+    priv inbox: plasmaflow.inbox.State,
     priv limits: plasmaflow.api.Limits = .{},
 }
 
@@ -92,7 +94,7 @@ pub fn Run.admitted(id: u64, program: u64, limits: plasmaflow.api.Limits) -> Run
 priv fn new_run(fence: plasmaflow.types.Fence, limits: plasmaflow.api.Limits) -> Run {
     Run {
         fence, limits, history: plasmaflow.history.History.new(),
-        operations: plasmaflow.operations.State.new(),
+        operations: plasmaflow.operations.State.new(), inbox: plasmaflow.inbox.State.new(limits.signals),
     }
 }
 

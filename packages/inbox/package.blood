@@ -1,0 +1,11 @@
+Package {
+    name: "plasmaflow.inbox"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.codec" }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

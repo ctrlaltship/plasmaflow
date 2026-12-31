@@ -1,0 +1,112 @@
+namespace plasmaflow
+
+/// A timeout is distinct from a delivered JSON null, empty string or empty collection.
+@derive(Copy, Eq)
+pub enum Timed<T> { Delivered(T), Timeout }
+
+@derive(Eq)
+pub struct ApprovalResult<T> {
+    pub id: str,
+    pub approval: str,
+    pub actor: str,
+    pub choice: str,
+    pub output: T,
+    pub evidence: Vec<str>,
+}
+
+priv fn inbox_reply(mut ctx: Context, name: str, request: plasmaflow.inbox.Step)
+    -> plasmaflow.inbox.Reply fails { Exit } {
+    let step = plasmaflow.definition.Step { name: name.clone(), action: .Inbox(request.clone()) }
+    let encoded = payload(mut ctx, move step)?
+    let decoded = try request.decode_reply(encoded)
+    require_value<plasmaflow.inbox.Reply>(mut ctx, decoded.ok())?
+}
+
+priv fn invalid_reply(mut ctx: Context) -> Exit {
+    ctx.replay.reject(.InvalidResult)
+    Exit {}
+}
+
+pub fn Context.wait_signal<T: std.Json>(mut ctx: Context, name: str, move wait: plasmaflow.inbox.Wait)
+    -> Timed<T> fails { Exit } {
+    let result = inbox_reply(mut ctx, name, .Signal(move wait))?
+    match result {
+        .Signal(item) => .Delivered(require_value<T>(mut ctx, decode_json<T>(item.payload))?),
+        .Timeout => .Timeout,
+        _ => fail invalid_reply(mut ctx),
+    }
+}
+
+pub fn Context.approval<T: std.Json>(mut ctx: Context, name: str, move offer: plasmaflow.inbox.Approval)
+    -> Timed<ApprovalResult<T>> fails { Exit } {
+    let result = inbox_reply(mut ctx, name, .Approval(move offer))?
+    match move result {
+        .Approved(choice) => {
+            let output = require_value<T>(mut ctx, decode_json<T>(choice.output))?
+            .Delivered(.{
+                id: move choice.id, approval: move choice.approval, actor: move choice.actor,
+                choice: move choice.choice, output, evidence: move choice.evidence,
+            })
+        },
+        .Timeout => .Timeout,
+        _ => fail invalid_reply(mut ctx),
+    }
+}
+
+pub fn Context.participant(mut ctx: Context, name: str, move profile: plasmaflow.inbox.Profile)
+    -> plasmaflow.inbox.Handle fails { Exit } {
+    session_reply(mut ctx, name, .Participant(move profile))?
+}
+
+pub fn Context.resume_participant(mut ctx: Context, name: str, handle: plasmaflow.inbox.Handle)
+    -> plasmaflow.inbox.Handle fails { Exit } {
+    session_reply(mut ctx, name, .Resume(handle))?
+}
+
+priv fn session_reply(mut ctx: Context, name: str, request: plasmaflow.inbox.Step)
+    -> plasmaflow.inbox.Handle fails { Exit } {
+    let .Participant(handle) = inbox_reply(mut ctx, name, request)? else { fail invalid_reply(mut ctx) }
+    handle
+}
+
+pub fn Context.asks(mut ctx: Context, name: str, handle: plasmaflow.inbox.Handle)
+    -> Vec<plasmaflow.inbox.Question> fails { Exit } {
+    let .Asks(items) = inbox_reply(mut ctx, name, .Asks(handle))? else { fail invalid_reply(mut ctx) }
+    move items
+}
+
+pub fn Context.answer<T: std.Json>(mut ctx: Context, name: str, id: str,
+    question: plasmaflow.inbox.Question, value: T) -> plasmaflow.inbox.AnswerStatus fails { Exit } {
+    let reply = inbox_reply(mut ctx, name, .Answer(plasmaflow.inbox.answer(id, question, value)))?
+    let .Answer(status) = reply else { fail invalid_reply(mut ctx) }
+    status
+}
+
+pub fn Context.messages(mut ctx: Context, name: str, page: plasmaflow.inbox.Page)
+    -> Vec<plasmaflow.inbox.Message> fails { Exit } {
+    let .Messages(items) = inbox_reply(mut ctx, name, .Messages(page))? else { fail invalid_reply(mut ctx) }
+    move items
+}
+
+pub fn Context.post(mut ctx: Context, name: str, move post: plasmaflow.inbox.Post) -> u64 fails { Exit } {
+    let .Posted(ordinal) = inbox_reply(mut ctx, name, .Post(move post))? else { fail invalid_reply(mut ctx) }
+    ordinal
+}
+
+pub fn Context.end_participant(mut ctx: Context, name: str, handle: plasmaflow.inbox.Handle) fails { Exit } {
+    let .Ended = inbox_reply(mut ctx, name, .End(handle))? else { fail invalid_reply(mut ctx) }
+}
+
+pub fn Context.news_position(mut ctx: Context, name: str, key: str) -> u64 fails { Exit } {
+    let .News(position) = inbox_reply(mut ctx, name, .Position(key.clone()))? else { fail invalid_reply(mut ctx) }
+    position
+}
+
+pub fn Context.wait_news(mut ctx: Context, name: str, move subscription: plasmaflow.inbox.Subscription)
+    -> Timed<u64> fails { Exit } {
+    match inbox_reply(mut ctx, name, .News(move subscription))? {
+        .News(position) => .Delivered(position),
+        .Timeout => .Timeout,
+        _ => fail invalid_reply(mut ctx),
+    }
+}

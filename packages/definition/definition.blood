@@ -23,6 +23,7 @@ pub enum Action {
     Record(str),
     Signal(str),
     Publish(plasmaflow.reports.Content),
+    Inbox(plasmaflow.inbox.Step),
 }
 
 @derive(Eq, std.Json)
@@ -54,6 +55,7 @@ pub fn Step.valid(step: Step) -> bool {
         .Call(op) => valid_name(op.name),
         .Sleep(_) | .SleepUntil(_) | .Now | .Record(_) => true,
         .Signal(channel) => valid_name(channel),
+        .Inbox(request) => request.valid(),
         .Publish(content) => content.valid() && step.address().len() <= plasmaflow.reports.MAX_ADDRESS_BYTES,
     }
 }

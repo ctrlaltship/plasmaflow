@@ -1,0 +1,283 @@
+namespace plasmaflow.inbox
+
+/// Each input identifies an independently constructed store prefix and one challenged command.
+@derive(Copy, Eq)
+priv struct VoteCase {
+    priv prior: ReviewStatus,
+    priv at_ms: u64,
+    priv reviewer: bool,
+    priv offered: bool,
+    priv conforms: bool,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Ownership { Current, OtherSession, OldGeneration, Ended, Cancelled }
+
+@derive(Copy, Eq)
+priv struct AnswerCase { priv owner: Ownership, priv answered: bool, priv conforms: bool }
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Order { Subscribe, Publish, SubscribeWinsRace, PublishWinsRace }
+
+@derive(Copy, Eq)
+priv struct NewsCase { priv order: Order, priv relevant: bool, priv due: bool, priv repeat: bool }
+
+@derive(Copy, Eq)
+priv enum Challenge { Vote(VoteCase), Answer(AnswerCase), News(NewsCase) }
+
+@derive(Copy, Eq)
+priv enum Observation {
+    Refused(Error), Approved, Expired, Ended, AlreadyAnswered, Answered, Woken, Waiting,
+}
+
+@derive(Copy)
+priv struct ControlProtocol {}
+
+impl verify.Named<Challenge> for ControlProtocol {
+    fn action_name(_model: Self, input: Challenge) -> str {
+        match input {
+            .Vote(v) => "vote ${v.prior.name()} at=${v.at_ms} reviewer=${v.reviewer} offered=${v.offered} schema=${v.conforms}",
+            .Answer(a) => "answer ${a.owner.name()} answered=${a.answered} schema=${a.conforms}",
+            .News(n) => "news ${n.order.name()} relevant=${n.relevant} due=${n.due} repeat=${n.repeat}",
+        }
+    }
+}
+
+impl verify.Model<bool, Challenge> for ControlProtocol {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _state: bool, mut out: Vec<Challenge>) {
+        for prior in ReviewStatus.values() {
+            for at_ms in [99u64, 100, 101] {
+                for reviewer in [false, true] {
+                    for offered in [false, true] {
+                        for conforms in [false, true] {
+                            out.push(.Vote(.{ prior, at_ms, reviewer, offered, conforms }))
+                        }
+                    }
+                }
+            }
+        }
+        for owner in Ownership.values() {
+            for answered in [false, true] {
+                for conforms in [false, true] { out.push(.Answer(.{ owner, answered, conforms })) }
+            }
+        }
+        for order in Order.values() {
+            for relevant in [false, true] {
+                for due in [false, true] {
+                    for repeat in [false, true] { out.push(.News(.{ order, relevant, due, repeat })) }
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _input: Challenge) -> Option<bool> { .Some(state) }
+
+    fn check(_model: Self, _state: bool, mut _broken: Vec<verify.FailureId>) {}
+}
+
+priv fn expected_vote(vote: VoteCase) -> Observation {
+    if vote.prior == .Cancelled { return .Refused(.Closed) }
+    if !vote.reviewer { return .Refused(.Unauthorized) }
+    if !vote.offered { return .Refused(.InvalidChoice) }
+    if !vote.conforms { return .Refused(.InvalidOutput) }
+    if vote.prior == .Approved { return .AlreadyAnswered }
+    if vote.prior == .Expired { return .Ended }
+    if vote.at_ms >= 100 { return .Expired }
+    .Approved
+}
+
+priv fn expected_answer(answer: AnswerCase) -> Observation {
+    match answer.owner {
+        .OtherSession => .Refused(.UnknownQuestion),
+        .OldGeneration => .Refused(.StaleHandle),
+        .Ended => .Ended,
+        .Cancelled => .Refused(.Closed),
+        .Current => {
+            if answer.answered { return .AlreadyAnswered }
+            if !answer.conforms { return .Refused(.InvalidOutput) }
+            .Answered
+        },
+    }
+}
+
+priv fn expected_control(input: Challenge) -> Observation {
+    match input {
+        .Vote(vote) => expected_vote(vote),
+        .Answer(answer) => expected_answer(answer),
+        .News(news) => {
+            if news.due { return .Expired }
+            if news.relevant { return .Woken }
+            .Waiting
+        },
+    }
+}
+
+priv fn voting_prefix(status: ReviewStatus) -> State fails { Error } {
+    let inbox = State.new(1)
+    let _ = inbox.commit(1, review())?
+    match status {
+        .Pending => (),
+        .Approved => { let _ = inbox.commit(2, .Command(.Decide(decision("first"))))? },
+        .Expired => { let _ = inbox.commit(100, .Wake)? },
+        .Cancelled => { let _ = inbox.commit(2, .Cancel)? },
+    }
+    move inbox
+}
+
+priv fn observe_vote(vote: VoteCase) -> Observation fails { Error } {
+    let inbox = voting_prefix(vote.prior)?
+    let choice = decision("second")
+    if !vote.reviewer { choice.actor = "unknown" }
+    if !vote.offered { choice.choice = "other" }
+    if !vote.conforms { choice.output = "42" }
+    let before = inbox.snapshot()
+    let result = inbox.commit(vote.at_ms, .Command(.Decide(move choice))) catch {
+        error => {
+            if inbox.snapshot() != before { fail .Corrupt }
+            return .Refused(error)
+        },
+    }
+    if result.disposition == .AlreadyAnswered && result.reply.is_none() {
+        if inbox.decision("publish") is .Some(original) && original.id == "first" { return .AlreadyAnswered }
+    }
+    if result.disposition == .Ended && inbox.review_status("publish") == .Some(.Expired)
+        && inbox.decision("publish").is_none() {
+        if result.reply == .Some(.Timeout) { return .Expired }
+        if result.reply.is_none() { return .Ended }
+    }
+    if result.disposition == .Delivered && result.reply == .Some(.Approved(decision("second")))
+        && inbox.review_status("publish") == .Some(.Approved)
+        && inbox.decision("publish") is .Some(saved) && saved.id == "second" { return .Approved }
+    fail .Corrupt
+}
+
+priv fn answering_prefix(mut inbox: State, test_case: AnswerCase) -> Handle fails { Error } {
+    let handle = open_session(mut inbox)?
+    let _ = inbox.commit(1, question(handle, "ask"))?
+    if test_case.answered { let _ = inbox.commit(2, .Command(.Answer(response(handle, "first", "ask"))))? }
+    match test_case.owner {
+        .Current => (),
+        .OtherSession => return open_session(mut inbox)?,
+        .OldGeneration => { let _ = inbox.commit(3, .Step(.Resume(handle)))? },
+        .Ended => { let _ = inbox.commit(3, .Command(.End(handle)))? },
+        .Cancelled => { let _ = inbox.commit(3, .Cancel)? },
+    }
+    handle
+}
+
+priv fn observe_answer(test_case: AnswerCase) -> Observation fails { Error } {
+    let inbox = State.new(1)
+    let handle = answering_prefix(mut inbox, test_case)?
+    let before = inbox.snapshot()
+    let candidate = response(handle, "second", "ask")
+    if !test_case.conforms { candidate.payload = "42" }
+    let result = inbox.commit(4, .Step(.Answer(move candidate))) catch {
+        error => {
+            if inbox.snapshot() != before { fail .Corrupt }
+            return .Refused(error)
+        },
+    }
+    if !inbox.asks(handle)?.is_empty() { fail .Corrupt }
+    let recorded = inbox.answer("ask")
+    if result.reply == .Some(.Answer(.Ended)) {
+        if recorded.is_some() != test_case.answered { fail .Corrupt }
+        return .Ended
+    }
+    let .Some(choice) = recorded else { fail .Corrupt }
+    if choice.id == "first" && result.reply == .Some(.Answer(.AlreadyAnswered)) { return .AlreadyAnswered }
+    if choice.id == "second" && result.reply == .Some(.Answer(.Delivered)) { return .Answered }
+    fail .Corrupt
+}
+
+priv fn observe_news(test_case: NewsCase) -> Observation fails { Error } {
+    let inbox = State.new(1)
+    let register = subscription(0)
+    let publish: Event = if test_case.relevant { publication("one") }
+        else { .Command(.Publish(.{ id: "one", key: "other" })) }
+    let at_ms: u64 = if test_case.due { 50 } else { 2 }
+    let first = test_case.order == .Subscribe || test_case.order == .SubscribeWinsRace
+    let stale: Option<Update> = match test_case.order {
+        .SubscribeWinsRace => .Some(inbox.prepare(at_ms, publish.clone())?),
+        .PublishWinsRace => .Some(inbox.prepare(1, register.clone())?),
+        _ => .None,
+    }
+    let head = if first { inbox.commit(1, register.clone())? } else { inbox.commit(at_ms, publish.clone())? }
+    if head.reply.is_some() { fail .Corrupt }
+    if move stale is .Some(loser) {
+        if !((try inbox.apply(move loser)) is .Err(.StaleUpdate)) { fail .Corrupt }
+    }
+    let tail = if first { inbox.commit(at_ms, publish.clone())? } else { inbox.commit(1, move register)? }
+    if test_case.repeat {
+        let repeated = inbox.commit(at_ms, move publish)?
+        if !repeated.duplicate || repeated.reply.is_some() { fail .Corrupt }
+    }
+    if inbox.revision() != 2 || inbox.position("stock") + inbox.position("other") != 1 { fail .Corrupt }
+    if inbox.waiting() && tail.reply.is_none() && inbox.position("stock") == 0 { return .Waiting }
+    if !inbox.waiting() && tail.reply == .Some(.News(1)) && inbox.position("stock") == 1 { return .Woken }
+    if !inbox.waiting() && tail.reply == .Some(.Timeout) { return .Expired }
+    fail .Corrupt
+}
+
+priv fn observe_control(input: Challenge) -> Observation fails { Error } {
+    match input {
+        .Vote(vote) => observe_vote(vote)?,
+        .Answer(answer) => observe_answer(answer)?,
+        .News(news) => observe_news(news)?,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum ControlFault { None, UnauthorizedVote, StaleOwner, LostWake }
+
+@derive(Copy)
+priv struct ControlMachine {
+    priv fault: ControlFault,
+    priv last: Observation = .Waiting,
+}
+
+impl verify.Snapshot<bool> for ControlMachine {
+    fn save(_machine: Self) -> bool { false }
+    fn restore(mut machine: Self, move _saved: bool) { machine.last = .Waiting }
+}
+
+impl verify.Sut<bool, Challenge> for ControlMachine {
+    fn reset(mut machine: Self) { machine.last = .Waiting }
+
+    fn apply(mut machine: Self, input: Challenge) fails { verify.Refused } {
+        machine.last = observe_control(input) catch { _ => fail verify.Refused {} }
+        match machine.fault {
+            .None => (),
+            .UnauthorizedVote => if machine.last == .Refused(.Unauthorized) { machine.last = .Approved },
+            .StaleOwner => if machine.last == .Refused(.StaleHandle) { machine.last = .Answered },
+            .LostWake => if machine.last == .Woken { machine.last = .Waiting },
+        }
+    }
+
+    fn observe(_machine: Self) -> bool { false }
+}
+
+priv fn verify_controls(fault: ControlFault) -> verify.Proof<Challenge> needs { std.test.Asserts } {
+    let spec = verify.spec<ControlProtocol, bool, Challenge>(ControlProtocol {})
+    let found = spec.try_explore(.{ name: "controls" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 148, depth: 1, .. } }
+    let machine = ControlMachine { fault }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "inbox" },
+        { state => state },
+        { _state, input, sut => sut.last == expected_control(input) },
+    )
+}
+
+test "all control challenges refine authorization, participant ownership and atomic news registration" {
+    verify_controls(.None).assert_proved()
+}
+
+test "control mutants expose unauthorized votes, stale answers and lost news" {
+    assert verify_controls(.UnauthorizedVote) is .Violated { .. }
+    assert verify_controls(.StaleOwner) is .Violated { .. }
+    assert verify_controls(.LostWake) is .Violated { .. }
+}

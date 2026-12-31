@@ -1,0 +1,66 @@
+namespace plasmaflow.client
+
+/// A delivery ID is stable across client retries and distinct from a journal command key.
+@derive(Eq)
+pub struct Signal {
+    pub id: str,
+    pub channel: str,
+    pub key: Option<str> = .None,
+    pub available_ms: u64 = 0,
+}
+
+@derive(Eq)
+pub struct Vote {
+    pub id: str,
+    pub approval: str,
+    pub actor: str,
+    pub choice: str,
+    pub evidence: Vec<str> = [],
+}
+
+/// The ingress host verifies the authenticated principal before forwarding this request.
+pub fn inbox_request(expected: plasmaflow.types.Fence, move command: plasmaflow.inbox.Command)
+    -> plasmaflow.api.Request {
+    .{ expected, command: .Inbox(move command) }
+}
+
+pub fn deliver<T: std.Json>(expected: plasmaflow.types.Fence, move signal: Signal, value: T)
+    -> plasmaflow.api.Request {
+    inbox_request(expected, .Signal(.{
+        id: move signal.id, channel: move signal.channel, key: move signal.key,
+        available_ms: signal.available_ms, payload: std.json.encode(value),
+    }))
+}
+
+pub fn decide<T: std.Json>(expected: plasmaflow.types.Fence, move vote: Vote, output: T)
+    -> plasmaflow.api.Request {
+    inbox_request(expected, .Decide(.{
+        id: move vote.id, approval: move vote.approval, actor: move vote.actor,
+        choice: move vote.choice, evidence: move vote.evidence, output: std.json.encode(output),
+    }))
+}
+
+pub fn ask(expected: plasmaflow.types.Fence, move question: plasmaflow.inbox.Question)
+    -> plasmaflow.api.Request {
+    inbox_request(expected, .Ask(move question))
+}
+
+pub fn answer<T: std.Json>(expected: plasmaflow.types.Fence, id: str, question: plasmaflow.inbox.Question, value: T)
+    -> plasmaflow.api.Request {
+    inbox_request(expected, .Answer(plasmaflow.inbox.answer(id, question, value)))
+}
+
+pub fn post(expected: plasmaflow.types.Fence, move message: plasmaflow.inbox.Post)
+    -> plasmaflow.api.Request {
+    inbox_request(expected, .Post(move message))
+}
+
+pub fn end_participant(expected: plasmaflow.types.Fence, handle: plasmaflow.inbox.Handle)
+    -> plasmaflow.api.Request {
+    inbox_request(expected, .End(handle))
+}
+
+pub fn publish(expected: plasmaflow.types.Fence, move publication: plasmaflow.inbox.Publication)
+    -> plasmaflow.api.Request {
+    inbox_request(expected, .Publish(move publication))
+}

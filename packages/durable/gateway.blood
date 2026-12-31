@@ -2,12 +2,11 @@ namespace plasmaflow.durable
 
 pub layer Gateway: plasmaflow.api.Gateway needs { plasmaflow.store.Journal } {
     fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
-        let result = start(request) catch { reason => fail public_error(reason) }
-        acknowledge(result)?
+        launch_run(request)?
     }
 
     fn inspect(handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
-        query(handle) catch { reason => fail public_error(reason) }
+        inspect_run(handle)?
     }
 
     fn send(control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
@@ -15,6 +14,54 @@ pub layer Gateway: plasmaflow.api.Gateway needs { plasmaflow.store.Journal } {
         let result = deliver(control) catch { reason => fail public_error(reason) }
         acknowledge(result)?
     }
+}
+
+/// Remote control uses authoritative time. Retries keep the original commit
+/// timestamp even if two equivalent requests raced at different instants.
+pub layer TimedGateway: plasmaflow.api.Gateway needs { plasmaflow.store.Journal, plasmaflow.api.Clock } {
+    fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        launch_run(request)?
+    }
+
+    fn inspect(handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+        inspect_run(handle)?
+    }
+
+    fn send(control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        if control.key >= OWNED_CANCEL_KEY { fail .Invalid }
+        let timed = plasmaflow.api.Control {
+            key: control.key, request: control.request.clone(), at_ms: plasmaflow.api.Clock.now_ms(),
+        }
+        let result = deliver(timed) catch { reason => fail public_error(reason) }
+        if result == .KeyReuse {
+            let previous = original_control(timed) catch { reason => fail public_error(reason) }
+            return acknowledge(previous)?
+        }
+        acknowledge(result)?
+    }
+}
+
+priv fn launch_run(request: plasmaflow.api.Start) -> plasmaflow.api.Ack
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let result = start(request) catch { reason => fail public_error(reason) }
+    acknowledge(result)?
+}
+
+priv fn inspect_run(handle: plasmaflow.api.Handle) -> plasmaflow.api.View
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    query(handle) catch { reason => fail public_error(reason) }
+}
+
+priv fn original_control(control: plasmaflow.api.Control) -> plasmaflow.store.Commit
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let base = control.request.expected
+    let previous = plasmaflow.store.Journal.lookup(base.run, control.key) catch { reason => fail .Storage(reason) }
+    let .Some(row) = previous else { fail .Corrupt }
+    let original = decode<Mutation>(row.event)?
+    if row.prior != base || original.expected != base || original.command != control.key
+        || original.event != .Control(control.request.command.clone()) { return .KeyReuse }
+    let .Some(receipt) = resolve(original)? else { fail .Corrupt }
+    receipt
 }
 
 priv const OWNED_CANCEL_KEY: u64 = plasmaflow.api.RUNNER_KEY_BASE - 1
@@ -60,6 +107,9 @@ pub fn public_error(error: Error) -> plasmaflow.api.Error {
         .Storage(.AmbiguousCommit) => .UnknownCommit,
         .Storage(.OutOfRange) | .Limit | .Rejected(.StepLimit) => .Limit,
         .Rejected(.Conflict(_)) | .Rejected(.WrongExecution) => .Stale,
+        .Rejected(.Inbox(.Unauthorized)) => .Denied,
+        .Rejected(.Inbox(.IdConflict)) => .Conflict,
+        .Rejected(.Inbox(.Limit)) => .Limit,
         .Operation(.Stale) => .Stale,
         .Operation(.Limit) => .Limit,
         .Operation(.Denied) => .Denied,

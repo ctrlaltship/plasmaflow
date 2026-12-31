@@ -1,0 +1,277 @@
+namespace plasmaflow.inbox
+
+/// One delivery may arrive before registration, during the wait, at expiry or after it.
+/// A second consumer can recover a retained delivery after a timeout.
+@derive(Copy, Eq, Hash)
+priv enum Progress { Idle, Waiting, Delivered, Expired, Recovered }
+
+@derive(Copy, Eq, Hash)
+priv enum Token { Missing, Direct, Queued, Delayed }
+
+@derive(Copy, Eq, Hash)
+priv struct DeliveryState {
+    priv progress: Progress = .Idle,
+    priv token: Token = .Missing,
+    priv queued: bool = false,
+    priv closed: bool = false,
+    priv revision: u64 = 0,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum DeliveryInput {
+    Register, Send, Delay, AtDeadline, Early, Available, Deadline, Recover, Repeat, Conflict, Cancel, Reopen,
+}
+
+@derive(Copy, Eq)
+priv enum Mark { Silent, Message, Timeout, Duplicate, NotDue, NotWaiting, Closed, Conflict }
+
+@derive(Copy)
+priv struct DeliveryProtocol {}
+
+impl verify.Named<DeliveryInput> for DeliveryProtocol {
+    fn action_name(_model: Self, event: DeliveryInput) -> str { event.name().clone() }
+}
+
+impl verify.Model<DeliveryState, DeliveryInput> for DeliveryProtocol {
+    fn init(_model: Self, mut out: Vec<DeliveryState>) { out.push(DeliveryState {}) }
+
+    fn actions(_model: Self, state: DeliveryState, mut out: Vec<DeliveryInput>) {
+        out.push(.Reopen)
+        out.push(.Cancel)
+        if state.token != .Missing {
+            out.push(.Repeat)
+            out.push(.Conflict)
+        }
+        if state.closed {
+            out.push(.Register)
+            out.push(.Deadline)
+            return
+        }
+        match state.progress {
+            .Idle => out.push(.Register),
+            .Waiting => {
+                out.push(.Early)
+                out.push(.Deadline)
+                if state.queued { out.push(.Available) }
+            },
+            .Expired => if state.queued { out.push(.Recover) },
+            .Delivered | .Recovered => out.push(.Deadline),
+        }
+        if state.token == .Missing {
+            if state.progress != .Expired {
+                out.push(.Send)
+                out.push(.Delay)
+            }
+            if state.progress != .Idle { out.push(.AtDeadline) }
+        }
+    }
+
+    fn step(_model: Self, state: DeliveryState, event: DeliveryInput) -> Option<DeliveryState> {
+        .Some(next_delivery(state, event))
+    }
+
+    fn check(_model: Self, state: DeliveryState, mut broken: Vec<verify.FailureId>) {
+        let consumed = state.progress == .Delivered || state.progress == .Recovered
+        let reserved = state.token == .Queued || state.token == .Delayed
+        let available = reserved && !consumed && !state.closed
+        if state.queued != available || (consumed && state.token == .Missing)
+            || (state.progress == .Waiting && state.closed)
+            || (state.token == .Direct && state.progress != .Delivered) {
+            broken.push(verify.FailureId.invariant("delivery", .Custom("ownership")))
+        }
+    }
+}
+
+priv fn next_delivery(state: DeliveryState, event: DeliveryInput) -> DeliveryState {
+    if state.closed { return state }
+    let next = DeliveryState { revision: state.revision + 1, ..state }
+    match event {
+        .Reopen | .Early | .Repeat | .Conflict => return state,
+        .Register => {
+            if state.token == .Queued { next.progress = .Delivered; next.queued = false }
+            else { next.progress = .Waiting }
+        },
+        .Send => {
+            if state.progress == .Waiting { next.progress = .Delivered; next.token = .Direct }
+            else { next.token = .Queued; next.queued = true }
+        },
+        .Delay => { next.token = .Delayed; next.queued = true },
+        .AtDeadline => { next.progress = .Expired; next.token = .Queued; next.queued = true },
+        .Available => { next.progress = .Delivered; next.queued = false },
+        .Deadline => {
+            if state.progress != .Waiting { return state }
+            next.progress = .Expired
+        },
+        .Recover => { next.progress = .Recovered; next.queued = false },
+        .Cancel => {
+            if state.progress == .Waiting { next.progress = .Idle }
+            next.queued = false
+            next.closed = true
+        },
+    }
+    next
+}
+
+/// Specify the observable edge separately from the retained delivery state.
+priv fn expected_mark(state: DeliveryState, event: DeliveryInput) -> Mark {
+    match event {
+        .Repeat => return .Duplicate,
+        .Conflict => return .Conflict,
+        .Reopen => return .Silent,
+        _ => (),
+    }
+    if state.closed { return .Closed }
+    match event {
+        .Register => if state.token == .Queued { .Message } else { .Silent },
+        .Send => if state.progress == .Waiting { .Message } else { .Silent },
+        .AtDeadline => if state.progress == .Waiting { .Timeout } else { .Silent },
+        .Early => .NotDue,
+        .Available | .Recover => .Message,
+        .Deadline => if state.progress == .Waiting { .Timeout } else { .NotWaiting },
+        _ => .Silent,
+    }
+}
+
+priv const DELIVERY_MS: u64 = 5
+priv const EXPIRY_MS: u64 = 10
+
+priv fn delivery_frame(input: DeliveryInput, token: Token) -> Frame {
+    let at_ms: u64 = match input {
+        .Deadline | .AtDeadline => EXPIRY_MS,
+        .Available => DELIVERY_MS,
+        .Recover => EXPIRY_MS + 1,
+        .Early => DELIVERY_MS - 1,
+        _ => 1,
+    }
+    let event: Event = match input {
+        .Register => request(.Some(EXPIRY_MS)),
+        .Recover => request(.None),
+        .Send | .AtDeadline => delivery("only", 0),
+        .Delay => delivery("only", DELIVERY_MS),
+        .Repeat => delivery("only", if token == .Delayed { DELIVERY_MS } else { 0 }),
+        .Conflict => delivery("only", DELIVERY_MS + 1),
+        .Cancel => .Cancel,
+        _ => .Wake,
+    }
+    Frame { at_ms, event }
+}
+
+priv fn execute_delivery(mut inbox: State, input: DeliveryInput, token: Token)
+    -> Mark fails { verify.Refused } {
+    if input == .Reopen { return .Silent }
+    let frame = delivery_frame(input, token)
+    let candidate = inbox.prepare(frame.at_ms, move frame.event) catch {
+        Error.NotDue => return .NotDue,
+        Error.NotWaiting => return .NotWaiting,
+        Error.Closed => return .Closed,
+        Error.IdConflict => return .Conflict,
+        _ => fail verify.Refused {},
+    }
+    let mark: Mark = match candidate.reply() {
+        .Some(.Signal(item)) => {
+            if item.id != "only" || item.payload != "null" { fail verify.Refused {} }
+            .Message
+        },
+        .Some(.Timeout) => .Timeout,
+        .None => if candidate.duplicate() { .Duplicate } else { .Silent },
+        _ => fail verify.Refused {},
+    }
+    let deadline = candidate.deadline()
+    inbox.apply(move candidate) catch { _ => fail verify.Refused {} }
+    if inbox.deadline() != deadline { fail verify.Refused {} }
+    mark
+}
+
+priv fn observed_token(inbox: State) -> Token fails { verify.Refused } {
+    match inbox.receipt("only") {
+        .None => .Missing,
+        .Some(.Delivered) => .Direct,
+        .Some(.Queued) => {
+            let .Some(receipt) = inbox.receipts.lookup("only") else { fail verify.Refused {} }
+            let .Command(.Signal(item)) = inbox.records[receipt.index].event else { fail verify.Refused {} }
+            if item.available_ms == DELIVERY_MS { .Delayed } else { .Queued }
+        },
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn observed_delivery(inbox: State, prior: Progress, output: Mark) -> DeliveryState fails { verify.Refused } {
+    let token = observed_token(inbox)?
+    let deadline = if token == .Delayed { DELIVERY_MS } else { EXPIRY_MS }
+    if inbox.waiting() && inbox.deadline() != .Some(deadline) { fail verify.Refused {} }
+    if !inbox.waiting() && inbox.deadline().is_some() { fail verify.Refused {} }
+    if inbox.queued() > 1 { fail verify.Refused {} }
+    let progress: Progress = match output {
+        .Message => if prior == .Expired { .Recovered } else { .Delivered },
+        .Timeout => .Expired,
+        _ => if inbox.waiting() { .Waiting } else if prior == .Waiting { .Idle } else { prior },
+    }
+    DeliveryState { progress, token, queued: inbox.queued() == 1, closed: inbox.closed(), revision: inbox.revision() }
+}
+
+@derive(Eq)
+priv struct DeliverySnapshot {
+    priv image: str,
+    priv observed: DeliveryState = .{},
+}
+
+@derive(Copy, Eq)
+priv enum DeliveryFault { None, LateClaim, RepeatedClaim }
+
+priv struct DeliveryMachine {
+    priv fault: DeliveryFault,
+    priv saved: DeliverySnapshot = .{ image: "" },
+    priv output: Mark = .Silent,
+}
+
+impl verify.Snapshot<DeliverySnapshot> for DeliveryMachine {
+    fn save(machine: Self) -> DeliverySnapshot { machine.saved.clone() }
+    fn restore(mut machine: Self, move saved: DeliverySnapshot) { machine.saved = move saved }
+}
+
+impl verify.Sut<DeliveryState, DeliveryInput> for DeliveryMachine {
+    fn reset(mut machine: Self) {
+        machine.saved = DeliverySnapshot { image: State.new(1).snapshot() }
+        machine.output = .Silent
+    }
+
+    fn apply(mut machine: Self, input: DeliveryInput) fails { verify.Refused } {
+        let inbox = State.restore(machine.saved.image) catch { _ => fail verify.Refused {} }
+        let prior = machine.saved.observed
+        if inbox.snapshot() != machine.saved.image || observed_delivery(inbox, prior.progress, .Silent)? != prior {
+            fail verify.Refused {}
+        }
+        let output = execute_delivery(mut inbox, input, prior.token)?
+        machine.saved = DeliverySnapshot {
+            image: inbox.snapshot(), observed: observed_delivery(inbox, prior.progress, output)?,
+        }
+        machine.output = output
+        if machine.fault == .LateClaim && input == .AtDeadline { machine.output = .Message }
+        if machine.fault == .RepeatedClaim && input == .Repeat { machine.output = .Message }
+    }
+
+    fn observe(machine: Self) -> DeliveryState { machine.saved.observed }
+}
+
+priv fn verify_delivery(fault: DeliveryFault) -> verify.Proof<DeliveryInput> needs { std.test.Asserts } {
+    let spec = verify.spec<DeliveryProtocol, DeliveryState, DeliveryInput>(DeliveryProtocol {})
+    let found = spec.try_explore(.{ name: "delivery" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 30, edges: 161, depth: 6, .. } }
+    let machine = DeliveryMachine { fault }
+    spec.try_refine_out(
+        found.space, mut machine, .{ name: "mailbox" },
+        { state => state },
+        { state, event, sut => sut.output == expected_mark(state, event) },
+    )
+}
+
+test "all delivery paths conserve the token across registration, expiry, cancellation and reconstruction" {
+    verify_delivery(.None).assert_proved()
+}
+
+test "late and repeated message mutants each violate delivery output refinement" {
+    assert verify_delivery(.LateClaim) is .Violated { .. }
+    assert verify_delivery(.RepeatedClaim) is .Violated { .. }
+}

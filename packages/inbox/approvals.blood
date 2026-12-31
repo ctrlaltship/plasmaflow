@@ -1,0 +1,52 @@
+namespace plasmaflow.inbox
+
+@derive(Copy, Eq, std.Json, std.Name, std.Variants)
+pub enum ReviewStatus { Pending, Approved, Expired, Cancelled }
+
+@derive(Copy)
+priv struct Review {
+    priv index: u64,
+    priv status: ReviewStatus,
+    priv decision: Option<u64> = .None,
+}
+
+pub fn State.approval(state: State, id: str) -> Option<view Approval> {
+    let .Some(review) = state.reviews.get_view(id) else { return .None }
+    if state.records[review.index].event is .Step(.Approval(offer)) { return .Some(offer) }
+    .None
+}
+
+pub fn State.review_status(state: State, id: str) -> Option<ReviewStatus> {
+    if state.reviews.get_view(id) is .Some(review) { return .Some(review.status) }
+    .None
+}
+
+pub fn State.decision(state: State, id: str) -> Option<view Decision> {
+    let .Some(review) = state.reviews.get_view(id) else { return .None }
+    let .Some(index) = review.decision else { return .None }
+    if state.records[index].event is .Command(.Decide(choice)) { return .Some(choice) }
+    .None
+}
+
+priv fn authorize(offer: Approval, choice: Decision) fails { Error } {
+    if offer.id != choice.approval { fail .UnknownApproval }
+    if !offer.reviewers.contains(choice.actor) { fail .Unauthorized }
+    if !offer.choices.contains(choice.choice) { fail .InvalidChoice }
+    if !accepts(offer.schema, choice.output) { fail .InvalidOutput }
+}
+
+priv fn decide(state: State, choice: Decision, mut outcome: Outcome) fails { Error } {
+    let .Some(offer) = state.approval(choice.approval) else { fail .UnknownApproval }
+    authorize(offer, choice)?
+    match state.review_status(choice.approval) {
+        .Some(.Pending) => {
+            if outcome.reply.is_some() { outcome.disposition = .Ended; return }
+            outcome.reply = .Some(.Approved(choice.clone()))
+            outcome.disposition = .Delivered
+            outcome.deadline_ms = .None
+        },
+        .Some(.Approved) => outcome.disposition = .AlreadyAnswered,
+        .Some(.Expired) | .Some(.Cancelled) => outcome.disposition = .Ended,
+        .None => fail .UnknownApproval,
+    }
+}

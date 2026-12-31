@@ -1,0 +1,86 @@
+namespace plasmaflow.inbox.measure
+
+priv const WIDTH: u64 = 1024
+priv const RESTORE_SIZE: u64 = 128
+priv const BATCH: u64 = 32
+/// The harness requires an infallible entry point. Reject zero-checksum samples.
+priv const INVALID_SAMPLE: u64 = 0
+
+priv fn fixture(size: u64) -> plasmaflow.inbox.State fails { plasmaflow.inbox.Error } {
+    let inbox = plasmaflow.inbox.State.new(WIDTH.to_u32())
+    for i in 0..size {
+        let _ = inbox.commit(1, .Command(.Signal(.{
+            id: "ticket-$i", channel: "alerts", key: .Some("region-$i"), payload: "true",
+        })))?
+    }
+    move inbox
+}
+
+priv fn select(inbox: plasmaflow.inbox.State, key: str) -> u64 fails { plasmaflow.inbox.Error } {
+    let candidate = inbox.prepare(2, .Step(.Signal(.{ channel: "alerts", key: .Some(key.clone()) })))?
+    let .Some(.Signal(item)) = candidate.reply() else { fail .Corrupt }
+    item.id.len() + item.payload.len()
+}
+
+priv fn measure_selection(mut b: std.perf.Bencher, size: u64) -> u64 {
+    let .Ok(inbox) = try fixture(size) else { return INVALID_SAMPLE }
+    let key = "region-${size - 1}"
+    let sum: u64 = 0
+    while b.step() {
+        let .Ok(value) = try select(inbox, key) else { return INVALID_SAMPLE }
+        sum = sum.wrapping_add(value.black_box())
+    }
+    sum
+}
+
+/// Include validation and creation of a prepared candidate. Leave the queue intact.
+pub fn bench_inbox_match_32(mut b: std.perf.Bencher) -> u64 { measure_selection(mut b, BATCH) }
+
+pub fn bench_inbox_match_1024(mut b: std.perf.Bencher) -> u64 { measure_selection(mut b, WIDTH) }
+
+priv fn lookup(inbox: plasmaflow.inbox.State, id: str) -> u64 {
+    if inbox.receipt(id) == .Some(.Queued) { return inbox.queued() }
+    0
+}
+
+pub fn bench_inbox_receipt_1024(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(inbox) = try fixture(WIDTH) else { return INVALID_SAMPLE }
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(lookup(inbox, "ticket-1023").black_box()) }
+    sum
+}
+
+priv fn consume_batch() -> u64 fails { plasmaflow.inbox.Error } {
+    let inbox = fixture(BATCH)?
+    for i in 0..BATCH {
+        let step = plasmaflow.inbox.Step.Signal(.{ channel: "alerts", key: .Some("region-$i") })
+        let candidate = inbox.prepare(2, .Step(move step))?
+        let .Some(.Signal(item)) = candidate.reply() else { fail .Corrupt }
+        if item.id != "ticket-$i" { fail .Corrupt }
+        inbox.apply(move candidate)?
+    }
+    if inbox.queued() != 0 { fail .Corrupt }
+    inbox.revision()
+}
+
+/// One owner, 32 committed sends and 32 prepare/apply pairs including teardown.
+pub fn bench_inbox_send_receive_32(mut b: std.perf.Bencher) -> u64 {
+    let sum: u64 = 0
+    while b.step() {
+        let .Ok(revision) = try consume_batch() else { return INVALID_SAMPLE }
+        sum = sum.wrapping_add(revision.black_box())
+    }
+    sum
+}
+
+/// Parse every frame, check its canonical form and rebuild derived indexes.
+pub fn bench_inbox_restore_128(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(inbox) = try fixture(RESTORE_SIZE) else { return INVALID_SAMPLE }
+    let image = inbox.snapshot()
+    let sum: u64 = 0
+    while b.step() {
+        let .Ok(fresh) = try plasmaflow.inbox.State.restore(image) else { return INVALID_SAMPLE }
+        sum = sum.wrapping_add(fresh.queued().black_box())
+    }
+    sum
+}

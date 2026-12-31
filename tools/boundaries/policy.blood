@@ -9,21 +9,27 @@ priv fn policy() -> Vec<Rule> {
     [
         .{ name: "plasmaflow.types", path: "packages/types" },
         .{
+            name: "plasmaflow.codec",
+            path: "packages/codec",
+        },
+        .{
             name: "plasmaflow.reports",
             path: "packages/reports",
             test_deps: ["verify"],
         },
         .{
+            name: "plasmaflow.inbox",
+            path: "packages/inbox",
+            deps: ["plasmaflow.codec"],
+            test_deps: ["verify"],
+        },
+        .{
             name: "plasmaflow.definition",
             path: "packages/definition",
-            deps: ["plasmaflow.reports"],
+            deps: ["plasmaflow.inbox", "plasmaflow.reports"],
         },
         .{ name: "plasmaflow.effects", path: "packages/effects" },
         .{ name: "plasmaflow.scheduler", path: "packages/scheduler" },
-        .{
-            name: "plasmaflow.codec",
-            path: "packages/codec",
-        },
         .{ name: "plasmaflow.store", path: "packages/store", deps: ["plasmaflow.types"] },
         .{
             name: "plasmaflow.memory",
@@ -43,9 +49,10 @@ priv fn policy() -> Vec<Rule> {
         .{
             name: "plasmaflow",
             path: "packages/sdk",
-            deps: ["plasmaflow.definition", "plasmaflow.reports", "plasmaflow.runtime"],
+            deps: ["plasmaflow.definition", "plasmaflow.inbox", "plasmaflow.reports", "plasmaflow.runtime"],
+            test_deps: ["plasmaflow.history"],
         },
-        .{ name: "plasmaflow.api", path: "packages/api", deps: ["plasmaflow.types"] },
+        .{ name: "plasmaflow.api", path: "packages/api", deps: ["plasmaflow.inbox", "plasmaflow.types"] },
         .{
             name: "plasmaflow.activation",
             path: "packages/activation",
@@ -54,7 +61,7 @@ priv fn policy() -> Vec<Rule> {
         .{
             name: "plasmaflow.client",
             path: "packages/client",
-            deps: ["plasmaflow.api", "plasmaflow.types"],
+            deps: ["plasmaflow.api", "plasmaflow.inbox", "plasmaflow.types"],
         },
         .{
             name: "plasmaflow.operations",
@@ -77,6 +84,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.definition",
                 "plasmaflow.effects",
                 "plasmaflow.history",
+                "plasmaflow.inbox",
                 "plasmaflow.operations",
                 "plasmaflow.scheduler",
                 "plasmaflow.store",
@@ -92,6 +100,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.codec",
                 "plasmaflow.definition",
                 "plasmaflow.engine",
+                "plasmaflow.inbox",
                 "plasmaflow.operations",
                 "plasmaflow.store",
                 "plasmaflow.types",

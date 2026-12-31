@@ -1,0 +1,111 @@
+namespace plasmaflow.inbox
+
+pub const MAX_PENDING_QUESTIONS: u64 = 32
+pub const MAX_PAGE_SIZE: u32 = 64
+priv const MAX_NAME_BYTES: u64 = 256
+priv const MAX_LIST_ITEMS: u64 = 64
+priv const MAX_TEXT_BYTES: u64 = 4096
+priv const MAX_PROMPT_BYTES: u64 = 1024
+
+priv fn name(text: str) -> bool {
+    text.len() <= MAX_NAME_BYTES && !text.trim().is_empty() && !text.contains("\0")
+}
+
+priv fn optional_name(item: Option<str>) -> bool {
+    if item is .Some(value) { return name(value) }
+    true
+}
+
+priv fn names(items: Vec<str>) -> bool {
+    if items.len() > MAX_LIST_ITEMS { return false }
+    let seen: Set<str> = Set.new()
+    for item in items {
+        if !name(item) || !seen.insert(item.clone()) { return false }
+    }
+    true
+}
+
+priv fn text_body(text: str, limit: u64) -> bool {
+    text.len() <= limit && !text.trim().is_empty()
+}
+
+priv fn payload(body: str) -> bool {
+    (try plasmaflow.codec.validate(body)).is_ok()
+}
+
+/// Every body has passed canonical JSON validation before schema selection.
+priv fn accepts(schema: Schema, body: str) -> bool {
+    match schema {
+        .Any => true,
+        .Null => body == "null",
+        .Bool => body == "true" || body == "false",
+        .Number => body.starts_with("-") || std.text.is_ascii_digit(body.byte(0)),
+        .String => body.starts_with("\""),
+        .Array => body.starts_with("["),
+        .Object => body.starts_with("{"),
+    }
+}
+
+priv fn valid_offer(offer: Approval) -> bool {
+    name(offer.id) && !offer.choices.is_empty() && names(offer.choices)
+        && !offer.reviewers.is_empty() && names(offer.reviewers)
+        && offer.detail.len() <= MAX_TEXT_BYTES && names(offer.evidence) && optional_name(offer.report)
+}
+
+priv fn valid_handle(handle: Handle) -> bool { handle.session > 0 && handle.generation > 0 }
+
+priv fn valid_post(post: Post) -> bool {
+    name(post.id) && valid_handle(post.handle) && name(post.author) && text_body(post.body, MAX_TEXT_BYTES)
+}
+
+priv fn valid_answer(answer: Answer) -> bool {
+    name(answer.id) && valid_handle(answer.handle) && name(answer.question) && payload(answer.payload)
+}
+
+pub fn Step.valid(step: Step) -> bool {
+    match step {
+        .Signal(wait) => name(wait.channel) && optional_name(wait.key),
+        .Approval(offer) => valid_offer(offer),
+        .Participant(profile) => name(profile.id) && profile.budget > 0 && names(profile.tools)
+            && names(profile.permissions) && payload(profile.inputs),
+        .Resume(handle) | .Asks(handle) | .End(handle) => valid_handle(handle),
+        .Answer(answer) => valid_answer(answer),
+        .Messages(page) => valid_handle(page.handle) && page.limit > 0 && page.limit <= MAX_PAGE_SIZE,
+        .Post(post) => valid_post(post),
+        .News(subscription) => name(subscription.key),
+        .Position(key) => name(key),
+    }
+}
+
+priv fn valid_delivery(item: Delivery) -> bool {
+    name(item.id) && name(item.channel) && optional_name(item.key) && payload(item.payload)
+}
+
+priv fn valid_decision(choice: Decision) -> bool {
+    name(choice.id) && name(choice.approval) && name(choice.actor)
+        && name(choice.choice) && names(choice.evidence) && payload(choice.output)
+}
+
+priv fn valid_question(question: Question) -> bool {
+    name(question.id) && valid_handle(question.handle) && text_body(question.prompt, MAX_PROMPT_BYTES)
+}
+
+pub fn Command.valid(command: Command) -> bool {
+    match command {
+        .Signal(item) => valid_delivery(item),
+        .Decide(choice) => valid_decision(choice),
+        .Ask(question) => valid_question(question),
+        .Answer(answer) => valid_answer(answer),
+        .Post(post) => valid_post(post),
+        .End(handle) => valid_handle(handle),
+        .Publish(publication) => name(publication.id) && name(publication.key),
+    }
+}
+
+priv fn validate(event: Event) fails { Error } {
+    match event {
+        .Step(step) => if !step.valid() { fail .InvalidStep },
+        .Command(command) => if !command.valid() { fail .InvalidCommand },
+        .Wake | .Cancel => (),
+    }
+}

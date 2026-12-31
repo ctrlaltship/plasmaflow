@@ -1,0 +1,80 @@
+namespace plasmaflow.inbox
+
+pub const FORMAT_VERSION: u32 = 1
+pub const MAX_RECORDS: u64 = 65536
+pub const MAX_FRAME_BYTES: u64 = 1048576
+pub const MAX_RETAINED_BYTES: u64 = 67108864
+priv const MAX_HEADER_BYTES: u64 = 256
+priv const CLEANUP_RECORDS: u64 = 2
+priv const CLEANUP_BYTES: u64 = 256
+
+@derive(Eq, std.Json)
+priv struct Frame { priv at_ms: u64, priv event: Event }
+
+@derive(Copy, std.Json)
+priv struct Header {
+    priv version: u32,
+    priv signals: u32,
+    priv records: u64,
+    priv checksum: u32,
+}
+
+priv fn frame_size(frame: Frame) -> u64 fails { Error } {
+    let size = std.json.encode(frame).len()
+    if size > MAX_FRAME_BYTES { fail .Limit }
+    size + 1
+}
+
+/// After admission closes at the normal bound there is room for a wake and cancellation.
+priv fn check_capacity(state: State, event: Event, bytes: u64) fails { Error } {
+    if bytes == 0 { return }
+    let cleanup = event is .Cancel || event is .Wake
+    let records = if cleanup { MAX_RECORDS } else { MAX_RECORDS - CLEANUP_RECORDS }
+    let limit = if cleanup { MAX_RETAINED_BYTES } else { MAX_RETAINED_BYTES - CLEANUP_BYTES }
+    if state.revision() >= records || bytes > limit || state.retained > limit - bytes { fail .Limit }
+}
+
+priv fn checksum(signals: u32, records: u64, body: str) -> u32 {
+    let digest = std.hash.crc32c(body)
+    std.hash.crc32c("$signals/$records/$digest")
+}
+
+/// One bounded, canonical JSON frame per line. Indexes are never accepted as input.
+pub fn State.snapshot(state: State) -> str {
+    let body = ""
+    for frame in state.records {
+        body.push(std.json.encode(frame))
+        body.push("\n")
+    }
+    let header = Header {
+        version: FORMAT_VERSION, signals: state.signals.capacity,
+        records: state.revision(), checksum: checksum(state.signals.capacity, state.revision(), body),
+    }
+    let result = std.json.encode(header)
+    result.push("\n")
+    result.push(body)
+    move result
+}
+
+pub fn State.restore(text: str) -> State fails { Error } {
+    if text.len() > MAX_HEADER_BYTES + 1 + MAX_RETAINED_BYTES { fail .Limit }
+    let split = text.find("\n") catch { _ => fail .Corrupt }
+    let header = plasmaflow.codec.decode<Header>(text[0..split], MAX_HEADER_BYTES) catch { _ => fail .Corrupt }
+    if header.version != FORMAT_VERSION { fail .UnsupportedVersion }
+    if header.records > MAX_RECORDS { fail .Limit }
+    let body = text[(split + 1)..text.len()]
+    if body.len() > MAX_RETAINED_BYTES { fail .Limit }
+    if checksum(header.signals, header.records, body) != header.checksum { fail .Corrupt }
+    let state = State.new(header.signals)
+    let offset: u64 = 0
+    for _ in 0..header.records {
+        let end = body.find_from("\n", offset) catch { _ => fail .Corrupt }
+        let frame = plasmaflow.codec.decode<Frame>(body[offset..end], MAX_FRAME_BYTES) catch { _ => fail .Corrupt }
+        if frame.at_ms < last_time(state) { fail .Corrupt }
+        let outcome = state.commit(frame.at_ms, move frame.event) catch { _ => fail .Corrupt }
+        if outcome.duplicate { fail .Corrupt }
+        offset = end + 1
+    }
+    if offset != body.len() { fail .Corrupt }
+    move state
+}

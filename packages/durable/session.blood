@@ -51,3 +51,11 @@ pub fn query(handle: plasmaflow.api.Handle) -> plasmaflow.api.View
     defer session.close()
     session.query()
 }
+
+pub fn Session.delivery(session: Session, id: str) -> Option<plasmaflow.inbox.Disposition> {
+    session.run.delivery(id)
+}
+
+pub fn Session.question(session: Session) -> Option<view plasmaflow.inbox.Step> {
+    session.run.question()
+}

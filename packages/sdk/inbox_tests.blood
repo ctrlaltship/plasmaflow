@@ -1,0 +1,120 @@
+namespace plasmaflow
+
+priv fn saved(mut history: plasmaflow.history.History, name: str, move step: plasmaflow.inbox.Step,
+    move result: plasmaflow.inbox.Reply) {
+    history.append(.{
+        step: .{ name: name.clone(), action: .Inbox(move step) },
+        result: .Value(std.json.encode(result)),
+    })
+}
+
+priv fn route() -> plasmaflow.inbox.Wait {
+    .{ channel: "alerts", key: .Some("issue-7"), deadline_ms: .Some(40) }
+}
+
+priv fn signal_result(payload: str) -> plasmaflow.inbox.Reply {
+    .Signal(.{ id: "send", channel: "alerts", key: .Some("issue-7"), payload: payload.clone() })
+}
+
+test "a new typed wait yields its exact request and all route fields participate in replay" {
+    let history = plasmaflow.history.History.new()
+    let first = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert (try first.wait_signal<bool>("ready", route())).is_err()
+    let decision = Context.finish(move first, .Err(Exit {}))
+    assert decision == .Request(.{ name: "ready", action: .Inbox(.Signal(route())) })
+    saved(mut history, "ready", .Signal(route()), signal_result("true"))
+    let replay = Context.new(plasmaflow.runtime.Replay.new(history))
+    let changed = plasmaflow.inbox.Wait { deadline_ms: .Some(41), ..route() }
+    assert (try replay.wait_signal<bool>("ready", move changed)).is_err()
+    assert Context.finish(move replay, .Err(Exit {})) == .Reject(.ChangedStep)
+}
+
+test "delivered empty text and timeout are distinct typed outcomes" {
+    let history = plasmaflow.history.History.new()
+    saved(mut history, "first", .Signal(route()), signal_result("\"\""))
+    saved(mut history, "second", .Signal(route()), .Timeout)
+    let replay = Context.new(plasmaflow.runtime.Replay.new(history))
+    assert replay.wait_signal<str>("first", route())? == .Delivered("")
+    assert replay.wait_signal<str>("second", route())? == .Timeout
+    assert Context.finish(move replay, .Ok(())) == .Complete
+}
+
+test "a wrong result route, incompatible payload or wrong reply tag refuses replay" {
+    let wrong = plasmaflow.inbox.Reply.Signal(.{ id: "s", channel: "alerts", payload: "true" })
+    for reply in [wrong, signal_result("42"), plasmaflow.inbox.Reply.Ended] {
+        let history = plasmaflow.history.History.new()
+        saved(mut history, "ready", .Signal(route()), reply.clone())
+        let replay = Context.new(plasmaflow.runtime.Replay.new(history))
+        assert (try replay.wait_signal<bool>("ready", route())).is_err()
+        assert Context.finish(move replay, .Err(Exit {})) == .Reject(.InvalidResult)
+    }
+}
+
+priv fn offer() -> plasmaflow.inbox.Approval {
+    .{ id: "publish", choices: ["yes", "no"], reviewers: ["Ada"], schema: .Number }
+}
+
+test "approval decoding keeps typed output and refuses an actor outside the pinned reviewers" {
+    for authorized in [true, false] {
+        let history = plasmaflow.history.History.new()
+        let actor = if authorized { "Ada" } else { "another" }
+        let decision = plasmaflow.inbox.Decision {
+            id: "release", approval: "publish", choice: "yes", actor, output: "42", evidence: ["record-1"],
+        }
+        saved(mut history, "approve", .Approval(offer()), .Approved(move decision))
+        let replay = Context.new(plasmaflow.runtime.Replay.new(history))
+        let result = try replay.approval<u64>("approve", offer())
+        if authorized {
+            assert result is .Ok(.Delivered(value)) && value.output == 42 && value.choice == "yes"
+                && value.actor == "Ada" && value.evidence == ["record-1"]
+            assert Context.finish(move replay, .Ok(())) == .Complete
+        } else {
+            assert result.is_err()
+            assert Context.finish(move replay, .Err(Exit {})) == .Reject(.InvalidResult)
+        }
+    }
+}
+
+test "participant helpers replay pinned questions, answers, messages and generations" {
+    let history = plasmaflow.history.History.new()
+    let handle = plasmaflow.inbox.Handle { session: 1, generation: 1 }
+    let next = plasmaflow.inbox.Handle { session: 1, generation: 2 }
+    let profile = plasmaflow.inbox.Profile { id: "agent", kind: .Automated }
+    let question = plasmaflow.inbox.Question { id: "q", handle, prompt: "Ready?" }
+    let post = plasmaflow.inbox.Post { id: "m", handle, author: "agent", body: "ready" }
+    saved(mut history, "create", .Participant(profile.clone()), .Participant(handle))
+    saved(mut history, "read", .Asks(handle), .Asks([question.clone()]))
+    saved(mut history, "reply", .Answer(plasmaflow.inbox.answer("a", question, true)), .Answer(.Delivered))
+    saved(mut history, "post", .Post(post.clone()), .Posted(1))
+    saved(mut history, "resume", .Resume(handle), .Participant(next))
+    saved(mut history, "messages", .Messages(.{ handle: next }), .Messages([.{ ordinal: 1, post: post.clone() }]))
+    saved(mut history, "close", .End(next), .Ended)
+    let replay = Context.new(plasmaflow.runtime.Replay.new(history))
+    let fresh = replay.participant("create", move profile)?
+    let questions = replay.asks("read", fresh)?
+    assert replay.answer("reply", "a", questions[0], true)? == .Delivered
+    assert replay.post("post", move post)? == 1
+    let current = replay.resume_participant("resume", fresh)?
+    assert replay.messages("messages", .{ handle: current })?[0].post.body == "ready"
+    replay.end_participant("close", current)?
+    assert Context.finish(move replay, .Ok(())) == .Complete
+}
+
+test "news requires an advancing position and a timeout requires a bounded subscription" {
+    let subscription = plasmaflow.inbox.Subscription { key: "stock", after: 2 }
+    for reply in [plasmaflow.inbox.Reply.News(3), plasmaflow.inbox.Reply.News(2), plasmaflow.inbox.Reply.Timeout] {
+        let history = plasmaflow.history.History.new()
+        saved(mut history, "position", .Position("stock"), .News(2))
+        saved(mut history, "watch", .News(subscription.clone()), reply.clone())
+        let replay = Context.new(plasmaflow.runtime.Replay.new(history))
+        assert replay.news_position("position", "stock")? == 2
+        let result = try replay.wait_news("watch", subscription.clone())
+        if reply == .News(3) {
+            assert result is .Ok(.Delivered(3))
+            assert Context.finish(move replay, .Ok(())) == .Complete
+        } else {
+            assert result.is_err()
+            assert Context.finish(move replay, .Err(Exit {})) == .Reject(.InvalidResult)
+        }
+    }
+}
