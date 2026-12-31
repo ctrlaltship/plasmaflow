@@ -1,0 +1,181 @@
+namespace plasmaflow.reports
+
+@derive(Eq, std.Json)
+pub struct Location {
+    pub workspace: str,
+    pub revision: str,
+    pub path: str,
+}
+
+/// Only a trusted host constructs this policy. Reads from a workspace require
+/// a pinned revision and an explicit, canonical directory.
+pub struct Policy {
+    pub allow_bytes: bool = false,
+    pub directory: Option<Location> = .None,
+    pub captures: u64 = 4096,
+    pub file_bytes: u64 = 1048576,
+    pub total_bytes: u64 = 67108864,
+    pub page_bytes: u64 = 65536,
+    pub retention_ms: u64 = 86400000,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum End { Completed, Failed, Cancelled, Abandoned }
+
+@derive(Copy, Eq, std.Json)
+pub struct Closure {
+    pub outcome: End,
+    pub at_ms: u64,
+}
+
+@derive(Eq)
+priv enum Source { Bytes(u64), Path(Location) }
+
+priv struct Stored {
+    priv source: Source,
+    priv capture: Capture,
+    priv body: Vec<u8>,
+}
+
+/// A single writer owns an immutable occurrence table for this lineage.
+/// Closing the local owner releases all memory, independent of logical sealing.
+pub linear struct Archive {
+    priv owner: Owner,
+    priv policy: Policy,
+    priv files: Map<str, Stored>,
+    priv bytes: u64 = 0,
+    priv closure: Option<Closure> = .None,
+    priv expired: bool = false,
+}
+
+pub fn Archive.new(owner: Owner, move policy: Policy) -> Archive {
+    Archive { owner, policy, files: Map.new() }
+}
+
+pub fn Archive.close(move archive: Archive) {
+    let Archive { files: _files, policy: _policy, .. } = move archive
+}
+
+pub fn Archive.len(archive: Archive) -> u64 { archive.files.len() }
+pub fn Archive.bytes(archive: Archive) -> u64 { archive.bytes }
+pub fn Archive.closure(archive: Archive) -> Option<Closure> { archive.closure }
+
+pub fn Archive.lookup(archive: Archive, address: str) -> Option<view Capture> from { archive } {
+    let .Some(file) = archive.files.get_view(address) else { return .None }
+    .Some(file.capture)
+}
+
+priv fn available(archive: Archive) -> u64 {
+    std.num.min(archive.policy.file_bytes, archive.policy.total_bytes - archive.bytes)
+}
+
+priv fn reserve(archive: Archive, address: str) fails { Error } {
+    if !label(address, MAX_ADDRESS_BYTES) { fail .Invalid }
+    if archive.closure.is_some() { fail .Sealed }
+    if archive.len() >= archive.policy.captures { fail .Limit }
+}
+
+priv fn store(mut archive: Archive, address: str, move source: Source, move result: Result<Vec<u8>, Reason>)
+    -> Capture {
+    let body: Vec<u8> = []
+    let capture: Capture = match move result {
+        .Err(reason) => .Unavailable(reason),
+        .Ok(bytes) if bytes.len() > available(archive) => .Unavailable(.TooLarge),
+        .Ok(bytes) => {
+            body = move bytes
+            archive.bytes += body.len()
+            .Saved(.{
+                owner: archive.owner, address: address.clone(), ordinal: archive.len() + 1, bytes: body.len(),
+            })
+        },
+    }
+    archive.files.insert(address.clone(), .{ source, capture: capture.clone(), body })
+    move capture
+}
+
+/// The size check precedes the only body copy. Once a capture is unavailable,
+/// no later retry can upgrade it to a new result at the same occurrence.
+pub fn Archive.capture_bytes(mut archive: Archive, address: str, bytes: [u8]) -> Capture fails { Error } {
+    let source = Source.Bytes(bytes.len())
+    if archive.files.get_view(address) is .Some(prior) {
+        if prior.source != source { fail .Conflict }
+        if prior.capture is .Saved(_) {
+            if archive.expired { fail .Expired }
+            if !std.bytes.eq(prior.body, bytes) { fail .Conflict }
+        }
+        return prior.capture.clone()
+    }
+    reserve(archive, address)?
+    let result: Result<Vec<u8>, Reason> = if !archive.policy.allow_bytes { .Err(.Denied) }
+        else if bytes.len() > available(archive) { .Err(.TooLarge) }
+        else { .Ok(bytes.to_vec()) }
+    store(mut archive, address, move source, move result)
+}
+
+priv fn canonical(path: str) -> bool {
+    if !label(path, MAX_ADDRESS_BYTES) || path.contains("\\") || path.contains(":") { return false }
+    for part in std.text.split_views(path, "/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn authorized(directory: Option<Location>, target: Location) -> bool {
+    let .Some(pin) = directory else { return false }
+    if !label(pin.workspace, MAX_ID_BYTES) || !label(pin.revision, MAX_ID_BYTES) { return false }
+    if pin.workspace != target.workspace || pin.revision != target.revision { return false }
+    if !canonical(pin.path) || !canonical(target.path) { return false }
+    target.path.len() > pin.path.len() && target.path.starts_with(pin.path)
+        && target.path.byte(pin.path.len()) == "/".byte(0)
+}
+
+/// The supplied reader must enforce the same pinned root when resolving links.
+/// It receives the remaining byte allowance, and its reply is checked again.
+pub fn Archive.capture_from_path(mut archive: Archive, address: str, location: Location,
+    read: (Location, u64) -> Result<Vec<u8>, Reason>) -> Capture fails { Error } {
+    if location.workspace.len() > MAX_ID_BYTES || location.revision.len() > MAX_ID_BYTES
+        || location.path.len() > MAX_ADDRESS_BYTES { fail .Invalid }
+    if archive.files.get_view(address) is .Some(prior) {
+        let .Path(original) = prior.source else { fail .Conflict }
+        if original != location { fail .Conflict }
+        return prior.capture.clone()
+    }
+    reserve(archive, address)?
+    let result: Result<Vec<u8>, Reason> = if authorized(archive.policy.directory, location) {
+        read(location, available(archive))
+    } else { .Err(.Denied) }
+    store(mut archive, address, .Path(location.clone()), move result)
+}
+
+/// The caller supplies the authenticated owner separately from the locator.
+/// The returned bytes borrow the archive and never outlive retention or close.
+pub fn Archive.read(archive: Archive, caller: Owner, reference: Reference, offset: u64, count: u64)
+    -> [u8] from { archive } fails { Error } {
+    if caller != archive.owner || reference.owner != caller { fail .Denied }
+    let .Some(file) = archive.files.get_view(reference.address) else { fail .Missing }
+    let .Saved(original) = file.capture else { fail .Missing }
+    if original != reference { fail .Conflict }
+    if archive.expired { fail .Expired }
+    if count == 0 || count > archive.policy.page_bytes || offset > reference.bytes { fail .Range }
+    let end = offset + std.num.min(count, reference.bytes - offset)
+    file.body.view_range(offset, end)
+}
+
+pub fn Archive.seal(mut archive: Archive, closure: Closure) fails { Error } {
+    if archive.closure is .Some(prior) && prior != closure { fail .Conflict }
+    archive.closure = .Some(closure)
+}
+
+/// Evict bodies only. Recorded outcomes, including failed attempts and original
+/// references, remain available for audit after every terminal disposition.
+pub fn Archive.prune(mut archive: Archive, now_ms: u64) -> u64 {
+    let .Some(closure) = archive.closure else { return 0 }
+    if archive.expired || now_ms < closure.at_ms || now_ms - closure.at_ms < archive.policy.retention_ms {
+        return 0
+    }
+    let removed = archive.bytes
+    archive.files.for_each_mut({ _address, mut file => file.body = [] })
+    archive.bytes = 0
+    archive.expired = true
+    removed
+}

@@ -1,0 +1,46 @@
+namespace plasmaflow.reports
+
+priv fn read_revisions(index: Projection) -> u64 {
+    let .Some(latest) = index.latest("prepare", "check") else { return 0 }
+    let .Some(previous) = latest.previous else { return 0 }
+    let .Some(older) = index.at(previous) else { return 0 }
+    latest.revision + older.revision
+}
+
+/// Two borrowed revisions in a prepared history of one thousand replacements.
+pub fn bench_report_revisions_1000(mut b: std.perf.Bencher) -> u64 {
+    let index = Projection.new(.{ run: 1 }, .{})
+    for i in 1..=1000 {
+        let .Ok(.Fresh) = try index.apply(i, .{
+            address: "step-$i", content: .Report(.{ scope: "prepare", id: "check", text: "result $i" }),
+        }) else { return 0 }
+    }
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(read_revisions(index).black_box()) }
+    sum
+}
+
+priv const PAGE_BYTES: u64 = 4096
+priv const PAGE_COUNT: u64 = 64
+
+priv fn inspect_pages(archive: Archive, owner: Owner, reference: Reference) -> u64 {
+    let sum: u64 = 0
+    for i in 0..PAGE_COUNT {
+        let .Ok(chunk) = try archive.read(owner, reference, i * PAGE_BYTES, PAGE_BYTES) else { return 0 }
+        if chunk.len() != PAGE_BYTES { return 0 }
+        sum += chunk[0].to_u64()
+    }
+    sum
+}
+
+/// Include every authority and bounds check, without copying retained payloads.
+pub fn bench_artifact_pages_64(mut b: std.perf.Bencher) -> u64 {
+    let owner = Owner { run: 1 }
+    let archive = Archive.new(owner, .{ allow_bytes: true })
+    defer archive.close()
+    let bytes = Vec.filled<u8>(PAGE_BYTES * PAGE_COUNT, 7)
+    let .Ok(.Saved(reference)) = try archive.capture_bytes("result", bytes) else { return 0 }
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(inspect_pages(archive, owner, reference).black_box()) }
+    sum
+}

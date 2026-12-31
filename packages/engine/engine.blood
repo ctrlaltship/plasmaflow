@@ -44,6 +44,8 @@ pub fn Run.close(move run: Run) {
 
 pub fn Run.fence(run: Run) -> plasmaflow.types.Fence { run.fence }
 
+pub fn Run.history(run: Run) -> view plasmaflow.history.History { run.history }
+
 pub fn Run.completed_steps(run: Run) -> u64 { run.history.len() }
 
 pub fn Run.status(run: Run) -> plasmaflow.api.Status {

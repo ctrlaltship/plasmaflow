@@ -1,0 +1,132 @@
+namespace plasmaflow.reports.retention
+
+@derive(Copy)
+priv struct Spec {}
+
+@derive(Copy, Eq)
+priv struct Access {
+    priv inside: bool,
+    priv pinned: bool,
+    priv present: bool,
+    priv retained: bool,
+    priv owner: bool,
+    priv exact: bool,
+}
+
+impl verify.Model<bool, Access> for Spec {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<Access>) {
+        for mask in 0..64 {
+            out.push(.{
+                inside: mask & 1 != 0, pinned: mask & 2 != 0, present: mask & 4 != 0,
+                retained: mask & 8 != 0, owner: mask & 16 != 0, exact: mask & 32 != 0,
+            })
+        }
+    }
+
+    fn step(_model: Self, state: bool, _input: Access) -> Option<bool> { .Some(state) }
+}
+
+impl verify.Named<Access> for Spec {
+    fn action_name(_model: Self, input: Access) -> str {
+        "path=${input.inside} pin=${input.pinned} found=${input.present} retain=${input.retained} owner=${input.owner} ref=${input.exact}"
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Observed { Hidden, Missing, Expired, Conflict, Denied, Body, Invalid }
+
+@derive(Copy)
+priv struct Reader {
+    priv reads: u64 = 0,
+    priv last: Observed = .Invalid,
+    priv mutate: bool,
+}
+
+priv fn retrieve(archive: plasmaflow.reports.Archive, owner: plasmaflow.reports.Owner,
+    reference: plasmaflow.reports.Reference) -> Observed {
+    match try archive.read(owner, reference, 0, 1) {
+        .Ok(bytes) if std.bytes.eq(bytes, [13]) => .Body,
+        .Err(.Expired) => .Expired,
+        .Err(.Denied) => .Denied,
+        .Err(.Conflict) => .Conflict,
+        _ => .Invalid,
+    }
+}
+
+priv fn capture(mut reader: Reader, input: Access) -> Observed fails { verify.Refused } {
+    let owner = plasmaflow.reports.Owner { run: 6 }
+    let directory = plasmaflow.reports.Location { workspace: "work", revision: "v2", path: "build" }
+    let target = plasmaflow.reports.Location {
+        workspace: "work", revision: if input.pinned { "v2" } else { "v3" },
+        path: if input.inside { "build/output" } else { "builds/output" },
+    }
+    let archive = plasmaflow.reports.Archive.new(owner, .{ directory: .Some(move directory), retention_ms: 1 })
+    defer archive.close()
+    reader.reads = 0
+    let result = archive.capture_from_path("step", target, { _, _ =>
+        reader.reads += 1
+        if input.present { .Ok([13]) } else { .Err(.Missing) }
+    }) catch { _ => fail verify.Refused {} }
+    let again = archive.capture_from_path("step", target, { _, _ =>
+        reader.reads += 1
+        .Err(.ReadFailed)
+    }) catch { _ => fail verify.Refused {} }
+    if again != result { return .Invalid }
+    archive.seal(.{ outcome: .Failed, at_ms: 10 }) catch { _ => fail verify.Refused {} }
+    let _ = archive.prune(if input.retained { 10 } else { 11 })
+    match move result {
+        .Unavailable(.Denied) => .Hidden,
+        .Unavailable(.Missing) => .Missing,
+        .Saved(reference) => {
+            if !input.exact { reference.ordinal += 1 }
+            let caller = if input.owner || reader.mutate { owner } else { plasmaflow.reports.Owner { run: 9 } }
+            retrieve(archive, caller, reference)
+        },
+        _ => .Invalid,
+    }
+}
+
+impl verify.Sut<bool, Access> for Reader {
+    fn reset(mut reader: Self) { reader.reads = 0; reader.last = .Invalid }
+
+    fn apply(mut reader: Self, input: Access) fails { verify.Refused } {
+        reader.last = capture(mut reader, input)?
+    }
+
+    fn observe(_reader: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for Reader {
+    fn save(_reader: Self) -> bool { false }
+    fn restore(mut reader: Self, move _saved: bool) { reader.reads = 0; reader.last = .Invalid }
+}
+
+priv fn justified(_s: bool, input: Access, reader: Reader) -> bool {
+    if !input.inside || !input.pinned { return reader.reads == 0 && reader.last == .Hidden }
+    if reader.reads != 1 { return false }
+    if !input.present { return reader.last == .Missing }
+    if !input.owner { return reader.last == .Denied }
+    if !input.exact { return reader.last == .Conflict }
+    if !input.retained { return reader.last == .Expired }
+    reader.last == .Body
+}
+
+priv fn check_access(mutate: bool) -> verify.Proof<Access> needs { std.test.Asserts } {
+    let spec = verify.spec<Spec, bool, Access>(Spec {})
+    let found = spec.try_explore(.{ name: "artifact access" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 64, depth: 1, .. } }
+    let reader = Reader { mutate }
+    spec.try_refine_out(found.space, mut reader, .{ name: "archive" }, { state => state }, justified)
+}
+
+test "all path, revision, availability, retention, caller and locator classes refine archive access" {
+    check_access(false).assert_proved()
+}
+
+test "trusting the locator as read authority violates archive refinement" {
+    assert check_access(true) is .Violated { .. }
+}

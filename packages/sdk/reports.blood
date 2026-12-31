@@ -1,0 +1,26 @@
+namespace plasmaflow
+
+priv fn publish(mut ctx: Context, name: str, move content: plasmaflow.reports.Content) fails { Exit } {
+    acknowledge(mut ctx, .{ name: name.clone(), action: .Publish(move content) })?
+}
+
+pub fn Context.explain(mut ctx: Context, name: str, text: str) fails { Exit } {
+    let scope = ctx.scope_id().to_owned()
+    publish(mut ctx, name, .Explain { scope, text: text.clone() })?
+}
+
+pub fn Context.report(mut ctx: Context, id: str, text: str, move sources: Vec<plasmaflow.reports.Reference> = [])
+    fails { Exit } {
+    let scope = ctx.scope_id().to_owned()
+    publish(mut ctx, id, .Report(.{ scope, id: id.clone(), text: text.clone(), sources }))?
+}
+
+pub fn Context.report_scope<T>(mut ctx: Context, name: str, body: (mut Context) -> Result<T, Exit>)
+    -> T fails { Exit } {
+    ctx.scope(name, body)?
+}
+
+/// The capturing host provides a locator or an explicit reason for unavailability.
+pub fn Context.artifact(mut ctx: Context, name: str, move capture: plasmaflow.reports.Capture) fails { Exit } {
+    publish(mut ctx, name, .Artifact(move capture))?
+}

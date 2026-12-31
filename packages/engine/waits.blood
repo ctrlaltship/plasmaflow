@@ -17,7 +17,7 @@ priv fn milliseconds(delay: plasmaflow.definition.Delay) -> u64 {
 
 priv fn schedule(run: Run, target: plasmaflow.types.Fence, move step: plasmaflow.definition.Step, now: u64)
     -> Change fails { Error } {
-    if run.completed_steps() >= run.limits.steps { fail .StepLimit }
+    if run.completed_steps() >= run.limits.steps || step.depth > run.limits.nesting { fail .StepLimit }
     if !step.valid() { fail .InvalidStep }
     match step.action {
         .Call(_) => authorize(move step, .{
@@ -32,7 +32,7 @@ priv fn schedule(run: Run, target: plasmaflow.types.Fence, move step: plasmaflow
             park(move step, now, timer)
         },
         .Now => record(move step, .Value(std.json.encode(now)), .Ready),
-        .Record(_) => record(move step, .Value("null"), .Ready),
+        .Record(_) | .Publish(_) => record(move step, .Value("null"), .Ready),
         .Signal(_) => Change { phase: .Waiting(move step) },
     }
 }

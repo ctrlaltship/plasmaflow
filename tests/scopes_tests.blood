@@ -1,0 +1,59 @@
+namespace suites
+
+priv fn review(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    let path = ctx.scope_id().to_owned()
+    let start = ctx.recorded_steps()
+    let before = ctx.recorded_bytes()
+    ctx.report("status", "queued")?
+    assert ctx.recorded_steps() == start + 1
+    assert ctx.recorded_bytes() > before
+    ctx.report("status", "approved")?
+    ctx.artifact("record", .Unavailable(.Missing))?
+    assert ctx.scope_id() == path
+}
+
+priv fn publish_reviews(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    assert ctx.scope_id() == ""
+    assert ctx.recorded_steps() == 0 && ctx.recorded_bytes() == 0
+    for _ in 0..2 {
+        let result = try ctx.stage("item/@:", "Review", { mut inner => try review(mut inner) })
+        assert ctx.scope_id() == ""
+        if result is .Err(reason) { fail reason }
+    }
+}
+
+test "scopes unwind on yield and preserve independent report revisions in nested repetitions" {
+    let run = plasmaflow.engine.Run.new(7, 9)
+    defer run.close()
+    for _ in 0..9 {
+        plasmaflow.local.tick(mut run, 0, { mut ctx => try publish_reviews(mut ctx) }, not_called)?
+    }
+    assert run.status() == .Complete
+    let history = run.history()
+    let index = history.project(.{ run: 7 }, .{})?
+    assert index.len() == 8
+    let .Some(first) = history.at(1) else { assert false; return }
+    let .Some(next) = history.at(2) else { assert false; return }
+    let .Some(second) = history.at(5) else { assert false; return }
+    assert first.step.scope != second.step.scope
+    assert first.step.occurrence == 0 && second.step.occurrence == 0
+    assert next.step.occurrence == 1
+    assert first.step.address() != next.step.address()
+    let .Some(current) = index.latest(first.step.scope, "status") else { assert false; return }
+    assert current.revision == 3 && current.previous == .Some(2)
+    let bytes: u64 = 0
+    for i in 0..history.len() {
+        let .Some(entry) = history.at(i) else { assert false; return }
+        bytes += std.json.encode(entry.to_owned()).len()
+        assert history.bytes_through(i + 1) == bytes
+    }
+}
+
+test "scope substitution at a recorded address refuses replay" {
+    let run = plasmaflow.engine.Run.new(7, 9)
+    defer run.close()
+    for name in ["billing", "shipping"] {
+        plasmaflow.local.tick(mut run, 0, { mut ctx => try ctx.scope(name, { mut inner => try review(mut inner) }) }, not_called)?
+    }
+    assert run.refusal() == .Some(.ChangedStep)
+}

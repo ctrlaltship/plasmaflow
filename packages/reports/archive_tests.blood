@@ -1,0 +1,101 @@
+namespace plasmaflow.reports
+
+priv fn file(path: str) -> Location {
+    Location { workspace: "workspace", revision: "v3", path: path.clone() }
+}
+
+test "pinned path capture is conditional, bounded and reads an occurrence once" {
+    let owner = Owner { run: 5 }
+    let archive = Archive.new(owner, .{ directory: .Some(file("out")), file_bytes: 4, total_bytes: 6 })
+    defer archive.close()
+    let reads: u64 = 0
+    let location = file("out/log.bin")
+    let capture = archive.capture_from_path("log", location, { target, limit =>
+        reads += 1
+        if limit != 4 || target != location { return .Err(.ReadFailed) }
+        .Ok([0, 255, 1, 128])
+    })?
+    let .Saved(reference) = capture else { fail Error.Invalid }
+    assert reference.bytes == 4 && reference.ordinal == 1
+    let duplicate = archive.capture_from_path("log", location, { _, _ => reads += 1; .Err(.Missing) })?
+    assert duplicate == capture
+    let changed = try archive.capture_from_path("log", file("out/other"), { _, _ => reads += 1; .Ok([]) })
+    assert changed is .Err(.Conflict)
+    let too_large = archive.capture_from_path("next", location, { _, limit =>
+        reads += 1
+        if limit != 2 { return .Err(.ReadFailed) }
+        .Ok([1, 2, 3])
+    })?
+    assert too_large == .Unavailable(.TooLarge)
+    assert archive.bytes() == 4 && archive.len() == 2 && reads == 2
+    assert std.bytes.eq(archive.read(owner, reference, 1, 2)?, [255, 1])
+}
+
+test "path denials never call a reader and a failed read is immutable" {
+    let owner = Owner { run: 1 }
+    let archive = Archive.new(owner, .{ directory: .Some(file("out")) })
+    defer archive.close()
+    let reads: u64 = 0
+    let paths = ["out", "outside/data", "out/../secret", "out//x", "out/./x", "/out/file", "out/a\\b",
+        "out/a:b", "out/file/", "out/a\0b"]
+    for path in paths {
+        let address = "capture-${archive.len()}"
+        let denied = archive.capture_from_path(address, file(path), { _, _ => reads += 1; .Ok([]) })?
+        assert denied == .Unavailable(.Denied)
+    }
+    let other = file("out/item")
+    other.revision = "v4"
+    let denied = archive.capture_from_path("stale", other, { _, _ => reads += 1; .Ok([]) })?
+    assert denied == .Unavailable(.Denied)
+    assert archive.capture_bytes("bytes", [1])? == .Unavailable(.Denied)
+    let missing = archive.capture_from_path("doc", file("out/doc"), { _, _ => reads += 1; .Err(.Missing) })?
+    let retry = archive.capture_from_path("doc", file("out/doc"), { _, _ => reads += 1; .Ok([]) })?
+    assert retry == missing && missing == .Unavailable(.Missing) && reads == 1
+}
+
+test "reference identity and page sizes are checked before borrowing binary data" {
+    let owner = Owner { run: 4 }
+    let archive = Archive.new(owner, .{ allow_bytes: true, captures: 2, file_bytes: 3, page_bytes: 2 })
+    defer archive.close()
+    let captured = archive.capture_bytes("a", [8, 2, 5])?
+    let .Saved(reference) = captured else { fail Error.Invalid }
+    assert archive.capture_bytes("a", [8, 2, 5])? == captured
+    assert (try archive.capture_bytes("a", [8, 2, 6])) is .Err(.Conflict)
+    assert archive.capture_bytes("b", [0, 1, 2, 3])? == .Unavailable(.TooLarge)
+    assert (try archive.capture_bytes("c", [])) is .Err(.Limit)
+    assert (try archive.read(.{ run: 4, lineage: 2 }, reference, 0, 1)) is .Err(.Denied)
+    let altered = reference.clone()
+    altered.ordinal = 2
+    assert (try archive.read(owner, altered, 0, 1)) is .Err(.Conflict)
+    assert (try archive.read(owner, reference, 0, 0)) is .Err(.Range)
+    assert (try archive.read(owner, reference, 0, 3)) is .Err(.Range)
+    assert (try archive.read(owner, reference, std.u64.MAX, 1)) is .Err(.Range)
+    assert archive.read(owner, reference, 3, 1)?.is_empty()
+    assert std.bytes.eq(archive.read(owner, reference, 2, 2)?, [5])
+}
+
+test "every lineage retains successes and failures through closure and expiry" {
+    let owner = Owner { run: 7 }
+    for outcome in [End.Completed, .Failed, .Cancelled, .Abandoned] {
+        let archive = Archive.new(owner, .{ allow_bytes: true, retention_ms: 10, file_bytes: 1 })
+        defer archive.close()
+        let saved = archive.capture_bytes("body", [42])?
+        let .Saved(reference) = saved else { fail Error.Invalid }
+        let refused = archive.capture_bytes("oversized", [1, 2])?
+        assert archive.prune(std.u64.MAX) == 0
+        let closure = Closure { outcome, at_ms: std.u64.MAX - 10 }
+        archive.seal(closure)?
+        archive.seal(closure)?
+        assert archive.closure() == .Some(closure)
+        assert (try archive.seal(.{ outcome, at_ms: 9 })) is .Err(.Conflict)
+        assert (try archive.capture_bytes("new", [9])) is .Err(.Sealed)
+        assert archive.prune(0) == 0 && archive.prune(std.u64.MAX - 1) == 0
+        assert archive.read(owner, reference, 0, 1)?[0] == 42
+        assert archive.prune(std.u64.MAX) == 1
+        assert archive.prune(std.u64.MAX) == 0 && archive.bytes() == 0
+        assert (try archive.read(owner, reference, 0, 1)) is .Err(.Expired)
+        assert (try archive.capture_bytes("body", [42])) is .Err(.Expired)
+        assert archive.lookup("body") is .Some(original) && original == saved
+        assert archive.lookup("oversized") is .Some(reason) && reason == refused
+    }
+}

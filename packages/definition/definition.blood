@@ -22,20 +22,39 @@ pub enum Action {
     Now,
     Record(str),
     Signal(str),
+    Publish(plasmaflow.reports.Content),
 }
 
 @derive(Eq, std.Json)
 pub struct Step {
     pub name: str,
     pub action: Action,
+    pub scope: str = "",
+    pub occurrence: u64 = 0,
+    pub depth: u32 = 0,
+}
+
+/// Length prefixes distinguish delimiter characters in a name from ancestry.
+pub fn segment(parent: str, kind: str, name: str, occurrence: u64) -> str {
+    "$parent$kind${name.len()}:$name@$occurrence/"
+}
+
+pub fn Step.address(step: Step) -> str {
+    segment(step.scope, "s", step.name, step.occurrence)
+}
+
+pub fn valid_name(name: str) -> bool {
+    name.len() <= plasmaflow.reports.MAX_ID_BYTES && !name.trim_view().is_empty() && !name.contains("\0")
 }
 
 pub fn Step.valid(step: Step) -> bool {
-    if step.name.trim().is_empty() { return false }
+    if !valid_name(step.name) || step.scope.len() > plasmaflow.reports.MAX_ADDRESS_BYTES { return false }
+    if (step.depth == 0) != step.scope.is_empty() || step.scope.contains("\0") { return false }
     match step.action {
-        .Call(op) => !op.name.trim().is_empty(),
+        .Call(op) => valid_name(op.name),
         .Sleep(_) | .SleepUntil(_) | .Now | .Record(_) => true,
-        .Signal(channel) => !channel.trim().is_empty(),
+        .Signal(channel) => valid_name(channel),
+        .Publish(content) => content.valid() && step.address().len() <= plasmaflow.reports.MAX_ADDRESS_BYTES,
     }
 }
 

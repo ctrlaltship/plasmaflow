@@ -4,10 +4,13 @@ namespace plasmaflow
 @derive(Copy)
 pub struct Exit {}
 
-pub struct Context { priv replay: plasmaflow.runtime.Replay }
+pub struct Context {
+    priv replay: plasmaflow.runtime.Replay,
+    priv location: Location,
+}
 
 pub fn Context.new(move replay: plasmaflow.runtime.Replay) -> Context {
-    Context { replay }
+    Context { replay, location: root_location() }
 }
 
 pub fn Context.step<T, C: Request<T>>(mut ctx: Context, name: str, move call: C) -> T fails { Exit } {
@@ -25,7 +28,7 @@ pub fn Context.signal<T: std.Json>(mut ctx: Context, name: str, channel: str) ->
 }
 
 priv fn payload(mut ctx: Context, move step: plasmaflow.definition.Step) -> view str from { ctx } fails { Exit } {
-    let .Some(reply) = ctx.replay.next(move step) else { fail Exit {} }
+    let reply = consume(mut ctx, move step)?
     if reply is .Value(encoded) { return encoded }
     ctx.replay.reject(.InvalidResult)
     fail Exit {}
@@ -55,16 +58,19 @@ pub fn Context.now(mut ctx: Context) -> u64 fails { Exit } {
 
 pub fn Context.record<T: std.Json>(mut ctx: Context, name: str, move value: T) -> T fails { Exit } {
     let action = plasmaflow.definition.Action.Record(std.json.encode(value))
-    let recorded = payload(mut ctx, .{ name: name.clone(), action })?
-    if recorded != "null" {
-        ctx.replay.reject(.InvalidResult)
-        fail Exit {}
-    }
+    acknowledge(mut ctx, .{ name: name.clone(), action })?
     move value
 }
 
+priv fn acknowledge(mut ctx: Context, move step: plasmaflow.definition.Step) fails { Exit } {
+    if payload(mut ctx, move step)? != "null" {
+        ctx.replay.reject(.InvalidResult)
+        fail Exit {}
+    }
+}
+
 priv fn wait(mut ctx: Context, move step: plasmaflow.definition.Step) fails { Exit } {
-    let .Some(reply) = ctx.replay.next(move step) else { fail Exit {} }
+    let reply = consume(mut ctx, move step)?
     if reply != .Elapsed {
         ctx.replay.reject(.InvalidResult)
         fail Exit {}
@@ -72,5 +78,10 @@ priv fn wait(mut ctx: Context, move step: plasmaflow.definition.Step) fails { Ex
 }
 
 pub fn Context.finish(move ctx: Context, result: Result<(), Exit>) -> plasmaflow.definition.Decision {
-    plasmaflow.runtime.Replay.finish(move ctx.replay, result.is_err())
+    let Context { replay, .. } = move ctx
+    plasmaflow.runtime.Replay.finish(move replay, result.is_err())
 }
+
+pub fn Context.recorded_steps(ctx: Context) -> u64 { ctx.replay.recorded_steps() }
+
+pub fn Context.recorded_bytes(ctx: Context) -> u64 { ctx.replay.recorded_bytes() }

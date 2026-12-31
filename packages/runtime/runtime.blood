@@ -12,6 +12,10 @@ pub fn Replay.new(history: plasmaflow.history.History) -> Replay {
     Replay { history }
 }
 
+pub fn Replay.recorded_steps(replay: Replay) -> u64 { replay.index }
+
+pub fn Replay.recorded_bytes(replay: Replay) -> u64 { replay.history.bytes_through(replay.index) }
+
 pub fn Replay.reject(mut replay: Replay, reason: plasmaflow.definition.Refusal) {
     if replay.refusal.is_none() { replay.refusal = .Some(reason) }
 }

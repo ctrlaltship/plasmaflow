@@ -1,0 +1,70 @@
+namespace plasmaflow.reports
+
+priv fn report(address: str, scope: str, text: str) -> Entry {
+    Entry { address: address.clone(), content: .Report(.{ scope: scope.clone(), id: "status", text: text.clone() }) }
+}
+
+test "a scoped replacement preserves its source revision and unrelated reports" {
+    let owner = Owner { run: 9 }
+    let archive = Archive.new(owner, .{ allow_bytes: true })
+    defer archive.close()
+    let capture = archive.capture_bytes("produce", [17])?
+    let .Saved(source) = capture else { fail Error.Invalid }
+    let index = Projection.new(owner, .{})
+    assert index.apply(2, .{ address: "attach", content: .Artifact(capture.clone()) })? == .Fresh
+    let first = Entry {
+        address: "first", content: .Report(.{ scope: "a", id: "status", text: "pending", sources: [source.clone()] }),
+    }
+    let encoded = std.json.encode(first)
+    assert std.json.decode<Entry>(encoded)? == first
+    assert index.apply(3, first.clone())? == .Fresh
+    assert index.apply(5, report("second", "b", "other"))? == .Fresh
+    let explanation = Entry { address: "detail", content: .Explain { scope: "a", text: "confirmed" } }
+    assert index.apply(6, explanation.clone())? == .Fresh
+    assert index.apply(8, report("third", "a", "done"))? == .Fresh
+    assert index.apply(3, first.clone())? == .Duplicate
+    assert index.latest("b", "status") is .Some(other) && other.revision == 5 && other.previous.is_none()
+    assert index.latest("a", "status") is .Some(last) && last.revision == 8 && last.previous == .Some(3)
+    assert index.at(3) is .Some(prior) && prior.entry == first
+    assert index.page(2, 2)?[1].entry == explanation
+    assert index.page(4, MAX_PAGE)?.len() == 1
+    assert index.page(5, 1)?.is_empty()
+    assert (try index.page(std.u64.MAX, 1)) is .Err(.Range)
+    assert (try index.page(0, MAX_PAGE + 1)) is .Err(.Range)
+}
+
+test "the projection refuses ambiguity and exhaustion before modifying any index" {
+    let index = Projection.new(.{ run: 4 }, .{ events: 3, bytes: 16 })
+    assert index.apply(7, report("x", "", "1"))? == .Fresh
+    assert (try index.apply(7, report("x", "", "2"))) is .Err(.Conflict)
+    assert (try index.apply(8, report("x", "", "1"))) is .Err(.Conflict)
+    assert (try index.apply(6, report("y", "", "1"))) is .Err(.OutOfOrder)
+    assert (try index.apply(8, report("y", "", "   "))) is .Err(.Invalid)
+    let foreign = Reference { owner: .{ run: 5 }, address: "w", ordinal: 1, bytes: 2 }
+    assert (try index.apply(8, .{ address: "y", content: .Artifact(.Saved(move foreign)) })) is .Err(.Denied)
+    assert (try index.apply(8, report("y", "", "22"))) is .Err(.Limit)
+    assert index.len() == 1 && index.revision() == 7 && index.bytes() == 8
+    assert index.apply(8, report("y", "", "2"))? == .Fresh
+    assert index.apply(8, report("y", "", "2"))? == .Duplicate
+    assert index.len() == 2 && index.bytes() == 16
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn verify_reads(index: Projection, archive: Archive, owner: Owner, reference: Reference) -> bool {
+    read_revisions(index) == 10 && inspect_pages(archive, owner, reference) == 7 * PAGE_COUNT
+}
+
+test "report lookups and all 64 artifact pages borrow retained storage" {
+    let owner = Owner { run: 1 }
+    let index = Projection.new(owner, .{})
+    for revision in [4u64, 6u64] {
+        let _ = index.apply(revision, .{
+            address: "publish-$revision", content: .Report(.{ scope: "prepare", id: "check", text: "ok" }),
+        })?
+    }
+    let archive = Archive.new(owner, .{ allow_bytes: true })
+    defer archive.close()
+    let bytes = Vec.filled<u8>(PAGE_BYTES * PAGE_COUNT, 7)
+    let .Saved(reference) = archive.capture_bytes("file", bytes)? else { fail Error.Invalid }
+    assert verify_reads(index, archive, owner, reference)
+}

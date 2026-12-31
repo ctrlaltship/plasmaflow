@@ -7,9 +7,10 @@ pub struct Entry {
     pub result: plasmaflow.definition.Reply,
 }
 
-@derive(Eq, std.Json)
+@derive(Eq)
 pub struct History {
     priv entries: Vec<Entry> = [],
+    priv bytes: Vec<u64> = [],
 }
 
 pub fn History.new() -> History { History {} }
@@ -20,6 +21,31 @@ pub fn History.at(history: History, index: u64) -> Option<view Entry> {
     history.entries.get_view(index)
 }
 
+/// The exact canonical JSON byte size of the consumed entries, excluding the host envelope.
+pub fn History.bytes_through(history: History, count: u64) -> u64 {
+    let through = std.num.min(count, history.len())
+    if through == 0 { return 0 }
+    history.bytes[through - 1]
+}
+
 pub fn History.append(mut history: History, move entry: Entry) {
+    let previous = history.bytes_through(history.len())
+    let buffer: Vec<u8> = []
+    let size: u64 = 0
+    std.Json.to_json(entry, mut buffer.view_of_mut(), mut size)
+    history.bytes.push(previous + size)
     history.entries.push(move entry)
+}
+
+/// Publication revisions are one-based workflow ordinals, independent of host writes.
+pub fn History.project(history: History, owner: plasmaflow.reports.Owner, budget: plasmaflow.reports.Budget)
+    -> plasmaflow.reports.Projection fails { plasmaflow.reports.Error } {
+    let index = plasmaflow.reports.Projection.new(owner, budget)
+    for position in 0..history.len() {
+        let entry = history.entries[position]
+        if entry.step.action is .Publish(content) {
+            let _ = index.apply(position + 1, .{ address: entry.step.address(), content: content.clone() })?
+        }
+    }
+    move index
 }

@@ -1,0 +1,6 @@
+Package {
+    name: "plasmaflow.reports"
+    caps: []
+    test_caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

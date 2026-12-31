@@ -1,0 +1,71 @@
+namespace plasmaflow
+
+priv const MAX_SCOPE_DEPTH: u32 = 128
+
+priv struct Location {
+    priv path: str,
+    priv depth: u32,
+    priv steps: Map<str, u64>,
+    priv children: Map<str, u64>,
+}
+
+priv fn root_location() -> Location {
+    Location { path: "", depth: 0, steps: Map.new(), children: Map.new() }
+}
+
+priv fn next_occurrence(mut counts: Map<str, u64>, name: str) -> u64 {
+    let index = counts.ensure_str(name, 0)
+    let values = counts.values_view_mut()
+    let occurrence = values[index]
+    values[index] += 1
+    occurrence
+}
+
+priv fn consume(mut ctx: Context, move step: plasmaflow.definition.Step)
+    -> view plasmaflow.definition.Reply from { ctx } fails { Exit } {
+    step.occurrence = next_occurrence(mut ctx.location.steps, step.name)
+    step.scope = ctx.location.path.clone()
+    step.depth = ctx.location.depth
+    let .Some(reply) = ctx.replay.next(move step) else { fail Exit {} }
+    reply
+}
+
+pub fn Context.scope_id(ctx: Context) -> view str { ctx.location.path }
+
+/// Each nested invocation has a fresh set of occurrence counters.
+pub fn Context.scope<T>(mut ctx: Context, name: str, body: (mut Context) -> Result<T, Exit>) -> T fails { Exit } {
+    within(mut ctx, name, .None, body)?
+}
+
+pub fn Context.stage<T>(mut ctx: Context, name: str, title: str, body: (mut Context) -> Result<T, Exit>)
+    -> T fails { Exit } {
+    within(mut ctx, name, .Some(title.clone()), body)?
+}
+
+priv fn within<T>(mut ctx: Context, name: str, move title: Option<str>,
+    body: (mut Context) -> Result<T, Exit>) -> T fails { Exit } {
+    if ctx.location.depth >= MAX_SCOPE_DEPTH || !plasmaflow.definition.valid_name(name) {
+        ctx.replay.reject(.InvalidStep)
+        fail Exit {}
+    }
+    let ordinal = next_occurrence(mut ctx.location.children, name)
+    let path = plasmaflow.definition.segment(ctx.location.path, "c", name, ordinal)
+    if path.len() > plasmaflow.reports.MAX_ADDRESS_BYTES {
+        ctx.replay.reject(.InvalidStep)
+        fail Exit {}
+    }
+    let nested = Location { path, depth: ctx.location.depth + 1, steps: Map.new(), children: Map.new() }
+    let parent = std.mem.replace(mut ctx.location, move nested)
+    let result = try enter(mut ctx, title, body)
+    ctx.location = move parent
+    match move result {
+        .Ok(value) => move value,
+        .Err(reason) => fail reason,
+    }
+}
+
+priv fn enter<T>(mut ctx: Context, title: Option<str>, body: (mut Context) -> Result<T, Exit>)
+    -> T fails { Exit } {
+    if title is .Some(label) { ctx.explain("stage", label)? }
+    body(mut ctx)?
+}

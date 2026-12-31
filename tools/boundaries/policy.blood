@@ -8,7 +8,16 @@ priv fn external_packages() -> Vec<str> {
 priv fn policy() -> Vec<Rule> {
     [
         .{ name: "plasmaflow.types", path: "packages/types" },
-        .{ name: "plasmaflow.definition", path: "packages/definition" },
+        .{
+            name: "plasmaflow.reports",
+            path: "packages/reports",
+            test_deps: ["verify"],
+        },
+        .{
+            name: "plasmaflow.definition",
+            path: "packages/definition",
+            deps: ["plasmaflow.reports"],
+        },
         .{ name: "plasmaflow.effects", path: "packages/effects" },
         .{ name: "plasmaflow.scheduler", path: "packages/scheduler" },
         .{
@@ -24,7 +33,7 @@ priv fn policy() -> Vec<Rule> {
         .{
             name: "plasmaflow.history",
             path: "packages/history",
-            deps: ["plasmaflow.definition"],
+            deps: ["plasmaflow.definition", "plasmaflow.reports"],
         },
         .{
             name: "plasmaflow.runtime",
@@ -34,7 +43,7 @@ priv fn policy() -> Vec<Rule> {
         .{
             name: "plasmaflow",
             path: "packages/sdk",
-            deps: ["plasmaflow.definition", "plasmaflow.runtime"],
+            deps: ["plasmaflow.definition", "plasmaflow.reports", "plasmaflow.runtime"],
         },
         .{ name: "plasmaflow.api", path: "packages/api", deps: ["plasmaflow.types"] },
         .{

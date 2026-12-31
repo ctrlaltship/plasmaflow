@@ -1,0 +1,164 @@
+namespace plasmaflow.reports
+
+@derive(Copy, Eq, Hash)
+priv enum Item { Empty, Left, Right, Explanation, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct Pair {
+    priv first: Item = .Empty,
+    priv second: Item = .Empty,
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Action { Left, Right, Explain, Duplicate, Change, Foreign }
+
+@derive(Copy)
+priv struct PublicationSpec {}
+
+impl verify.Named<Action> for PublicationSpec {
+    fn action_name(_model: Self, action: Action) -> str { action.name().clone() }
+}
+
+priv fn append(pair: Pair, action: Action) -> Pair {
+    let item: Item = match action {
+        .Left => .Left,
+        .Right => .Right,
+        .Explain => .Explanation,
+        _ => return pair,
+    }
+    if pair.first == .Empty { return Pair { first: item } }
+    if pair.second == .Empty { return Pair { first: pair.first, second: item } }
+    pair
+}
+
+impl verify.Model<Pair, Action> for PublicationSpec {
+    fn init(_model: Self, mut out: Vec<Pair>) { out.push(Pair {}) }
+
+    fn actions(_model: Self, pair: Pair, mut out: Vec<Action>) {
+        out.push(.Left)
+        out.push(.Right)
+        out.push(.Explain)
+        out.push(.Foreign)
+        if pair.first != .Empty { out.push(.Duplicate); out.push(.Change) }
+    }
+
+    fn step(_model: Self, pair: Pair, action: Action) -> Option<Pair> {
+        .Some(append(pair, action))
+    }
+
+    fn check(_model: Self, pair: Pair, mut out: Vec<verify.FailureId>) {
+        if pair.first == .Invalid || pair.second == .Invalid || (pair.first == .Empty && pair.second != .Empty) {
+            out.push(verify.FailureId.invariant("publication", .Custom("invalid prefix")))
+        }
+    }
+}
+
+priv fn item_at(log: Vec<Publication>, position: u64) -> Item {
+    let .Some(fact) = log.get_view(position) else { return .Empty }
+    if fact.revision != position + 1 { return .Invalid }
+    match fact.entry.content {
+        .Report(note) if note.scope == "left" => .Left,
+        .Report(note) if note.scope == "right" => .Right,
+        .Explain { .. } => .Explanation,
+        _ => .Invalid,
+    }
+}
+
+priv fn candidate(log: Vec<Publication>, action: Action, revision: u64) -> Entry {
+    let address = "event-$revision"
+    match action {
+        .Left => report(address, "left", address),
+        .Right => report(address, "right", address),
+        .Explain => Entry { address, content: .Explain { scope: "", text: "ok" } },
+        .Duplicate => log[0].entry.clone(),
+        .Change => report("changed", "left", "changed"),
+        .Foreign => Entry {
+            address, content: .Artifact(.Saved(.{ owner: .{ run: 2 }, address: "file", ordinal: 1, bytes: 1 })),
+        },
+    }
+}
+
+priv struct PublicationReader {
+    priv log: Vec<Publication> = [],
+    priv last: Result<Applied, Error> = .Err(.Invalid),
+    priv left: u64 = 0,
+    priv right: u64 = 0,
+    priv mutate: bool,
+}
+
+impl verify.Snapshot<Vec<Publication>> for PublicationReader {
+    fn save(reader: Self) -> Vec<Publication> { reader.log.clone() }
+    fn restore(mut reader: Self, move log: Vec<Publication>) { reader.log = move log }
+}
+
+priv fn latest_revision(index: Projection, scope: str) -> u64 {
+    if index.latest(scope, "status") is .Some(fact) { return fact.revision }
+    0
+}
+
+impl verify.Sut<Pair, Action> for PublicationReader {
+    fn reset(mut reader: Self) { reader.log = [] }
+
+    fn apply(mut reader: Self, action: Action) fails { verify.Refused } {
+        let index = Projection.new(.{ run: 1 }, .{ events: 2 })
+        for fact in reader.log {
+            let _ = index.apply(fact.revision, fact.entry.clone()) catch { _ => fail verify.Refused {} }
+        }
+        let revision: u64 = if action == .Duplicate || action == .Change { 1 } else { index.revision() + 1 }
+        let entry = candidate(reader.log, action, revision)
+        reader.last = try index.apply(revision, move entry)
+        let page = index.page(0, MAX_PAGE) catch { _ => fail verify.Refused {} }
+        reader.log = page.to_vec()
+        reader.left = latest_revision(index, "left")
+        reader.right = latest_revision(index, "right")
+        if reader.mutate && action == .Right { reader.left = reader.right }
+    }
+
+    fn observe(reader: Self) -> Pair {
+        Pair { first: item_at(reader.log, 0), second: item_at(reader.log, 1) }
+    }
+}
+
+priv fn expected_head(pair: Pair, item: Item) -> u64 {
+    if pair.second == item { return 2 }
+    if pair.first == item { return 1 }
+    0
+}
+
+priv fn consistent(pair: Pair, action: Action, reader: PublicationReader) -> bool {
+    let expected: Result<Applied, Error> = match action {
+        .Foreign => .Err(.Denied),
+        .Change => .Err(.Conflict),
+        .Duplicate => .Ok(.Duplicate),
+        _ => if pair.second == .Empty { .Ok(.Fresh) } else { .Err(.Limit) },
+    }
+    let next = append(pair, action)
+    if reader.last != expected || reader.left != expected_head(next, .Left)
+        || reader.right != expected_head(next, .Right) || reader.log.len() > 2 { return false }
+    if reader.log.get_view(0) is .Some(first) && first.previous.is_some() { return false }
+    if reader.log.get_view(1) is .Some(second) {
+        let replaced = next.first == next.second && (next.first == .Left || next.first == .Right)
+        return second.previous == (if replaced { .Some(1) } else { .None })
+    }
+    true
+}
+
+priv fn check_projection(mutate: bool) -> verify.Proof<Action> needs { std.test.Asserts } {
+    let spec = verify.spec<PublicationSpec, Pair, Action>(PublicationSpec {})
+    let found = spec.try_explore(.{ name: "scoped publications" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 13, edges: 76, depth: 3, .. } }
+    let reader = PublicationReader { mutate }
+    spec.try_refine_out(
+        found.space, mut reader, .{ name: "projection" }, { pair => pair }, consistent,
+    )
+}
+
+test "all two-publication prefixes preserve scoped heads, links and refusals" {
+    check_projection(false).assert_proved()
+}
+
+test "a projection collapsing two scoped heads violates output refinement" {
+    assert check_projection(true) is .Violated { .. }
+}

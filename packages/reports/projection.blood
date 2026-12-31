@@ -1,0 +1,89 @@
+namespace plasmaflow.reports
+
+@derive(Copy, Eq)
+pub struct Budget {
+    pub events: u64 = 100000,
+    pub bytes: u64 = 16777216,
+}
+
+@derive(Copy, Eq)
+pub enum Applied { Fresh, Duplicate }
+
+@derive(Eq, std.Json)
+pub struct Publication {
+    pub revision: u64,
+    pub previous: Option<u64>,
+    pub entry: Entry,
+}
+
+/// Only history readers populate this derived index. A sparse revision is the
+/// source revision of one committed fact, independent of the number of reports.
+pub struct Projection {
+    priv owner: Owner,
+    priv budget: Budget,
+    priv bytes: u64 = 0,
+    priv head: u64 = 0,
+    priv events: Vec<Publication> = [],
+    priv revisions: Map<u64, u64>,
+    priv addresses: Set<str>,
+    priv scopes: Map<str, Map<str, u64>>,
+}
+
+pub fn Projection.new(owner: Owner, budget: Budget) -> Projection {
+    Projection { owner, budget, revisions: Map.new(), addresses: Set.new(), scopes: Map.new() }
+}
+
+pub fn Projection.len(index: Projection) -> u64 { index.events.len() }
+pub fn Projection.bytes(index: Projection) -> u64 { index.bytes }
+pub fn Projection.revision(index: Projection) -> u64 { index.head }
+
+pub fn Projection.at(index: Projection, revision: u64) -> Option<view Publication> {
+    let .Some(position) = index.revisions.lookup(revision) else { return .None }
+    index.events.get_view(position)
+}
+
+pub fn Projection.latest(index: Projection, scope: str, id: str) -> Option<view Publication> from { index } {
+    let .Some(reports) = index.scopes.get_view(scope) else { return .None }
+    let .Some(position) = reports.lookup(id) else { return .None }
+    index.events.get_view(position)
+}
+
+pub const MAX_PAGE: u64 = 256
+
+/// Page by zero-based event position. Previously published positions never shift.
+pub fn Projection.page(index: Projection, start: u64, count: u64) -> [Publication] fails { Error } {
+    if count == 0 || count > MAX_PAGE || start > index.len() { fail .Range }
+    let end = start + std.num.min(index.len() - start, count)
+    index.events.view_of()[start..end]
+}
+
+pub fn Projection.apply(mut index: Projection, revision: u64, move entry: Entry)
+    -> Applied fails { Error } {
+    if revision == 0 { fail .Invalid }
+    if revision <= index.head {
+        let .Some(prior) = index.at(revision) else { fail .OutOfOrder }
+        if prior.entry != entry { fail .Conflict }
+        return .Duplicate
+    }
+    let additional = metadata_bytes(entry, index.owner)?
+    if index.len() >= index.budget.events || additional > index.budget.bytes - index.bytes {
+        fail .Limit
+    }
+    if !index.addresses.insert(entry.address.clone()) { fail .Conflict }
+    let position = index.len()
+    let previous = update_report(mut index, entry.content, position)
+    index.revisions.insert(revision, position)
+    index.events.push(.{ revision, previous, entry })
+    index.bytes += additional
+    index.head = revision
+    .Fresh
+}
+
+priv fn update_report(mut index: Projection, content: Content, position: u64) -> Option<u64> {
+    let .Report(note) = content else { return .None }
+    let previous: Option<u64> = .None
+    if index.latest(note.scope, note.id) is .Some(prior) { previous = .Some(prior.revision) }
+    let slot = index.scopes.ensure_str(note.scope, Map.new())
+    index.scopes.with_value_mut(slot, { mut reports => reports.insert(note.id.clone(), position) })
+    previous
+}
