@@ -42,7 +42,7 @@ The SQL adapter depends on the first-party `sql` package. Only a host that opens
 | [`api`](../packages/api/package.blood) | Start, inspection and control messages, limits, clock and gateway interfaces | definition, inbox, types |
 | [`client`](../packages/client/package.blood) | Launch, lookup and creation of commands bound to an expected revision | api, inbox, types |
 | [`certify`](../packages/certify/package.blood) | Reachable worker decisions, finite resource bounds, safety rules, progress and witnesses | plasmaflow, api, definition, durable, engine, history, store, worker |
-| [`catalog`](../packages/catalog/package.blood) | Immutable releases, input normalization, checked admission and pin reconstruction | plasmaflow, activation, api, certify, codec, durable, runner, store, triggers, worker |
+| [`catalog`](../packages/catalog/package.blood) | Author documents, immutable releases, input normalization, checked admission and pin reconstruction | plasmaflow, activation, api, certify, codec, durable, runner, store, triggers, worker |
 | [`placement`](../packages/placement/package.blood) | Live worker authorization for the selected release and its requirements | activation, api, catalog, definition, dispatch, runner |
 | [`triggers`](../packages/triggers/package.blood) | Event and schedule evaluation, input mapping and overlap decisions | api, codec |
 
@@ -50,7 +50,7 @@ The SQL adapter depends on the first-party `sql` package. Only a host that opens
 
 | Package | Owns | Direct dependencies |
 | :--- | :--- | :--- |
-| [`codec`](../packages/codec/package.blood) | Strict bounded JSON, exact typed encodings and duplicate key checks | None |
+| [`codec`](../packages/codec/package.blood) | Bounded JSON, authored defaults, canonical frames and duplicate key checks | None |
 | [`effects`](../packages/effects/package.blood) | Classifying operation evidence under retry and cancellation policy | None |
 | [`scheduler`](../packages/scheduler/package.blood) | Deadline arithmetic and due checks | None |
 | [`leases`](../packages/leases/package.blood) | Worker claim, renewal, expiry and release | None |

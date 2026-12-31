@@ -1,0 +1,85 @@
+namespace plasmaflow.codec
+
+@derive(Eq, std.Json)
+priv struct Item { priv label: str, priv count: u64 = 1 }
+
+@derive(Eq, std.Json)
+priv struct Order { priv lines: Vec<Item> }
+
+test "source decoding allows defaults only at omitted fields" {
+    let source = Source.parse(r#" { "lines": [ { "label": "item" } ] } "#)?
+    let order = source.decode<Order>()?
+    assert order.lines.len() == 1 && order.lines[0] == Item { label: "item", count: 1 }
+    assert (try source.decode<Order>(.Exact)) is .Err(.NonCanonical)
+    let complete = Source.parse(r#"{"lines":[{"count":1,"label":"it\u0065m"}]}"#)?
+    assert complete.decode<Order>(.Exact)? == order
+    let extra = Source.parse(r#"{"lines":[{"label":"item","size":1}]}"#)?
+    assert (try extra.decode<Order>()).is_err()
+    assert (try extra.decode<Order>(.Exact)).is_err()
+}
+
+test "field decoding shares whole document validation across siblings" {
+    let source = Source.parse(r#"{"first":{"label":"one"},"second":{"label":"two","count":2}}"#)?
+    assert source.decode_field<Item>("first")?.count == 1
+    assert (try source.decode_field<Item>("first", .Exact)) is .Err(.NonCanonical)
+    assert source.decode_field<Item>("second", .Exact)?.count == 2
+    assert (try source.decode_field<Item>("third")) is .Err(.Malformed)
+    assert (try Source.parse(r#"{"first":true,"other":[{"a":1,"\u0061":2}]}"#)) is .Err(.DuplicateField)
+    assert (try Source.parse(r#"{"first":true,"other":"\uD800"}"#)) is .Err(.Malformed)
+}
+
+test "source limits apply before parsing and again after default expansion" {
+    let padding = std.text.repeat(" ", MAX_PAYLOAD_BYTES - 2)
+    assert Source.parse("$padding{}")?.root().is_object()
+    assert (try Source.parse("$padding{} ")) is .Err(.TooLarge)
+    let label = std.text.repeat("x", MAX_PAYLOAD_BYTES - r#"{"label":""}"#.len())
+    let source = Source.parse("{\"label\":\"$label\"}")?
+    assert (try source.decode<Item>()) is .Err(.TooLarge)
+}
+
+test "source whitespace and defaults cannot relax a canonical stored value" {
+    let input = r#" { "label": "one" } "#
+    let row = Source.parse(input)?.decode<Item>()?
+    assert row.count == 1
+    assert (try decode<Item>(input, MAX_PAYLOAD_BYTES)) is .Err(.NonCanonical)
+    assert (try document(input)) is .Err(.NonCanonical)
+    assert decode<Item>(std.json.encode(row), MAX_PAYLOAD_BYTES)? == row
+}
+
+priv fn object_keys(width: u64, first: u64, second: u64) -> str {
+    let text = "{"
+    for index in 0..width {
+        if index > 0 { text.push(",") }
+        if index == first { text.push(r#""a":0"#) }
+        else if index == second { text.push(r#""\u0061":1"#) }
+        else { text.push("\"key-$index\":$index") }
+    }
+    text.push("}")
+    move text
+}
+
+test "all duplicate key positions fail on either side of the small record bound" {
+    for width in 0..(INLINE_FIELDS + 3) {
+        let distinct = object_keys(width, width, width)
+        let _ = Source.parse("[$distinct,$distinct]")?
+        for first in 0..width {
+            for second in (first + 1)..width {
+                let repeated = object_keys(width, first, second)
+                let input = "[$distinct,$repeated]"
+                assert (try Source.parse(input)) is .Err(.DuplicateField)
+                assert (try document(input)) is .Err(.DuplicateField)
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn validate_small_fields(doc: std.json.Doc) fails { Error } {
+    unique_members(doc.root())?
+}
+
+test "validating a prepared small record borrows every decoded key" {
+    let record = object_keys(INLINE_FIELDS, INLINE_FIELDS, INLINE_FIELDS)
+    let doc = std.json.Doc.parse("[$record,$record]")?
+    validate_small_fields(doc)?
+}

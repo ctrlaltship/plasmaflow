@@ -33,14 +33,23 @@ priv fn parse(text: str, limit: u64) -> std.json.Doc fails { Error } {
     std.json.Doc.parse_with(text, .{ max_depth: MAX_DEPTH, surrogates: .Reject }) catch { _ => fail .Malformed }
 }
 
+/// At most six comparisons avoid a set and owned key strings on small records.
+priv const INLINE_FIELDS: u64 = 4
+
 /// An opaque JSON body preserves object order and the exact spelling of numbers.
 priv fn unique_members(node: std.json.DocNode) fails { Error } {
     if node.is_object() {
         if node.len() > MAX_FIELDS { fail .TooLarge }
         let fields = node.fields()
+        let inline = node.len() <= INLINE_FIELDS
         let seen: Set<str> = Set.new()
         while fields.next(node) is .Some(field) {
-            if !seen.insert(field.key_str()) { fail .DuplicateField }
+            if inline {
+                let later = fields
+                while later.next(node) is .Some(other) {
+                    if field.key() == other.key() { fail .DuplicateField }
+                }
+            } else if !seen.insert(field.key_str()) { fail .DuplicateField }
             unique_members(field.value)?
         }
     } else if node.is_array() {

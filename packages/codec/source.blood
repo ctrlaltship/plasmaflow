@@ -1,0 +1,67 @@
+namespace plasmaflow.codec
+
+/// Authored JSON permits whitespace and field reordering. Journal frames
+/// and payloads keep their existing byte-for-byte canonical contracts.
+pub struct Source {
+    priv document: std.json.Doc,
+}
+
+@derive(Copy, Eq)
+pub enum Fields { AllowDefaults, Exact }
+
+pub fn Source.parse(text: str) -> Source fails { Error } {
+    let doc = parse(text, MAX_PAYLOAD_BYTES)?
+    if doc.encode().len() > MAX_PAYLOAD_BYTES { fail .TooLarge }
+    unique_members(doc.root())?
+    Source { document: doc }
+}
+
+pub fn Source.root(source: Source) -> std.json.DocNode from { source } { source.document.root() }
+
+/// Only the decoded side may have extra fields, supplied by schema defaults.
+/// Equal member counts make this check symmetric for exact documents.
+priv fn compare_fields(given: std.json.DocNode, decoded: std.json.DocNode, fields: Fields) fails { Error } {
+    if given.kind() != decoded.kind() { fail .NonCanonical }
+    if given.is_object() {
+        if fields == .Exact && given.len() != decoded.len() { fail .NonCanonical }
+        let entries = given.fields()
+        let expected = decoded.fields()
+        while entries.next(given) is .Some(entry) {
+            if expected.next(decoded) is .Some(member) && member.key() == entry.key() {
+                compare_fields(entry.value, member.value, fields)?
+            } else {
+                let .Some(value) = decoded.get(entry.key_str()) else { fail .NonCanonical }
+                compare_fields(entry.value, value, fields)?
+            }
+        }
+    } else if given.is_array() {
+        if given.len() != decoded.len() { fail .NonCanonical }
+        let left = given.elems()
+        let right = decoded.elems()
+        while left.next(given) is .Some(item) {
+            let .Some(value) = right.next(decoded) else { fail .NonCanonical }
+            compare_fields(item, value, fields)?
+        }
+    } else if given.is_str() {
+        if given.as_str_bytes() != decoded.as_str_bytes() { fail .NonCanonical }
+    } else if given.raw_bytes() != decoded.raw_bytes() { fail .NonCanonical }
+}
+
+priv fn checked<T: std.Json>(original: std.json.DocNode, move value: T, fields: Fields) -> T fails { Error } {
+    if encoded_size(value) > MAX_PAYLOAD_BYTES { fail .TooLarge }
+    let decoded = parse(std.json.encode(value), MAX_PAYLOAD_BYTES)?
+    compare_fields(original, decoded.root(), fields)?
+    move value
+}
+
+pub fn Source.decode<T: std.Json>(source: Source, fields: Fields = .AllowDefaults) -> T fails { Error } {
+    let value = source.document.decode<T>() catch { _ => fail .Malformed }
+    checked(source.root(), move value, fields)?
+}
+
+pub fn Source.decode_field<T: std.Json>(source: Source, name: str, fields: Fields = .AllowDefaults)
+    -> T fails { Error } {
+    let .Some(node) = source.root().get(name) else { fail .Malformed }
+    let value = std.json.decode<T>(node.encode()) catch { _ => fail .Malformed }
+    checked(node, move value, fields)?
+}

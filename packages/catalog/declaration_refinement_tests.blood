@@ -1,0 +1,165 @@
+namespace plasmaflow.catalog
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Supplied { Missing, Yes, No, Quoted, Duplicate }
+
+@derive(Copy, Eq)
+priv struct Delivery {
+    priv task_owned: bool,
+    priv defaulted: bool,
+    priv input: Supplied,
+    priv task: Supplied,
+}
+
+@derive(Copy, Eq)
+priv enum Reading { Duplicate, Rejected, Value(bool) }
+
+/// Only the declared source can supply this Boolean. Undeclared extra
+/// values are rejected even when both sources supply exactly the same bit.
+priv fn expected_reading(delivery: Delivery) -> Reading {
+    if delivery.input == .Duplicate || delivery.task == .Duplicate { return .Duplicate }
+    let chosen = if delivery.task_owned { delivery.task } else { delivery.input }
+    let unused = if delivery.task_owned { delivery.input } else { delivery.task }
+    if unused != .Missing { return .Rejected }
+    match chosen {
+        .Yes => .Value(true),
+        .No => .Value(false),
+        .Missing if delivery.defaulted => .Value(false),
+        _ => .Rejected,
+    }
+}
+
+@derive(Copy)
+priv struct Sources {}
+
+impl verify.Named<Delivery> for Sources {
+    fn action_name(_model: Self, d: Delivery) -> str {
+        "task-${d.task_owned}-default-${d.defaulted}-${d.input.name()}-${d.task.name()}"
+    }
+}
+
+impl verify.Model<bool, Delivery> for Sources {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<Delivery>) {
+        for task_owned in [false, true] {
+            for defaulted in [false, true] {
+                for input in Supplied.values() {
+                    for task in Supplied.values() { out.push(.{ task_owned, defaulted, input, task }) }
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _d: Delivery) -> Option<bool> { .Some(state) }
+    fn check(_model: Self, _state: bool, mut _broken: Vec<verify.FailureId>) {}
+}
+
+priv fn supplied_json(value: Supplied) -> str {
+    match value {
+        .Missing => "{}",
+        .Yes => r#"{"approved":true}"#,
+        .No => r#"{"approved":false}"#,
+        .Quoted => r#"{"approved":"true"}"#,
+        .Duplicate => r#"{"approved":false,"\u0061pproved":true}"#,
+    }
+}
+
+priv fn approval_source(delivery: Delivery) -> str {
+    let field = Field { name: "approved", kind: .Boolean }
+    if delivery.task_owned { field.origin = .Task("approved") }
+    if delivery.defaulted { field.fallback = .Some(.Boolean(false)) }
+    let project = Project {
+        release: .{ id: "articles", version: "1" }, default_workflow: "review",
+        workflows: [.{
+            id: "review", version: "1", program: 8, inputs: [field],
+            entry: .Finite([
+                .Choose {
+                    name: "decision", condition: .{ input: "approved", equals: .Boolean(true) },
+                    branch: .{ yes: 1, no: 2 },
+                },
+                .Return(true), .Return(false),
+            ]),
+        }],
+    }
+    let text = std.json.encode(project)
+    let input = supplied_json(delivery.input)
+    let task = supplied_json(delivery.task)
+    "{ \"format\": 1, \"project\": $text, \"task\": $task, \"inputs\": $input }"
+}
+
+@derive(Copy, Eq)
+priv enum ReaderFault { None, Exchange, AllowByDefault }
+
+priv fn restored_decision(registry: Registry, admission: Admission) -> Reading fails { verify.Refused } {
+    let start = admission.start_request()
+    let fresh = registry.restore(start) catch { _ => fail verify.Refused {} }
+    let authority = Authority { binding: fresh.binding(), environment: "local", pool: "default" }
+    let history = plasmaflow.history.History.new()
+    let snapshot = plasmaflow.activation.Snapshot { base: .{ run: 3, program: 8, revision: 1 }, history }
+    let proposal = fresh.activate(snapshot, authority) catch { _ => fail verify.Refused {} }
+    let .Request(step) = proposal.decision else { fail verify.Refused {} }
+    if step.name != "decision" { fail verify.Refused {} }
+    if step.action == .Record("true") { return .Value(true) }
+    if step.action == .Record("false") { return .Value(false) }
+    fail verify.Refused {}
+}
+
+priv fn read_delivery(delivery: Delivery, fault: ReaderFault) -> Reading fails { verify.Refused } {
+    let parsed = Declaration.from_json(approval_source(delivery)) catch {
+        DeclarationError.Data(.DuplicateField) => return .Duplicate,
+        _ => fail verify.Refused {},
+    }
+    if fault == .Exchange { std.mem.swap(mut parsed.submission.values, mut parsed.submission.task) }
+    if fault == .AllowByDefault { parsed.project.workflows[0].inputs[0].fallback = .Some(.Boolean(true)) }
+    let selector = Selector { project: parsed.project.release.clone() }
+    let registry = Registry.new()
+    registry.publish(move parsed.project) catch { _ => fail verify.Refused {} }
+    let admission = registry.admit(selector, parsed.submission, 3, .Checked) catch {
+        Error.BadInput | Error.MissingInput | Error.UnknownInput => return .Rejected,
+        _ => fail verify.Refused {},
+    }
+    restored_decision(registry, admission)?
+}
+
+@derive(Copy)
+priv struct Reader { priv reading: Reading = .Rejected, priv fault: ReaderFault }
+
+impl verify.Snapshot<bool> for Reader {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.reading = .Rejected }
+}
+
+impl verify.Sut<bool, Delivery> for Reader {
+    fn reset(mut sut: Self) { sut.reading = .Rejected }
+    fn apply(mut sut: Self, delivery: Delivery) fails { verify.Refused } {
+        sut.reading = read_delivery(delivery, sut.fault)?
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+priv fn prove_ownership(fault: ReaderFault) -> verify.Proof<Delivery> needs { std.test.Asserts } {
+    let spec = verify.spec<Sources, bool, Delivery>(Sources {})
+    let found = spec.try_explore(.{ name: "sources" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 100, depth: 1, .. } }
+    let reader = Reader { fault }
+    spec.try_refine_out(
+        found.space, mut reader, .{ name: "declaration" },
+        { state => state },
+        { _state, delivery, sut => sut.reading == expected_reading(delivery) },
+    )
+}
+
+test "declaration ownership survives decoding, admission, restoration and activation" {
+    prove_ownership(.None).assert_proved()
+}
+
+test "declaration ownership catches exchanged input and task records" {
+    verify.breaks("source", prove_ownership(.Exchange), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "declaration ownership catches a default that grants approval" {
+    verify.breaks("default", prove_ownership(.AllowByDefault), kind: .Some(.ConformOutput)).assert_caught()
+}

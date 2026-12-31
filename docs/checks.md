@@ -130,6 +130,25 @@ The worker must request each named step in order with the matching branch kind. 
 
 Reports exclude input and task values, request payloads, operation replies and source file paths. Treat identifiers, branch choices, coverage, return bits, and size bounds as observable. They can reveal information about sensitive submissions. Keep secrets out of names, and protect the source files and reports accordingly.
 
+## Load a declaration from Blood
+
+Pass the text of [review.json](../examples/checks/review.json) to [`Declaration.from_json`](../packages/catalog/declaration.blood). The catalog accepts the same document as the CLI. This example checks the default workflow without granting permission to run it.
+
+```blood
+pub fn inspect_review(text: str, run: u64) -> plasmaflow.certify.Inspection
+    fails { plasmaflow.catalog.DeclarationError, plasmaflow.catalog.Error } {
+    let source = plasmaflow.catalog.Declaration.from_json(text)?
+    let selector = plasmaflow.catalog.Selector { project: source.project.release.clone() }
+    let registry = plasmaflow.catalog.Registry.new()
+    registry.publish(move source.project)?
+    registry.inspect_with_replay(selector, source.submission, run)?
+}
+```
+
+The caller owns file access. The parser accepts whitespace, reordered keys and omitted defaults. It rejects duplicate or unknown keys and checks the byte limit again after expanding defaults. The parser returns the project and submission. Publishing validates the release. [Checked admission](admission.md) still requires a proof for the chosen workflow, submission and run ID.
+
+Treat the document as an authoring input. A live host must choose a trusted release and supply trusted task fields. A `task` member in a file records test data and cannot authenticate a caller. The [ownership check](proofs/index.md#workflow-verification-for-authors) covers both sources through worker activation.
+
 ## Reuse a check from Blood
 
 Call [`Registry.inspect_with_replay`](../packages/catalog/diagnostics.blood) when several traces refer to the same workflow and submission. For example, with a registered workflow, a selected run ID and a submission, an application can replay its coverage paths.

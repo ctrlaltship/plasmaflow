@@ -1,0 +1,36 @@
+namespace plasmaflow.catalog
+
+priv const DRAFT: str = r#"{"release":{"version":"1","id":"p"},"default_workflow":"x","workflows":[{"id":"x","version":"1","program":1,"entry":{"Finite":{"0":[{"Return":{"0":true}}]}}}]}"#
+
+test "reading an authored declaration supplies data and leaves admission explicit" {
+    let source = Declaration.from_json("{ \"project\": $DRAFT, \"format\": 1 }")?
+    assert source.submission == Submission {}
+    let selector = Selector { project: source.project.release.clone() }
+    let registry = Registry.new()
+    assert (try registry.admit(selector, source.submission, 1, .Checked)) is .Err(.Missing)
+    registry.publish(move source.project)?
+    let checked = registry.admit(selector, source.submission, 1, .Checked)?
+    assert checked.evidence() is .Some(proof) && proof.terminals == 1
+    let restored = registry.restore(checked.start_request())?
+    assert restored.evidence() == checked.evidence()
+}
+
+test "valid declaration syntax cannot authorize an invalid release" {
+    let parsed = Declaration.from_json(r#"{"format":1,"project":{"release":{"id":"a","version":"1"},"workflows":[],"default_workflow":"x"}}"#)?
+    let registry = Registry.new()
+    let release = parsed.project.release.clone()
+    assert (try registry.publish(move parsed.project)).is_err()
+    assert (try registry.project(release)) is .Err(.Missing)
+}
+
+test "declaration errors separate schema drift from data and input failures" {
+    assert (try Declaration.from_json(r#"{"format":2}"#)) is .Err(.Format)
+    assert (try Declaration.from_json(r#"{"format":1,"project":{},"evidence":{}}"#)) is .Err(.UnknownField)
+    assert (try Declaration.from_json(r#"{"format":1,"project":{}}"#)) is .Err(.Project)
+    assert (try Declaration.from_json(r#"{"format":1,"project":{"release":{"id":"a","version":"1","other":1},"workflows":[],"default_workflow":"x"}}"#)) is .Err(.UnknownField)
+    assert (try Declaration.from_json(r#"{"format":1,"\u0066ormat":1}"#)) is .Err(.Data(.DuplicateField))
+    assert (try Declaration.from_json(r#"{"format":1,"project":"\uD800"}"#)) is .Err(.Data(.Malformed))
+    let bad = "{\"format\":1,\"project\":$DRAFT,\"inputs\":{\"x\":null}}"
+    assert (try Declaration.from_json(bad)) is .Err(.Input(.BadInput))
+    assert (try Declaration.from_json(std.text.repeat(" ", plasmaflow.codec.MAX_PAYLOAD_BYTES + 1))) is .Err(.Data(.TooLarge))
+}

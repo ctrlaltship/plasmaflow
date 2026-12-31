@@ -59,7 +59,7 @@ priv fn decode_suite(text: str) -> Suite fails { Fault } {
     if !cases.is_array() { fail .Cases(.Malformed) }
     if cases.len() == 0 { fail .Cases(.Empty) }
     if cases.len() > MAX_CASES { fail .Cases(.Limit) }
-    typed<Suite>(root, .Cases(.Malformed), true)?
+    typed<Suite>(doc, .Cases(.Malformed), .Exact)?
 }
 
 /// Reserve the trailing newline written by the host. An exported suite must

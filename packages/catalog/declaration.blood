@@ -1,0 +1,48 @@
+namespace plasmaflow.catalog
+
+pub const DECLARATION_FORMAT: u32 = 1
+
+/// A document carries data only. Publishing validates the release and
+/// admitting a submission constructs its own checked executable.
+@derive(Eq)
+pub struct Declaration {
+    pub project: Project,
+    pub submission: Submission,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DeclarationError {
+    Format, UnknownField, Project, Data(plasmaflow.codec.Error), Input(Error),
+}
+
+priv fn arguments(root: std.json.DocNode, key: str) -> Vec<plasmaflow.certify.Argument> fails { DeclarationError } {
+    let .Some(node) = root.get(key) else { return [] }
+    input_fields(node) catch { reason => fail .Input(reason) }
+}
+
+priv fn header(root: std.json.DocNode) fails { DeclarationError } {
+    if !root.is_object() { fail .Format }
+    let .Some(version) = root.get("format") else { fail .Format }
+    if version.encode() != "$DECLARATION_FORMAT" { fail .Format }
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        match field.key_str() {
+            "format" | "project" | "inputs" | "task" => (),
+            _ => fail .UnknownField,
+        }
+    }
+    if root.get("project").is_none() { fail .Format }
+}
+
+pub fn Declaration.from_json(text: str) -> Declaration fails { DeclarationError } {
+    let source = plasmaflow.codec.Source.parse(text) catch { reason => fail .Data(reason) }
+    let root = source.root()
+    header(root)?
+    let project = source.decode_field<Project>("project") catch {
+        plasmaflow.codec.Error.NonCanonical => fail .UnknownField,
+        plasmaflow.codec.Error.Malformed => fail .Project,
+        reason => fail .Data(reason),
+    }
+    let submission = Submission { values: arguments(root, "inputs")?, task: arguments(root, "task")? }
+    Declaration { project, submission }
+}

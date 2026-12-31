@@ -50,3 +50,19 @@ pub fn bench_restore_checked(mut b: std.perf.Bencher) -> u64 {
     }
     bytes
 }
+
+/// Load a formatted release, its defaulted schema and one typed input.
+/// Publication and finite admission are timed separately.
+pub fn bench_read_declaration(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(registry) = try sample_registry() else { assert false; return 0 }
+    let .Ok(project) = try registry.project(sample_selector().project) else { assert false; return 0 }
+    let release = std.json.encode(project)
+    let text = "{ \"format\": 1, \"project\": $release, \"inputs\": { \"items\": 9 } }"
+    let total: u64 = 0
+    while b.step() {
+        let .Ok(parsed) = try Declaration.from_json(text) else { assert false; return 0 }
+        let .Unsigned(count) = parsed.submission.values[0].value else { assert false; return 0 }
+        total = total.wrapping_add((parsed.project.workflows[0].program + count).black_box())
+    }
+    total
+}

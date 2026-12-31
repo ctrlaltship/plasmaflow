@@ -15,21 +15,21 @@ priv fn scalar(node: std.json.DocNode) -> plasmaflow.certify.Value fails { Error
 
 /// Accept a canonical JSON object of primitive values with no duplicate keys.
 pub fn Submission.from_json(text: str) -> Submission fails { Error } {
-    plasmaflow.codec.validate(text) catch { _ => fail .BadInput }
-    let doc = std.json.Doc.parse_with(text, .{ max_depth: plasmaflow.codec.MAX_DEPTH, surrogates: .Reject }) catch {
-        _ => fail .BadInput,
-    }
-    let root = doc.root()
+    let doc = plasmaflow.codec.document(text) catch { _ => fail .BadInput }
+    Submission { values: input_fields(doc.root())? }
+}
+
+priv fn input_fields(root: std.json.DocNode) -> Vec<plasmaflow.certify.Argument> fails { Error } {
     if !root.is_object() { fail .BadInput }
     if root.len() > plasmaflow.certify.MAX_PARAMETERS { fail .Limit }
     let fields = root.fields()
-    let submission = Submission {}
+    let values: Vec<plasmaflow.certify.Argument> = Vec.with_capacity(root.len())
     while fields.next(root) is .Some(field) {
         let key = field.key_str()
         name(key)?
-        submission.values.push(.{ name: key, value: scalar(field.value)? })
+        values.push(.{ name: key, value: scalar(field.value)? })
     }
-    move submission
+    move values
 }
 
 priv fn check_arguments(values: Vec<plasmaflow.certify.Argument>) fails { Error } {

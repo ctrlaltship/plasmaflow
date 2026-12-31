@@ -36,80 +36,35 @@ priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { Fault } {
     data.to_str() catch { _ => fail .Utf8 }
 }
 
-/// Whitespace is allowed in authored files. Reuse the production duplicate
-/// key check before decoding defaults or projecting individual members.
-priv fn document(text: str) -> std.json.Doc fails { Fault } {
-    if text.len() > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .FileSize }
-    let parsed = std.json.Doc.parse_with(text, .{ max_depth: plasmaflow.codec.MAX_DEPTH, surrogates: .Reject }) catch { _ => fail .Json }
-    plasmaflow.codec.validate(parsed.encode()) catch {
-        plasmaflow.codec.Error.DuplicateField => fail .DuplicateKey,
-        plasmaflow.codec.Error.TooLarge => fail .FileSize,
-        _ => fail .Json,
-    }
-    move parsed
-}
-
-/// Reject a spelling or value that the derived decoder discarded or coerced.
-/// Only the decoded side may have extra fields, supplied by schema defaults.
-priv fn check_fields(given: std.json.DocNode, decoded: std.json.DocNode) fails { Fault } {
-    if given.kind() != decoded.kind() { fail .UnknownField }
-    if given.is_object() {
-        let fields = given.fields()
-        while fields.next(given) is .Some(field) {
-            let .Some(value) = decoded.get(field.key_str()) else { fail .UnknownField }
-            check_fields(field.value, value)?
-        }
-    } else if given.is_array() {
-        if given.len() != decoded.len() { fail .UnknownField }
-        let left = given.elems()
-        let right = decoded.elems()
-        while left.next(given) is .Some(item) {
-            let .Some(value) = right.next(decoded) else { fail .UnknownField }
-            check_fields(item, value)?
-        }
-    } else if given.encode() != decoded.encode() { fail .UnknownField }
-}
-
-priv fn typed<T: std.Json>(node: std.json.DocNode, error: Fault, exact_fields: bool = false) -> T fails { Fault } {
-    let value = std.json.decode<T>(node.encode()) catch { _ => fail error }
-    if plasmaflow.codec.encoded_size(value) > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .FileSize }
-    let actual = std.json.Doc.parse(std.json.encode(value)) catch { _ => fail error }
-    check_fields(node, actual.root())?
-    if exact_fields { check_fields(actual.root(), node)? }
-    move value
-}
-
-priv fn values(root: std.json.DocNode, key: str) -> Vec<plasmaflow.certify.Argument> fails { Fault } {
-    let .Some(node) = root.get(key) else { return [] }
-    let submission = plasmaflow.catalog.Submission.from_json(node.encode()) catch { reason => fail .Catalog(reason) }
-    move submission.values
-}
-
-priv fn validate_header(root: std.json.DocNode) fails { Fault } {
-    if !root.is_object() { fail .Format }
-    let .Some(version) = root.get("format") else { fail .Format }
-    if version.encode() != "${FORMAT}" { fail .Format }
-    let fields = root.fields()
-    while fields.next(root) is .Some(field) {
-        match field.key_str() {
-            "format" | "project" | "inputs" | "task" => (),
-            _ => fail .UnknownField,
-        }
+priv fn json_fault(reason: plasmaflow.codec.Error) -> Fault {
+    match reason {
+        .DuplicateField => .DuplicateKey,
+        .TooLarge => .FileSize,
+        .Malformed => .Json,
+        .NonCanonical => .UnknownField,
     }
 }
 
-priv struct Declaration {
-    priv project: plasmaflow.catalog.Project,
-    priv submission: plasmaflow.catalog.Submission,
+priv fn document(text: str) -> plasmaflow.codec.Source fails { Fault } {
+    plasmaflow.codec.Source.parse(text) catch { reason => fail json_fault(reason) }
 }
 
-priv fn declaration(text: str) -> Declaration fails { Fault } {
-    let doc = document(text)?
-    let root = doc.root()
-    validate_header(root)?
-    let .Some(node) = root.get("project") else { fail .Format }
-    let project = typed<plasmaflow.catalog.Project>(node, .Project)?
-    Declaration { project, submission: .{ values: values(root, "inputs")?, task: values(root, "task")? } }
+priv fn typed<T: std.Json>(source: plasmaflow.codec.Source, error: Fault,
+    fields: plasmaflow.codec.Fields = .AllowDefaults) -> T fails { Fault } {
+    source.decode<T>(fields) catch {
+        plasmaflow.codec.Error.Malformed => fail error,
+        reason => fail json_fault(reason),
+    }
+}
+
+priv fn declaration(text: str) -> plasmaflow.catalog.Declaration fails { Fault } {
+    plasmaflow.catalog.Declaration.from_json(text) catch {
+        plasmaflow.catalog.DeclarationError.Format => fail .Format,
+        plasmaflow.catalog.DeclarationError.UnknownField => fail .UnknownField,
+        plasmaflow.catalog.DeclarationError.Project => fail .Project,
+        plasmaflow.catalog.DeclarationError.Data(reason) => fail json_fault(reason),
+        plasmaflow.catalog.DeclarationError.Input(reason) => fail .Catalog(reason),
+    }
 }
 
 priv fn load(text: str, workflow: Option<str>) -> Source fails { Fault } {
@@ -125,5 +80,5 @@ priv fn parse_trace(text: str) -> plasmaflow.certify.Trace fails { Fault } {
     let root = doc.root()
     let .Some(steps) = root.get("steps") else { fail .Trace }
     if !steps.is_array() || steps.len() >= plasmaflow.certify.MAX_INSTRUCTIONS { fail .Trace }
-    typed<plasmaflow.certify.Trace>(root, .Trace)?
+    typed<plasmaflow.certify.Trace>(doc, .Trace)?
 }

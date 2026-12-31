@@ -33,6 +33,7 @@ The first target is a durable executor that can stop after **any** committed tra
 
 | Deliverable | Acceptance criteria | Current evidence |
 | :--- | :--- | :--- |
+| Embedded checks | Use the same declaration and diagnostics in a Blood application and the command line. Preserve field ownership and keep admission separate. | [Library example](checks.md#load-a-declaration-from-blood) and [input ownership](../packages/catalog/declaration_refinement_tests.blood) |
 | Named safety rules | Declare that `ship` requires an earlier positive `approval`. Evaluate the rule immediately before dispatch on every reachable prefix, including paths that merge. Report the result of each rule separately. | [Individual findings](checks.md#declare-a-check) and [approval example](../examples/checks/review.json) |
 | Recovery after approval | Check when a real dispatch permission can escape. Exercise worker replacement, an uncertain commit, duplicate delivery, retry and cancellation. | [Approval and dispatch](proofs/index.md#approval-and-dispatch) for one checked release, two votes and two attempts |
 | Coverage and diagnostics | Identify unreachable steps, branches and rule triggers. Show which edges the search visited and where it stopped. A rule whose trigger never fires must be flagged explicitly. | [Named missing edges](checks.md#read-the-result), [16 layouts](../packages/certify/coverage_refinement_tests.blood) and [unreached trigger](../examples/checks/unreached.json) |
