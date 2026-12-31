@@ -1,14 +1,20 @@
 namespace plasmaflow.certify
 
+@derive(Eq, std.Json)
+pub struct Confirmation { pub name: str, pub checks: u64 }
+
 /// An inspectable summary. The only holder of executable nodes is Checked.
 @derive(Eq, std.Json)
 pub struct Evidence {
     pub format: u32 = FORMAT,
+    pub edges: u64 = 0,
+    pub unreachable: Vec<u64> = [],
     pub prefixes: u64 = 0,
     pub transitions: u64 = 0,
     pub terminals: u64 = 0,
     pub maximum: Usage = .{},
     pub operations: Vec<str> = [],
+    pub confirmations: Vec<Confirmation> = [],
 }
 
 pub struct Checked {
@@ -44,7 +50,7 @@ priv struct Reach {
 
 /// Count the unfolded prefix tree before allocating a single history. Merged
 /// continuations retain the multiplicity of their distinct incoming replies.
-priv fn reachable(rules: Vec<Rule>, limits: plasmaflow.api.Limits, reserve: u64) -> Evidence fails { Error } {
+priv fn reachable(rules: Vec<Transition>, limits: plasmaflow.api.Limits, reserve: u64) -> Evidence fails { Error } {
     let states = Vec.filled<Reach>(rules.len(), Reach {})
     states[0].paths = 1
     states[0].maximum.bytes = reserve
@@ -52,7 +58,10 @@ priv fn reachable(rules: Vec<Rule>, limits: plasmaflow.api.Limits, reserve: u64)
     for pc in 0..rules.len() {
         let rule = rules[pc]
         let paths = states[pc].paths
-        if paths == 0 { continue }
+        if paths == 0 {
+            result.unreachable.push(pc)
+            continue
+        }
         let total = spend(states[pc].maximum, rule.cost, limits)?
         result.maximum = maxima(result.maximum, total)
         if rule.expected is .Request(step) {
@@ -76,6 +85,7 @@ priv fn reachable(rules: Vec<Rule>, limits: plasmaflow.api.Limits, reserve: u64)
 priv struct Prefix {
     priv pc: u64,
     priv history: plasmaflow.history.History,
+    priv path: Vec<Visit> = [],
 }
 
 priv fn observe(nodes: Vec<Node>, history: plasmaflow.history.History) -> plasmaflow.definition.Decision {
@@ -86,24 +96,30 @@ priv fn observe(nodes: Vec<Node>, history: plasmaflow.history.History) -> plasma
     move proposal.decision
 }
 
-priv fn extend(mut work: Vec<Prefix>, move prefix: Prefix, rule: Rule) fails { Error } {
+priv fn follow(mut prefix: Prefix, step: plasmaflow.definition.Step, edge: Edge, track: bool) {
+    if track { prefix.path.push(.{ pc: prefix.pc, branch: edge.branch }) }
+    prefix.history.append(.{ step: step.clone(), result: edge.reply.clone() })
+    prefix.pc = edge.next
+}
+
+priv fn extend(mut work: Vec<Prefix>, move prefix: Prefix, rule: Transition, track: bool) fails { Error } {
     let .Request(step) = rule.expected else { fail .Divergence }
     if rule.edges.is_empty() { fail .Divergence }
     for index in 1..rule.edges.len() {
-        let edge = rule.edges[index]
-        let history = prefix.history.clone()
-        history.append(.{ step: step.clone(), result: edge.reply.clone() })
-        work.push(.{ pc: edge.next, history })
+        let fork = prefix.clone()
+        follow(mut fork, step, rule.edges[index], track)
+        work.push(move fork)
     }
-    let first = rule.edges[0]
-    prefix.history.append(.{ step: step.clone(), result: first.reply.clone() })
-    work.push(.{ pc: first.next, history: move prefix.history })
+    follow(mut prefix, step, rule.edges[0], track)
+    work.push(move prefix)
 }
 
 /// The concrete observation includes full request bytes, policy, channel,
 /// timer, record and return value. A yield, stale prefix or bad result cannot
 /// masquerade as completion because the real worker seals the cursor.
-priv fn refine(nodes: Vec<Node>, rules: Vec<Rule>, expected: Evidence) -> Vec<CallSite> fails { Error } {
+priv fn refine(nodes: Vec<Node>, rules: Vec<Transition>, expected: Evidence, mut review: Review)
+    -> Vec<CallSite> fails { Error } {
+    let track = tracking(review)
     let calls: Vec<CallSite> = []
     let positions = Vec.filled<Vec<u64>>(rules.len(), [])
     let work: Vec<Prefix> = [Prefix { pc: 0, history: plasmaflow.history.History.new() }]
@@ -114,6 +130,7 @@ priv fn refine(nodes: Vec<Node>, rules: Vec<Rule>, expected: Evidence) -> Vec<Ca
         let .Some(rule) = rules.get_view(prefix.pc) else { fail .Divergence }
         visited += 1
         if visited > expected.prefixes || observe(nodes, prefix.history) != rule.expected { fail .Divergence }
+        if track { evaluate(mut review, rules, prefix.pc, prefix.path)? }
         if rule.expected is .Return(_) {
             terminals += 1
         } else {
@@ -121,7 +138,7 @@ priv fn refine(nodes: Vec<Node>, rules: Vec<Rule>, expected: Evidence) -> Vec<Ca
                 let position = prefix.history.len()
                 if !positions[prefix.pc].contains(position) { positions[prefix.pc].push(position) }
             }
-            extend(mut work, move prefix, rule)?
+            extend(mut work, move prefix, rule, track)?
         }
     }
     if visited != expected.prefixes || terminals == 0 || terminals != expected.terminals { fail .Divergence }
@@ -134,21 +151,55 @@ priv fn refine(nodes: Vec<Node>, rules: Vec<Rule>, expected: Evidence) -> Vec<Ca
     move calls
 }
 
-/// Every admission constructs a fresh witness for its exact normalized input.
-pub fn check(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>, limits: plasmaflow.api.Limits)
-    -> Checked fails { Error } {
+priv struct Plan {
+    priv nodes: Vec<Node>,
+    priv rules: Vec<Transition>,
+    priv evidence: Evidence,
+}
+
+priv fn prepare(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>, limits: plasmaflow.api.Limits)
+    -> Plan fails { Error } {
     validate(code, signature)?
     validate_arguments(signature, inputs)?
     let charges = costs(limits)?
-    let rules: Vec<Rule> = Vec.with_capacity(code.len())
+    let rules: Vec<Transition> = Vec.with_capacity(code.len())
     let nodes: Vec<Node> = Vec.with_capacity(code.len())
+    let edges: u64 = 0
     for instruction in code {
+        if branching(instruction) { edges += 2 } else if !(instruction is .Return(_)) { edges += 1 }
         let rule = specification(instruction, signature, inputs)?
         rule.cost = price(rule.expected, charges, limits.attempts)?
         rules.push(move rule)
         nodes.push(lower(instruction, signature, inputs)?)
     }
     let evidence = reachable(rules, limits, charges.reserve)?
-    let calls = refine(nodes, rules, evidence)?
-    Checked { nodes, evidence, calls }
+    evidence.edges = edges
+    Plan { nodes, rules, evidence }
+}
+
+priv struct Analysis {
+    priv plan: Plan,
+    priv calls: Vec<CallSite>,
+    priv review: Review,
+}
+
+priv fn analyze(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>, limits: plasmaflow.api.Limits,
+    invariants: Vec<Invariant>, coverage: bool) -> Analysis fails { Error } {
+    let plan = prepare(code, signature, inputs, limits)?
+    let assessment = review(code, invariants, coverage)?
+    let calls = refine(plan.nodes, plan.rules, plan.evidence, mut assessment)?
+    for finding in assessment.findings {
+        if finding.verdict == .Proved {
+            plan.evidence.confirmations.push(.{ name: finding.name.clone(), checks: finding.checks })
+        }
+    }
+    Analysis { plan, calls, review: assessment }
+}
+
+/// Every admission constructs a fresh witness for its exact normalized input.
+pub fn check(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>, limits: plasmaflow.api.Limits,
+    invariants: Vec<Invariant> = []) -> Checked fails { Error } {
+    let result = analyze(code, signature, inputs, limits, invariants, false)?
+    enforce(result.review.findings)?
+    Checked { nodes: move result.plan.nodes, evidence: move result.plan.evidence, calls: move result.calls }
 }

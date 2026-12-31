@@ -1,0 +1,139 @@
+namespace plasmaflow.cli
+
+priv const OK: u8 = 0
+priv const VIOLATED: u8 = 1
+priv const INCONCLUSIVE: u8 = 3
+
+@derive(std.Json)
+priv struct Target {
+    priv release: plasmaflow.catalog.Release,
+    priv workflow: str,
+    priv version: str,
+    priv program: u64,
+}
+
+@derive(Copy, std.Json)
+priv struct Bounds {
+    priv max_prefixes: u64 = plasmaflow.certify.MAX_PREFIXES,
+    priv max_instructions: u64 = plasmaflow.certify.MAX_INSTRUCTIONS,
+    priv max_invariants: u64 = plasmaflow.certify.MAX_INVARIANTS,
+    priv steps: u64,
+    priv signals: u32,
+    priv attempts_per_call: u32,
+    priv bytes: u64,
+    priv administrative_bytes: Option<u64>,
+}
+
+@derive(std.Json)
+priv struct Property {
+    priv name: str,
+    priv checks: u64,
+    priv verdict: str,
+    priv reason: Option<plasmaflow.certify.Reason> = .None,
+}
+
+@derive(std.Json)
+priv struct Coverage {
+    priv total: u64,
+    priv shown: u64,
+    priv omitted: u64,
+    priv truncated: bool,
+    priv paths: Vec<plasmaflow.certify.Trace> = [],
+}
+
+@derive(std.Json)
+priv struct Check {
+    priv format: u32 = FORMAT,
+    priv command: str = "check",
+    priv scope: str = "finite_worker_decisions_for_this_submission",
+    priv target: Target,
+    priv status: str,
+    priv safety: str,
+    priv progress_required: bool,
+    priv progress: plasmaflow.certify.Progress,
+    priv exit: u8,
+    priv limits: Bounds,
+    priv exhausted: bool,
+    priv error: Option<plasmaflow.certify.Error>,
+    priv evidence: Option<plasmaflow.certify.Evidence>,
+    priv properties: Vec<Property>,
+    priv coverage: Coverage,
+    priv counterexample: Option<Playback>,
+}
+
+priv fn selected_workflow(source: Source) -> view plasmaflow.catalog.Workflow fails { Fault } {
+    let project = source.registry.project(source.selector.project) catch { reason => fail .Catalog(reason) }
+    if source.selector.workflow is .Some(id) {
+        return project.workflow(id) catch { reason => fail .Catalog(reason) }
+    }
+    project.workflow(project.default_workflow) catch { reason => fail .Catalog(reason) }
+}
+
+priv fn target(source: Source) -> Target fails { Fault } {
+    let workflow = selected_workflow(source)?
+    Target {
+        release: source.selector.project.clone(), workflow: workflow.id.clone(),
+        version: workflow.version.clone(), program: workflow.program,
+    }
+}
+
+priv fn bounds(source: Source) -> Bounds fails { Fault } {
+    let limits = selected_workflow(source)?.limits
+    Bounds {
+        steps: limits.steps, signals: limits.signals, attempts_per_call: limits.attempts,
+        bytes: limits.bytes, administrative_bytes: limits.administrative_bytes,
+    }
+}
+
+priv fn inspect(source: Source) -> plasmaflow.certify.Report fails { Fault } {
+    source.registry.inspect(source.selector, source.submission) catch { reason => fail .Catalog(reason) }
+}
+
+priv fn properties(findings: Vec<plasmaflow.certify.Finding>) -> Vec<Property> {
+    let items: Vec<Property> = Vec.with_capacity(findings.len())
+    for finding in findings {
+        let reason: Option<plasmaflow.certify.Reason> = .None
+        let verdict = match finding.verdict {
+            .Proved => "proved",
+            .Violated => "violated",
+            .Inconclusive(cause) => {
+                reason = .Some(cause)
+                "inconclusive"
+            },
+        }
+        items.push(.{ name: finding.name.clone(), checks: finding.checks, verdict, reason })
+    }
+    move items
+}
+
+/// This limit affects display only. The checker has already searched every
+/// reachable prefix, or returned no evidence and an explicit diagnostic.
+priv fn coverage(paths: Vec<plasmaflow.certify.Trace>, limit: u64) -> Coverage {
+    let total = paths.len()
+    let shown = std.num.min(limit, total)
+    let visible = Coverage { total, shown, omitted: total - shown, truncated: shown < total }
+    for i in 0..shown { visible.paths.push(paths[i].clone()) }
+    move visible
+}
+
+priv fn outcome(exit: u8) -> str {
+    if exit == OK { "proved" } else if exit == VIOLATED { "violated" } else { "inconclusive" }
+}
+
+priv fn check(source: Source, limit: u64, gate: ProgressGate = .{}) -> Check fails { Fault } {
+    let report = inspect(source)?
+    let witness = shortest(report.findings)?
+    let safety = if witness.is_some() { VIOLATED } else if report.proved() { OK } else { INCONCLUSIVE }
+    let progress = report.progress(gate.assumptions)
+    let exit = combined_exit(safety, gate.required, progress)
+    let counterexample: Option<Playback> = if witness is .Some(index) {
+        .Some(confirm(source, report.findings[index])?)
+    } else { .None }
+    let exhausted = report.evidence.is_some() && report.error.is_none()
+    Check {
+        target: target(source)?, status: outcome(exit), safety: outcome(safety), exit, limits: bounds(source)?, exhausted,
+        progress_required: gate.required, progress,
+        error: report.error, evidence: move report.evidence,
+        properties: properties(report.findings), coverage: coverage(report.coverage, limit), counterexample,
+    }
+}

@@ -7,9 +7,10 @@ The first target is a durable executor that can stop after **any** committed tra
 ## Available foundation
 
 - A [Blood workflow](../examples/onboarding) runs in a local rehearsal with named steps, recorded results, virtual time and a data-dependent branch.
-- The serial owner handles pending operations, timer and registered-signal waits, interruption evidence, cancellation, stale commands and replay refusal.
-- A [transactional journal](storage.md) stores conditional changes and durable command receipts on SQLite and PostgreSQL. The live checks exercise both drivers. The serial engine restores a pinned workflow and its complete decision prefix on both backends. Shared resources, child runs and worker sessions need additional recovery evidence.
-- The first protocol models, implementation refinement, [package checks](packages.md#enforcement) and [benchmarks](performance.md) run independently.
+- The engine recovers [operations](operations.md), [signals and approvals](inbox.md), [parallel claims](parallel.md) and [child runs and locks](coordination.md) through the same [journal](storage.md). The [reopen contracts](../integration/profiles) run on memory, SQLite and PostgreSQL.
+- The [finite profile](admission.md) checks normalized inputs and typed decisions. Its [author tools](checks.md) can explain a failed property and replay the path with the worker.
+- [Remote agents](agent.md) can claim serial work, renew leases and reconcile pending operations over the [authenticated transport](transport.md).
+- [Protocol models](proofs/index.md), [package checks](packages.md#enforcement), [power-loss simulation](powercut.md) and [performance measurements](performance.md) cover distinct parts of the implementation.
 
 ## 1 · Persist and resume one run
 
@@ -25,7 +26,7 @@ The first target is a durable executor that can stop after **any** committed tra
 
 ### Workflow verification for authors
 
-An author should be able to ask **“Can this workflow ever ship an order before approval?”** and get a result for the exact release, input and limits they intend to deploy. Track each guarantee independently in the [verification ledger](proofs/index.md#workflow-verification-for-authors).
+**Can this workflow ship before approval?** The [author checks](checks.md) answer questions like this for one finite release, submission and set of limits. The [verification ledger](proofs/index.md#workflow-verification-for-authors) records the evidence and the remaining scope for each guarantee.
 
 | Deliverable | Acceptance criteria |
 | :--- | :--- |
@@ -33,7 +34,7 @@ An author should be able to ask **“Can this workflow ever ship an order before
 | Coverage and diagnostics | Identify unreachable steps, branches and rule triggers. Show which edges the search visited and where it stopped. A rule whose trigger never fires must be flagged explicitly. |
 | Counterexamples | Return a shortest violating trace with stable tie breaking. Show step names and branch outcomes without inputs, secrets or provider payloads. |
 | Replay and regression tests | Run the trace through the pinned SDK worker without issuing external operations. Detect changed code or invalid replies. Save representative paths as repeatable tests, including the failing example. |
-| Search limits | Report the declared domain, explored counts, limits and whether exploration finished. An unfinished search can demonstrate a violation. It cannot certify a passing rule. |
+| Search limits | Report the declared domain, explored counts, limits and whether exploration finished. A truncated display must preserve the verdict. An unfinished search must return an explicit inconclusive result. |
 | Progress | Report whether each reachable state has a path to completion. Track eventual completion of **every fair execution** separately, naming required worker, timer and external delivery assumptions. Show a stalled state or repeating cycle when the stronger check fails. |
 
 **Release gate.** Exercise a valid workflow, a bypass around approval, an unreachable trigger and an exhausted search budget. Include a workflow that can finish but can also wait forever. Run these cases in CI and refuse checked admission when required evidence is missing, violated or inconclusive. Keep arbitrary callbacks outside the finite claim.

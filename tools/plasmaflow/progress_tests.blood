@@ -1,0 +1,28 @@
+namespace plasmaflow.cli
+
+test "missing signal fairness changes only the requested progress gate" {
+    let source = load(fixture(review(false)), .None)?
+    let info = check(source, 0)?
+    assert info.status == "proved" && !info.progress_required
+    assert info.progress.can_finish_from_every_state == .Proved
+    assert info.progress.every_fair_execution_finishes == .Violated
+    let opts = arguments(["check", "input.json", "--require-progress"])?
+    let blocked = check(source, 0, opts.progress)?
+    assert blocked.exit == VIOLATED && blocked.progress_required && blocked.safety == "proved"
+    assert blocked.counterexample.is_none()
+    assert blocked.progress.stall is .Some(wait) && wait.waiting_for == .Signal && wait.endpoint == .Before("gate")
+    assert !summary(blocked).contains(SECRET) && !std.json.encode(blocked).contains(SECRET)
+    let accepted = arguments(["check", "input.json", "--require-progress", "--assume-signals"])?
+    let proof = check(source, 0, accepted.progress)?
+    assert proof.exit == OK && proof.progress.every_fair_execution_finishes == .Proved
+    assert proof.progress.assumptions.signal && !proof.progress.assumptions.operation
+    let unsafe = check(load(fixture(review(true)), .None)?, 0, accepted.progress)?
+    assert unsafe.exit == VIOLATED && unsafe.progress.every_fair_execution_finishes == .Proved
+}
+
+test "fairness promises are scoped to check and cannot be supplied twice" {
+    assert (try arguments(["replay", "file", "--assume-operations"])) is .Err(.CheckOption)
+    assert (try arguments(["check", "file", "--require-progress", "--require-progress"])) is .Err(.DuplicateOption)
+    let opts = arguments(["check", "file", "--assume-operations", "--json"])?
+    assert opts.progress.assumptions.operation && !opts.progress.required
+}

@@ -2,7 +2,10 @@ namespace plasmaflow.catalog
 
 priv fn scalar(node: std.json.DocNode) -> plasmaflow.certify.Value fails { Error } {
     if node.as_bool() is .Some(flag) { return .Boolean(flag) }
-    if node.as_u64() is .Some(number) { return .Unsigned(number) }
+    if node.as_u64() is .Some(number) {
+        if node.encode() != "$number" { fail .BadInput }
+        return .Unsigned(number)
+    }
     if node.as_str_bytes() is .Some(bytes) && bytes.len() > plasmaflow.certify.MAX_STRING_BYTES {
         fail .Limit
     }

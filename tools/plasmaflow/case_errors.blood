@@ -1,0 +1,32 @@
+namespace plasmaflow.cli
+
+@derive(Copy, Eq)
+priv enum CaseError {
+    Missing, Option, Empty, Limit, Malformed, Format, Release, Expectation, Coverage, NoCoverage,
+    Path(u64), Endpoint(u64), Violated, Absent,
+}
+
+priv fn case_failure(error: CaseError) -> Failure {
+    match error {
+        .Missing => invalid("missing_cases", "Supply the exported suite with test FILE --cases FILE."),
+        .Option => invalid("case_option", "Use --cases with test and --expect-violation with cases or test."),
+        .Empty => invalid("empty_cases", "Supply a complete suite. Even an immediate return has an entry case."),
+        .Limit => invalid("case_limit", "A suite must fit ${MAX_CASES} cases and ${plasmaflow.codec.MAX_PAYLOAD_BYTES} bytes."),
+        .Malformed => invalid("case_format", "Supply an intact JSON suite from the cases command."),
+        .Format => invalid("case_version", "Use the supported case format ${FORMAT}."),
+        .Release => invalid("case_release", "Use the same release, workflow version, program and declaration."),
+        .Expectation => invalid("case_expectation", "Match the exported expectation and explicit property selection."),
+        .Coverage => invalid("case_coverage", "Use the complete ordered suite for this submission."),
+        .NoCoverage => incomplete("incomplete_coverage", "The checker did not account for all reachable edges."),
+        .Path(index) => invalid("case_path", "Case $index differs from the expected ordered step and branch sequence."),
+        .Endpoint(index) => invalid("case_endpoint", "Case $index differs from the worker endpoint."),
+        .Violated => Failure {
+            status: "violated", exit: VIOLATED, error: "case_violation",
+            message: "Run check to inspect the violation or select one explicitly with --expect-violation.",
+        },
+        .Absent => Failure {
+            status: "mismatch", exit: VIOLATED, error: "expected_violation_absent",
+            message: "The selected invariant held. The requested violation was absent.",
+        },
+    }
+}

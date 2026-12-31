@@ -1,0 +1,43 @@
+namespace plasmaflow.cli
+
+test "parses selection and display options with independent bounds" {
+    let check = arguments(["check", "input.json", "--json", "--workflow", "audit", "--paths", "0"])?
+    assert check.mode is .Check && check.workflow == .Some("audit") && check.paths == 0
+    assert arguments(["check", "file"])?.paths == DEFAULT_PATHS
+    assert arguments(["replay", "file"])?.selection is .Shortest
+    assert arguments(["replay", "file", "--path", "1"])?.selection is .Path(1)
+    assert arguments(["replay", "file", "--property", "gate"])?.selection is .Property("gate")
+    assert arguments(["replay", "file", "--trace", "trace"])?.selection is .Trace("trace")
+}
+
+test "rejects confusing argument combinations before opening files" {
+    assert (try arguments([])) is .Err(.Usage)
+    assert (try arguments(["check", "--json"])) is .Err(.Usage)
+    assert (try arguments(["check", "file", "--workflow"])) is .Err(.Usage)
+    assert (try arguments(["check", "file", "--workflow", "--json"])) is .Err(.Usage)
+    assert (try arguments(["check", "file", "--json", "--json"])) is .Err(.DuplicateOption)
+    assert (try arguments(["check", "file", "--path", "1"])) is .Err(.ReplayOption)
+    assert (try arguments(["replay", "file", "--paths", "1"])) is .Err(.CheckOption)
+    assert (try arguments(["replay", "file", "--path", "0"])) is .Err(.BadIndex)
+    assert (try arguments(["replay", "file", "--path", "1", "--trace", "t"])) is .Err(.ReplayOption)
+    assert (try arguments(["check", "file", "--paths", "01"])) is .Err(.BadNumber)
+    assert (try arguments(["check", "file", "--paths", "-1"])) is .Err(.BadNumber)
+    assert (try arguments(["check", "file", "--paths", "18446744073709551616"])) is .Err(.BadNumber)
+    assert (try arguments(["check", "file", "--paths", "${MAX_PATHS + 1}"])) is .Err(.TooManyPaths)
+}
+
+test "strict author JSON allows whitespace and omitted defaults, rejects aliases and misspellings" {
+    let minimal = r#"{"format": 1, "project":{"release":{"version":"1","id":"p"},"default_workflow":"x","workflows":[{"id":"x","version":"1","program":1,"entry":{"Finite":{"0":[{"Return":{"0":true}}]}}}]}}"#
+    let valid = load("  $minimal\n", .None)?
+    assert bounds(valid)?.administrative_bytes == .Some(0)
+    assert (try load(r#"{"format":1,"\u0066ormat":1}"#, .None)) is .Err(.DuplicateKey)
+    assert (try load(r#"{"format":1,"inputs":{"id":1,"id":2}}"#, .None)) is .Err(.DuplicateKey)
+    assert (try load(r#"{"format":2}"#, .None)) is .Err(.Format)
+    assert (try load(r#"{"format":1,"project":{},"input":{}}"#, .None)) is .Err(.UnknownField)
+    assert (try load(r#"{"format":1,"project":{}}"#, .None)) is .Err(.Project)
+    assert (try load(r#"{"format":1,"project":{"release":{"id":"a","version":"1","other":1},"workflows":[],"default_workflow":"x"}}"#, .None)).is_err()
+    assert (try load(r#"{"format":1,"inputs":{"name":"\uD800"}}"#, .None)) is .Err(.Json)
+    assert (try parse_trace("{}")) is .Err(.Trace)
+    assert (try parse_trace(r#"{"steps":[{"name":"gate","branched":false}]}"#)).is_err()
+    assert parse_trace(r#"{"steps":[{"name":"gate","branch":false}]}"#)?.steps[0].branch == .Some(false)
+}

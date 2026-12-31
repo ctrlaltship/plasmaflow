@@ -1,0 +1,69 @@
+namespace plasmaflow.catalog
+
+test "a remote worker cannot change a checked decision, base or request bytes" {
+    let registry = example_registry()?
+    let admission = registry.admit(example_selector(), example_input(), 5, .Checked)?
+    let authority = inventory()
+    assert registry.contains_checked(admission.binding())
+    let history = plasmaflow.history.History.new()
+    let fresh = plasmaflow.activation.Snapshot { base: .{ run: 5, program: 8, revision: 1 }, history }
+    let initial = admission.activate(fresh, authority)?
+    admission.validate_proposal(fresh, authority, initial)?
+    let .Request(record) = move initial.decision else { assert false; return }
+    assert record.action == .Record("true")
+    history.append(.{ step: record, result: .Value("null") })
+    let next = plasmaflow.activation.Snapshot { base: .{ run: 5, program: 8, revision: 2 }, history }
+    let proposal = admission.activate(next, authority)?
+    admission.validate_proposal(next, authority, proposal)?
+    proposal.base.epoch += 1
+    assert (try admission.validate_proposal(next, authority, proposal)) is .Err(.Stale)
+    proposal.base = next.base
+    proposal.decision = .Return("true")
+    assert (try admission.validate_proposal(next, authority, proposal)) is .Err(.Denied)
+    proposal.decision = .Request(.{
+        name: "query", action: .Call(.{ name: "eligible", recovery: .Repeatable, input: r#""other""# }),
+    })
+    assert (try admission.validate_proposal(next, authority, proposal)) is .Err(.Denied)
+    authority.slots = 0
+    assert (try admission.activate(next, authority)) is .Err(.Denied)
+}
+
+test "remote reply checks combine exact reachable call, ordinal, binding and declared codec" {
+    let registry = example_registry()?
+    let admission = registry.admit(example_selector(), example_input(), 5, .Checked)?
+    let authority = inventory()
+    let pending = plasmaflow.activation.Pending {
+        identity: .{ run: 5, step: 1, attempt: 1, execution: 3 },
+        operation: .{ name: "eligible", recovery: .Repeatable, input: r#""case-8""# },
+        cancelling: false,
+    }
+    admission.validate_request(pending, authority)?
+    admission.validate_reply(pending, authority, .Confirmed("true"))?
+    admission.validate_reply(pending, authority, .Inconclusive)?
+    assert (try admission.validate_reply(pending, authority, .Confirmed("null"))) is .Err(.Invalid)
+    pending.identity.attempt = 3
+    assert (try admission.validate_request(pending, authority)) is .Err(.Denied)
+    pending.identity.attempt = 1
+    pending.dispatch = .Some(.{ run: 5, program: 9, revision: 3 })
+    assert (try admission.validate_request(pending, authority)) is .Err(.Denied)
+    pending.dispatch = .None
+    pending.operation.input = r#""other""#
+    assert (try admission.validate_reply(pending, authority, .FencedAbsent)) is .Err(.Denied)
+    pending.operation.input = r#""case-8""#
+    pending.identity.step = 2
+    assert (try admission.validate_request(pending, authority)) is .Err(.Denied)
+}
+
+test "restoring a development callback never grants checked remote activation" {
+    let registry = Registry.new()
+    let project = example_project()
+    let callback = Release { id: "inspect", version: "1" }
+    registry.bind(.{ release: callback.clone(), run: development })?
+    project.workflows[0].entry = .Callback(callback)
+    registry.publish(move project)?
+    let admission = registry.admit(example_selector(), example_input(), 5, .Development)?
+    assert !registry.contains_checked(admission.binding())
+    let history = plasmaflow.history.History.new()
+    let snapshot = plasmaflow.activation.Snapshot { base: .{ run: 5, program: 8, revision: 1 }, history }
+    assert (try admission.activate(snapshot, inventory())) is .Err(.Denied)
+}

@@ -1,0 +1,61 @@
+namespace plasmaflow.certify
+
+pub const MAX_INVARIANTS: u64 = 64
+
+/// A fact concerns an earlier completed step. Only a branch exposes a bit.
+@derive(Eq, std.Json)
+pub struct Fact {
+    pub step: str,
+    pub branch: Option<bool> = .None,
+}
+
+@derive(Eq, std.Json)
+pub enum Rule { Require(Fact), Forbid(Fact) }
+
+@derive(Eq, std.Json)
+pub enum Trigger { Before(str), Success }
+
+@derive(Eq, std.Json)
+pub struct Invariant { pub name: str, pub when: Trigger, pub rule: Rule }
+
+/// A replay recipe contains neither input values nor request or reply payloads.
+@derive(Eq, Show, std.Json)
+pub struct Hop { pub name: str, pub branch: Option<bool> = .None }
+
+@derive(Eq, Show, std.Json)
+pub struct Trace { pub steps: Vec<Hop> = [] }
+
+@derive(Eq, Show, std.Json)
+pub enum Endpoint { Before(str), Return(bool) }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Reason { Unreachable, InvalidSource, InvalidPolicy, Limit, Divergence }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Verdict { Proved, Violated, Inconclusive(Reason) }
+
+@derive(Eq, Show, std.Json)
+pub struct Finding {
+    pub name: str,
+    pub verdict: Verdict,
+    pub checks: u64 = 0,
+    pub witness: Option<Trace> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Report {
+    pub evidence: Option<Evidence> = .None,
+    pub findings: Vec<Finding> = [],
+    pub coverage: Vec<Trace> = [],
+    pub error: Option<Error> = .None,
+    pub progress_evidence: Option<ProgressEvidence> = .None,
+}
+
+/// Reports are diagnostics. Only check can produce executable Checked values.
+pub fn Report.proved(report: Report) -> bool {
+    if report.error.is_some() || report.evidence.is_none() { return false }
+    for finding in report.findings {
+        if finding.verdict != .Proved || finding.checks == 0 { return false }
+    }
+    true
+}

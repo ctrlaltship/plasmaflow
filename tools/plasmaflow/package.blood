@@ -1,0 +1,11 @@
+Package {
+    name: "plasmaflow.cli"
+    entry: "plasmaflow.cli.main"
+    caps: [.Env, .Fs, .Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.catalog" }
+        Dep { name: "plasmaflow.certify" }
+        Dep { name: "plasmaflow.codec" }
+    ]
+}

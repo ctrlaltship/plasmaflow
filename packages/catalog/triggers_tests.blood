@@ -42,3 +42,13 @@ test "trigger picks, required inputs and target versions are checked before publ
     project.triggers[0].picks[0].to = "unknown"
     assert (try registry.publish(move project)) is .Err(.MissingInput)
 }
+
+test "both field and trigger fallbacks must be valid subject identifiers" {
+    let registry = Registry.new()
+    let project = triggered_project()
+    project.workflows[0].inputs[1].fallback = .Some(.String(" "))
+    assert (try registry.publish(project.clone())) is .Err(.InvalidSubject)
+    project.workflows[0].inputs[1].fallback = .None
+    project.triggers[0].picks[0].fallback = .Some(r#"" ""#)
+    assert (try registry.publish(move project)) is .Err(.InvalidSubject)
+}

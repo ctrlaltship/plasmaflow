@@ -1,0 +1,25 @@
+namespace plasmaflow.placement
+
+priv fn roster() -> Vec<Member> {
+    [
+        Member {
+            worker: 7,
+            authority: .{
+                binding: .{ program: 8, workflow: "decide", version: "1" },
+                environment: "local", pool: "default",
+                operations: [.{
+                    name: "send", version: "1", recovery: .Reconcile, input: .Unsigned, output: .Unit,
+                }],
+            },
+        },
+    ]
+}
+
+test "a duplicate fixed member is ambiguous and a different worker has no registration" {
+    let members = roster()
+    assert (try lookup(members, 8, 8)) is .Err(.Denied)
+    assert (try lookup(members, 7, 9)) is .Err(.Denied)
+    assert lookup(members, 7, 8)?.binding.program == 8
+    members.push(members[0].clone())
+    assert (try lookup(members, 7, 8)) is .Err(.Denied)
+}

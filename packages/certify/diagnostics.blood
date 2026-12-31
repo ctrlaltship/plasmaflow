@@ -1,0 +1,66 @@
+namespace plasmaflow.certify
+
+priv fn reason(error: Error) -> Reason {
+    match error {
+        .InvalidInvariant => .InvalidPolicy,
+        .Limit | .SearchLimit => .Limit,
+        .Divergence => .Divergence,
+        _ => .InvalidSource,
+    }
+}
+
+/// A failed search never publishes partial successes or unverified traces.
+pub fn inconclusive(invariants: Vec<Invariant>, error: Error) -> Report {
+    let report = Report { error: .Some(error) }
+    if invariants.len() > MAX_INVARIANTS { return move report }
+    for invariant in invariants {
+        let name = if valid_name(invariant.name) { invariant.name.clone() } else { "" }
+        report.findings.push(.{ name, verdict: .Inconclusive(reason(error)) })
+    }
+    move report
+}
+
+/// Re-evaluate the serialized fact by name. Opposite replies may lead to the
+/// same endpoint, so reaching the right step alone cannot validate a witness.
+priv fn violates(rule: Rule, trace: Trace) -> bool {
+    let fact = match rule { .Require(value) | .Forbid(value) => value }
+    let occurred = for step in trace.steps {
+        if step.name == fact.step && (fact.branch.is_none() || fact.branch == step.branch) { break true }
+    } else { false }
+    occurred == (rule is .Forbid(_))
+}
+
+priv fn witnessed(plan: Plan, policy: Invariant, finding: Finding) -> bool {
+    let .Some(trace) = finding.witness else { return finding.verdict != .Violated }
+    if finding.verdict != .Violated || !violates(policy.rule, trace) { return false }
+    let .Ok(reached) = try replay_plan(plan, trace) else { return false }
+    match policy.when {
+        .Before(name) => reached is .Before(step) && step == name,
+        .Success => reached == .Return(true),
+    }
+}
+
+/// Per-policy results and one shortest path per reachable control edge.
+/// Order follows the source, with false before true for Boolean branches.
+pub fn inspect(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>,
+    limits: plasmaflow.api.Limits, invariants: Vec<Invariant> = []) -> Report {
+    let result = analyze(code, signature, inputs, limits, invariants, true) catch {
+        error => return inconclusive(invariants, error),
+    }
+    for i in 0..invariants.len() {
+        if !witnessed(result.plan, invariants[i], result.review.findings[i]) {
+            return inconclusive(invariants, .Divergence)
+        }
+    }
+    let coverage: Vec<Trace> = []
+    for path in move result.review.paths {
+        if path is .Some(trace) { coverage.push(move trace) }
+    }
+    let progress = progress_evidence(result.plan, result.review.waits) catch {
+        error => return inconclusive(invariants, error),
+    }
+    Report {
+        evidence: .Some(move result.plan.evidence), findings: move result.review.findings, coverage,
+        progress_evidence: .Some(move progress),
+    }
+}

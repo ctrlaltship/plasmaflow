@@ -142,7 +142,7 @@ priv fn installed(authority: Authority, required: plasmaflow.certify.Operation) 
     found
 }
 
-pub fn Needs.permit(needs: Needs, authority: Authority) -> bool {
+priv fn eligible(needs: Needs, authority: Authority) -> bool {
     if authority.slots == 0 || !plasmaflow.certify.valid_name(authority.environment)
         || !plasmaflow.certify.valid_name(authority.pool) { return false }
     let allowed = needs.placement.environments

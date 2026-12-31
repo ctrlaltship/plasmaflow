@@ -1,0 +1,55 @@
+namespace plasmaflow.cli
+
+priv fn command(args: Vec<str>, files: Documents) -> Output fails { Fault } {
+    let options = arguments(args)?
+    let json = args.contains("--json")
+    execute(options, files, json) catch { reason => failure(reason, json) }
+}
+
+test "the command returns a stable JSON check report and replays its selected violation" {
+    let files = Documents { definition: fixture(review(true)) }
+    let checked = command(["check", "case", "--paths", "0", "--json"], files)?
+    assert checked.exit == VIOLATED && !checked.body.contains(SECRET)
+    let report = std.json.decode<Check>(checked.body)?
+    assert report.counterexample.is_some() && report.coverage.truncated
+    let replayed = command(["replay", "case", "--json"], files)?
+    let result = std.json.decode<Replay>(replayed.body)?
+    assert replayed.exit == OK && result.playback.property == .Some("approval-first")
+    assert result.playback.endpoint == .Before("publish") && !replayed.body.contains(SECRET)
+    let selected = command(["replay", "case", "--property", "reject-stops-success"], files)?
+    assert selected.exit == OK && selected.body.contains("Worker returned true")
+    assert !selected.body.contains(SECRET)
+    assert command(["replay", "case", "--property", "published"], files)?.exit == INVALID
+    assert command(["replay", "case", "--property", "unknown"], files)?.exit == INVALID
+}
+
+test "indexed replay uses full coverage and explicit traces must match real steps and branches" {
+    let files = Documents { definition: fixture(review(false)) }
+    assert command(["check", "case", "--paths", "0"], files)?.exit == OK
+    assert command(["replay", "case"], files)?.exit == INVALID
+    let coverage = command(["replay", "case", "--path", "3", "--json"], files)?
+    let played = std.json.decode<Replay>(coverage.body)?
+    assert coverage.exit == OK && played.playback.path == .Some(3)
+    assert played.playback.endpoint == .Return(true)
+    assert command(["replay", "case", "--path", "4"], files)?.exit == INVALID
+    files.trace = .Some(std.json.encode(played.playback.trace))
+    let explicit = command(["replay", "case", "--trace", "prefix"], files)?
+    assert explicit.exit == OK && explicit.body.contains("Worker returned true")
+    files.trace = .Some(r#"{"steps":[{"name":"gate"}]}"#)
+    let rejected = command(["replay", "case", "--trace", "prefix", "--json"], files)?
+    assert rejected.exit == INVALID && std.json.decode<Failure>(rejected.body)?.error == "invalid_trace"
+    files.trace = .Some(r#"{"steps":[{"name":"gate","branch":false},{"name":"publish"}]}"#)
+    assert command(["replay", "case", "--trace", "prefix"], files)?.exit == INVALID
+}
+
+test "the command distinguishes malformed, unavailable and inconclusive requests" {
+    let missing = failure(.ReadFile, true)
+    assert missing.exit == IO_FAILURE && std.json.decode<Failure>(missing.body)?.status == "unavailable"
+    let bad = command(["check", "case"], .{ definition: SECRET })?
+    assert bad.exit == INVALID && !bad.body.contains(SECRET)
+    let workflow = review(false)
+    workflow.limits.steps = 1
+    let files = Documents { definition: fixture(move workflow) }
+    assert command(["check", "limited", "--json"], files)?.exit == INCONCLUSIVE
+    assert command(["replay", "limited"], files)?.exit == INCONCLUSIVE
+}

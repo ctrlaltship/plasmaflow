@@ -1,0 +1,78 @@
+namespace plasmaflow.cli
+
+priv fn heading(status: str, target: Target) -> str {
+    let release = "${std.json.encode(target.release.id)}@${std.json.encode(target.release.version)}"
+    let workflow = "${std.json.encode(target.workflow)}@${std.json.encode(target.version)}"
+    "$status  $release / $workflow  program ${target.program}"
+}
+
+priv fn route(trace: plasmaflow.certify.Trace) -> str {
+    if trace.steps.is_empty() { return "(entry)" }
+    let names: Vec<str> = Vec.with_capacity(trace.steps.len())
+    for step in trace.steps {
+        let name = std.json.encode(step.name)
+        if step.branch is .Some(bit) { names.push("$name=$bit") } else { names.push(name) }
+    }
+    std.text.join(names, " -> ")
+}
+
+priv fn playback_lines(playback: Playback, mut lines: Vec<str>) {
+    if playback.property is .Some(name) { lines.push("Counterexample for ${std.json.encode(name)}") }
+    if playback.path is .Some(index) { lines.push("Coverage path $index") }
+    lines.push("  ${route(playback.trace)}")
+    match playback.endpoint {
+        .Before(name) => lines.push("Worker stopped before ${std.json.encode(name)}"),
+        .Return(answer) => lines.push("Worker returned $answer"),
+    }
+}
+
+priv fn search_lines(result: Check, mut lines: Vec<str>) {
+    let bounds = result.limits
+    lines.push("Search bounds  ${bounds.max_prefixes} prefixes, ${bounds.max_instructions} instructions, ${bounds.max_invariants} properties")
+    lines.push("Run limits  ${bounds.steps} steps, ${bounds.signals} signals, ${bounds.attempts_per_call} attempts per call, ${bounds.bytes} bytes")
+    if bounds.administrative_bytes is .Some(budget) { lines.push("Reserved for administration  $budget bytes") }
+    if result.error is .Some(reason) {
+        lines.push("Incomplete search  ${std.text.show(reason)}")
+        match reason {
+            .SearchLimit => lines.push("Reduce the number of independent branch outcomes."),
+            .Limit => lines.push("Check run limits, input sizes and the encoded admission size."),
+            .Divergence => lines.push("The worker and reference model disagreed."),
+            _ => lines.push("Check the selected declaration and normalized input types."),
+        }
+    }
+    if result.evidence is .Some(proof) {
+        lines.push("Complete search  ${proof.prefixes} prefixes, ${proof.transitions} transitions, ${proof.terminals} terminal paths")
+        lines.push("Edges covered for this input  ${result.coverage.total} of ${proof.edges}")
+        if !proof.unreachable.is_empty() {
+            lines.push("Unreachable instruction indices for this input  ${std.json.encode(proof.unreachable)}")
+        }
+        let high = proof.maximum
+        lines.push("Upper bounds  ${high.steps} steps, ${high.signals} signals, ${high.attempts} attempts, ${high.bytes} bytes")
+    }
+}
+
+priv fn summary(result: Check) -> str {
+    let lines: Vec<str> = [heading(result.status, result.target)]
+    lines.push("Scope  finite worker decisions for this submission")
+    lines.push("Safety  ${result.safety}")
+    search_lines(result, mut lines)
+    if result.properties.is_empty() { lines.push("No author properties declared.") }
+    for property in result.properties {
+        let cause = if property.reason == .Some(.Unreachable) {
+            " (trigger unreachable for this input)"
+        } else if property.reason is .Some(reason) { " (${std.text.show(reason)})" } else { "" }
+        lines.push("${property.verdict}$cause  ${std.json.encode(property.name)}  ${property.checks} checks")
+    }
+    if result.counterexample is .Some(playback) { playback_lines(playback, mut lines) }
+    progress_lines(result, mut lines)
+    let visible = result.coverage
+    lines.push("Coverage  ${visible.shown} of ${visible.total} edge paths shown, ${visible.omitted} omitted")
+    for i in 0..visible.shown { lines.push("  [${i + 1}] ${route(visible.paths[i])}") }
+    std.text.join(lines, "\n")
+}
+
+priv fn replay_summary(result: Replay) -> str {
+    let lines: Vec<str> = [heading(result.status, result.target)]
+    playback_lines(result.playback, mut lines)
+    std.text.join(lines, "\n")
+}

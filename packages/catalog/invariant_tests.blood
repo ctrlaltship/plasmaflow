@@ -1,0 +1,95 @@
+namespace plasmaflow.catalog
+
+priv fn guarded_project() -> Project {
+    let project = example_project()
+    project.workflows[0].invariants = [
+        .{ name: "active", when: .Before("query"), rule: .Require(.{ step: "route", branch: .Some(true) }) },
+        .{ name: "eligible", when: .Success, rule: .Require(.{ step: "query", branch: .Some(true) }) },
+    ]
+    move project
+}
+
+test "a pin binds each invariant and every trigger count for the normalized input" {
+    let registry = Registry.new()
+    registry.publish(guarded_project())?
+    let selector = example_selector()
+    let inputs = example_input()
+    let report = registry.inspect(selector, inputs, 5)?
+    assert report.proved() && report.coverage.len() == 3 && report.findings.len() == 2
+    let admission = registry.admit(selector, inputs, 5, .Checked)?
+    assert admission.evidence() == report.evidence
+    let start = admission.start_request().to_owned()
+    assert registry.restore(start)?.evidence() == admission.evidence()
+    let pin = std.json.decode<Pin>(start.input)?
+    let .Some(summary) = pin.evidence else { assert false; return }
+    assert summary.confirmations.len() == 2 && summary.confirmations[1].name == "eligible"
+    let forged = summary.clone()
+    forged.confirmations[1].checks = 7
+    pin.evidence = .Some(move forged)
+    start.input = std.json.encode(pin)
+    assert (try registry.restore(start)) is .Err(.ChangedPin)
+    let inactive = example_input()
+    inactive.values.push(.{ name: "active", value: .Boolean(false) })
+    let skipped = registry.inspect(selector, inactive)?
+    assert !skipped.proved() && skipped.findings[0].verdict == .Inconclusive(.Unreachable)
+    assert (try registry.admit(selector, inactive, 5, .Checked)) is .Err(.Proof(.Inconclusive))
+}
+
+test "neither approval counts nor a changed source can rescue a failed proof on restore" {
+    let trusted = Registry.new()
+    trusted.publish(guarded_project())?
+    let selector = example_selector()
+    let submission = example_input()
+    let valid = trusted.admit(selector, submission, 5, .Checked)?
+    let start = valid.start_request().to_owned()
+    let changed = guarded_project()
+    changed.workflows[0].invariants[1].rule = .Require(.{ step: "query", branch: .Some(false) })
+    let registry = Registry.new()
+    registry.publish(changed.clone())?
+    assert (try registry.restore(start)) is .Err(.ChangedPin)
+    let pin = std.json.decode<Pin>(start.input)?
+    pin.source = std.json.encode(changed)
+    start.input = std.json.encode(pin)
+    assert (try registry.restore(start)) is .Err(.Proof(.Violated))
+    assert (try registry.admit(selector, submission, 5, .Checked)) is .Err(.Proof(.Violated))
+    let report = registry.inspect(selector, submission)?
+    assert !report.proved() && report.findings[1].verdict == .Violated && report.findings[1].checks == 1
+    let .Some(witness) = report.findings[1].witness else { assert false; return }
+    assert registry.replay(selector, submission, witness)? == .Return(true)
+    assert !std.json.encode(witness).contains("case-8")
+    let tampered = witness.clone()
+    tampered.steps[0].branch = .Some(false)
+    assert (try registry.replay(selector, submission, tampered)) is .Err(.Proof(.InvalidTrace))
+}
+
+test "author invariants belong to one immutable finite definition" {
+    let registry = Registry.new()
+    let invalid = guarded_project()
+    invalid.workflows[0].invariants[1].name = "active"
+    assert (try registry.publish(move invalid)) is .Err(.Proof(.InvalidInvariant))
+    let callback = guarded_project()
+    callback.workflows[0].entry = .Callback(.{ id: "run", version: "1" })
+    assert (try registry.publish(move callback)) is .Err(.WrongProfile)
+    registry.publish(guarded_project())?
+    let edited = guarded_project()
+    edited.release.version = "2027"
+    edited.workflows[0].invariants[1].rule = .Forbid(.{ step: "query", branch: .Some(false) })
+    assert (try registry.publish(move edited)) is .Err(.IncompatibleVersion)
+}
+
+test "a proof that fits the program but exceeds the final start budget stays inconclusive" {
+    let registry = Registry.new()
+    registry.publish(guarded_project())?
+    let selector = example_selector()
+    let submission = example_input()
+    let baseline = registry.inspect(selector, submission)?
+    let .Some(summary) = baseline.evidence else { assert false; return }
+    let project = guarded_project()
+    project.workflows[0].limits.bytes = summary.maximum.bytes
+    let constrained = Registry.new()
+    constrained.publish(move project)?
+    let report = constrained.inspect(selector, submission)?
+    assert !report.proved() && report.error == .Some(.Limit) && report.coverage.is_empty()
+    assert report.findings[0].verdict == .Inconclusive(.Limit)
+    assert (try constrained.admit(selector, submission, 1, .Checked)) is .Err(.Limit)
+}

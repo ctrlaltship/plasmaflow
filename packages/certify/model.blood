@@ -2,39 +2,46 @@ namespace plasmaflow.certify
 
 priv struct Edge {
     priv next: u64,
+    priv branch: Option<bool> = .None,
     priv reply: plasmaflow.definition.Reply,
 }
 
 /// Reference semantics use the source instructions, canonical wire primitives and
 /// a complete response alphabet. They never call the lowering pass or the SDK.
-priv struct Rule {
+priv struct Transition {
     priv expected: plasmaflow.definition.Decision,
     priv edges: Vec<Edge> = [],
     priv cost: Usage = .{},
 }
 
+priv fn bit(flag: bool) -> str { if flag { "true" } else { "false" } }
+
 priv fn wire(value: Value) -> str {
     match value {
         .String(text) => std.json.encode(text),
-        .Boolean(flag) => if flag { "true" } else { "false" },
+        .Boolean(flag) => bit(flag),
         .Unsigned(count) => "$count",
     }
 }
 
+/// Derive each redacted branch and its exact wire reply from the same bit.
+priv fn decision(next: u64, value: bool) -> Edge {
+    Edge { next, branch: .Some(value), reply: .Value(bit(value)) }
+}
+
 priv fn flags(branch: Branch) -> Vec<Edge> {
-    [
-        Edge { next: branch.no, reply: .Value("false") },
-        Edge { next: branch.yes, reply: .Value("true") },
-    ]
+    [decision(branch.no, false), decision(branch.yes, true)]
 }
 
-priv fn unit(next: u64) -> Vec<Edge> { [Edge { next, reply: .Value("null") }] }
-
-priv fn request(name: str, move action: plasmaflow.definition.Action, move edges: Vec<Edge>) -> Rule {
-    Rule { expected: .Request(.{ name: name.clone(), action }), edges }
+priv fn unit(next: u64, branch: Option<bool> = .None) -> Vec<Edge> {
+    [Edge { next, branch, reply: .Value("null") }]
 }
 
-priv fn specification(instruction: Instruction, signature: Signature, inputs: Vec<Argument>) -> Rule fails { Error } {
+priv fn request(name: str, move action: plasmaflow.definition.Action, move edges: Vec<Edge>) -> Transition {
+    Transition { expected: .Request(.{ name: name.clone(), action }), edges }
+}
+
+priv fn specification(instruction: Instruction, signature: Signature, inputs: Vec<Argument>) -> Transition fails { Error } {
     match instruction {
         .Call { name, operation, input, resume } => {
             let contract = signature.operation(operation)?
@@ -52,12 +59,10 @@ priv fn specification(instruction: Instruction, signature: Signature, inputs: Ve
         .Record { name, value, next } => request(name, .Record(wire(resolve(value, inputs)?)), unit(next)),
         .Choose { name, condition, branch } => {
             let observed = argument(inputs, condition.input)?
-            if observed == condition.equals {
-                request(name, .Record("true"), unit(branch.yes))
-            } else {
-                request(name, .Record("false"), unit(branch.no))
-            }
+            let selected = observed == condition.equals
+            let next = if selected { branch.yes } else { branch.no }
+            request(name, .Record(bit(selected)), unit(next, .Some(selected)))
         },
-        .Return(answer) => Rule { expected: .Return(if answer { "true" } else { "false" }) },
+        .Return(answer) => Transition { expected: .Return(bit(answer)) },
     }
 }

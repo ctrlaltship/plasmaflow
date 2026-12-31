@@ -1,0 +1,74 @@
+namespace plasmaflow.certify
+
+/// Weak fairness is local to the current pending step. A promise that another
+/// signal or a different provider eventually replies cannot discharge this wait.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Dependency { Worker, Timer, Operation, Signal }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Fairness {
+    pub worker: bool = true,
+    pub timer: bool = true,
+    pub operation: bool = false,
+    pub signal: bool = false,
+}
+
+priv fn assumed(fairness: Fairness, dependency: Dependency) -> bool {
+    match dependency {
+        .Worker => fairness.worker,
+        .Timer => fairness.timer,
+        .Operation => fairness.operation,
+        .Signal => fairness.signal,
+    }
+}
+
+/// The prefix is replayable. The cycle leaves the waiting state unchanged.
+@derive(Eq, Show, std.Json)
+pub struct Stall {
+    pub prefix: Trace,
+    pub endpoint: Endpoint,
+    pub waiting_for: Dependency,
+}
+
+@derive(Eq, std.Json)
+pub struct Progress {
+    pub assumptions: Fairness,
+    pub can_finish_from_every_state: Verdict,
+    pub every_fair_execution_finishes: Verdict,
+    pub required: Vec<Dependency> = [],
+    pub stall: Option<Stall> = .None,
+}
+
+/// Constructed only after a complete correspondence check. Retain at most
+/// one shortest reachable waiting prefix per independent obligation.
+@derive(Eq, std.Json)
+pub struct ProgressEvidence {
+    pub can_finish: bool,
+    pub waits: Vec<Stall>,
+}
+
+pub fn Report.progress(report: Report, assumptions: Fairness = .{}) -> Progress {
+    if report.error is .Some(error) { return unknown_progress(assumptions, reason(error)) }
+    let .Some(model) = report.progress_evidence else { return unknown_progress(assumptions, .Divergence) }
+    if report.evidence.is_none() { return unknown_progress(assumptions, .Divergence) }
+    let possible: Verdict = if model.can_finish { .Proved } else { .Violated }
+    let answer = Progress {
+        assumptions, can_finish_from_every_state: possible, every_fair_execution_finishes: possible,
+    }
+    for wait in model.waits {
+        answer.required.push(wait.waiting_for)
+        if assumed(assumptions, wait.waiting_for) { continue }
+        answer.every_fair_execution_finishes = .Violated
+        if answer.stall is .Some(earlier) && earlier.prefix.steps.len() <= wait.prefix.steps.len() { continue }
+        answer.stall = .Some(wait.clone())
+    }
+    move answer
+}
+
+priv fn unknown_progress(fairness: Fairness, why: Reason) -> Progress {
+    .{
+        assumptions: fairness,
+        can_finish_from_every_state: .Inconclusive(why),
+        every_fair_execution_finishes: .Inconclusive(why),
+    }
+}

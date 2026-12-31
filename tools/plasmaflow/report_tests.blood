@@ -1,0 +1,127 @@
+namespace plasmaflow.cli
+
+priv const SECRET: str = "submission-must-never-be-printed"
+
+priv fn review(broken: bool) -> plasmaflow.catalog.Workflow {
+    let no: u64 = if broken { 1 } else { 2 }
+    let next: u64 = if broken { 2 } else { 3 }
+    let code: Vec<plasmaflow.certify.Instruction> = [
+        .Signal { name: "gate", channel: "review", branch: .{ yes: 1, no } },
+        .Record { name: "publish", value: .Input("draft"), next },
+    ]
+    if !broken { code.push(.Return(false)) }
+    code.push(.Return(true))
+    .{
+        id: "review", version: "1", program: 41, entry: .Finite(move code),
+        inputs: [.{ name: "draft", kind: .String, origin: .Task("label") }],
+        invariants: [
+            .{ name: "reject-stops-success", when: .Success, rule: .Forbid(.{ step: "gate", branch: .Some(false) }) },
+            .{ name: "approval-first", when: .Before("publish"), rule: .Require(.{ step: "gate", branch: .Some(true) }) },
+            .{ name: "published", when: .Success, rule: .Require(.{ step: "publish" }) },
+        ],
+    }
+}
+
+priv fn fixture(move workflow: plasmaflow.catalog.Workflow) -> str {
+    let project = plasmaflow.catalog.Project {
+        release: .{ id: "editorial", version: "1" }, default_workflow: workflow.id.clone(),
+        workflows: [workflow],
+    }
+    "{\"format\":1,\"project\":${std.json.encode(project)},\"task\":{\"label\":${std.json.encode(SECRET)}}}"
+}
+
+test "display truncation preserves the checker result and full coverage counts" {
+    let source = load(fixture(review(false)), .None)?
+    let result = check(source, 1)?
+    assert result.status == "proved" && result.exit == OK && result.exhausted
+    assert result.coverage.total == 3 && result.coverage.shown == 1
+    assert result.coverage.omitted == 2 && result.coverage.truncated
+    assert result.coverage.paths[0].steps[0].branch == .Some(false)
+    assert result.evidence is .Some(proof) && proof.edges == 3 && proof.terminals == 2
+    for property in result.properties { assert property.verdict == "proved" && property.checks == 1 }
+    let hidden = check(source, 0)?
+    assert hidden.coverage.shown == 0 && hidden.coverage.total == result.coverage.total
+    assert hidden.evidence == result.evidence
+    assert !summary(result).contains(SECRET) && !std.json.encode(result).contains(SECRET)
+    assert std.json.encode(result) == std.json.encode(check(source, 1)?)
+}
+
+test "the shortest counterexample is confirmed by the worker even with all coverage hidden" {
+    let source = load(fixture(review(true)), .Some("review"))?
+    let result = check(source, 0)?
+    assert result.exit == VIOLATED && result.status == "violated" && result.exhausted
+    assert result.properties[0].verdict == "violated" && result.properties[0].checks == 2
+    assert result.properties[1].verdict == "violated" && result.properties[2].verdict == "proved"
+    assert result.counterexample is .Some(playback) && playback.property == .Some("approval-first")
+        && playback.trace.steps.len() == 1 && playback.trace.steps[0].branch == .Some(false)
+        && playback.endpoint == .Before("publish")
+    assert !summary(result).contains(SECRET) && !std.json.encode(result).contains(SECRET)
+}
+
+test "empty-prefix violations and equal-length ties preserve declaration order" {
+    let workflow = review(false)
+    workflow.invariants = [
+        .{ name: "first", when: .Before("gate"), rule: .Require(.{ step: "publish" }) },
+        .{ name: "second", when: .Before("gate"), rule: .Require(.{ step: "gate" }) },
+    ]
+    let source = load(fixture(move workflow), .None)?
+    let result = check(source, DEFAULT_PATHS)?
+    assert result.counterexample is .Some(playback) && playback.property == .Some("first")
+        && playback.trace.steps.is_empty() && playback.endpoint == .Before("gate")
+}
+
+test "run limits fail closed without invented coverage or partial successes" {
+    let workflow = review(false)
+    workflow.limits.steps = 1
+    let source = load(fixture(move workflow), .None)?
+    let result = check(source, DEFAULT_PATHS)?
+    assert result.exit == INCONCLUSIVE && !result.exhausted
+    assert result.error == .Some(.Limit) && result.evidence.is_none()
+    assert result.coverage.total == 0 && !result.coverage.truncated
+    for property in result.properties {
+        assert property.verdict == "inconclusive" && property.checks == 0 && property.reason == .Some(.Limit)
+    }
+    assert (try complete_report(source)) is .Err(.Incomplete(.Limit))
+}
+
+test "independent outcomes exceeding the prefix cap cannot produce a certificate" {
+    let workflow = review(false)
+    let code: Vec<plasmaflow.certify.Instruction> = []
+    for i in 0..12 {
+        code.push(.Signal { name: "branch-$i", channel: "answer", branch: .{ yes: i + 1, no: i + 1 } })
+    }
+    code.push(.Return(true))
+    workflow.entry = .Finite(move code)
+    workflow.invariants = [.{ name: "seen", when: .Success, rule: .Require(.{ step: "branch-0" }) }]
+    let source = load(fixture(move workflow), .None)?
+    let result = check(source, DEFAULT_PATHS)?
+    assert result.error == .Some(.SearchLimit) && result.exit == INCONCLUSIVE && !result.exhausted
+    assert result.limits.max_prefixes == plasmaflow.certify.MAX_PREFIXES
+    assert result.properties[0].reason == .Some(.Limit) && result.counterexample.is_none()
+}
+
+test "an input can make a trigger unreachable despite complete search" {
+    let workflow = review(false)
+    workflow.entry = .Finite([
+        .Choose {
+            name: "gate", condition: .{ input: "draft", equals: .String("different") },
+            branch: .{ yes: 1, no: 2 },
+        },
+        .Record { name: "publish", value: .Input("draft"), next: 3 },
+        .Return(false), .Return(true),
+    ])
+    let source = load(fixture(move workflow), .None)?
+    let result = check(source, DEFAULT_PATHS)?
+    assert result.exit == INCONCLUSIVE && result.exhausted && result.error.is_none()
+    assert result.properties[1].reason == .Some(.Unreachable) && result.properties[1].checks == 0
+    assert result.evidence is .Some(proof) && proof.unreachable == [1, 3] && proof.edges == 3
+    assert result.coverage.total == 1 && !summary(result).contains(SECRET)
+}
+
+test "dead instructions fail publication with a zero-based source position" {
+    let workflow = review(false)
+    workflow.entry = .Finite([.Return(true), .Return(false)])
+    let rejected = try load(fixture(move workflow), .None)
+    assert rejected is .Err(.Catalog(.Proof(.Unreachable(1))))
+    assert diagnostic(.Catalog(.Proof(.Unreachable(1)))).instruction == .Some(1)
+}

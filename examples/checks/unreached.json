@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "project": {
+    "release": { "id": "staging", "version": "1" },
+    "default_workflow": "handoff",
+    "workflows": [
+      {
+        "id": "handoff",
+        "version": "1",
+        "program": 51,
+        "inputs": [{ "name": "ready", "kind": "Boolean" }],
+        "entry": { "Finite": { "0": [
+          { "Choose": {
+              "name": "eligible",
+              "condition": { "input": "ready", "equals": { "Boolean": { "0": true } } },
+              "branch": { "yes": 1, "no": 2 }
+          } },
+          { "Record": { "name": "submit", "value": { "Input": { "0": "ready" } }, "next": 3 } },
+          { "Return": { "0": false } },
+          { "Return": { "0": true } }
+        ] } },
+        "invariants": [
+          {
+            "name": "ready-before-handoff",
+            "when": { "Before": { "0": "submit" } },
+            "rule": { "Require": { "0": { "step": "eligible", "branch": true } } }
+          }
+        ]
+      }
+    ]
+  },
+  "inputs": { "ready": false }
+}

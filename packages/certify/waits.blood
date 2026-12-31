@@ -1,0 +1,62 @@
+namespace plasmaflow.certify
+
+priv struct Waits {
+    priv timer: Option<Trace> = .None,
+    priv operation: Option<Trace> = .None,
+    priv signal: Option<Trace> = .None,
+}
+
+priv fn track_wait(mut waits: Waits, rules: Vec<Transition>, pc: u64, path: Vec<Visit>) fails { Error } {
+    let .Request(step) = rules[pc].expected else { return }
+    match step.action {
+        .Signal(_) => shortest(mut waits.signal, rules, path)?,
+        .SleepUntil(deadline) => if deadline > 0 { shortest(mut waits.timer, rules, path)? },
+        .Call(_) => shortest(mut waits.operation, rules, path)?,
+        .Record(_) => (),
+        _ => fail .Divergence,
+    }
+}
+
+/// Forward targets give a strict ranking function. In reverse program order
+/// each successor has already been checked. The only possible infinite paths
+/// in this model postpone one enabled step forever.
+priv fn possible(rules: Vec<Transition>, unreachable: Vec<u64>) -> bool fails { Error } {
+    let terminating = Vec.filled<bool>(rules.len(), false)
+    let cursor = rules.len()
+    let excluded = unreachable.len()
+    while cursor > 0 {
+        cursor -= 1
+        if excluded > 0 && unreachable[excluded - 1] == cursor {
+            excluded -= 1
+            continue
+        }
+        let rule = rules[cursor]
+        let exits = rule.expected is .Return(_)
+        for edge in rule.edges {
+            if edge.next <= cursor || edge.next >= rules.len() { fail .Divergence }
+            if terminating[edge.next] { exits = true }
+        }
+        if !exits { return false }
+        terminating[cursor] = true
+    }
+    if excluded != 0 || terminating.is_empty() || !terminating[0] { fail .Divergence }
+    true
+}
+
+priv fn include_wait(mut waits: Vec<Stall>, plan: Plan, dependency: Dependency, prefix: Option<Trace>)
+    fails { Error } {
+    let .Some(path) = prefix else { return }
+    let reached = replay_plan(plan, path)?
+    if dependency != .Worker && !(reached is .Before(_)) { fail .Divergence }
+    waits.push(.{ prefix: path.clone(), endpoint: move reached, waiting_for: dependency })
+}
+
+priv fn progress_evidence(plan: Plan, witnesses: Waits) -> ProgressEvidence fails { Error } {
+    let waits: Vec<Stall> = []
+    include_wait(mut waits, plan, .Worker, .Some(Trace {}))?
+    include_wait(mut waits, plan, .Timer, witnesses.timer)?
+    include_wait(mut waits, plan, .Operation, witnesses.operation)?
+    include_wait(mut waits, plan, .Signal, witnesses.signal)?
+    let can_finish = possible(plan.rules, plan.evidence.unreachable)?
+    ProgressEvidence { can_finish, waits }
+}

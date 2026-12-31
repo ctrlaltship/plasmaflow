@@ -1,0 +1,119 @@
+namespace catalogcheck
+
+priv const WORKER: u64 = 37
+priv const PAGE: u32 = 8
+
+priv fn members() -> Vec<plasmaflow.placement.Member> {
+    [.{ worker: WORKER, authority: authority(REMOTE) }]
+}
+
+priv fn receipt(move method: plasmaflow.tasks.Method) -> plasmaflow.tasks.Receipt
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let .Receipt(receipt) = plasmaflow.tasks.call(WORKER, move method)? else { fail .Corrupt }
+    move receipt
+}
+
+priv fn act(expected: plasmaflow.types.Fence, move action: plasmaflow.tasks.Action)
+    -> plasmaflow.tasks.Receipt needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    receipt(.Act { expected, action })?
+}
+
+priv fn claim() -> plasmaflow.tasks.Receipt needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let .Queue(queue) = plasmaflow.tasks.call(WORKER, .Poll { program: REMOTE, limit: 1 })? else { fail .Corrupt }
+    let .Some(item) = queue.get_view(0) else { fail .Missing }
+    if item.fence.run != HOSTED || item.fence.program != REMOTE { fail .Corrupt }
+    act(item.fence, .Lease(.Claim(1000)))?
+}
+
+/// A worker rebuilds the exact history from an authorized page. The host
+/// independently computes the same proposal against its own current snapshot.
+priv fn submit(admission: plasmaflow.catalog.Admission, state: plasmaflow.tasks.State)
+    -> plasmaflow.tasks.Receipt needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let expected = state.view.fence
+    let method = plasmaflow.tasks.Method.Page { expected, offset: 0, limit: PAGE }
+    let .Page(page) = plasmaflow.tasks.call(WORKER, move method)? else { fail .Corrupt }
+    if page.fence != expected || page.offset != 0 || page.entries.len() != state.view.steps { fail .Corrupt }
+    let history = plasmaflow.history.History.new()
+    for entry in move page.entries { history.append(move entry) }
+    let proposal = admission.activate(.{ base: expected, history }, authority(REMOTE))?
+    act(expected, .Propose(move proposal.decision))?
+}
+
+priv fn loaded(registry: plasmaflow.catalog.Registry, receipt: plasmaflow.tasks.Receipt)
+    -> plasmaflow.catalog.Admission fails { plasmaflow.api.Error } {
+    let .Some(start) = receipt.start else { fail .Corrupt }
+    registry.restore(start) catch { _ => fail .WrongVersion }
+}
+
+priv fn send_checked(registry: plasmaflow.catalog.Registry, original: plasmaflow.catalog.Admission)
+    needs { plasmaflow.transport.Workers } fails { Failure, plasmaflow.api.Error } {
+    let claimed = claim()?
+    let admitted = loaded(registry, claimed)?
+    require(admitted.start_request() == original.start_request(), "claim changed the checked pin")?
+    let base = claimed.state.view.fence
+    let changed = try act(base, .Propose(.Request(.{
+        name: "ask", action: .Call(.{ name: "approved", input: r#""substitute""#, recovery: .Reconcile }),
+    })))
+    require(changed is .Err(.Denied), "worker substituted request bytes")?
+    let work = submit(admitted, claimed.state)?
+    let .Some(fresh) = work.fresh else { fail Failure { rule: "missing authorized call" } }
+    require(fresh.dispatch == .Some(work.state.view.fence), "authorization detached from committed revision")?
+    require(fresh.operation.input == r#""task""#, "wrong authorized request")?
+    require((try act(base, .Propose(.Return("true")))) is .Err(.Stale), "old decision changed pending work")?
+}
+
+priv fn finish_checked(registry: plasmaflow.catalog.Registry)
+    needs { plasmaflow.transport.Workers } fails { Failure, plasmaflow.api.Error } {
+    let current = receipt(.Read(.{ run: HOSTED, program: REMOTE }))?
+    let admitted = loaded(registry, current)?
+    require(current.fresh.is_none(), "read reissued a permission")?
+    let .Some(work) = current.state.pending else { fail Failure { rule: "missing remote obligation" } }
+    require(work.dispatch.is_none(), "pending work can be executed twice")?
+    let renewed = act(current.state.view.fence, .Lease(.Renew(2000)))?
+    let base = renewed.state.view.fence
+    let identity = work.identity
+    let wrong = try act(base, .Observe { identity, outcome: .Confirmed("null") })
+    require(wrong is .Err(.Invalid), "worker substituted reply codec")?
+    let ready = act(base, .Observe { identity, outcome: .Confirmed("true") })?
+    let changed = try act(ready.state.view.fence, .Propose(.Return("false")))
+    require(changed is .Err(.Denied), "worker changed a completed decision")?
+    let done = submit(admitted, ready.state)?
+    require(done.state.view.output == .Some("true") && done.fresh.is_none(), "wrong hosted result")?
+    check_bounds(admitted, done.state.view)?
+}
+
+priv fn host_before(registry: plasmaflow.catalog.Registry) needs { plasmaflow.store.Journal } fails { Failure } {
+    let admission = install(registry, HOSTED)?
+    let inventory = members()
+    provide {
+        HostedQueue, HostClock(100), plasmaflow.placement.Fixed(inventory),
+        plasmaflow.placement.Checked(registry), plasmaflow.dispatch.Host,
+    } {
+        send_checked(registry, admission) catch {
+            Failure { rule } => fail Failure { rule },
+            reason => fail Failure { rule: "hosted claim $reason" },
+        }
+    }
+}
+
+priv fn host_after(registry: plasmaflow.catalog.Registry) needs { plasmaflow.store.Journal } fails { Failure } {
+    let revoked = members()
+    revoked[0].authority.capabilities.clear()
+    provide {
+        HostedQueue, HostClock(110), plasmaflow.placement.Fixed(revoked),
+        plasmaflow.placement.Checked(registry), plasmaflow.dispatch.Host,
+    } {
+        let read = try receipt(.Read(.{ run: HOSTED, program: REMOTE }))
+        require(read is .Err(.Denied), "the lease outlived revoked access")?
+    }
+    let inventory = members()
+    provide {
+        HostedQueue, HostClock(110), plasmaflow.placement.Fixed(inventory),
+        plasmaflow.placement.Checked(registry), plasmaflow.dispatch.Host,
+    } {
+        finish_checked(registry) catch {
+            Failure { rule } => fail Failure { rule },
+            reason => fail Failure { rule: "hosted result $reason" },
+        }
+    }
+}

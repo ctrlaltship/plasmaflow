@@ -1,0 +1,57 @@
+namespace plasmaflow.cli
+
+@derive(Copy)
+priv struct ProgressGate {
+    priv required: bool = false,
+    priv assumptions: plasmaflow.certify.Fairness = .{},
+}
+
+priv fn progress_option(mut options: Options, option: str) -> bool fails { Fault } {
+    match option {
+        "--require-progress" => options.progress.required = true,
+        "--assume-operations" => options.progress.assumptions.operation = true,
+        "--assume-signals" => options.progress.assumptions.signal = true,
+        _ => return false,
+    }
+    if !(options.mode is .Check) { fail .CheckOption }
+    true
+}
+
+priv fn combined_exit(safety: u8, required: bool, progress: plasmaflow.certify.Progress) -> u8 {
+    if !required || safety == VIOLATED { return safety }
+    match progress.every_fair_execution_finishes {
+        .Proved => safety,
+        .Violated => VIOLATED,
+        .Inconclusive(_) => INCONCLUSIVE,
+    }
+}
+
+priv fn dependency_label(dependency: plasmaflow.certify.Dependency) -> str {
+    match dependency {
+        .Worker => "worker activation",
+        .Timer => "timer wake",
+        .Operation => "operation reply",
+        .Signal => "signal delivery",
+    }
+}
+
+priv fn progress_lines(result: Check, mut lines: Vec<str>) {
+    let progress = result.progress
+    let gate = if result.progress_required { "required" } else { "informational" }
+    lines.push("Progress  $gate")
+    let assumed: Vec<str> = ["worker activation", "timer wake"]
+    if progress.assumptions.operation { assumed.push("operation reply") }
+    if progress.assumptions.signal { assumed.push("signal delivery") }
+    lines.push("  Assumed fair  ${std.text.join(assumed, ", ")}")
+    lines.push("  Every state can finish  ${std.text.show(progress.can_finish_from_every_state)}")
+    lines.push("  Every fair execution finishes  ${std.text.show(progress.every_fair_execution_finishes)}")
+    if progress.stall is .Some(stall) {
+        let waiting = dependency_label(stall.waiting_for)
+        lines.push("  Prefix  ${route(stall.prefix)}")
+        let reached = match stall.endpoint {
+            .Before(name) => "before ${std.json.encode(name)}",
+            .Return(value) => "at return $value",
+        }
+        lines.push("  Cycle  wait for $waiting $reached, then repeat")
+    }
+}

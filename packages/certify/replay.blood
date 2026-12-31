@@ -1,0 +1,46 @@
+namespace plasmaflow.certify
+
+priv fn endpoint(decision: plasmaflow.definition.Decision) -> Endpoint fails { Error } {
+    match decision {
+        .Request(step) => .Before(step.name.clone()),
+        .Return("true") => .Return(true),
+        .Return("false") => .Return(false),
+        _ => fail .Divergence,
+    }
+}
+
+priv fn verified_transition(plan: Plan, prefix: Prefix) -> view Transition from { plan } fails { Error } {
+    let .Some(rule) = plan.rules.get_view(prefix.pc) else { fail .Divergence }
+    if observe(plan.nodes, prefix.history) != rule.expected { fail .Divergence }
+    rule
+}
+
+priv fn advance(mut prefix: Prefix, rule: Transition, hop: Hop) fails { Error } {
+    let .Request(step) = rule.expected else { fail .InvalidTrace }
+    if hop.name != step.name { fail .InvalidTrace }
+    for edge in rule.edges {
+        if edge.branch == hop.branch {
+            follow(mut prefix, step, edge, false)
+            return
+        }
+    }
+    fail .InvalidTrace
+}
+
+priv fn replay_plan(plan: Plan, trace: Trace) -> Endpoint fails { Error } {
+    if trace.steps.len() >= plan.nodes.len() { fail .InvalidTrace }
+    let prefix = Prefix { pc: 0, history: plasmaflow.history.History.new() }
+    for hop in trace.steps {
+        let rule = verified_transition(plan, prefix)?
+        advance(mut prefix, rule, hop)?
+    }
+    endpoint(verified_transition(plan, prefix)?.expected)?
+}
+
+/// Replay a legal prefix through the real worker, including the final cursor.
+/// A failed property can be diagnosed without constructing execution authority.
+pub fn replay(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argument>,
+    limits: plasmaflow.api.Limits, trace: Trace) -> Endpoint fails { Error } {
+    let plan = prepare(code, signature, inputs, limits)?
+    replay_plan(plan, trace)?
+}

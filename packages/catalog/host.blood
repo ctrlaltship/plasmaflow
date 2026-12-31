@@ -1,7 +1,7 @@
 namespace plasmaflow.catalog
 
 pub fn Admission.permits(admission: Admission, authority: Authority) -> bool {
-    authority.binding.matches(admission.start) && admission.needs.permit(authority)
+    authority.binding.matches(admission.start) && eligible(admission.needs, authority)
 }
 
 priv fn check_session(admission: Admission, session: plasmaflow.durable.Session, authority: Authority)
@@ -58,6 +58,10 @@ priv fn output(admission: Admission, authority: Authority, pending: plasmaflow.a
         || identity.attempt == 0 || identity.attempt > limits.attempts || identity.step >= limits.steps {
         return .None
     }
+    if identity.execution == 0 { return .None }
+    if pending.dispatch is .Some(base) {
+        if !admission.start.handle.matches(base) || identity.execution > base.revision { return .None }
+    }
     let op = pending.operation
     if admission.executable is .Checked(program) && !program.accepts(identity.step, op) { return .None }
     for contract in admission.needs.operations {
@@ -68,17 +72,21 @@ priv fn output(admission: Admission, authority: Authority, pending: plasmaflow.a
     .None
 }
 
+priv fn valid_receipt(expected: plasmaflow.certify.Output, result: plasmaflow.activation.Outcome) -> bool {
+    match result {
+        .Confirmed(value) => match expected {
+            .Unit => value == "null",
+            .Boolean => accepts(.Boolean, value),
+        },
+        .FencedAbsent | .Inconclusive => true,
+    }
+}
+
 /// A malformed external receipt leaves the permission unresolved. It never
 /// becomes a negative observation and cannot authorize retransmission.
 priv fn validated(expected: plasmaflow.certify.Output, move result: plasmaflow.activation.Outcome)
     -> plasmaflow.activation.Outcome {
-    if result is .Confirmed(value) {
-        let valid = match expected {
-            .Unit => value == "null",
-            .Boolean => accepts(.Boolean, value),
-        }
-        if !valid { return .Inconclusive }
-    }
+    if !valid_receipt(expected, result) { return .Inconclusive }
     move result
 }
 
@@ -86,8 +94,7 @@ priv layer Guard(admission: view Admission, authority: view Authority): plasmafl
     needs { plasmaflow.worker.Operations } {
     fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
         let .Some(kind) = output(admission, authority, request) else { return .Inconclusive }
-        let .Some(base) = request.dispatch else { return .Inconclusive }
-        if request.cancelling || !admission.start.handle.matches(base) { return .Inconclusive }
+        if request.cancelling || request.dispatch.is_none() { return .Inconclusive }
         validated(kind, plasmaflow.worker.Operations.execute(request))
     }
 

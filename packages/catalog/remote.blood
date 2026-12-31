@@ -1,0 +1,60 @@
+namespace plasmaflow.catalog
+
+pub fn Admission.binding(admission: Admission) -> plasmaflow.runner.Binding {
+    .{
+        program: admission.start.handle.program,
+        workflow: admission.start.workflow.clone(),
+        version: admission.start.version.clone(),
+    }
+}
+
+/// A program lookup can check membership before the store discloses a start.
+/// Only the full per-run restore establishes an exact checked admission.
+pub fn Registry.contains_checked(registry: Registry, binding: plasmaflow.runner.Binding) -> bool {
+    let .Some(key) = registry.programs.get_view(binding.program) else { return false }
+    if key.id != binding.workflow || key.version != binding.version { return false }
+    let .Some(release) = registry.workflows.get_view(key) else { return false }
+    let .Some(published) = registry.releases.get_view(release) else { return false }
+    let .Ok(workflow) = try published.project.workflow(key.id) else { return false }
+    workflow.entry is .Finite(_)
+}
+
+/// Recompute the decision from the trusted snapshot. No worker-supplied code
+/// or decoded certificate participates in the activation.
+pub fn Admission.activate(admission: Admission, snapshot: plasmaflow.activation.Snapshot, authority: Authority)
+    -> plasmaflow.activation.Proposal fails { plasmaflow.api.Error } {
+    let .Checked(program) = admission.executable else { fail .Denied }
+    if !admission.start.handle.matches(snapshot.base) { fail .WrongVersion }
+    if !admission.permits(authority) { fail .Denied }
+    let result = plasmaflow.worker.activate_result<bool>(
+        snapshot, { mut ctx => try program.run(mut ctx) },
+    )
+    if result.decision is .Reject(_) { fail .Corrupt }
+    move result
+}
+
+pub fn Admission.validate_proposal(admission: Admission, snapshot: plasmaflow.activation.Snapshot,
+    authority: Authority, proposal: plasmaflow.activation.Proposal) fails { plasmaflow.api.Error } {
+    if proposal.base != snapshot.base { fail .Stale }
+    if admission.activate(snapshot, authority)? != proposal { fail .Denied }
+}
+
+priv fn checked_output(admission: Admission, pending: plasmaflow.activation.Pending, authority: Authority)
+    -> plasmaflow.certify.Output fails { plasmaflow.api.Error } {
+    if !(admission.executable is .Checked(_)) { fail .Denied }
+    let .Some(kind) = output(admission, authority, pending) else { fail .Denied }
+    kind
+}
+
+/// This checks contract membership. A pending request alone never grants
+/// permission to send. The dispatcher must still consume its fresh permit.
+pub fn Admission.validate_request(admission: Admission, pending: plasmaflow.activation.Pending,
+    authority: Authority) fails { plasmaflow.api.Error } {
+    let _ = checked_output(admission, pending, authority)?
+}
+
+pub fn Admission.validate_reply(admission: Admission, pending: plasmaflow.activation.Pending,
+    authority: Authority, result: plasmaflow.activation.Outcome) fails { plasmaflow.api.Error } {
+    let kind = checked_output(admission, pending, authority)?
+    if !valid_receipt(kind, result) { fail .Invalid }
+}

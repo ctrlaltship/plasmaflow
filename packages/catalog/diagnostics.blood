@@ -1,0 +1,34 @@
+namespace plasmaflow.catalog
+
+/// Resolve the same declaration, normalization and final pin budget as admit.
+/// This operation grants no worker authority, even when every finding passes.
+pub fn Registry.inspect(registry: Registry, selector: Selector, submission: Submission, run: u64 = 1)
+    -> plasmaflow.certify.Report fails { Error } {
+    if !valid_id(run) { fail .InvalidPolicy }
+    let .Some(release) = registry.releases.get_view(selector.project) else { fail .Missing }
+    let workflow = select_workflow(release.project, selector)?
+    let .Finite(code) = workflow.entry else { fail .WrongProfile }
+    let values = normalize(workflow, submission)?
+    let selected = subject(workflow, values)?
+    let schema = signature(release.project, workflow)?
+    let report = plasmaflow.certify.inspect(code, schema, values, workflow.limits, workflow.invariants)
+    if report.proved() {
+        let _ = seal(release, workflow, run, .Checked, move values, move selected, report.evidence.clone()) catch {
+            Error.Limit => return plasmaflow.certify.inconclusive(workflow.invariants, .Limit),
+            error => fail error,
+        }
+    }
+    move report
+}
+
+/// Replay diagnostic traces even for declarations rejected by checked admission.
+pub fn Registry.replay(registry: Registry, selector: Selector, submission: Submission, trace: plasmaflow.certify.Trace)
+    -> plasmaflow.certify.Endpoint fails { Error } {
+    let project = registry.project(selector.project)?
+    let workflow = select_workflow(project, selector)?
+    let .Finite(code) = workflow.entry else { fail .WrongProfile }
+    let values = normalize(workflow, submission)?
+    let _ = subject(workflow, values)?
+    let schema = signature(project, workflow)?
+    plasmaflow.certify.replay(code, schema, values, workflow.limits, trace) catch { reason => fail .Proof(reason) }
+}

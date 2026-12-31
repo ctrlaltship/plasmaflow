@@ -1,17 +1,52 @@
 namespace plasmaflow.certify
 
-/// Five Boolean observations with merged destinations have 63 distinct prefixes.
-pub fn bench_check_63_prefixes(mut b: std.perf.Bencher) -> u64 {
+priv fn gates(count: u64) -> Vec<Instruction> {
     let code: Vec<Instruction> = []
-    for pc in 0..5 {
+    for pc in 0..count {
         let next = pc + 1
         code.push(.Signal { name: "gate-$pc", channel: "input", branch: .{ yes: next, no: next } })
     }
     code.push(.Return(true))
+    move code
+}
+
+/// Five Boolean observations with merged destinations have 63 distinct prefixes.
+pub fn bench_check_63_prefixes(mut b: std.perf.Bencher) -> u64 {
+    let code = gates(5)
     let visited: u64 = 0
     while b.step() {
         let .Ok(program) = try check(code, .{}, [], local_limits()) else { assert false; return 0 }
         visited = visited.wrapping_add(program.evidence().prefixes.black_box())
     }
     visited
+}
+
+/// Check five prior facts at all 32 successful returns in the same graph.
+pub fn bench_check_160_preconditions(mut b: std.perf.Bencher) -> u64 {
+    let code = gates(5)
+    let invariants: Vec<Invariant> = []
+    for pc in 0..5 {
+        invariants.push(.{ name: "seen-$pc", when: .Success, rule: .Require(.{ step: "gate-$pc" }) })
+    }
+    let checks: u64 = 0
+    while b.step() {
+        let .Ok(program) = try check(code, .{}, [], local_limits(), invariants) else { assert false; return 0 }
+        checks = checks.wrapping_add(program.evidence().confirmations[4].checks.black_box())
+    }
+    checks
+}
+
+/// Include coverage, shortest-counterexample selection and concrete replay.
+pub fn bench_diagnose_author_violation(mut b: std.perf.Bencher) -> u64 {
+    let code = gates(5)
+    let policies: Vec<Invariant> = [
+        .{ name: "approved", when: .Success, rule: .Require(.{ step: "gate-0", branch: .Some(true) }) },
+    ]
+    let counts: u64 = 0
+    while b.step() {
+        let result = inspect(code, .{}, [], local_limits(), policies)
+        let .Some(trace) = result.findings[0].witness else { assert false; return 0 }
+        counts = counts.wrapping_add(trace.steps.len().black_box() + result.coverage.len().black_box())
+    }
+    counts
 }

@@ -23,6 +23,19 @@ priv fn validate_field(field: Field, mut tasks: Set<str>) fails { Error } {
     }
 }
 
+priv fn validate_subject(workflow: Workflow) fails { Error } {
+    let .Some(key) = workflow.subject else { return }
+    for field in workflow.inputs {
+        if field.name != key { continue }
+        if field.kind != .String { fail .InvalidSubject }
+        if field.fallback is .Some(.String(value)) && !plasmaflow.certify.valid_name(value) {
+            fail .InvalidSubject
+        }
+        return
+    }
+    fail .InvalidSubject
+}
+
 priv fn signature(project: Project, workflow: Workflow) -> plasmaflow.certify.Signature fails { Error } {
     let result = plasmaflow.certify.Signature {}
     for field in workflow.inputs { result.inputs.push(.{ name: field.name.clone(), kind: field.kind }) }
@@ -46,18 +59,16 @@ priv fn validate_workflow(project: Project, workflow: Workflow) fails { Error } 
     let schema = signature(project, workflow)?
     match workflow.entry {
         .Callback(release) => {
+            if !workflow.invariants.is_empty() { fail .WrongProfile }
             valid_release(release)?
             schema.validate() catch { reason => fail .Proof(reason) }
         },
         .Finite(code) => {
             if workflow.limits.administrative_bytes.is_none() { fail .InvalidPolicy }
-            plasmaflow.certify.validate(code, schema) catch { reason => fail .Proof(reason) }
+            plasmaflow.certify.validate(code, schema, workflow.invariants) catch { reason => fail .Proof(reason) }
         },
     }
-    if workflow.subject is .Some(key) {
-        let kind = schema.kind(key) catch { _ => fail .InvalidSubject }
-        if kind != .String { fail .InvalidSubject }
-    }
+    validate_subject(workflow)?
     validate_requirements(workflow.needs, schema)?
     for id in workflow.operations { validate_requirements(project.operation(id)?.needs, schema)? }
 }

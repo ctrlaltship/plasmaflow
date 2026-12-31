@@ -1,9 +1,12 @@
 namespace catalogcheck
 
-priv fn check_bounds(admission: plasmaflow.catalog.Admission, session: plasmaflow.durable.Session)
+priv fn check_bounds(admission: plasmaflow.catalog.Admission, status: plasmaflow.api.View)
     fails { Failure } {
     let .Some(summary) = admission.evidence() else { return }
-    let status = session.query()
+    require(!summary.confirmations.is_empty(), "missing author invariants")?
+    for confirmation in summary.confirmations {
+        require(confirmation.checks == 1, "wrong invariant trigger count")?
+    }
     let maximum = summary.maximum
     let upper = plasmaflow.durable.frame_size(admission.start_request()) + maximum.bytes
     require(status.steps <= maximum.steps && status.bytes <= upper, "observations exceeded the checked bound")?

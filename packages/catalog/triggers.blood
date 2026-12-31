@@ -9,6 +9,19 @@ priv fn compatible(kind: plasmaflow.triggers.Kind, field: plasmaflow.certify.Kin
     }
 }
 
+priv fn check_pick(pick: plasmaflow.triggers.Pick, field: Field, workflow: Workflow) fails { Error } {
+    if !compatible(pick.kind, field.kind) { fail .BadInput }
+    if field.kind != .String { return }
+    let .Some(text) = pick.fallback else { return }
+    let value = plasmaflow.codec.decode<str>(text, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
+        _ => fail .BadDefault,
+    }
+    if value.len() > plasmaflow.certify.MAX_STRING_BYTES { fail .BadDefault }
+    if workflow.subject is .Some(key) && key == field.name && !plasmaflow.certify.valid_name(value) {
+        fail .InvalidSubject
+    }
+}
+
 priv fn check_mapping(trigger: plasmaflow.triggers.Trigger, workflow: Workflow) fails { Error } {
     let mapped: u64 = 0
     for field in workflow.inputs {
@@ -17,7 +30,7 @@ priv fn check_mapping(trigger: plasmaflow.triggers.Trigger, workflow: Workflow) 
             if trigger.picks.is_empty() { continue }
             for pick in trigger.picks {
                 if pick.to != field.name { continue }
-                if !compatible(pick.kind, field.kind) { fail .BadInput }
+                check_pick(pick, field, workflow)?
                 found = true
                 mapped += 1
             }

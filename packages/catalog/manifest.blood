@@ -63,6 +63,7 @@ pub struct Workflow {
     pub version: str,
     pub program: u64,
     pub entry: Entry,
+    pub invariants: Vec<plasmaflow.certify.Invariant> = [],
     pub inputs: Vec<Field> = [],
     pub operations: Vec<str> = [],
     pub subject: Option<str> = .None,

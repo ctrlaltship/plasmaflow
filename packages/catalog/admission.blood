@@ -37,7 +37,7 @@ priv fn executable(registry: Registry, project: Project, workflow: Workflow, pro
         .Finite(code) => {
             if profile != .Checked { fail .WrongProfile }
             let schema = signature(project, workflow)?
-            let program = plasmaflow.certify.check(code, schema, values, workflow.limits) catch {
+            let program = plasmaflow.certify.check(code, schema, values, workflow.limits, workflow.invariants) catch {
                 reason => fail .Proof(reason),
             }
             .Checked(move program)
@@ -50,6 +50,29 @@ priv fn select_workflow(project: Project, selector: Selector) -> view Workflow f
     project.workflow(project.default_workflow)?
 }
 
+priv struct Launch {
+    priv start: plasmaflow.api.Start,
+    priv needs: Needs,
+    priv subject: Option<str>,
+}
+
+/// Diagnostics and executable admissions price the same canonical start.
+priv fn seal(release: Published, workflow: Workflow, run: u64, profile: Profile,
+    move values: Vec<plasmaflow.certify.Argument>, move selected: Option<str>,
+    move evidence: Option<plasmaflow.certify.Evidence>) -> Launch fails { Error } {
+    let needs = match evidence {
+        .None => resolve_needs(release.project, workflow, values, workflow.operations)?,
+        .Some(proof) => resolve_needs(release.project, workflow, values, proof.operations)?,
+    }
+    let pin = Pin {
+        project: release.project.release.clone(), source: release.source.clone(), values, run,
+        binding: .{ program: workflow.program, workflow: workflow.id.clone(), version: workflow.version.clone() },
+        subject: selected, needs, profile, evidence,
+    }
+    let start = request(run, workflow, pin)?
+    Launch { start, needs: move pin.needs, subject: move pin.subject }
+}
+
 pub fn Registry.admit(registry: Registry, selector: Selector, submission: Submission, run: u64, profile: Profile)
     -> Admission fails { Error } {
     if !valid_id(run) { fail .InvalidPolicy }
@@ -59,22 +82,13 @@ pub fn Registry.admit(registry: Registry, selector: Selector, submission: Submis
     let values = normalize(workflow, submission)?
     let selected = subject(workflow, values)?
     let entry = executable(registry, project, workflow, profile, values)?
-    let evidence: Option<plasmaflow.certify.Evidence> = .None
-    let needs = match entry {
-        .Development(_) => resolve_needs(project, workflow, values, workflow.operations)?,
-        .Checked(program) => {
-            evidence = .Some(program.evidence().to_owned())
-            resolve_needs(project, workflow, values, program.evidence().operations)?
-        },
+    let evidence: Option<plasmaflow.certify.Evidence> = match entry {
+        .Development(_) => .None,
+        .Checked(program) => .Some(program.evidence().to_owned()),
     }
-    let pin = Pin {
-        project: project.release.clone(), source: release.source.clone(), values, run,
-        binding: .{ program: workflow.program, workflow: workflow.id.clone(), version: workflow.version.clone() },
-        subject: selected, needs, profile, evidence,
-    }
-    let start = request(run, workflow, pin)?
+    let launch = seal(release, workflow, run, profile, move values, move selected, move evidence)?
     Admission {
-        start, executable: entry,
-        needs: move pin.needs, subject: move pin.subject,
+        start: move launch.start, executable: entry,
+        needs: move launch.needs, subject: move launch.subject,
     }
 }

@@ -1,0 +1,99 @@
+namespace plasmaflow.cli
+
+priv fn conditional() -> plasmaflow.catalog.Workflow {
+    simple([
+        .Choose {
+            name: "eligible", condition: .{ input: "draft", equals: .String("ready-for-publication") },
+            branch: .{ yes: 1, no: 1 },
+        },
+        .Return(true),
+    ])
+}
+
+test "case export is repeatable, redacted and independent of check display limits" {
+    let files = Documents { definition: fixture(review(false)) }
+    let display = command(["check", "case", "--paths", "0", "--json"], files)?
+    assert std.json.decode<Check>(display.body)?.coverage.shown == 0
+    let output = command(["cases", "case", "--json"], files)?
+    assert output.exit == OK && !output.body.contains(SECRET)
+    assert decode_suite(output.body)?.cases.len() == 3
+    files.definition = "  ${files.definition}\n"
+    assert command(["cases", "case"], files)?.body == output.body
+    files.cases = .Some("${output.body}\n")
+    let checked = command(["test", "case", "--cases", "file", "--json"], files)?
+    let result = std.json.decode<TestResult>(checked.body)?
+    assert checked.exit == OK && result.status == "passed" && result.replayed == 3
+    assert !checked.body.contains(SECRET)
+}
+
+test "a root return generates a single replayable empty trace" {
+    let source = load(fixture(simple([.Return(false)])), .None)?
+    let saved = positive(source)?
+    assert saved.edges.declared == 0 && saved.edges.reachable == 0
+    assert saved.cases.len() == 1 && saved.cases[0].trace.steps.is_empty()
+    assert saved.cases[0].endpoint == .Return(false)
+    assert verify_saved(source, saved)?.exit == OK
+}
+
+test "input values remain local while changed decisions invalidate a saved case" {
+    let original = fixture(conditional())
+    let source = load(original, .None)?
+    let saved = positive(source)?
+    assert saved.edges.reachable == 1 && saved.edges.declared == 2
+    assert !std.json.encode(saved).contains("ready-for-publication")
+    let same_choice = load(original.replace(SECRET, "different-submission"), .None)?
+    assert release_id(same_choice)? == saved.release_blake3
+    assert verify_saved(same_choice, saved)?.exit == OK
+    let changed = load(original.replace(SECRET, "ready-for-publication"), .None)?
+    assert release_id(changed)? == saved.release_blake3
+    assert (try verify_saved(changed, saved)) is .Err(.Cases(.Path(1)))
+}
+
+test "an expected violation is a strict, opt-in, single-witness regression" {
+    let files = Documents { definition: fixture(review(true)) }
+    assert command(["cases", "case", "--json"], files)?.exit == VIOLATED
+    let output = command(["cases", "case", "--expect-violation", "approval-first"], files)?
+    let suite = decode_suite(output.body)?
+    assert output.exit == OK && suite.cases.len() == 1 && !output.body.contains(SECRET)
+    assert suite.expectation == .Violation("approval-first")
+    assert suite.cases[0].trace.steps.len() == 1 && suite.cases[0].endpoint == .Before("publish")
+    files.cases = .Some(output.body)
+    assert command(["test", "case", "--cases", "suite"], files)?.exit == INVALID
+    assert command(["test", "case", "--cases", "suite", "--expect-violation", "other"], files)?.exit == INVALID
+    let args: Vec<str> = ["test", "case", "--cases", "suite", "--expect-violation", "approval-first", "--json"]
+    let confirmed = command(args, files)?
+    assert confirmed.exit == OK && std.json.decode<TestResult>(confirmed.body)?.status == "reproduced"
+    suite.cases[0].trace.steps[0].branch = .Some(true)
+    files.cases = .Some(std.json.encode(suite))
+    let altered = command(args, files)?
+    assert altered.exit == INVALID && std.json.decode<Failure>(altered.body)?.error == "case_path"
+}
+
+test "a changed branch that now satisfies a rule cannot pass an expected violation" {
+    let workflow = conditional()
+    workflow.invariants = [
+        .{ name: "eligible-first", when: .Success, rule: .Require(.{ step: "eligible", branch: .Some(true) }) },
+    ]
+    let original = fixture(move workflow)
+    let source = load(original, .None)?
+    let expected: Option<str> = .Some("eligible-first")
+    let exported = export_cases(source, expected)?
+    let changed = load(original.replace(SECRET, "ready-for-publication"), .None)?
+    let rejected = try run_cases(changed, expected, .Some(exported.body), true)
+    assert rejected is .Err(.Cases(.Absent))
+    assert (try export_cases(changed, .Some("unknown"))) is .Err(.UnknownProperty)
+}
+
+test "failed searches and unvisited triggers never yield a partial suite" {
+    let workflow = review(false)
+    workflow.limits.steps = 1
+    let limited = load(fixture(move workflow), .None)?
+    assert (try export_cases(limited, .None)) is .Err(.Incomplete(.Limit))
+    let blocked = simple([
+        .Record { name: "done", value: .Input("draft"), next: 1 }, .Return(false),
+    ])
+    blocked.invariants = [.{ name: "never", when: .Success, rule: .Require(.{ step: "done" }) }]
+    let unreachable = load(fixture(move blocked), .None)?
+    assert (try export_cases(unreachable, .None)) is .Err(.Unreached)
+    assert (try export_cases(unreachable, .Some("never"))) is .Err(.Unreached)
+}

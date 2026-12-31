@@ -234,3 +234,11 @@ test "invalid policies, large definitions and insufficient space for the actual 
     let empty = Registry.new()
     assert (try empty.publish(move oversized)) is .Err(.Limit)
 }
+
+test "typed JSON input accepts the exact unsigned domain without coercion" {
+    let value = Submission.from_json(r#"{"number":18446744073709551615}"#)?
+    assert value.values[0].value == .Unsigned(std.u64.MAX)
+    for malformed in [r#"{"number":-1}"#, r#"{"number":1.0}"#, r#"{"number":1e0}"#, r#"{"number":18446744073709551616}"#] {
+        assert (try Submission.from_json(malformed)) is .Err(.BadInput)
+    }
+}

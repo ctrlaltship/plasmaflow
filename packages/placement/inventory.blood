@@ -1,0 +1,33 @@
+namespace plasmaflow.placement
+
+/// Hosts implement this against current worker membership and effective grants.
+/// The transport authenticates the worker before performing any lookup.
+pub service Inventory {
+    fn lookup(worker: u64, program: u64) -> plasmaflow.catalog.Authority fails { plasmaflow.api.Error }
+}
+
+pub struct Member {
+    pub worker: u64,
+    pub authority: plasmaflow.catalog.Authority,
+}
+
+/// A fixed inventory is useful for a local host or a single request snapshot.
+/// A duplicate entry is ambiguous even if both entries look identical.
+priv fn lookup(members: Vec<Member>, worker: u64, program: u64)
+    -> view plasmaflow.catalog.Authority from { members } fails { plasmaflow.api.Error } {
+    let selected: Option<u64> = .None
+    for index in 0..members.len() {
+        let member = members[index]
+        if member.worker != worker || member.authority.binding.program != program { continue }
+        if selected.is_some() { fail .Denied }
+        selected = .Some(index)
+    }
+    let .Some(index) = selected else { fail .Denied }
+    members[index].authority
+}
+
+pub layer Fixed(members: view Vec<Member>): Inventory {
+    fn lookup(worker: u64, program: u64) -> plasmaflow.catalog.Authority fails { plasmaflow.api.Error } {
+        lookup(members, worker, program)?.to_owned()
+    }
+}

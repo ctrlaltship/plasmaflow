@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "project": {
+    "release": { "id": "publications", "version": "2" },
+    "default_workflow": "review",
+    "operations": [
+      { "contract": {
+          "name": "publish-article", "version": "1", "recovery": "Reconcile",
+          "input": "String", "output": "Unit"
+      } }
+    ],
+    "workflows": [
+      {
+        "id": "review",
+        "version": "2",
+        "program": 42,
+        "inputs": [{ "name": "article", "kind": "String" }],
+        "operations": ["publish-article"],
+        "entry": { "Finite": { "0": [
+          { "Signal": { "name": "gate", "channel": "reviewed", "branch": { "yes": 1, "no": 1 } } },
+          { "Call": {
+              "name": "publish", "operation": "publish-article",
+              "input": { "Input": { "0": "article" } },
+              "resume": { "Unit": { "0": 2 } }
+          } },
+          { "Return": { "0": true } }
+        ] } },
+        "invariants": [
+          {
+            "name": "reject-stops-success",
+            "when": "Success",
+            "rule": { "Forbid": { "0": { "step": "gate", "branch": false } } }
+          },
+          {
+            "name": "approval-first",
+            "when": { "Before": { "0": "publish" } },
+            "rule": { "Require": { "0": { "step": "gate", "branch": true } } }
+          },
+          {
+            "name": "published-on-success",
+            "when": "Success",
+            "rule": { "Require": { "0": { "step": "publish" } } }
+          }
+        ]
+      }
+    ]
+  },
+  "inputs": { "article": "unpublished-draft" }
+}

@@ -1,0 +1,102 @@
+namespace plasmaflow.cli
+
+priv fn simple(move entry: Vec<plasmaflow.certify.Instruction>) -> plasmaflow.catalog.Workflow {
+    let workflow = review(false)
+    workflow.entry = .Finite(move entry)
+    workflow.invariants = []
+    move workflow
+}
+
+priv fn shared_branch() -> plasmaflow.catalog.Workflow {
+    simple([
+        .Signal { name: "decision", channel: "review", branch: .{ yes: 1, no: 1 } },
+        .Return(true),
+    ])
+}
+
+priv fn positive(source: Source) -> Suite fails { Fault } {
+    decode_suite(export_cases(source, .None)?.body)?
+}
+
+priv fn verify_saved(source: Source, suite: Suite) -> Output fails { Fault } {
+    run_cases(source, .None, .Some(std.json.encode(suite)), true)?
+}
+
+test "case commands reject missing or ambiguous selections" {
+    assert (try arguments(["test", "workflow"])) is .Err(.Cases(.Missing))
+    assert (try arguments(["cases", "workflow", "--cases", "file"])) is .Err(.Cases(.Option))
+    assert (try arguments(["replay", "workflow", "--expect-violation", "p"])) is .Err(.Cases(.Option))
+    assert (try arguments(["cases", "workflow", "--path", "1"])) is .Err(.ReplayOption)
+    assert (try arguments(["test", "workflow", "--paths", "0"])) is .Err(.CheckOption)
+    assert (try arguments(["test", "workflow", "--cases", "a", "--cases", "b"])) is .Err(.DuplicateOption)
+    assert (try arguments(["cases", "workflow", "--expect-violation", ""])) is .Err(.Usage)
+    let options = arguments(["test", "workflow", "--workflow", "review", "--cases", "file", "--json"])?
+    assert options.mode is .Test && options.cases_file == .Some("file")
+}
+
+test "case metadata rejects changed release contents even with identical target and control flow" {
+    let source = load(fixture(review(false)), .None)?
+    let saved = positive(source)?
+    let changed = review(false)
+    changed.entry = .Finite([
+        .Signal { name: "gate", channel: "different", branch: .{ yes: 1, no: 2 } },
+        .Record { name: "publish", value: .Input("draft"), next: 3 },
+        .Return(false), .Return(true),
+    ])
+    let other = load(fixture(move changed), .None)?
+    assert (try verify_saved(other, saved)) is .Err(.Cases(.Release))
+    saved.target.release.version = "999"
+    assert (try verify_saved(source, saved)) is .Err(.Cases(.Release))
+    saved.target = target(source)?
+    saved.target.program += 1
+    assert (try verify_saved(source, saved)) is .Err(.Cases(.Release))
+    saved.target = target(source)?
+    saved.format += 1
+    assert (try verify_saved(source, saved)) is .Err(.Cases(.Format))
+}
+
+test "strict case JSON rejects omitted fields, extra keys, empty and oversized collections" {
+    let root = load(fixture(simple([.Return(false)])), .None)?
+    let suite = positive(root)?
+    let json = std.json.encode(suite)
+    assert (try decode_suite(json.replace(r#"{"steps":[]}"#, "{}"))).is_err()
+    assert (try decode_suite(json.replace(r#""steps":[]"#, r#""steps":[],"extra":false"#))).is_err()
+    assert (try decode_suite(r#"{"cases":[]}"#)) is .Err(.Cases(.Empty))
+    assert (try decode_suite(r#"{"cases":[],"cases":[]}"#)) is .Err(.DuplicateKey)
+    assert (try decode_suite(r#"{"cases":true}"#)) is .Err(.Cases(.Malformed))
+    let oversized = Vec.filled<u64>(MAX_CASES + 1, 0)
+    assert (try decode_suite("{\"cases\":${std.json.encode(oversized)}}")) is .Err(.Cases(.Limit))
+    let name = std.text.join(Vec.filled<str>(plasmaflow.certify.MAX_NAME_BYTES, "n"), "")
+    let trace = plasmaflow.certify.Trace { steps: Vec.filled<plasmaflow.certify.Hop>(100, .{ name }) }
+    suite.cases = Vec.filled<Case>(20, .{ trace, endpoint: .Return(true) })
+    assert (try encode_suite(suite)) is .Err(.Cases(.Limit))
+}
+
+test "a shared Boolean target still requires both branches in the original order" {
+    let source = load(fixture(shared_branch()), .None)?
+    let suite = positive(source)?
+    assert suite.cases.len() == 2 && suite.edges.declared == 2 && suite.edges.reachable == 2
+    assert suite.cases[0].endpoint == suite.cases[1].endpoint
+    assert suite.cases[0].trace.steps[0].branch == .Some(false)
+    assert suite.cases[1].trace.steps[0].branch == .Some(true)
+    suite.cases[0].trace.steps[0].branch = .Some(true)
+    assert (try verify_saved(source, suite)) is .Err(.Cases(.Path(1)))
+    suite.cases[1].trace.steps[0].branch = .Some(false)
+    assert (try verify_saved(source, suite)) is .Err(.Cases(.Path(1)))
+}
+
+test "unexpected or missing cases, altered edge counts and wrong endpoints fail replay" {
+    let source = load(fixture(review(false)), .None)?
+    let suite = positive(source)?
+    suite.edges.reachable -= 1
+    assert (try verify_saved(source, suite)) is .Err(.Cases(.Coverage))
+    suite.edges.reachable += 1
+    let last = suite.cases.pop()?
+    assert (try verify_saved(source, suite)) is .Err(.Cases(.Coverage))
+    suite.cases.push(last.clone())
+    suite.cases.push(last)
+    assert (try verify_saved(source, suite)) is .Err(.Cases(.Coverage))
+    let _ = suite.cases.pop()?
+    suite.cases[1].endpoint = .Return(true)
+    assert (try verify_saved(source, suite)) is .Err(.Cases(.Endpoint(2)))
+}

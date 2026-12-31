@@ -1,0 +1,219 @@
+namespace plasmaflow.certify
+
+priv fn protections() -> Vec<Invariant> {
+    [
+        .{ name: "enabled-first", when: .Before("lookup"), rule: .Require(.{ step: "enabled", branch: .Some(true) }) },
+        .{ name: "ready", when: .Before("later"), rule: .Forbid(.{ step: "lookup", branch: .Some(false) }) },
+        .{ name: "approved", when: .Before("save"), rule: .Require(.{ step: "approval", branch: .Some(true) }) },
+        .{ name: "saved", when: .Success, rule: .Require(.{ step: "save" }) },
+    ]
+}
+
+test "every author invariant is witnessed before admission, including typed conditions and timer paths" {
+    let code = review_code()
+    let inputs = review_inputs(true)
+    let schema = review_signature()
+    let policies = protections()
+    let report = inspect(code, schema, inputs, local_limits(), policies)
+    assert report.proved() && report.findings.len() == policies.len()
+    let checked = check(code, schema, inputs, local_limits(), policies)?
+    let .Some(evidence) = report.evidence else { assert false; return }
+    assert checked.evidence() == evidence && evidence.confirmations.len() == policies.len()
+    for i in 0..policies.len() {
+        let finding = report.findings[i]
+        assert finding.name == policies[i].name && finding.verdict == .Proved && finding.checks == 1
+        assert finding.witness.is_none() && evidence.confirmations[i].name == finding.name
+        assert evidence.confirmations[i].checks == finding.checks
+    }
+    assert report.coverage.len() == 7
+    let terminals: u64 = 0
+    for trace in report.coverage {
+        let reached = replay(code, schema, inputs, local_limits(), trace)?
+        if reached is .Return(_) { terminals += 1 }
+    }
+    assert terminals == 3
+    let encoded = std.json.encode(report)
+    assert !encoded.contains("case") && !encoded.contains("review") && !encoded.contains("active")
+    assert std.json.decode<Report>(encoded)? == report
+}
+
+test "vacuous triggers cannot certify a program for the selected input" {
+    let code = review_code()
+    let inputs = review_inputs(false)
+    let schema = review_signature()
+    let policies = protections()
+    let report = inspect(code, schema, inputs, local_limits(), policies)
+    assert !report.proved() && report.error.is_none() && report.coverage.len() == 1
+    assert replay(code, schema, inputs, local_limits(), report.coverage[0])? == .Return(false)
+    for finding in report.findings {
+        assert finding.verdict == .Inconclusive(.Unreachable) && finding.checks == 0
+        assert finding.witness.is_none()
+    }
+    assert (try check(code, schema, inputs, local_limits(), policies)) is .Err(.Inconclusive)
+}
+
+priv fn merged() -> Vec<Instruction> {
+    [
+        .Signal { name: "approval", channel: "sensitive-channel", branch: .{ yes: 1, no: 1 } },
+        .Record { name: "ship", value: .Literal(.String("sensitive-item")), next: 2 },
+        .Return(true),
+    ]
+}
+
+priv fn approval() -> Invariant {
+    .{ name: "approval-first", when: .Before("ship"), rule: .Require(.{ step: "approval", branch: .Some(true) }) }
+}
+
+test "opposite branches to one target preserve both histories, failures, shortest ties and redaction" {
+    let code = merged()
+    let policies: Vec<Invariant> = [
+        approval(),
+        .{ name: "forbidden", when: .Success, rule: .Forbid(.{ step: "approval", branch: .Some(true) }) },
+        .{ name: "recorded", when: .Success, rule: .Require(.{ step: "ship" }) },
+        .{ name: "premature", when: .Before("approval"), rule: .Require(.{ step: "approval" }) },
+        .{ name: "never", when: .Success, rule: .Forbid(.{ step: "ship" }) },
+    ]
+    let report = inspect(code, .{}, [], local_limits(), policies)
+    assert !report.proved() && report.error.is_none() && report.coverage.len() == 3
+    let .Some(evidence) = report.evidence else { assert false; return }
+    assert evidence.prefixes == 5 && evidence.transitions == 4 && evidence.terminals == 2
+    assert report.findings[0].checks == 2 && report.findings[0].verdict == .Violated
+    let .Some(first) = report.findings[0].witness else { assert false; return }
+    assert first.steps == [Hop { name: "approval", branch: .Some(false) }]
+    assert replay(code, .{}, [], local_limits(), first)? == .Before("ship")
+    let .Some(second) = report.findings[1].witness else { assert false; return }
+    assert second.steps == [Hop { name: "approval", branch: .Some(true) }, Hop { name: "ship" }]
+    assert replay(code, .{}, [], local_limits(), second)? == .Return(true)
+    assert report.findings[2].checks == 2 && report.findings[2].verdict == .Proved
+    assert report.findings[3].witness == .Some(Trace {})
+    assert report.findings[4].witness == .Some(report.coverage[2].clone())
+    assert report.coverage[2].steps[0].branch == .Some(false)
+    assert !std.json.encode(report).contains("sensitive")
+    assert (try check(code, .{}, [], local_limits(), policies)) is .Err(.Violated)
+}
+
+test "a later shorter violation replaces an earlier longer one" {
+    let code: Vec<Instruction> = [
+        .Signal { name: "skip", channel: "review", branch: .{ yes: 2, no: 1 } },
+        .Record { name: "audit", value: .Literal(.Boolean(true)), next: 2 },
+        .Record { name: "ship", value: .Literal(.Boolean(false)), next: 3 },
+        .Return(true),
+    ]
+    let policies: Vec<Invariant> = [
+        .{ name: "impossible", when: .Before("ship"), rule: .Require(.{ step: "ship" }) },
+        .{ name: "forbidden", when: .Success, rule: .Forbid(.{ step: "ship" }) },
+    ]
+    let report = inspect(code, .{}, [], local_limits(), policies)
+    let .Some(witness) = report.findings[0].witness else { assert false; return }
+    assert witness.steps == [Hop { name: "skip", branch: .Some(true) }]
+    assert report.findings[0].checks == 2 && report.findings[1].checks == 2
+    assert report.coverage.len() == 4
+    let best = report.coverage[3]
+    assert best.steps == [Hop { name: "skip", branch: .Some(true) }, Hop { name: "ship" }]
+    assert report.findings[1].witness == .Some(best.clone())
+}
+
+test "a Boolean-looking record is never exposed or selectable as a decision" {
+    let code = merged()
+    code[1] = .Record { name: "ship", value: .Literal(.Boolean(true)), next: 2 }
+    let hidden = inspect(code, .{}, [], local_limits())
+    assert hidden.proved() && hidden.coverage[2].steps[1].branch.is_none()
+    let invalid = Invariant { name: "private", when: .Success, rule: .Require(.{ step: "ship", branch: .Some(true) }) }
+    let report = inspect(code, .{}, [], local_limits(), [invalid])
+    assert report.error == .Some(.InvalidInvariant) && !report.proved()
+    assert report.findings[0].verdict == .Inconclusive(.InvalidPolicy)
+}
+
+test "invalid policies, invalid sources and exceeded budgets fail distinctly with no partial conclusions" {
+    let code = merged()
+    let policy = approval()
+    assert (try validate(code, .{}, [policy.clone(), policy.clone()])) is .Err(.InvalidInvariant)
+    let bad = policy.clone()
+    bad.when = .Before("absent")
+    assert (try validate(code, .{}, [bad.clone()])) is .Err(.InvalidInvariant)
+    bad.when = .Success
+    bad.rule = .Forbid(.{ step: "unknown" })
+    assert (try validate(code, .{}, [bad])) is .Err(.InvalidInvariant)
+    let limits = local_limits()
+    limits.steps = 1
+    let bounded = inspect(code, .{}, [], limits, [policy.clone()])
+    assert bounded.findings[0].verdict == .Inconclusive(.Limit) && bounded.error == .Some(.Limit)
+    assert bounded.coverage.is_empty() && bounded.evidence.is_none()
+    let many = Vec.filled<Invariant>(MAX_INVARIANTS + 1, policy.clone())
+    assert (try check(code, .{}, [], local_limits(), many)) is .Err(.Limit)
+    assert !inspect(code, .{}, [], local_limits(), many).proved()
+    code[1] = .Record { name: "ship", value: .Literal(.Unsigned(7)), next: 0 }
+    let malformed = inspect(code, .{}, [], local_limits(), [policy])
+    assert malformed.findings[0].verdict == .Inconclusive(.InvalidSource)
+    assert malformed.error == .Some(.InvalidTarget) && malformed.coverage.is_empty()
+}
+
+test "replay rejects omitted, invented, mistyped, input-dependent and post-terminal steps" {
+    let code = review_code()
+    let values = review_inputs(true)
+    let schema = review_signature()
+    let report = inspect(code, schema, values, local_limits())
+    assert replay(code, schema, values, local_limits(), .{})? == .Before("enabled")
+    let trace = report.coverage[0].clone()
+    assert (try replay(code, schema, review_inputs(false), local_limits(), trace)) is .Err(.InvalidTrace)
+    trace.steps[0].branch = .None
+    assert (try replay(code, schema, values, local_limits(), trace)) is .Err(.InvalidTrace)
+    trace.steps[0].name = "skip"
+    trace.steps[0].branch = .Some(true)
+    assert (try replay(code, schema, values, local_limits(), trace)) is .Err(.InvalidTrace)
+    let extra = report.coverage[1].clone()
+    assert replay(code, schema, values, local_limits(), extra)? == .Return(false)
+    extra.steps.push(.{ name: "later" })
+    assert (try replay(code, schema, values, local_limits(), extra)) is .Err(.InvalidTrace)
+    let invented = report.coverage[3].clone()
+    invented.steps[2].branch = .Some(false)
+    assert (try replay(code, schema, values, local_limits(), invented)) is .Err(.InvalidTrace)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn evaluate_prepared(monitor: Monitor, path: Vec<Visit>) -> bool {
+    triggered(monitor, 1, false) && satisfied(monitor, path)
+}
+
+test "checking a resolved author precondition has no heap allocation or buffer copy" {
+    let monitor = bind_monitor(merged(), approval())?
+    let path: Vec<Visit> = [Visit { pc: 0, branch: .Some(true) }]
+    assert evaluate_prepared(monitor, path)
+    path[0].branch = .Some(false)
+    assert !evaluate_prepared(monitor, path)
+}
+
+test "replaying a trace at the correct endpoint cannot hide a different prior fact" {
+    let plan = prepare(merged(), .{}, [], local_limits())?
+    let policy = approval()
+    let trace = Trace { steps: [Hop { name: "approval", branch: .Some(true) }] }
+    assert replay_plan(plan, trace)? == .Before("ship")
+    let wrong = Finding { name: policy.name.clone(), checks: 2, verdict: .Violated, witness: .Some(trace) }
+    assert !witnessed(plan, policy, wrong)
+    plan.nodes[1] = .Return(true)
+    let denied = Trace { steps: [Hop { name: "approval", branch: .Some(false) }] }
+    assert (try replay_plan(plan, denied)) is .Err(.Divergence)
+}
+
+test "all sixty-four obligations can trigger at one prefix without truncation" {
+    let code = gates(1)
+    let policies: Vec<Invariant> = []
+    for i in 0..MAX_INVARIANTS {
+        policies.push(.{ name: "seen-$i", when: .Success, rule: .Require(.{ step: "gate-0" }) })
+    }
+    let report = inspect(code, .{}, [], local_limits(), policies)
+    assert report.proved() && report.findings.len() == MAX_INVARIANTS
+    for finding in report.findings { assert finding.checks == 2 }
+    let checked = check(code, .{}, [], local_limits(), policies)?
+    assert checked.evidence().confirmations.len() == MAX_INVARIANTS
+}
+
+test "an immediate return has no transitions and replays from an empty recipe" {
+    let code: Vec<Instruction> = [.Return(true)]
+    let report = inspect(code, .{}, [], local_limits())
+    assert report.proved() && report.coverage.is_empty()
+    let .Some(summary) = report.evidence else { assert false; return }
+    assert summary.prefixes == 1 && summary.edges == 0 && summary.terminals == 1
+    assert replay(code, .{}, [], local_limits(), .{})? == .Return(true)
+    assert (try check([], .{}, [], local_limits())) is .Err(.InvalidTarget)
+}

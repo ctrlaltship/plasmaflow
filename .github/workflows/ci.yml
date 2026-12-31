@@ -52,6 +52,31 @@ jobs:
           blood test --engine native --frozen
           blood test --engine native --release --frozen
 
+      - name: Check workflow properties, progress and replayable cases
+        run: |
+          set -euo pipefail
+          checker="$RUNNER_TEMP/plasmaflow"
+          review=examples/checks/review.json
+          broken=examples/checks/broken.json
+          blood build plasmaflow.cli.main --release --frozen -o "$checker"
+          check_exit() {
+            local expected="$1" actual=0
+            shift
+            "$checker" "$@" || actual=$?
+            test "$actual" -eq "$expected"
+          }
+          "$checker" check "$review" --json
+          check_exit 1 check "$broken"
+          check_exit 3 check examples/checks/unreached.json
+          check_exit 1 check "$review" --require-progress
+          check_exit 1 check "$review" --require-progress --assume-signals
+          "$checker" check "$review" --require-progress --assume-signals --assume-operations
+          "$checker" replay "$broken" --property approval-first --json
+          "$checker" cases "$review" > "$RUNNER_TEMP/paths.json"
+          "$checker" test "$review" --cases "$RUNNER_TEMP/paths.json"
+          "$checker" cases "$broken" --expect-violation approval-first > "$RUNNER_TEMP/violation.json"
+          "$checker" test "$broken" --expect-violation approval-first --cases "$RUNNER_TEMP/violation.json"
+
       - name: Exercise the README workflow
         run: |
           awk '/^```blood$/{printing=1; next} /^```$/{if(printing) exit} printing' README.md > "$RUNNER_TEMP/readme.blood"

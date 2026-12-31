@@ -1,0 +1,62 @@
+namespace plasmaflow.cli
+
+priv struct Output { priv exit: u8, priv body: str }
+
+priv fn failure(reason: Fault, json: bool) -> Output {
+    let result = diagnostic(reason)
+    let body = if json {
+        std.json.encode(result)
+    } else { "${result.status}  ${result.error}  ${result.message}" }
+    Output { exit: result.exit, body }
+}
+
+priv fn execute(options: Options, files: Documents, json: bool) -> Output fails { Fault } {
+    let source = load(files.definition, options.workflow)?
+    match options.mode {
+        .Check => {
+            let result = check(source, options.paths, options.progress)?
+            let body = if json { std.json.encode(result) } else { summary(result) }
+            Output { exit: result.exit, body }
+        },
+        .Replay => {
+            let result = Replay { target: target(source)?, playback: replay(source, options.selection, files.trace)? }
+            let body = if json { std.json.encode(result) } else { replay_summary(result) }
+            Output { exit: result.exit, body }
+        },
+        .Cases => export_cases(source, options.expect_violation)?,
+        .Test => run_cases(source, options.expect_violation, files.cases, json)?,
+    }
+}
+
+priv fn help() -> str {
+    std.text.join([
+        "Check one finite workflow for a concrete submission.",
+        "  check FILE [--workflow ID] [--paths N] [--json]",
+        "             [--require-progress] [--assume-operations] [--assume-signals]",
+        "  replay FILE [--workflow ID] [--property NAME | --path N | --trace FILE] [--json]",
+        "  cases FILE [--workflow ID] [--expect-violation NAME] [--json]",
+        "  test FILE --cases FILE [--workflow ID] [--expect-violation NAME] [--json]",
+        "Cases writes one complete JSON suite. Test replays every saved case.",
+        "Check shows up to ${DEFAULT_PATHS} edge paths by default. Choose 0 through ${MAX_PATHS}.",
+        "Replay defaults to the shortest violation. Coverage indices start at 1.",
+        "Exit codes  0 success, 1 unexpected property result, 2 invalid, 3 inconclusive, 4 I/O.",
+    ], "\n")
+}
+
+priv fn run(args: Vec<str>) -> Output needs { std.sys.Fs } {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "help") {
+        return Output { exit: OK, body: help() }
+    }
+    let json = args.contains("--json")
+    let options = arguments(args) catch { reason => return failure(reason, json) }
+    let files = read_documents(options) catch { reason => return failure(reason, json) }
+    execute(options, files, json) catch { reason => failure(reason, json) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let output = run(std.os.args())
+        std.sys.Stdio.write_out("${output.body}\n") catch { std.sys.IoError { .. } => return IO_FAILURE }
+        output.exit
+    }
+}

@@ -1,0 +1,72 @@
+namespace plasmaflow.cli
+
+priv const MAX_CASES: u64 = 2 * plasmaflow.certify.MAX_INSTRUCTIONS
+
+@derive(Eq, std.Json)
+priv enum Expectation { Proved, Violation(str) }
+
+@derive(Copy, Eq, std.Json)
+priv struct Edges {
+    priv declared: u64,
+    priv reachable: u64,
+}
+
+@derive(std.Json)
+priv struct Case {
+    priv trace: plasmaflow.certify.Trace,
+    priv endpoint: plasmaflow.certify.Endpoint,
+}
+
+/// Every field is required. Pin the canonical typed release, excluding the
+/// supplied input and task objects. The source remains with the operator.
+@derive(std.Json)
+priv struct Suite {
+    priv format: u32,
+    priv target: Target,
+    priv release_blake3: str,
+    priv expectation: Expectation,
+    priv edges: Edges,
+    priv cases: Vec<Case>,
+}
+
+priv fn expectation(property: Option<str>) -> Expectation {
+    if property is .Some(name) { return .Violation(name.clone()) }
+    .Proved
+}
+
+priv fn release_id(source: Source) -> str fails { Fault } {
+    let release = source.registry.project(source.selector.project) catch { reason => fail .Catalog(reason) }
+    std.enc.hex_32(std.hash.blake3(std.json.encode(release)))
+}
+
+priv fn same_target(left: Target, right: Target) -> bool {
+    left.release == right.release && left.workflow == right.workflow
+        && left.version == right.version && left.program == right.program
+}
+
+priv fn validate_suite(source: Source, suite: Suite, property: Option<str>) fails { Fault } {
+    if suite.format != FORMAT { fail .Cases(.Format) }
+    if !same_target(suite.target, target(source)?) || suite.release_blake3 != release_id(source)? {
+        fail .Cases(.Release)
+    }
+    if suite.expectation != expectation(property) { fail .Cases(.Expectation) }
+}
+
+priv fn decode_suite(text: str) -> Suite fails { Fault } {
+    let doc = document(text)?
+    let root = doc.root()
+    let .Some(cases) = root.get("cases") else { fail .Cases(.Malformed) }
+    if !cases.is_array() { fail .Cases(.Malformed) }
+    if cases.len() == 0 { fail .Cases(.Empty) }
+    if cases.len() > MAX_CASES { fail .Cases(.Limit) }
+    typed<Suite>(root, .Cases(.Malformed), true)?
+}
+
+/// Reserve the trailing newline written by the host. An exported suite must
+/// always fit the bounded input reader on the next invocation.
+priv fn encode_suite(suite: Suite) -> str fails { Fault } {
+    if plasmaflow.codec.encoded_size(suite) >= plasmaflow.codec.MAX_PAYLOAD_BYTES {
+        fail .Cases(.Limit)
+    }
+    std.json.encode(suite)
+}

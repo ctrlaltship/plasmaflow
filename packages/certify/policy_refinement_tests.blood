@@ -1,0 +1,158 @@
+namespace plasmaflow.certify
+
+/// Five checkpoints, eight facts and both polarities. The denial path adds
+/// an audit before rejoining the approval path at the second decision.
+@derive(Copy, Eq, std.Name)
+priv enum Checkpoint { Approval, Audit, Route, Ship, Success }
+
+@derive(Copy, Eq, std.Name)
+priv enum Prior { Approval, Accepted, Denied, Audit, Route, Proceed, Stop, Shipment }
+
+@derive(Copy, Eq)
+priv struct Case { priv checkpoint: Checkpoint, priv prior: Prior, priv required: bool }
+
+@derive(Copy)
+priv struct PolicyModel {}
+
+impl verify.Named<Case> for PolicyModel {
+    fn action_name(_model: Self, action: Case) -> str {
+        let checkpoint = action.checkpoint.name()
+        let prior = action.prior.name()
+        let polarity = if action.required { "require" } else { "forbid" }
+        "$checkpoint-$polarity-$prior"
+    }
+}
+
+impl verify.Model<bool, Case> for PolicyModel {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+    fn actions(_model: Self, _s: bool, mut out: Vec<Case>) {
+        let checkpoints: Vec<Checkpoint> = [.Approval, .Audit, .Route, .Ship, .Success]
+        let facts: Vec<Prior> = [.Approval, .Accepted, .Denied, .Audit, .Route, .Proceed, .Stop, .Shipment]
+        for checkpoint in checkpoints {
+            for prior in facts {
+                out.push(.{ checkpoint, prior, required: true })
+                out.push(.{ checkpoint, prior, required: false })
+            }
+        }
+    }
+    fn step(_model: Self, state: bool, _case: Case) -> Option<bool> { .Some(state) }
+    fn check(_model: Self, _s: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+/// Independent truth table for all earlier facts at each checkpoint.
+priv fn present(action: Case, accepted: bool) -> bool {
+    let decided = action.checkpoint != .Approval
+    let routed = action.checkpoint is .Ship | .Success
+    match action.prior {
+        .Approval => decided,
+        .Accepted => decided && accepted,
+        .Denied => decided && !accepted,
+        .Audit => !accepted && (routed || action.checkpoint == .Route),
+        .Route | .Proceed => routed,
+        .Stop => false,
+        .Shipment => action.checkpoint == .Success,
+    }
+}
+
+priv fn recipe(checkpoint: Checkpoint, accepted: bool) -> Trace {
+    let trace = Trace {}
+    if checkpoint == .Approval { return move trace }
+    trace.steps.push(.{ name: "approve", branch: .Some(accepted) })
+    if checkpoint == .Audit { return move trace }
+    if !accepted { trace.steps.push(.{ name: "audit" }) }
+    if checkpoint == .Route { return move trace }
+    trace.steps.push(.{ name: "route", branch: .Some(true) })
+    if checkpoint == .Success { trace.steps.push(.{ name: "ship" }) }
+    move trace
+}
+
+priv fn expected_finding(action: Case) -> Finding {
+    let single = action.checkpoint is .Approval | .Audit
+    let checks: u64 = if single { 1 } else { 2 }
+    let finding = Finding { name: "rule", verdict: .Proved, checks }
+    for accepted in [true, false] {
+        if action.checkpoint == .Approval && !accepted { continue }
+        if action.checkpoint == .Audit && accepted { continue }
+        if present(action, accepted) != action.required {
+            finding.verdict = .Violated
+            finding.witness = .Some(recipe(action.checkpoint, accepted))
+            break
+        }
+    }
+    move finding
+}
+
+priv fn policy_code() -> Vec<Instruction> {
+    [
+        .Signal { name: "approve", channel: "vote", branch: .{ yes: 2, no: 1 } },
+        .Record { name: "audit", value: .Literal(.String("private")), next: 2 },
+        .Signal { name: "route", channel: "routing", branch: .{ yes: 3, no: 4 } },
+        .Record { name: "ship", value: .Literal(.Unsigned(9)), next: 5 },
+        .Return(false), .Return(true),
+    ]
+}
+
+priv fn declaration(action: Case, forget_branch: bool) -> Invariant {
+    let when: Trigger = match action.checkpoint {
+        .Approval => .Before("approve"),
+        .Audit => .Before("audit"),
+        .Route => .Before("route"),
+        .Ship => .Before("ship"),
+        .Success => .Success,
+    }
+    let fact: Fact = match action.prior {
+        .Approval => .{ step: "approve" },
+        .Accepted => .{ step: "approve", branch: .Some(true) },
+        .Denied => .{ step: "approve", branch: .Some(false) },
+        .Audit => .{ step: "audit" },
+        .Route => .{ step: "route" },
+        .Proceed => .{ step: "route", branch: .Some(true) },
+        .Stop => .{ step: "route", branch: .Some(false) },
+        .Shipment => .{ step: "ship" },
+    }
+    if forget_branch { fact.branch = .None }
+    let rule: Rule = if action.required { .Require(move fact) } else { .Forbid(move fact) }
+    Invariant { name: "rule", when, rule }
+}
+
+priv struct MonitorSut {
+    priv forget_branch: bool,
+    priv result: Option<Finding> = .None,
+}
+
+impl verify.Snapshot<Option<Finding>> for MonitorSut {
+    fn save(sut: Self) -> Option<Finding> { sut.result.clone() }
+    fn restore(mut sut: Self, move saved: Option<Finding>) { sut.result = move saved }
+}
+
+impl verify.Sut<bool, Case> for MonitorSut {
+    fn reset(mut sut: Self) { sut.result = .None }
+    fn apply(mut sut: Self, action: Case) fails { verify.Refused } {
+        let policy = declaration(action, sut.forget_branch)
+        let result = inspect(policy_code(), .{}, [], local_limits(), [policy])
+        if result.error.is_some() || result.findings.len() != 1 { fail verify.Refused {} }
+        sut.result = .Some(result.findings[0].clone())
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+priv fn refine_monitor(forget_branch: bool) -> verify.Proof<Case> needs { std.test.Asserts } {
+    let spec = verify.spec<PolicyModel, bool, Case>(PolicyModel {})
+    let found = spec.try_explore(.{ name: "author-policies" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 80, depth: 1, .. } }
+    let sut = MonitorSut { forget_branch }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "shortest-witness" },
+        { state => state }, { _state, action, actual => actual.result == .Some(expected_finding(action)) },
+    )
+}
+
+test "all eighty declarations refine the independent branch truth table and shortest recipes" {
+    refine_monitor(false).assert_proved()
+}
+
+test "conflating approval with completion breaks author policy refinement" {
+    verify.breaks("forgot-branch", refine_monitor(true), kind: .Some(.ConformOutput)).assert_caught()
+}

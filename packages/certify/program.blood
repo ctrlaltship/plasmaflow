@@ -7,10 +7,11 @@ pub const MAX_PARAMETERS: u64 = 64
 pub const MAX_NAME_BYTES: u64 = 128
 pub const MAX_STRING_BYTES: u64 = 2048
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Error {
     InvalidName, DuplicateName, UnknownInput, BadInput, UnknownOperation, Codec,
-    InvalidTarget, Unreachable, Limit, SearchLimit, Divergence,
+    InvalidTarget, Unreachable(u64), Limit, SearchLimit, Divergence,
+    InvalidInvariant, Violated, Inconclusive, InvalidTrace,
 }
 
 @derive(Copy, Eq, std.Json)

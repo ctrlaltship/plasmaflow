@@ -1,0 +1,92 @@
+namespace plasmaflow.cli
+
+priv const DEFAULT_PATHS: u64 = 8
+priv const MAX_PATHS: u64 = 64
+
+@derive(Copy)
+priv enum Mode { Check, Replay, Cases, Test }
+priv enum Selection { Shortest, Property(str), Path(u64), Trace(str) }
+
+priv struct Options {
+    priv mode: Mode,
+    priv file: str,
+    priv workflow: Option<str> = .None,
+    priv paths: u64 = DEFAULT_PATHS,
+    priv progress: ProgressGate = .{},
+    priv selection: Selection = .Shortest,
+    priv cases_file: Option<str> = .None,
+    priv expect_violation: Option<str> = .None,
+}
+
+priv fn number(value: str) -> u64 fails { Fault } {
+    let count = std.num.parse_u64(value) catch { _ => fail .BadNumber }
+    if "$count" != value { fail .BadNumber }
+    count
+}
+
+priv fn select(mode: Mode, current: Selection, key: str, value: str) -> Selection fails { Fault } {
+    if !(mode is .Replay) || !(current is .Shortest) { fail .ReplayOption }
+    match key {
+        "--property" => .Property(value.clone()),
+        "--path" => {
+            let index = number(value)?
+            if index == 0 { fail .BadIndex }
+            .Path(index)
+        },
+        "--trace" => .Trace(value.clone()),
+        _ => fail .Usage,
+    }
+}
+
+priv fn arguments(args: Vec<str>) -> Options fails { Fault } {
+    let .Some(command) = args.get_view(0) else { fail .Usage }
+    let mode: Mode = match command {
+        "check" => .Check,
+        "replay" => .Replay,
+        "cases" => .Cases,
+        "test" => .Test,
+        _ => fail .Usage,
+    }
+    let .Some(file) = args.get_view(1) else { fail .Usage }
+    if file.is_empty() || file.starts_with("--") { fail .Usage }
+    let options = Options { mode, file: file.to_owned() }
+    let seen: Set<str> = Set.new()
+    let index: u64 = 2
+    while index < args.len() {
+        let key = args[index]
+        if !seen.insert(key.clone()) { fail .DuplicateOption }
+        index += 1
+        if key == "--json" || progress_option(mut options, key)? { continue }
+        if index >= args.len() { fail .Usage }
+        let value = args[index]
+        if value.is_empty() || value.starts_with("--") { fail .Usage }
+        apply_option(mut options, key, value)?
+        index += 1
+    }
+    if options.mode is .Test && options.cases_file.is_none() { fail .Cases(.Missing) }
+    move options
+}
+
+priv fn apply_option(mut options: Options, key: str, value: str) fails { Fault } {
+    match key {
+        "--workflow" => options.workflow = .Some(value.clone()),
+        "--paths" => {
+            if !(options.mode is .Check) { fail .CheckOption }
+            options.paths = number(value)?
+            if options.paths > MAX_PATHS { fail .TooManyPaths }
+        },
+        "--property" | "--path" | "--trace" => {
+            let selected = select(options.mode, options.selection, key, value)?
+            options.selection = move selected
+        },
+        "--cases" => {
+            if !(options.mode is .Test) { fail .Cases(.Option) }
+            options.cases_file = .Some(value.clone())
+        },
+        "--expect-violation" => {
+            if !(options.mode is .Cases | .Test) { fail .Cases(.Option) }
+            options.expect_violation = .Some(value.clone())
+        },
+        _ => fail .Usage,
+    }
+}

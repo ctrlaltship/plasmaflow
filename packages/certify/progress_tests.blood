@@ -1,0 +1,166 @@
+namespace plasmaflow.certify
+
+priv fn delivery_code() -> Vec<Instruction> {
+    [
+        .Until { name: "due", at: .Literal(.Unsigned(7)), next: 1 },
+        .Signal { name: "review", channel: "vote", branch: .{ yes: 2, no: 3 } },
+        .Call { name: "ship", operation: "send", input: .Literal(.Unsigned(9)), resume: .Unit(3) },
+        .Return(true),
+    ]
+}
+
+priv fn delivery_signature() -> Signature {
+    .{ operations: [.{ name: "send", version: "1", recovery: .Reconcile, input: .Unsigned, output: .Unit }] }
+}
+
+@derive(Copy, Eq, Hash, std.Json)
+priv enum Stage { Start, Timer, Review, Vote, Issue, Provider, Returning, Ended }
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Action { Schedule, Tick, Approve, Reject, Reply, Idle }
+
+@derive(Copy)
+priv enum Goal { Finished }
+
+@derive(Copy)
+priv struct Delivery {}
+
+/// Independent small-step specification. Any wait can be repeated indefinitely.
+/// Every nonterminal stage also has a route to the final return.
+impl verify.Model<Stage, Action> for Delivery {
+    fn init(_model: Self, mut out: Vec<Stage>) { out.push(.Start) }
+    fn actions(model: Self, state: Stage, mut out: Vec<Action>) {
+        for action in Action.values() {
+            if verify.Model.step(model, state, action).is_some() { out.push(action) }
+        }
+    }
+    fn step(_model: Self, state: Stage, action: Action) -> Option<Stage> {
+        match (state, action) {
+            (_, .Idle) => .Some(state),
+            (.Start, .Schedule) => .Some(.Timer),
+            (.Timer, .Tick) => .Some(.Review),
+            (.Review, .Schedule) => .Some(.Vote),
+            (.Vote, .Approve) => .Some(.Issue),
+            (.Vote, .Reject) => .Some(.Returning),
+            (.Issue, .Schedule) => .Some(.Provider),
+            (.Provider, .Reply) => .Some(.Returning),
+            (.Returning, .Schedule) => .Some(.Ended),
+            _ => .None,
+        }
+    }
+    fn check(_model: Self, _s: Stage, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Action> for Delivery {
+    fn action_name(_model: Self, event: Action) -> str { event.name().clone() }
+}
+
+impl verify.Temporal<Stage, Action, Goal, Dependency> for Delivery {
+    fn holds(_model: Self, _goal: Goal, state: Stage) -> bool { state == .Ended }
+    fn law(_model: Self, action: Action) -> Option<Dependency> {
+        match action {
+            .Idle => .None,
+            .Schedule => .Some(.Worker),
+            .Tick => .Some(.Timer),
+            .Approve | .Reject => .Some(.Signal),
+            .Reply => .Some(.Operation),
+        }
+    }
+    fn law_bit(_model: Self, law: Dependency) -> u8 {
+        match law {
+            .Worker => 0,
+            .Timer => 1,
+            .Signal => 2,
+            .Operation => 3,
+        }
+    }
+}
+
+priv fn promises(bits: u64) -> Fairness {
+    .{ worker: bits & 1 != 0, timer: bits & 2 != 0, operation: bits & 4 != 0, signal: bits & 8 != 0 }
+}
+
+priv fn constraints(pinned: Fairness) -> Vec<verify.Fairness<Dependency>> {
+    let laws: Vec<verify.Fairness<Dependency>> = []
+    if pinned.worker { laws.push(.Weak { law: .Worker }) }
+    if pinned.timer { laws.push(.Weak { law: .Timer }) }
+    if pinned.operation { laws.push(.Weak { law: .Operation }) }
+    if pinned.signal { laws.push(.Weak { law: .Signal }) }
+    move laws
+}
+
+test "all sixteen fairness choices match temporal model checking and worker replay" {
+    let code = delivery_code()
+    let signature = delivery_signature()
+    let report = inspect(code, signature, [], local_limits())
+    assert report.proved()
+    let spec = verify.spec<Delivery, Stage, Action>(Delivery {})
+    let found = spec.try_explore(.{ name: "delivery" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 8, edges: 16, depth: 6, .. } }
+    let goals: Vec<verify.Property<Goal>> = [.Eventually { pred: .Finished }]
+    for bits in 0..16 {
+        let assume = promises(bits)
+        let actual = report.progress(assume)
+        assert actual.can_finish_from_every_state == .Proved
+        let expected = spec.try_liveness_of(found.space, goals, constraints(assume), .{ name: "eventual-return" })
+        if bits == 15 {
+            expected.assert_proved()
+            assert actual.every_fair_execution_finishes == .Proved && actual.stall.is_none()
+        } else {
+            let assert .Violated { id, witness: .Lasso { cycle, .. }, .. } = expected
+            assert id.kind == .Liveness && !cycle.is_empty()
+            let assert .Some(stall) = actual.stall
+            assert actual.every_fair_execution_finishes == .Violated
+            assert !assumed(assume, stall.waiting_for)
+            assert replay(code, signature, [], local_limits(), stall.prefix)? == stall.endpoint
+        }
+    }
+}
+
+test "possible return never certifies eventual return when an approval can wait forever" {
+    let report = inspect(delivery_code(), delivery_signature(), [], local_limits())
+    let baseline = report.progress()
+    assert baseline.can_finish_from_every_state == .Proved
+    assert baseline.every_fair_execution_finishes == .Violated
+    let assert .Some(wait) = baseline.stall
+    assert wait.waiting_for == .Signal && wait.endpoint == .Before("review")
+    assert wait.prefix.steps == [Hop { name: "due" }]
+    let stronger = report.progress(.{ signal: true })
+    let assert .Some(next) = stronger.stall
+    assert next.waiting_for == .Operation && next.endpoint == .Before("ship")
+    assert next.prefix.steps[1].branch == .Some(true)
+}
+
+test "an incomplete search cannot prove either kind of completion" {
+    let incomplete = inconclusive([], .SearchLimit).progress(promises(15))
+    assert incomplete.can_finish_from_every_state == .Inconclusive(.Limit)
+    assert incomplete.every_fair_execution_finishes == .Inconclusive(.Limit)
+    assert incomplete.stall.is_none() && incomplete.required.is_empty()
+}
+
+test "the selected branch and an already elapsed deadline impose no unreachable wait" {
+    let code: Vec<Instruction> = [
+        .Choose { name: "internal", condition: .{ input: "auto", equals: .Boolean(true) }, branch: .{ yes: 2, no: 1 } },
+        .Signal { name: "manual", channel: "vote", branch: .{ yes: 2, no: 2 } },
+        .Until { name: "elapsed", at: .Literal(.Unsigned(0)), next: 3 },
+        .Return(false),
+    ]
+    let signature = Signature { inputs: [.{ name: "auto", kind: .Boolean }] }
+    let inputs: Vec<Argument> = [.{ name: "auto", value: .Boolean(true) }]
+    let assessment = inspect(code, signature, inputs, local_limits()).progress(.{ timer: false })
+    assert assessment.every_fair_execution_finishes == .Proved
+    assert assessment.required == [Dependency.Worker]
+}
+
+test "a stranded nonterminal branch defeats possible completion and backward edges fail closed" {
+    let rules: Vec<Transition> = [
+        request("start", .Record("1"), flags(.{ yes: 1, no: 2 })),
+        Transition { expected: .Return("false") },
+        request("lost", .Record("2"), []),
+    ]
+    assert !possible(rules, [])?
+    rules[2].edges.push(.{ next: 0, reply: .Value("null") })
+    assert (try possible(rules, [])) is .Err(.Divergence)
+}

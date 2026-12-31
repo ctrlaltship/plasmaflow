@@ -1,0 +1,71 @@
+namespace plasmaflow.certify
+
+priv struct Review {
+    priv policies: Vec<Monitor> = [],
+    priv findings: Vec<Finding> = [],
+    priv paths: Vec<Option<Trace>> = [],
+    priv waits: Waits = .{},
+}
+
+/// Ordinary admissions without invariants retain no paths or monitor state.
+priv fn review(code: Vec<Instruction>, invariants: Vec<Invariant>, coverage: bool) -> Review fails { Error } {
+    let result = Review {}
+    if coverage { result.paths = Vec.filled<Option<Trace>>(2 * code.len(), .None) }
+    if invariants.is_empty() { return move result }
+    result.policies = monitors(code, invariants)?
+    for invariant in invariants {
+        result.findings.push(.{ name: invariant.name.clone(), verdict: .Inconclusive(.Unreachable) })
+    }
+    move result
+}
+
+priv fn tracking(review: Review) -> bool { !review.policies.is_empty() || !review.paths.is_empty() }
+
+priv fn redacted(rules: Vec<Transition>, path: Vec<Visit>) -> Trace fails { Error } {
+    let steps: Vec<Hop> = Vec.with_capacity(path.len())
+    for visit in path {
+        let .Request(step) = rules[visit.pc].expected else { fail .Divergence }
+        steps.push(.{ name: step.name.clone(), branch: visit.branch })
+    }
+    Trace { steps }
+}
+
+/// The worker refinement traverses false before true. Keep the first equal
+/// length candidate and replace only with a strictly shorter path.
+priv fn shortest(mut best: Option<Trace>, rules: Vec<Transition>, path: Vec<Visit>) fails { Error } {
+    if best is .Some(prior) && prior.steps.len() <= path.len() { return }
+    best = .Some(redacted(rules, path)?)
+}
+
+priv fn cover(mut paths: Vec<Option<Trace>>, rules: Vec<Transition>, path: Vec<Visit>) fails { Error } {
+    if paths.is_empty() || path.is_empty() { return }
+    let last = path[path.len() - 1]
+    let slot = 2 * last.pc + if last.branch is .Some(true) { 1 } else { 0 }
+    shortest(mut paths[slot], rules, path)?
+}
+
+priv fn evaluate(mut review: Review, rules: Vec<Transition>, pc: u64, path: Vec<Visit>) fails { Error } {
+    cover(mut review.paths, rules, path)?
+    if !review.paths.is_empty() { track_wait(mut review.waits, rules, pc, path)? }
+    let success = rules[pc].expected is .Return("true")
+    for index in 0..review.policies.len() {
+        let policy = review.policies[index]
+        if !triggered(policy, pc, success) { continue }
+        review.findings[index].checks += 1
+        if !satisfied(policy, path) {
+            review.findings[index].verdict = .Violated
+            shortest(mut review.findings[index].witness, rules, path)?
+        } else if review.findings[index].checks == 1 {
+            review.findings[index].verdict = .Proved
+        }
+    }
+}
+
+priv fn enforce(findings: Vec<Finding>) fails { Error } {
+    let incomplete = false
+    for finding in findings {
+        if finding.verdict == .Violated { fail .Violated }
+        if finding.verdict != .Proved || finding.checks == 0 { incomplete = true }
+    }
+    if incomplete { fail .Inconclusive }
+}

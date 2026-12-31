@@ -5,9 +5,11 @@ priv const UNCERTAIN: u64 = 6502
 priv const CALLBACK: u64 = 6503
 priv const RETRY: u64 = 6504
 priv const SIGNAL: u64 = 6505
+priv const HOSTED: u64 = 6506
 priv const PROGRAM: u64 = 61
 priv const DEVELOPMENT: u64 = 62
 priv const VOTE: u64 = 63
+priv const REMOTE: u64 = 64
 
 priv fn release() -> plasmaflow.catalog.Release { .{ id: "batch", version: "1" } }
 
@@ -15,11 +17,19 @@ priv fn contract() -> plasmaflow.certify.Operation {
     .{ name: "approved", version: "2", input: .String, output: .Boolean, recovery: .Reconcile }
 }
 
+priv fn approved() -> plasmaflow.certify.Invariant {
+    .{ name: "approved", when: .Success, rule: .Require(.{ step: "ask", branch: .Some(true) }) }
+}
+
 priv fn checked() -> plasmaflow.catalog.Workflow {
     .{
         id: "decide", version: "1", program: PROGRAM,
         inputs: [.{ name: "ref", kind: .String, fallback: .Some(.String("task")) }],
         operations: ["approved"],
+        invariants: [
+            .{ name: "recorded", when: .Before("ask"), rule: .Require(.{ step: "request" }) },
+            approved(),
+        ],
         entry: .Finite([
             .Record { name: "request", value: .Input("ref"), next: 1 },
             .Call {
@@ -47,7 +57,22 @@ priv fn registry() -> plasmaflow.catalog.Registry fails { plasmaflow.catalog.Err
         workflows: [
             checked(), .{ id: "inspect", version: "1", program: DEVELOPMENT, entry: .Callback(callback) },
             .{
+                id: "hosted", version: "1", program: REMOTE, operations: ["approved"],
+                limits: .{ administrative_bytes: .Some(8192) },
+                invariants: [approved()],
+                entry: .Finite([
+                    .Call {
+                        name: "ask", operation: "approved", input: .Literal(.String("task")),
+                        resume: .Boolean(.{ yes: 1, no: 2 }),
+                    },
+                    .Return(true), .Return(false),
+                ]),
+            },
+            .{
                 id: "vote", version: "1", program: VOTE,
+                invariants: [
+                    .{ name: "positive", when: .Success, rule: .Require(.{ step: "decision", branch: .Some(true) }) },
+                ],
                 entry: .Finite([
                     .Signal { name: "decision", channel: "vote", branch: .{ yes: 1, no: 2 } },
                     .Return(true), .Return(false),
@@ -61,7 +86,8 @@ priv fn registry() -> plasmaflow.catalog.Registry fails { plasmaflow.catalog.Err
 }
 
 priv fn authority(program: u64) -> plasmaflow.catalog.Authority {
-    let name = if program == VOTE { "vote" }
+    let name = if program == REMOTE { "hosted" }
+        else if program == VOTE { "vote" }
         else if program == PROGRAM { "decide" }
         else { "inspect" }
     .{

@@ -1,0 +1,55 @@
+namespace plasmaflow.placement
+
+priv fn current(registry: plasmaflow.catalog.Registry, worker: u64, program: u64)
+    -> plasmaflow.catalog.Authority needs { Inventory } fails { plasmaflow.api.Error } {
+    if worker == 0 || worker > std.i64.MAX.to_u64() { fail .Denied }
+    let authority = Inventory.lookup(worker, program)?
+    if authority.binding.program != program || authority.slots == 0
+        || !registry.contains_checked(authority.binding) { fail .Denied }
+    move authority
+}
+
+priv struct Grant {
+    priv admission: plasmaflow.catalog.Admission,
+    priv authority: plasmaflow.catalog.Authority,
+}
+
+priv fn resolve(registry: plasmaflow.catalog.Registry, worker: u64, start: plasmaflow.api.Start)
+    -> Grant needs { Inventory } fails { plasmaflow.api.Error } {
+    let authority = current(registry, worker, start.handle.program)?
+    if start.profile != .Finite || !authority.binding.matches(start) { fail .WrongVersion }
+    let admission = registry.restore(start) catch { _ => fail .WrongVersion }
+    if !admission.permits(authority) { fail .Denied }
+    Grant { admission, authority }
+}
+
+/// Each request re-resolves membership and restores the registered program.
+/// No remote decision, manifest or receipt can supply new authority.
+pub layer Checked(registry: view plasmaflow.catalog.Registry): plasmaflow.dispatch.Access needs { Inventory } {
+    fn program(worker: u64, program: u64) fails { plasmaflow.api.Error } {
+        let _ = current(registry, worker, program)?
+    }
+
+    fn admit(worker: u64, start: plasmaflow.api.Start) fails { plasmaflow.api.Error } {
+        let _ = resolve(registry, worker, start)?
+    }
+
+    fn propose(worker: u64, start: plasmaflow.api.Start, snapshot: plasmaflow.activation.Snapshot,
+        decision: plasmaflow.definition.Decision) fails { plasmaflow.api.Error } {
+        let grant = resolve(registry, worker, start)?
+        let expected = grant.admission.activate(snapshot, grant.authority)?
+        if expected.decision != decision { fail .Denied }
+    }
+
+    fn operation(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending)
+        fails { plasmaflow.api.Error } {
+        let grant = resolve(registry, worker, start)?
+        grant.admission.validate_request(pending, grant.authority)?
+    }
+
+    fn reply(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending,
+        outcome: plasmaflow.activation.Outcome) fails { plasmaflow.api.Error } {
+        let grant = resolve(registry, worker, start)?
+        grant.admission.validate_reply(pending, grant.authority, outcome)?
+    }
+}

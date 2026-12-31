@@ -76,19 +76,21 @@ priv fn address(instruction: Instruction) -> Option<view str> {
 
 /// Strictly increasing destinations give a decreasing rank of code.len() - pc.
 /// Check both arms even when today's input makes one arm impossible.
-pub fn validate(code: Vec<Instruction>, signature: Signature) fails { Error } {
+pub fn validate(code: Vec<Instruction>, signature: Signature, invariants: Vec<Invariant> = []) fails { Error } {
     signature.validate()?
-    if code.is_empty() || code.len() > MAX_INSTRUCTIONS { fail .Limit }
+    if code.is_empty() { fail .InvalidTarget }
+    if code.len() > MAX_INSTRUCTIONS { fail .Limit }
     let reachable: Set<u64> = Set.new()
     let names: Set<str> = Set.new()
     let _ = reachable.insert(0)
     for pc in 0..code.len() {
         let instruction = code[pc]
-        if !reachable.contains(pc) { fail .Unreachable }
+        if !reachable.contains(pc) { fail .Unreachable(pc) }
         if address(code[pc]) is .Some(name) { unique(mut names, name.to_owned())? }
         check_types(instruction, signature)?
         edges(mut reachable, pc, instruction, code.len())?
     }
+    if !invariants.is_empty() { let _ = monitors(code, invariants)? }
 }
 
 priv fn validate_arguments(signature: Signature, inputs: Vec<Argument>) fails { Error } {

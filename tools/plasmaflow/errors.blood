@@ -1,0 +1,96 @@
+namespace plasmaflow.cli
+
+priv const FORMAT: u32 = 1
+priv const INVALID: u8 = 2
+priv const IO_FAILURE: u8 = 4
+
+/// The failure boundary accepts only closed enums. It never echoes user data.
+@derive(Copy, Eq)
+priv enum Fault {
+    Usage, DuplicateOption, BadNumber, CheckOption, ReplayOption, TooManyPaths, BadIndex,
+    ReadFile, FileSize, Utf8, Json, DuplicateKey, Format, UnknownField, Project, Trace,
+    Catalog(plasmaflow.catalog.Error), MissingWitness, UnknownProperty, InvalidWitness,
+    Incomplete(plasmaflow.certify.Error), Unreached, Cases(CaseError),
+}
+
+@derive(std.Json)
+priv struct Failure {
+    priv format: u32 = FORMAT,
+    priv status: str = "invalid",
+    priv exit: u8 = INVALID,
+    priv error: str,
+    priv message: str,
+    priv instruction: Option<u64> = .None,
+}
+
+priv fn invalid(move error: str, move message: str) -> Failure {
+    Failure { error, message }
+}
+
+priv fn incomplete(move error: str, move message: str) -> Failure {
+    Failure { status: "inconclusive", exit: INCONCLUSIVE, error, message }
+}
+
+priv fn proof_failure(reason: plasmaflow.certify.Error) -> Failure {
+    match reason {
+        .InvalidInvariant => invalid("invalid_invariant", "Use unique property names and reference valid steps and branch kinds."),
+        .InvalidTarget => invalid("invalid_target", "Use forward destinations within the zero-based instruction array."),
+        .Unreachable(pc) => Failure {
+            error: "unreachable_instruction", instruction: .Some(pc),
+            message: "Remove or connect unreachable instruction $pc (zero-based).",
+        },
+        .InvalidTrace => invalid("invalid_trace", "Replay a reachable step sequence with matching branch observations."),
+        .Codec => invalid("codec", "Match the declared operation input, result and codec."),
+        .BadInput | .UnknownInput => invalid("operand", "Check each operand against the input schema."),
+        .Limit => invalid("source_limit", "Reduce declaration sizes or counts to the supported bounds."),
+        _ => invalid("program", "Check step names, operation contracts and unique identifiers."),
+    }
+}
+
+priv fn catalog_failure(reason: plasmaflow.catalog.Error) -> Failure {
+    match reason {
+        .MissingInput => invalid("missing_input", "Provide required input and task fields or declare defaults."),
+        .UnknownInput => invalid("unknown_input", "Remove undeclared input or task fields."),
+        .BadInput | .BadDefault => invalid("input", "Match primitive field types, defaults and size constraints."),
+        .UnknownWorkflow => invalid("workflow", "Select an existing workflow ID and set a valid default_workflow."),
+        .UnknownOperation => invalid("operation", "Declare each operation in the project and the workflow."),
+        .UnknownCallback | .WrongProfile => invalid("profile", "Use finite entries for this offline check."),
+        .InvalidPolicy => invalid("policy", "Check program IDs and include administrative_bytes in explicit finite limits."),
+        .Proof(cause) => proof_failure(cause),
+        .Limit => invalid("source_limit", "Reduce project size or declaration counts to the supported bounds."),
+        _ => invalid("catalog", "Check release metadata, unique identifiers and workflow contracts."),
+    }
+}
+
+priv fn diagnostic(reason: Fault) -> Failure {
+    match reason {
+        .Usage => invalid("usage", "Use check, replay, cases or test with a source file. Run --help for options."),
+        .Cases(error) => case_failure(error),
+        .DuplicateOption => invalid("duplicate_option", "Supply each option only once."),
+        .BadNumber => invalid("number", "Use an unsigned decimal integer without leading zeros."),
+        .BadIndex => invalid("path", "Choose a coverage index between 1 and the reported total."),
+        .CheckOption => invalid("check_option", "Use coverage and progress options with check only."),
+        .ReplayOption => invalid("replay_option", "Select at most one replay source with --property, --path or --trace."),
+        .TooManyPaths => invalid("display_limit", "Choose --paths between 0 and ${MAX_PATHS}."),
+        .ReadFile => Failure {
+            status: "unavailable", exit: IO_FAILURE, error: "read_file",
+            message: "Check that the requested file exists and is readable.",
+        },
+        .FileSize => invalid("file_limit", "Use a regular file up to ${plasmaflow.codec.MAX_PAYLOAD_BYTES} bytes."),
+        .Utf8 => invalid("encoding", "Supply a UTF-8 encoded file."),
+        .Json => invalid("json", "Use valid JSON within the depth and size limits."),
+        .DuplicateKey => invalid("duplicate_key", "Remove duplicate JSON keys, including escaped duplicates."),
+        .Format => invalid("format", "Supply format 1 and project, with optional inputs and task objects."),
+        .UnknownField => invalid("unknown_field", "Check field names and scalar types at every level."),
+        .Project => invalid("project", "Match the catalog project schema and tagged instruction forms."),
+        .Trace => invalid("trace", "Supply a trace object containing a steps array of named hops."),
+        .Catalog(error) => catalog_failure(error),
+        .MissingWitness => invalid("no_violation", "No violation was found. Use --path N to replay coverage."),
+        .UnknownProperty => invalid("property", "Choose an invariant name from the selected workflow."),
+        .InvalidWitness => incomplete("divergence", "The worker could not reproduce a reported violation."),
+        .Unreached => incomplete("unreached", "The selected trigger was unreachable for this input."),
+        .Incomplete(.SearchLimit) => incomplete("search_limit", "Reduce the number of independent branch outcomes."),
+        .Incomplete(.Limit) => incomplete("limit", "Check run limits, input sizes and the encoded admission size."),
+        .Incomplete(_) => incomplete("incomplete", "Run check to inspect the global diagnostic."),
+    }
+}

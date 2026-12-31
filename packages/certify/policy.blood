@@ -1,0 +1,65 @@
+namespace plasmaflow.certify
+
+/// Program counters are safe indices after whole-program validation. A missing
+/// trigger counter denotes a successful return, never an arbitrary terminal.
+@derive(Copy)
+priv struct Monitor {
+    priv before: Option<u64>,
+    priv prior: u64,
+    priv branch: Option<bool>,
+    priv required: bool,
+}
+
+priv fn step_index(code: Vec<Instruction>, name: str) -> u64 fails { Error } {
+    if !valid_name(name) { fail .InvalidInvariant }
+    for pc in 0..code.len() {
+        if address(code[pc]) is .Some(step) && step == name { return pc }
+    }
+    fail .InvalidInvariant
+}
+
+priv fn branching(instruction: Instruction) -> bool {
+    instruction is .Signal { .. } | .Choose { .. } | .Call { resume: .Boolean(_), .. }
+}
+
+priv fn bind_monitor(code: Vec<Instruction>, policy: Invariant) -> Monitor fails { Error } {
+    let before: Option<u64> = match policy.when {
+        .Before(name) => .Some(step_index(code, name)?),
+        .Success => .None,
+    }
+    let fact = match policy.rule { .Require(value) | .Forbid(value) => value }
+    let prior = step_index(code, fact.step)?
+    if fact.branch.is_some() && !branching(code[prior]) { fail .InvalidInvariant }
+    Monitor { before, prior, branch: fact.branch, required: policy.rule is .Require(_) }
+}
+
+priv fn monitors(code: Vec<Instruction>, invariants: Vec<Invariant>) -> Vec<Monitor> fails { Error } {
+    if invariants.len() > MAX_INVARIANTS { fail .Limit }
+    let bound: Vec<Monitor> = Vec.with_capacity(invariants.len())
+    let names: Set<str> = Set.new()
+    for invariant in invariants {
+        if !valid_name(invariant.name) || !names.insert(invariant.name.clone()) { fail .InvalidInvariant }
+        bound.push(bind_monitor(code, invariant)?)
+    }
+    move bound
+}
+
+@derive(Copy)
+priv struct Visit { priv pc: u64, priv branch: Option<bool> }
+
+priv fn triggered(monitor: Monitor, pc: u64, succeeded: bool) -> bool {
+    if monitor.before is .Some(step) { return step == pc }
+    succeeded
+}
+
+/// Every visit is earlier than the current trigger. A step occurs at most
+/// once because each edge has strictly increasing program counters.
+priv fn satisfied(monitor: Monitor, path: Vec<Visit>) -> bool {
+    for visit in path {
+        if visit.pc == monitor.prior {
+            let present = monitor.branch.is_none() || visit.branch == monitor.branch
+            return present == monitor.required
+        }
+    }
+    !monitor.required
+}

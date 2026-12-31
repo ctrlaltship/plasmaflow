@@ -69,17 +69,17 @@ The [production resolver](../../packages/effects/effects.blood) is called by a `
 
 ## Workflow verification for authors
 
-The [roadmap](../roadmap.md#workflow-verification-for-authors) tracks the author experience. Each row below needs its own evidence against the selected workflow and declared domain. A protocol model can establish a narrower claim independently.
+The [author checks](../checks.md) apply to the pinned finite program and one normalized submission. They have separate [acceptance criteria](../roadmap.md#workflow-verification-for-authors) for safety, coverage and progress.
 
-| Property | Required witness or proof | Current scope |
+| Property | Mechanism | Reproducible evidence |
 | :--- | :--- | :--- |
-| Safety | Every prefix that requests `ship` contains an earlier approval with result `true`. A bypass must produce a shortest replayable violation, including when two paths merge. | Planned for named rules in the finite profile. |
-| Coverage | Record every reachable step and branch. Distinguish an unreachable trigger from a tested rule, and incomplete exploration from either result. | The [validator](../../packages/certify/validate.blood) rejects unreachable instructions. Per-rule coverage is open. |
-| Worker correspondence | Replay the same typed decisions with the pinned worker. Reject a modified branch or incompatible release. No replay may grant an operation permit. | [Admission](../admission.md) checks finite prefixes. Exportable counterexamples and regression paths are open. |
-| Possible completion | From **each** reachable state, **some** continuation reaches a declared terminal state. A reachable state with no such path disproves it. | Open for author reports. |
-| Eventual completion | **Every** execution that satisfies the stated fairness assumptions reaches a terminal state. Check deadlocks and fair infinite cycles. Retain the prefix and repeating cycle for a violation. | The [interruption model](#interrupted-operation) has a specific fairness proof. General workflow liveness remains open. |
+| Safety | Require or forbid an earlier step, optionally with a particular branch, before a named request or successful return. | [80 rule combinations](../../packages/certify/policy_refinement_tests.blood) match an independent truth table. A mutant that confuses completion with approval fails. |
+| Coverage | Enumerate the legal reply prefixes. Track both Boolean outcomes even when they reach the same destination. Report static unreachable instructions, input-dependent gaps and unreachable triggers separately. | [Checker cases](../../packages/certify/invariants_tests.blood) cover merges, nonvacuous triggers, stable shortest paths and resource limits. [Display tests](../../tools/plasmaflow/report_tests.blood) check that clipping the output preserves the verdict. |
+| Worker correspondence | Replay each reported violation through the real worker and independently check the endpoint and violated fact. | [Replay](../../packages/certify/replay.blood) supplies a typed history only. It cannot grant an operation permit. |
+| Possible completion | Starting at **each** reachable state, **some** continuation leads to a Boolean return. Work backwards over the selected forward edges. | A [stranded branch](../../packages/certify/progress_tests.blood) defeats the check even when its sibling terminates. A backward edge invalidates the ranking argument. |
+| Eventual completion | **Every** execution that satisfies the selected fairness assumptions reaches a return. Each advancing transition increases the program counter. Every infinite execution in the model must therefore postpone a single step forever. | The [temporal cross-check](../../packages/certify/progress_tests.blood) exhausts 8 states and 16 edges at depth 6. All 16 fairness selections agree with the report. Removing any one required assumption yields a repeating cycle. |
 
-A wait with a self-loop and an exit illustrates the difference. The exit makes completion possible. Without a guarantee that the awaited event arrives, remaining in the loop forever may still be fair. A timeout, a bounded search or an assumed external reply must never silently turn that case into a proof.
+Both progress results are inconclusive when exploration fails. A safety proof alone never certifies progress. The progress model permits waiting for worker activation, a due timer, a signal or a typed operation reply. It assumes the same pinned program and input throughout. It excludes lease churn, provider behavior outside the declared alphabet, cancellation, faults and arbitrary callback loops. The [interruption proof](#interrupted-operation) has a separate domain.
 
 ## Assumptions
 
