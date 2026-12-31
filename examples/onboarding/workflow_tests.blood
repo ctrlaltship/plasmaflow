@@ -1,6 +1,6 @@
 namespace onboarding
 
-priv const WEEK: u64 = 604800
+priv const WEEK: u64 = 604800000
 
 test "a week of replay sends each message once to the trial customer" {
     let services = Services { plan: .Trial }
@@ -8,7 +8,7 @@ test "a week of replay sends each message once to the trial customer" {
     assert summary.status == .Complete
     assert summary.steps == 5
     assert summary.activations == 6
-    assert summary.elapsed == WEEK
+    assert summary.elapsed_ms == WEEK
     assert services.created == 1
     assert services.lookups == 1
     assert services.mailbox.len() == 2
@@ -21,7 +21,7 @@ test "an upgrade removes the reminder branch after replay" {
     let summary = simulate(mut services, .{ email: "sam@example.com" })?
     assert summary.status == .Complete
     assert summary.steps == 4
-    assert summary.elapsed == WEEK
+    assert summary.elapsed_ms == WEEK
     assert services.created == 1
     assert services.lookups == 1
     assert services.mailbox.len() == 1

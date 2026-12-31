@@ -1,15 +1,17 @@
 namespace plasmaflow.scheduler
 
-/// Absolute times are in seconds on the engine clock.
+/// Absolute times are Unix epoch milliseconds. The host supplies the clock.
 @derive(Copy, Eq)
 pub struct Timer { priv due: u64 }
 
 @derive(Copy, Eq)
 pub struct DeadlineOverflow {}
 
-pub fn Timer.after(now: u64, seconds: u64) -> Timer fails { DeadlineOverflow } {
-    if seconds > std.u64.MAX - now { fail DeadlineOverflow {} }
-    Timer { due: now + seconds }
+pub fn Timer.at(unix_ms: u64) -> Timer { Timer { due: unix_ms } }
+
+pub fn Timer.after(now: u64, delay_ms: u64) -> Timer fails { DeadlineOverflow } {
+    if delay_ms > std.u64.MAX - now { fail DeadlineOverflow {} }
+    Timer.at(now + delay_ms)
 }
 
 pub fn Timer.due_at(timer: Timer) -> u64 { timer.due }

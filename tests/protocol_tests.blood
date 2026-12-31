@@ -1,6 +1,6 @@
 namespace suites
 
-priv const DAY: u64 = 86400
+priv const DAY: u64 = 86400000
 priv const START: u64 = 1200
 
 priv fn wait_week(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {

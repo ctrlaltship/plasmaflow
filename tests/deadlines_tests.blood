@@ -1,0 +1,69 @@
+namespace suites
+
+priv const EPOCH_MS: u64 = 1800000000123
+
+priv fn until(mut ctx: plasmaflow.Context, deadline: u64) fails { plasmaflow.Exit } {
+    ctx.sleep_until("publish", deadline)?
+}
+
+test "an absolute wait keeps millisecond precision and cannot fire early" {
+    let run = plasmaflow.engine.Run.new(1, 2)
+    defer run.close()
+    let due = EPOCH_MS + 1
+    plasmaflow.local.tick(mut run, EPOCH_MS, { mut ctx => try until(mut ctx, due) }, not_called)?
+    assert run.status() == .Sleeping
+    assert run.deadline() == .Some(due)
+    let fence = run.fence()
+    assert (try run.wake(fence, EPOCH_MS)) is .Err(.NotDue)
+    assert run.fence() == fence
+    run.wake(fence, due)?
+    plasmaflow.local.tick(mut run, due + DAY, { mut ctx => try until(mut ctx, due) }, not_called)?
+    assert run.status() == .Complete
+    assert run.completed_steps() == 1
+}
+
+test "past and exact deadlines complete in the scheduling transition without a wake" {
+    for due in [0u64, EPOCH_MS - 1, EPOCH_MS] {
+        let run = plasmaflow.engine.Run.new(1, 2)
+        defer run.close()
+        plasmaflow.local.tick(mut run, EPOCH_MS, { mut ctx => try until(mut ctx, due) }, not_called)?
+        assert run.status() == .Ready
+        assert run.deadline().is_none()
+        assert run.completed_steps() == 1
+        plasmaflow.local.tick(mut run, EPOCH_MS, { mut ctx => try until(mut ctx, due) }, not_called)?
+        assert run.status() == .Complete
+    }
+}
+
+test "absolute deadline changes refuse replay even after both deadlines have elapsed" {
+    let run = plasmaflow.engine.Run.new(2, 3)
+    defer run.close()
+    plasmaflow.local.tick(mut run, EPOCH_MS, { mut ctx => try until(mut ctx, 10) }, not_called)?
+    plasmaflow.local.tick(mut run, EPOCH_MS, { mut ctx => try until(mut ctx, 11) }, not_called)?
+    assert run.refusal() == .Some(.ChangedStep)
+}
+
+priv fn schedule_publication(mut ctx: plasmaflow.Context) fails { plasmaflow.Exit } {
+    let start = ctx.now()?
+    let gap: u64 = ctx.record("delay-ms", 25u64)?
+    ctx.sleep_until("publish", start + gap)?
+    ctx.sleep("index", .Milliseconds(1))?
+}
+
+test "logical time replays identically across a delayed worker replacement" {
+    let run = plasmaflow.engine.Run.new(5, 6)
+    defer run.close()
+    for when in [EPOCH_MS, EPOCH_MS + 1, EPOCH_MS + 2] {
+        plasmaflow.local.tick(mut run, when, { mut ctx => try schedule_publication(mut ctx) }, not_called)?
+    }
+    assert run.deadline() == .Some(EPOCH_MS + 25)
+    let base = run.fence()
+    run.wake(base, EPOCH_MS + 50)?
+    plasmaflow.local.tick(mut run, EPOCH_MS + 50, { mut ctx => try schedule_publication(mut ctx) }, not_called)?
+    assert run.deadline() == .Some(EPOCH_MS + 51)
+    let second = run.fence()
+    run.wake(second, EPOCH_MS + 51)?
+    plasmaflow.local.tick(mut run, EPOCH_MS + 52, { mut ctx => try schedule_publication(mut ctx) }, not_called)?
+    assert run.status() == .Complete
+    assert run.completed_steps() == 4
+}

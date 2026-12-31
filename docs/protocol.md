@@ -72,7 +72,7 @@ A signal, status request or cancellation from a client has no ability to synthes
 4. Yield a proposal at a new call or wait. In the serial profile only one new request is allowed. A caught yield, missing suffix, malformed result, changed operation or invalid name refuses the activation. A refusal cannot replace recorded results.
 5. The engine validates all preconditions. The store commits changes atomically. A fresh worker may now replay. The runner must discard the previous cursor, local variables and any uncommitted proposal.
 
-A timer records an absolute deadline once. A wake before that deadline is refused. When the clock jumps forward, eligible timers can be delivered late. A backward clock adjustment cannot make an earlier delivery legal. Delay conversion and additions use checked arithmetic.
+All clock instants are Unix milliseconds. A timer records an absolute deadline once. A wake before that deadline is refused. When the clock jumps forward, eligible timers can be delivered late. A backward clock adjustment cannot make an earlier delivery legal. Delay conversion and additions use checked arithmetic.
 
 ## Transaction outcomes
 

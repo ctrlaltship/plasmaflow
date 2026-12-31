@@ -1,7 +1,7 @@
 namespace conformance
 
 priv const PROGRAM: u64 = 7
-priv const DEADLINE: u64 = 604800
+priv const DEADLINE: u64 = 604800000
 
 @derive(Show)
 pub struct Failure { pub rule: str }

@@ -1,15 +1,17 @@
 namespace plasmaflow.engine
 
-priv const SECONDS_PER_MINUTE: u64 = 60
-priv const SECONDS_PER_HOUR: u64 = 60 * SECONDS_PER_MINUTE
-priv const SECONDS_PER_DAY: u64 = 24 * SECONDS_PER_HOUR
+priv const MILLIS_PER_SECOND: u64 = 1000
+priv const MILLIS_PER_MINUTE: u64 = 60 * MILLIS_PER_SECOND
+priv const MILLIS_PER_HOUR: u64 = 60 * MILLIS_PER_MINUTE
+priv const MILLIS_PER_DAY: u64 = 24 * MILLIS_PER_HOUR
 
-priv fn seconds(delay: plasmaflow.definition.Delay) -> u64 {
+priv fn milliseconds(delay: plasmaflow.definition.Delay) -> u64 {
     match delay {
-        .Seconds(n) => n.to_u64(),
-        .Minutes(n) => n.to_u64() * SECONDS_PER_MINUTE,
-        .Hours(n) => n.to_u64() * SECONDS_PER_HOUR,
-        .Days(n) => n.to_u64() * SECONDS_PER_DAY,
+        .Milliseconds(n) => n,
+        .Seconds(n) => n.to_u64() * MILLIS_PER_SECOND,
+        .Minutes(n) => n.to_u64() * MILLIS_PER_MINUTE,
+        .Hours(n) => n.to_u64() * MILLIS_PER_HOUR,
+        .Days(n) => n.to_u64() * MILLIS_PER_DAY,
     }
 }
 
@@ -19,12 +21,27 @@ priv fn schedule(mut run: Run, next: plasmaflow.types.Fence, move step: plasmafl
     match step.action {
         .Call(_) => return .Some(authorize(mut run, next, move step, 1)?),
         .Sleep(delay) => {
-            let timer = plasmaflow.scheduler.Timer.after(now, seconds(delay)) catch { _ => fail .DeadlineOverflow }
-            commit(mut run, next, .Sleeping { step, timer })
+            let timer = plasmaflow.scheduler.Timer.after(now, milliseconds(delay)) catch { _ => fail .DeadlineOverflow }
+            park(mut run, next, move step, now, timer)
         },
+        .SleepUntil(at) => {
+            let timer = plasmaflow.scheduler.Timer.at(at)
+            park(mut run, next, move step, now, timer)
+        },
+        .Now => record(mut run, next, move step, .Value(std.json.encode(now)), .Ready),
+        .Record(_) => record(mut run, next, move step, .Value("null"), .Ready),
         .Signal(_) => commit(mut run, next, .Waiting(move step)),
     }
     .None
+}
+
+priv fn park(mut run: Run, next: plasmaflow.types.Fence, move step: plasmaflow.definition.Step,
+    now: u64, timer: plasmaflow.scheduler.Timer) {
+    if timer.ready(now) {
+        record(mut run, next, move step, .Elapsed, .Ready)
+    } else {
+        commit(mut run, next, .Sleeping { step, timer })
+    }
 }
 
 pub fn Run.deadline(run: Run) -> Option<u64> {

@@ -38,7 +38,32 @@ priv fn require_value<T>(mut ctx: Context, move result: Option<T>) -> T fails { 
 }
 
 pub fn Context.sleep(mut ctx: Context, name: str, delay: plasmaflow.definition.Delay) fails { Exit } {
-    let step = plasmaflow.definition.Step { name: name.clone(), action: .Sleep(delay) }
+    wait(mut ctx, .{ name: name.clone(), action: .Sleep(delay) })?
+}
+
+/// Wait until an absolute Unix epoch millisecond, preserving the original instant on replay.
+pub fn Context.sleep_until(mut ctx: Context, name: str, unix_ms: u64) fails { Exit } {
+    wait(mut ctx, .{ name: name.clone(), action: .SleepUntil(unix_ms) })?
+}
+
+/// A replay consumes the previously recorded timestamp, even if the host clock changed.
+pub fn Context.now(mut ctx: Context) -> u64 fails { Exit } {
+    let encoded = payload(mut ctx, .{ name: "now", action: .Now })?
+    let value = decode_json<u64>(encoded)
+    require_value<u64>(mut ctx, move value)?
+}
+
+pub fn Context.record<T: std.Json>(mut ctx: Context, name: str, move value: T) -> T fails { Exit } {
+    let action = plasmaflow.definition.Action.Record(std.json.encode(value))
+    let recorded = payload(mut ctx, .{ name: name.clone(), action })?
+    if recorded != "null" {
+        ctx.replay.reject(.InvalidResult)
+        fail Exit {}
+    }
+    move value
+}
+
+priv fn wait(mut ctx: Context, move step: plasmaflow.definition.Step) fails { Exit } {
     let .Some(reply) = ctx.replay.next(move step) else { fail Exit {} }
     if reply != .Elapsed {
         ctx.replay.reject(.InvalidResult)

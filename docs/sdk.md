@@ -43,13 +43,30 @@ A handler can be a database read, a provider request or an in-memory stand-in. T
 | `plasmaflow.operation` | Construct an inert request for a typed value with a stable operation name. |
 | `plasmaflow.command` | Construct an inert request with unit output. |
 | `ctx.step` | Match the next recorded call or propose new work. Reject an incompatible recorded output. |
-| `ctx.sleep` | Record a relative delay as a single absolute deadline. Seconds, minutes, hours and days use fixed units. |
+| `ctx.sleep` | Record a relative delay as one absolute deadline. Milliseconds, seconds, minutes, hours and days use fixed units. |
+| `ctx.sleep_until` | Wait for a Unix timestamp in milliseconds. An instant at or before the engine clock completes in the current scheduling decision. |
+| `ctx.now` | Observe the engine clock once at this position and reuse the saved timestamp during replay. |
+| `ctx.record` | Save a typed JSON value. A changed value at that position refuses replay. |
 | `ctx.signal<T>` | Register a named channel and decode a delivered JSON value. This profile accepts delivery while waiting. |
 | `plasmaflow.client.signal` and `cancel` | Build commands bound to an expected run, program, lease epoch and revision. |
 | `plasmaflow.local.tick` | Drive one activation and its immediate operation responses. |
 | `plasmaflow.testing.rehearse` | Advance a virtual clock across deadlines and report steps, progress and elapsed time. Stop on unresolved work or activation budget. |
 
 A non-repeatable write requires evidence that distinguishes a completed operation from a definitively absent one. [Read the recovery rules](protocol.md#interrupted-operations) before introducing an external handler. In the first local profile both recovery policies use the stricter evidence rule when a reply is inconclusive.
+
+## Absolute deadlines
+
+```blood
+let requested_at = ctx.now()?
+let release_at = ctx.record("release-at", input.release_at_ms)?
+if release_at > requested_at {
+    ctx.sleep_until("publish", release_at)?
+}
+```
+
+A timer holds no worker slot and consumes no operation attempt. Waiting directly with `ctx.sleep_until` also handles a missed deadline. The conditional above is useful when the workflow wants to distinguish an already late request. Never read a host clock from the workflow.
+
+Engine clock arguments, stored wake times, rehearsal `start_ms` and `elapsed_ms` use **Unix milliseconds** or elapsed milliseconds. Before absolute timers were introduced, bare engine timestamps used seconds. Multiply those values by 1,000 when updating a caller. The meaning of `.Days(7)` is unchanged.
 
 ## Complete SDK contract
 

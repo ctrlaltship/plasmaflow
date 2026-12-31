@@ -11,7 +11,7 @@ priv fn run_case(plan: Plan, label: str, email: str) needs { std.sys.Stdio }
     fails { std.sys.IoError, plasmaflow.testing.Error } {
     let services = Services { plan }
     let summary = simulate(mut services, .{ email: email.clone() })?
-    std.sys.Stdio.write_out("$label · ${summary.steps} steps · ${summary.elapsed} virtual seconds\n")?
+    std.sys.Stdio.write_out("$label · ${summary.steps} steps · ${summary.elapsed_ms / 1000} virtual seconds\n")?
     for message in services.mailbox {
         std.sys.Stdio.write_out("  $message\n")?
     }
