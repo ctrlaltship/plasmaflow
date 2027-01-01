@@ -1,6 +1,6 @@
 # Performance
 
-Measure the cost of replay, a database commit and a full correctness check separately. Each has a different unit of work. All results below come from one shared Apple M4 Pro host with 48 GiB of RAM, macOS 26.7.5 on ARM64 and Blood 0.0.28 (`43475fb3`). The host ran other workloads during sampling. Treat the results as a reproducible snapshot. Production latency depends on the deployment.
+Measure the cost of replay, a database commit and a full correctness check separately. Each has a different unit of work. The original measurements used Blood 0.0.28 (`43475fb3`) on an Apple M4 Pro with 48 GiB of RAM and macOS 26.7.5 on ARM64. Later runs identify their compiler separately. The host ran other workloads during sampling. Treat the results as a reproducible snapshot. Production latency depends on the deployment.
 
 [Reproduction commands](testing.md#performance) · [Native samples](results/macos-arm64.json) · [Storage configuration](storage.md)
 
@@ -24,6 +24,41 @@ Each row measures **one entire workload** in nanoseconds. The native harness cal
 [Replay](../benchmarks/replay.blood) starts with a prepared in-memory history. Each iteration creates a cursor, compares requests, consumes the results and checks for unread history. The 4 KiB case reads the saved value's length through a borrow. It excludes payload decoding, copying, storage, transport and application code. [Decision workloads](../benchmarks/decisions.blood) consume distinct outputs and use optimization barriers inside the loops.
 
 **Allocation limit.** All six workloads recorded zero heap allocations and zero buffer copies per iteration. A previous implementation cloned the saved reply and allocated 4,104 bytes for the 4 KiB case. The [regression test](../benchmarks/replay_tests.blood) enforces `@budget(max_heap_allocs: 0, max_buffer_copies: 0)` around replay of 1,000 prepared timer entries and the borrowed result. Building the history is outside this budget.
+
+### Replaying a growing history
+
+A history tracks how many leading steps have valid descriptors. On an exact match, replay can reuse that check. It still compares the full request and checks recorded failures. Rewinding shortens the count.
+
+[These measurements](results/prefix.json) compare nine pairs of Blood 0.0.30 processes. The order alternates. Each time is the median of nine runs of 21 batches on one shared host. All twelve workload checksums matched in every pair.
+
+```sh
+blood bench benchmarks packages/scenarios --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
+```
+
+| Workload | Before (ns) | After (ns) |
+| :--- | ---: | ---: |
+| Append 64 timers | 3,255 | 3,774 |
+| Replay after each append (2,080 entries) | 45,125 | 26,832 |
+| Replay 1,000 timer results | 16,850 | 10,792 |
+| Borrow one 4 KiB result | 35.57 | 21.66 |
+| Replay a scoped report | 83.64 | 22.18 |
+| Replay a 64-step rehearsal | 109,546 | 115,035 |
+
+Appending now includes validation. Each history stores one extra 64-bit count. Replaying a saved report now avoids one 64-byte allocation. Both append alone and the full rehearsal were slower in this sample.
+
+### Step and scope counters
+
+The [SDK](../packages/sdk/occurrences.blood) keeps the first name and count in the current scope. A second name uses a map. Both the step and child counters reset on every exit.
+
+The [second comparison](results/occurrences.json) isolates this change. Each row measures a full 64-step rehearsal on Blood 0.0.30 across nine alternating pairs. All five workload checksums matched.
+
+| Timer names | Before (ns) | After (ns) | Heap allocations |
+| :--- | ---: | ---: | ---: |
+| One repeated name | 118,108 | 104,325 | 16 → 11 |
+| Two alternating names | 125,964 | 111,222 | 16 → 16 |
+| 64 distinct names | 130,892 | 132,081 | 26 → 26 |
+
+Using one name saved 688 bytes per rehearsal. With 64 distinct names, four pairs were faster and five were slower. Timing varies on a busy machine.
 
 ## Acknowledged journal writes
 
@@ -105,7 +140,7 @@ The [checker workloads](../packages/certify/bench.blood) visit the same continua
 
 The [traversal](../packages/certify/traversal.blood) keeps one synthetic history and saves an instruction and depth at each fork. It still runs the worker for every prefix. The [refinement check](../packages/certify/traversal_refinement_tests.blood) rebuilds the expected histories independently. The [path budget](../packages/history/path_tests.blood) requires zero new allocations and copies when switching a prepared reply.
 
-The [worker](../packages/worker/activator.blood) reuses the storage for empty occurrence counters while building a fresh replay cursor for each activation. The largest workload went from 25,963 heap allocations to 33. A [regression test](../packages/worker/activator_tests.blood) checks a prepared activation with 1,000 occurrences of one timer name. It permits no heap allocations and no buffer copies within the loop. The VM counts one copy when clearing the map at the end of the activation. All six output checksums matched across implementations. Shared-host timing varied too much to attribute a latency change to this optimization.
+The [worker](../packages/worker/activator.blood) reuses the storage for empty occurrence counters while building a fresh replay cursor for each activation. The largest workload went from 25,963 heap allocations to 33. A [regression test](../packages/worker/activator_tests.blood) replays 1,000 occurrences of one timer name. The first activation and every reuse must complete without heap allocations or buffer copies. All six output checksums matched across implementations. Shared-host timing varied too much to attribute a latency change to this optimization.
 
 The [declaration benchmark](../packages/catalog/bench.blood) reads a formatted document containing one workflow, an operation and a numeric argument. The earlier CLI reader used 336 allocations and 60,060 bytes. The [shared reader](checks.md#load-a-declaration-from-blood) used 56 allocations and 22,972 bytes with the same compiler, build mode and fixture. Both returned the same checksum. Parsing excludes file access, release publication and admission. The [small record budget](../packages/codec/source_tests.blood) checks that duplicate detection on prepared records of up to four fields needs no heap allocation. Larger records use a set.
 
@@ -151,6 +186,8 @@ The [measurement program](../tools/measure/main.blood) warms each command once, 
 | Native tests | 1018 | 718–1255 |
 | Release tests | 1044 | 912–1525 |
 
+The [package checker comparison](results/boundaries.json) used Blood 0.0.30 and the same 100 packages. Checking four manifests at a time reduced the median from 14.04 s to 9.42 s. Seven of nine pairs were faster. The later check for explicit capability lists is outside this measurement.
+
 ## Authenticated network calls
 
 ```sh
@@ -179,8 +216,10 @@ The [single-owner measurements](queued-results.md) hold listener width at two an
 ## Workloads across packages
 
 ```sh
-blood bench benchmarks packages integration/transport --frozen --samples 9 --warmup-ms 100 --min-ms 100
+blood bench benchmarks packages integration/transport --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
 ```
+
+The [Blood 0.0.30 results](results/blood-0.0.30.json) cover three runs of 66 workloads with 21 batches each. All runs agreed on checksums, allocations and buffer copies. The raw times include delays on the shared host.
 
 This command runs the decision workloads and the benchmarks defined alongside their owners. [Admission](admission.md), [release comparison](compatibility.md), [inbox](inbox.md), [operations](operations.md), [parallel claims](parallel.md), [coordination](coordination.md), [projections](authoring.md), [audit](audit.md) and [transport](transport.md) document their fixtures. Check the return values and allocation budgets before drawing conclusions from timing.
 

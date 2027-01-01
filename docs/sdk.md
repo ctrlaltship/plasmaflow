@@ -67,7 +67,7 @@ A non-repeatable write requires evidence that distinguishes a completed operatio
 
 Use `plasmaflow.worker.activate` or `activate_result` for one snapshot. For a sequence of snapshots, create a local [`plasmaflow.worker.Activator`](../packages/worker/activator.blood) with `Activator.new()` and call its corresponding methods. Give each concurrent worker its own instance. Drop it at the end of a bounded slice to release the retained capacity.
 
-Each call uses the supplied history and fence, starts its own replay cursor, and returns a fresh proposal. The only reusable storage holds empty maps for step and scope counters. A successful return, suspension, rejection or recorded failure clears both maps. The activator has no operation permit and never commits the proposal.
+Each call uses the supplied history and fence, starts its own replay cursor, and returns a fresh proposal. Each scope counts steps and child scopes separately. The worker clears both counters after a return, suspension, rejection or recorded failure. The activator has no operation permit and never commits the proposal.
 
 ## Absolute deadlines
 

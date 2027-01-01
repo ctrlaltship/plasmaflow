@@ -1,0 +1,155 @@
+{
+  "source": {
+    "serial": "90c2acbe754218d052fe4bf13449e642431f19b4",
+    "batch": "1269d7094533a525cef19d388c35c6d8c9085fb5"
+  },
+  "workspace": "1269d7094533a525cef19d388c35c6d8c9085fb5",
+  "compiler": "blood 0.0.30 (#76630ce8, store vintage #0a10e4f8)",
+  "platform": "Apple M4 Pro, 48 GiB, macOS 26.7.5 arm64",
+  "build": "blood build boundaries.main --release --frozen",
+  "environment": {
+    "BLOOD_JOBS": "1",
+    "BLOOD_THREADS": "3"
+  },
+  "method": "Each executable checks the same workspace from the batch revision, including source edges. One warm-up each, then nine pairs in alternating order. All runs must exit successfully with the same package count. Times include process startup, the entire compiler dependency map and contention on a shared host. CPU is summed over children.",
+  "pairs": [
+    {
+      "order": [
+        "serial",
+        "batch"
+      ],
+      "serial": {
+        "elapsed_ns": 18357290167,
+        "cpu_ms": 9148.47
+      },
+      "batch": {
+        "elapsed_ns": 11272864458,
+        "cpu_ms": 8988.476
+      }
+    },
+    {
+      "order": [
+        "batch",
+        "serial"
+      ],
+      "batch": {
+        "elapsed_ns": 9226234417,
+        "cpu_ms": 8974.314
+      },
+      "serial": {
+        "elapsed_ns": 15656126875,
+        "cpu_ms": 9067.946
+      }
+    },
+    {
+      "order": [
+        "serial",
+        "batch"
+      ],
+      "serial": {
+        "elapsed_ns": 14038563416,
+        "cpu_ms": 8837.959
+      },
+      "batch": {
+        "elapsed_ns": 9159346750,
+        "cpu_ms": 8909.748
+      }
+    },
+    {
+      "order": [
+        "batch",
+        "serial"
+      ],
+      "batch": {
+        "elapsed_ns": 9307391750,
+        "cpu_ms": 9036.537
+      },
+      "serial": {
+        "elapsed_ns": 22177565167,
+        "cpu_ms": 8919.907
+      }
+    },
+    {
+      "order": [
+        "serial",
+        "batch"
+      ],
+      "serial": {
+        "elapsed_ns": 28798280958,
+        "cpu_ms": 8927.825
+      },
+      "batch": {
+        "elapsed_ns": 13212956125,
+        "cpu_ms": 9382.416
+      }
+    },
+    {
+      "order": [
+        "batch",
+        "serial"
+      ],
+      "batch": {
+        "elapsed_ns": 9392129084,
+        "cpu_ms": 9126.692
+      },
+      "serial": {
+        "elapsed_ns": 12756442708,
+        "cpu_ms": 9230.142
+      }
+    },
+    {
+      "order": [
+        "serial",
+        "batch"
+      ],
+      "serial": {
+        "elapsed_ns": 11395001167,
+        "cpu_ms": 8983.797
+      },
+      "batch": {
+        "elapsed_ns": 9424879916,
+        "cpu_ms": 8958.58
+      }
+    },
+    {
+      "order": [
+        "batch",
+        "serial"
+      ],
+      "batch": {
+        "elapsed_ns": 10898409959,
+        "cpu_ms": 8986.431
+      },
+      "serial": {
+        "elapsed_ns": 10149560916,
+        "cpu_ms": 8812.907
+      }
+    },
+    {
+      "order": [
+        "serial",
+        "batch"
+      ],
+      "serial": {
+        "elapsed_ns": 11057684542,
+        "cpu_ms": 9210.851
+      },
+      "batch": {
+        "elapsed_ns": 11775757916,
+        "cpu_ms": 9302.208
+      }
+    }
+  ],
+  "tools": {
+    "binary": "boundaries.main",
+    "packages": 100,
+    "external_roots": 7,
+    "manifest_workers": 4,
+    "compiler_queries": 107,
+    "dependency_maps": 1
+  },
+  "trees": {
+    "serial": "906e6253e80fc8255fb907021ab87225f924d861",
+    "batch": "43d26ea4880f5e66866e1529b8440d77bde5be51"
+  }
+}

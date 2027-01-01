@@ -56,6 +56,8 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Reservation board](../../packages/parallel/reservation_refinement_tests.blood) | Check the winner, holds, releases and join order after replay | 506 | 4,554 | 7 |
 | [Cross-run lock ownership](../../verification/relations_tests.blood) | One protected workflow, inline and scoped drivers, expiry, cancellation and restart at journal boundaries. Counts per driver. | 47 | 97 | 12 |
 | [Author diagnostics](#shortest-counterexamples) | One independent inspection per connected layout and choice of branch behavior | 1 | 3,726 | 1 |
+| [Occurrence counters](../../packages/sdk/occurrence_refinement_tests.blood) | All sequences of five uses of three names, with six reset positions per sequence | 1 | 243 | 1 |
+| [Replay validation](../../packages/runtime/prefix_refinement_tests.blood) | Up to three valid or malformed steps, append, rewind and replay at every position | 15 | 285 | 4 |
 | [Prepared replay](../../packages/certify/transcript_refinement_tests.blood) | Legal and malformed traces, changed arguments and missing Boolean replies | 1 | 105 | 1 |
 | [Child ownership](../../integration/relationsproof) | Parent, child and coordinator on native memory storage | 35 | 60 | 7 |
 | [Operator resolution](../../packages/resolution/refinement_tests.blood) | Interrupted sends, attestation, duplicate decisions and recovery | 10 | 62 | 4 |
@@ -103,7 +105,9 @@ This model permits an epoch change without a revision change. It exercises why t
 
 The [SDK refinement](../../packages/sdk/buffer_refinement_tests.blood) exercises all 100 ordered pairs of ten activation scenarios. They include repeated steps and scopes, completion, history disagreement, an unread suffix, a swallowed exit, a malformed reply and a recorded failure. The two calls share [counter capacity](../../packages/sdk/buffers.blood). Each must agree with the independently specified decision, including step names, scope paths and occurrence numbers. The proof detects a retained step counter after an invalid exit and a retained child counter after a suspension.
 
-The [worker tests](../../packages/worker/activator_tests.blood) also check replacement fences and typed return values. This claim covers sequential reuse. Each concurrent worker has a separate owner. The [allocation budget](../performance.md#finite-workflow-checks) covers prepared activation under a fixed history.
+The [counter check](../../packages/sdk/occurrence_refinement_tests.blood) compares 1,458 cases against a count of earlier equal names. It includes an empty name before step validation. It catches merged names and either counter surviving a reset.
+
+The [worker tests](../../packages/worker/activator_tests.blood) also check replacement fences and typed return values. This claim covers sequential reuse. Each concurrent worker has a separate owner. The [allocation budget](../performance.md#finite-workflow-checks) covers first and repeated activations with one timer name and a fixed history.
 
 ### Engine fold and permissions
 
@@ -120,6 +124,14 @@ The [refinement](../../verification/approval_tests.blood) checks each reachable 
 Only a fresh publication and a fresh retry after fenced absence can grant a send. The check compares the exact operation, input, run, step, attempt and dispatch revision. A forged proposal, invalid vote or wrong reply type is refused. Inconclusive reconciliation leaves the attempt pending. Three negative controls report a grant after a forged proposal, an uncertain commit or a duplicate command. Each must fail output refinement.
 
 This safety check covers one local submission and one retry. It assumes an atomic journal and truthful provider evidence. A separate [live contract](../../integration/catalog/review_recovery.blood) exercises a task-supplied request, a Boolean operation reply and owner replacement on memory, SQLite and PostgreSQL. That test withholds a real commit acknowledgment. Database internals, external publication and eventual delivery remain separate obligations.
+
+### Replay validation
+
+The [model](../../packages/runtime/prefix_model_tests.blood) tries a match, a different occurrence, an invalid request and an early finish at every position. Each position has one valid and one malformed descriptor.
+
+The [replay check](../../packages/runtime/prefix_refinement_tests.blood) compares the validated count, entries consumed and decision. The model reaches depth four and the implementation reaches depth three. Neither search stops at a depth limit.
+
+Three negative controls retain a count after rewind, accept an invalid step or ignore a changed occurrence. Each must produce a counterexample.
 
 ### Operation failures and retry authority
 
