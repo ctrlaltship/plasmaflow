@@ -104,6 +104,7 @@ priv fn analyze(code: Vec<Instruction>, signature: Signature, inputs: Vec<Argume
     position.instruction = .None
     let assessment = review(code, invariants, coverage)?
     let calls = refine(plan.player.nodes, plan.player.rules, plan.evidence, mut assessment, mut position)?
+    plan.player.prefixes = .Verified
     for finding in assessment.findings {
         if finding.verdict == .Proved {
             plan.evidence.confirmations.push(.{ name: finding.name.clone(), checks: finding.checks })

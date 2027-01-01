@@ -9,16 +9,25 @@ priv fn endpoint(decision: plasmaflow.definition.Decision) -> Endpoint fails { E
     }
 }
 
+@derive(Copy)
+priv enum PrefixChecks { Required, Verified }
+
 /// An immutable reference model and its lowered instructions for the exact
 /// submission. It can only replay typed traces through an offline worker.
 priv struct Replayer {
     priv nodes: Vec<Node>,
     priv rules: Vec<Transition>,
+    priv prefixes: PrefixChecks = .Required,
+}
+
+priv fn transition_at(player: Replayer, pc: u64) -> view Transition from { player } fails { Error } {
+    let .Some(rule) = player.rules.get_view(pc) else { fail .Divergence }
+    rule
 }
 
 priv fn verified_transition(mut worker: plasmaflow.worker.Activator, player: Replayer, prefix: Prefix)
     -> view Transition from { player } fails { Error } {
-    let .Some(rule) = player.rules.get_view(prefix.pc) else { fail .Divergence }
+    let rule = transition_at(player, prefix.pc)?
     if observe(mut worker, player.nodes, prefix.trail.history()) != rule.expected { fail .Divergence }
     rule
 }
@@ -45,12 +54,19 @@ priv fn playback(depth: u64) -> Playback {
     Playback { worker: plasmaflow.worker.Activator.new(), prefix: root(depth, false) }
 }
 
+/// Inspection already matched every legal prefix against this immutable worker.
+/// Reconstruct only legal model edges, then let one activation check every
+/// request, typed reply, final cursor and endpoint. Standalone replay has no
+/// such evidence and still checks the pending decision before each hop.
 priv fn play(mut scratch: Playback, player: Replayer, trace: Trace) -> Endpoint fails { Error } {
     if trace.steps.len() >= player.nodes.len() { fail .InvalidTrace }
     if !scratch.prefix.trail.rewind(0) { fail .Divergence }
     scratch.prefix.pc = 0
     for hop in trace.steps {
-        let rule = verified_transition(mut scratch.worker, player, scratch.prefix)?
+        let rule = match player.prefixes {
+            .Verified => transition_at(player, scratch.prefix.pc)?,
+            .Required => verified_transition(mut scratch.worker, player, scratch.prefix)?,
+        }
         advance(mut scratch.prefix, rule, hop)?
     }
     endpoint(verified_transition(mut scratch.worker, player, scratch.prefix)?.expected)?

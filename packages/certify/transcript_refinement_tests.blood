@@ -1,0 +1,227 @@
+namespace plasmaflow.certify
+
+/// A fixed six-request transcript contains every supported instruction and
+/// both operation result types. Branches merge immediately, so the endpoint
+/// alone cannot identify the requests or replies that led to it.
+priv const TRANSCRIPT_STEPS: u64 = 6
+
+@derive(Copy, Eq, std.Name)
+priv enum ProbeKind { Legal, OverBudget, ChangedDecision, BadBranch, BadReply, Unread }
+
+@derive(Copy, Eq)
+priv struct Probe { priv kind: ProbeKind, priv depth: u64, priv at: u64 = 0 }
+
+@derive(Copy)
+priv struct TranscriptModel {}
+
+impl verify.Named<Probe> for TranscriptModel {
+    fn action_name(_model: Self, probe: Probe) -> str {
+        "${probe.kind.name()}-depth-${probe.depth}-at-${probe.at}"
+    }
+}
+
+impl verify.Model<bool, Probe> for TranscriptModel {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<Probe>) {
+        for depth in 0..(TRANSCRIPT_STEPS + 1) {
+            out.push(.{ kind: .Legal, depth })
+            out.push(.{ kind: .OverBudget, depth })
+            // A changed decision can also be the pending request or final return.
+            for at in 0..(depth + 1) { out.push(.{ kind: .ChangedDecision, depth, at }) }
+            for at in 0..depth {
+                for kind in [ProbeKind.BadBranch, ProbeKind.BadReply, ProbeKind.Unread] {
+                    out.push(.{ kind, depth, at })
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _probe: Probe) -> Option<bool> { .Some(state) }
+    fn check(_model: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+/// A table of observations, independent of the compiler, transition
+/// specification and replay code. The run budget is global to the inspection.
+priv fn expected_transcript(probe: Probe) -> Result<Endpoint, Error> {
+    match probe.kind {
+        .OverBudget => .Err(.Limit),
+        .BadBranch => .Err(.InvalidTrace),
+        .ChangedDecision | .BadReply | .Unread => .Err(.Divergence),
+        .Legal => .Ok(match probe.depth {
+            0 => .Before("enabled"),
+            1 => .Before("lookup"),
+            2 => .Before("due"),
+            3 => .Before("review"),
+            4 => .Before("note"),
+            5 => .Before("send"),
+            _ => .Return(true),
+        }),
+    }
+}
+
+priv fn transcript(depth: u64) -> Trace {
+    let path = Trace { steps: [
+        .{ name: "enabled", branch: .Some(true) },
+        .{ name: "lookup", branch: .Some(false) },
+        .{ name: "due" },
+        .{ name: "review", branch: .Some(true) },
+        .{ name: "note" },
+        .{ name: "send" },
+    ] }
+    path.steps.truncate(depth)
+    move path
+}
+
+priv fn transcript_code(changed: Option<u64> = .None) -> Vec<Instruction> {
+    [
+        .Choose {
+            name: "enabled", condition: .{ input: "active", equals: .Boolean(changed != .Some(0)) },
+            branch: .{ yes: 1, no: 1 },
+        },
+        .Call {
+            name: "lookup", operation: "inspect",
+            input: .Literal(.String(if changed == .Some(1) { "altered" } else { "item" })),
+            resume: .Boolean(.{ yes: 2, no: 2 }),
+        },
+        .Until { name: "due", at: .Literal(.Unsigned(if changed == .Some(2) { 8 } else { 7 })), next: 3 },
+        .Signal {
+            name: "review", channel: if changed == .Some(3) { "other" } else { "room" },
+            branch: .{ yes: 4, no: 4 },
+        },
+        .Record { name: "note", value: .Literal(.Unsigned(if changed == .Some(4) { 12 } else { 11 })), next: 5 },
+        .Call {
+            name: "send", operation: "apply", input: .Literal(.Boolean(changed == .Some(5))), resume: .Unit(6),
+        },
+        .Return(changed != .Some(6)),
+    ]
+}
+
+@derive(Copy, Eq)
+priv enum TranscriptFault { None, ReplaceArgument, InventBit }
+
+/// Perturb just one side of the correspondence after the inspection. A
+/// changed request keeps its name, result kind and successor unchanged.
+priv fn perturb(mut player: Replayer, probe: Probe, fault: TranscriptFault) fails { Error } {
+    let at = probe.at
+    match probe.kind {
+        .ChangedDecision => {
+            let code = transcript_code(.Some(at))
+            player.nodes[at] = lower(code[at], review_signature(), review_inputs(true))?
+            if fault == .ReplaceArgument && at == 1 && probe.depth > at {
+                // A faulty replayer reconstructs the earlier call using the
+                // replacement program's argument instead of the pinned one.
+                let rule = specification(code[at], review_signature(), review_inputs(true))?
+                player.rules[at].expected = move rule.expected
+            }
+        },
+        .BadReply => {
+            for edge in mut player.rules[at].edges { edge.reply = .Value("42") }
+        },
+        .Unread => player.nodes[at] = .Return(true),
+        .Legal | .BadBranch | .OverBudget => (),
+    }
+}
+
+priv fn probe_trace(probe: Probe, fault: TranscriptFault) -> Trace {
+    let path = transcript(probe.depth)
+    if probe.kind == .BadBranch {
+        let prior = path.steps[probe.at].branch
+        // The opposite input choice is illegal even though both targets merge.
+        path.steps[probe.at].branch = if probe.at == 0 { .Some(false) }
+            else if prior.is_some() { .None } else { .Some(true) }
+        if fault == .InventBit && path.steps[probe.at].branch.is_none() {
+            path.steps[probe.at].branch = .Some(true)
+        }
+    }
+    move path
+}
+
+/// Prefix multiplicities at the seven sites are 1, 1, 2, 2, 4, 4, 4.
+/// A five-step budget stops at the last request before any worker checks.
+priv fn inspect_transcript(over_budget: bool) -> Inspection needs { std.test.Asserts } {
+    let limits = local_limits()
+    limits.steps = if over_budget { TRANSCRIPT_STEPS - 1 } else { TRANSCRIPT_STEPS }
+    let inspection = inspect_with_replay(transcript_code(), review_signature(), review_inputs(true), limits)
+    let report = inspection.report()
+    if over_budget {
+        let stop = SearchPosition { phase: .Bounds, instruction: .Some(5), counted_prefixes: 14 }
+        assert report.stopped == .Some(stop) && report.error == .Some(.Limit) && !report.proved()
+        assert report.evidence.is_none() && report.progress_evidence.is_none() && inspection.player.is_none()
+        assert report.coverage.is_empty() && report.excluded.is_empty()
+    } else {
+        let assert .Some(summary) = report.evidence
+        assert report.proved() && report.stopped.is_none() && summary.prefixes == 18 && summary.terminals == 4
+        assert summary.maximum.steps == TRANSCRIPT_STEPS && report.coverage.len() == 8 && report.excluded.len() == 1
+    }
+    move inspection
+}
+
+priv struct TranscriptResult {
+    priv single: Result<Endpoint, Error>,
+    priv batch: Result<Vec<Endpoint>, Error>,
+}
+
+priv struct TranscriptSut {
+    priv fault: TranscriptFault,
+    priv ready: Inspection,
+    priv stopped: Inspection,
+    priv result: Option<TranscriptResult> = .None,
+}
+
+impl verify.Snapshot<bool> for TranscriptSut {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.result = .None }
+}
+
+impl verify.Sut<bool, Probe> for TranscriptSut {
+    fn reset(mut sut: Self) { sut.result = .None }
+    fn observe(_sut: Self) -> bool { false }
+
+    fn apply(mut sut: Self, probe: Probe) fails { verify.Refused } {
+        // The two immutable inspections are shared across the proof. Only a
+        // private trial copy can be corrupted by a probe.
+        let inspection = if probe.kind == .OverBudget { sut.stopped.clone() } else { sut.ready.clone() }
+        if probe.kind is .ChangedDecision | .BadReply | .Unread {
+            let .Some(player) = inspection.player.take() else { fail verify.Refused {} }
+            perturb(mut player, probe, sut.fault) catch { _ => fail verify.Refused {} }
+            inspection.player = .Some(move player)
+        }
+        let path = probe_trace(probe, sut.fault)
+        let single = try inspection.replay(path)
+        let batch = try inspection.replay_all([move path])
+        sut.result = .Some(.{ single, batch })
+    }
+}
+
+priv fn transcript_matches(sut: TranscriptSut, probe: Probe) -> bool {
+    let expected = expected_transcript(probe)
+    let .Some(result) = sut.result else { return false }
+    if result.single != expected { return false }
+    match expected {
+        .Ok(reached) => result.batch == .Ok([reached.clone()]),
+        .Err(reason) => result.batch == .Err(reason),
+    }
+}
+
+priv fn prove_transcripts(fault: TranscriptFault) -> verify.Proof<Probe> needs { std.test.Asserts } {
+    let spec = verify.spec<TranscriptModel, bool, Probe>(TranscriptModel {})
+    let found = spec.try_explore(.{ name: "typed transcript prefixes" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 105, depth: 1, .. } }
+    let sut = TranscriptSut { fault, ready: inspect_transcript(false), stopped: inspect_transcript(true) }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "complete worker cursor and exact endpoint" },
+        { state => state }, { _state, probe, actual => transcript_matches(actual, probe) },
+    )
+}
+
+test "prepared replay validates every request and typed reply before accepting an endpoint" {
+    prove_transcripts(.None).assert_proved()
+}
+
+test "replacing a consumed argument or inventing a missing bit breaks prepared replay" {
+    verify.breaks("argument", prove_transcripts(.ReplaceArgument), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("branch", prove_transcripts(.InventBit), kind: .Some(.ConformOutput)).assert_caught()
+}

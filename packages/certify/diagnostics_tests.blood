@@ -1,7 +1,7 @@
 namespace plasmaflow.certify
 
-/// The history and worker counters are warm. Every hop still runs the
-/// worker from the beginning under the fixed, inline Boolean fixture.
+/// The history and worker counters are warm. A complete activation consumes
+/// the reconstructed history under the fixed, inline Boolean fixture.
 @budget(max_heap_allocs: 0)
 priv fn recheck(mut scratch: Playback, player: Replayer, policy: Invariant, finding: Finding) -> bool {
     witnessed(mut scratch, player, policy, finding)
@@ -13,12 +13,12 @@ test "a failed second hop cannot leak history into the next diagnostic" {
         .{ name: "exit", when: .Success, rule: .Require(.{ step: "gate-0", branch: .Some(true) }) },
         .{ name: "early", when: .Before("gate-1"), rule: .Forbid(.{ step: "gate-0", branch: .Some(true) }) },
     ]
-    let report = inspect(code, .{}, [], local_limits(), policies)
+    let inspection = inspect_with_replay(code, .{}, [], local_limits(), policies)
+    let report = inspection.report()
     assert report.findings.len() == 2 && report.error.is_none()
-    let position = SearchPosition {}
-    let plan = prepare(code, .{}, [], local_limits(), mut position)?
+    let player = prepared(inspection)?
     let scratch = playback(2)
-    assert witnessed(mut scratch, plan.player, policies[0], report.findings[0])
+    assert witnessed(mut scratch, player, policies[0], report.findings[0])
     let malformed = Finding {
         name: "exit", verdict: .Violated, checks: 4,
         witness: .Some(.{ steps: [
@@ -26,9 +26,29 @@ test "a failed second hop cannot leak history into the next diagnostic" {
             .{ name: "renamed", branch: .Some(true) },
         ] }),
     }
-    assert !recheck(mut scratch, plan.player, policies[0], malformed)
-    assert recheck(mut scratch, plan.player, policies[1], report.findings[1])
-    assert recheck(mut scratch, plan.player, policies[0], report.findings[0])
+    assert !recheck(mut scratch, player, policies[0], malformed)
+    assert recheck(mut scratch, player, policies[1], report.findings[1])
+    assert recheck(mut scratch, player, policies[0], report.findings[0])
+}
+
+/// One heap-backed JSON record precedes fifteen deadlines. Replaying the
+/// worker at every hop would serialize the same record sixteen more times.
+@budget(max_heap_allocs: 2)
+priv fn replay_record(mut scratch: Playback, player: Replayer, path: Trace) -> Endpoint fails { Error } {
+    play(mut scratch, player, path)?
+}
+
+test "prepared replay serializes a long initial record once for the complete history" {
+    let depth: u64 = 16
+    let code = deadlines(depth)
+    let text = "An escaped \"heading\" and a newline\nmake this record longer than an inline string."
+    code[0] = .Record { name: "heading", value: .Literal(.String(text)), next: 1 }
+    let inspection = inspect_with_replay(code, .{}, [], local_limits())
+    let player = prepared(inspection)?
+    let path = inspection.report().coverage[depth - 1]
+    let scratch = playback(depth)
+    assert play(mut scratch, player, path)? == .Return(true)
+    assert replay_record(mut scratch, player, path)? == .Return(true)
 }
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
