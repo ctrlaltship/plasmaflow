@@ -1,7 +1,7 @@
 namespace remotecoordinationcheck
 
-/// The fixture has one child. A suffix boundary may require one additional
-/// turn before that child can be visited again.
+/// A suffix boundary may require one additional turn before the
+/// driver visits the first child again.
 priv fn expect_child_turn(mut driver: plasmaflow.dispatch.ChildDriver, programs: Vec<plasmaflow.dispatch.Program>,
     expected: plasmaflow.dispatch.ChildEvent) needs { plasmaflow.store.Journal }
     fails { plasmaflow.api.Error, Failure } {

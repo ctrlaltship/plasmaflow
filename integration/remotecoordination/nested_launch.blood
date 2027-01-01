@@ -1,0 +1,96 @@
+namespace remotecoordinationcheck
+
+priv const SHIPMENT_BUDGET: u64 = 16
+
+priv fn packing_start() -> plasmaflow.api.Start {
+    .{ handle: .{ run: 3, program: 103 }, workflow: "pack", version: "v1", input: "42" }
+}
+
+priv fn packing_config() -> plasmaflow.agent.Config {
+    let start = packing_start()
+    .{ worker: FIRST, program: start.handle.program, workflow: start.workflow, version: start.version }
+}
+
+@derive(Copy, Eq)
+priv enum PackingGrant { Order, Shipment }
+
+priv fn nested_programs(grant: PackingGrant = .Shipment) -> Vec<plasmaflow.dispatch.Program> {
+    let order = program(FIRST)
+    order.operations = []
+    order.coordination[0].locks = []
+    let middle = child_program(SECOND)
+    middle.operations = []
+    if grant == .Shipment {
+        middle.coordination = [.{ parent: shipment().handle.run, children: [packing_start()] }]
+    } else {
+        order.coordination[0].children.push(packing_start())
+    }
+    let leaf = packing_config()
+    [order, middle, .{ worker: leaf.worker, program: leaf.program, workflow: leaf.workflow,
+        version: leaf.version, operations: [.{ name: "packs", recovery: .Reconcile }] }]
+}
+
+/// The shipment is both an owned child and the owner of the packing run.
+priv fn ship_order(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let parcel = ctx.start_child("parcel", packing_start(), .Owned)?
+    let result = ctx.join_child("packed", parcel)?
+    if result is .Ended(view) && view.status == .Complete && view.output == .Some("42") { return input + 1 }
+    0
+}
+
+priv fn drive_shipment(mut session: plasmaflow.agent.Session) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, plasmaflow.agent.Halt }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<u64, u64>(mut session, SHIPMENT_BUDGET, { mut ctx, input => try ship_order(mut ctx, input) })?
+}
+
+priv fn interrupt_packing_launch(side: journalfaults.Side)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.api.Gateway, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    launch_family()?
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    defer driver.stop()
+    expect_child_turn(mut driver, nested_programs(), .Serviced(.Launch(shipment().handle)))?
+    let middle = claim(child_config(SECOND))?
+    defer middle.close()
+    require(drive_shipment(mut middle)?.reason == .Blocked, "shipment skipped the packing join")?
+    driver.notify()
+    let leaf = packing_start().handle
+    let point: journalfaults.Point = if side == .Before { .Before } else { .After }
+    let expected: plasmaflow.api.Error = if side == .Before { .Unavailable } else { .UnknownCommit }
+    provide { journalfaults.Interrupt(.Run(leaf.run), move point) } {
+        require((try driver.turn(NOW, nested_programs())) == .Err(expected), "missed grandchild admission cut")?
+    }
+    let restored = coordinator()?
+    require(restored.state_view(leaf) is .Some(state) && state.phase == .Sending && state.root == parent()
+        && state.depth == 2 && state.parent is .Some(link) && link.parent == shipment().handle
+        && link.policy == .Owned, "grandchild lost ancestry during launch")?
+    check_joins(.Waiting, .Waiting)?
+}
+
+/// A new scan must pass the waiting owner to find its unresolved launch.
+/// An existing admission can be recovered without any write to the run.
+priv fn recover_packing_launch(side: journalfaults.Side)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway, plasmaflow.transport.Workers }
+    fails { plasmaflow.api.Error, Failure } {
+    let leaf = packing_start().handle
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    defer driver.stop()
+    expect_child_turn(mut driver, [], .Serviced(.Observe(shipment().handle)))?
+    if side == .After {
+        let expected = plasmaflow.api.Gateway.inspect(leaf)?.fence
+        require((try plasmaflow.tasks.call(FIRST, .Act { expected, action: .Lease(.Claim(TTL)) })) is .Err(.Stale),
+            "grandchild claimed before launch acknowledgment")?
+        provide { journalfaults.Interrupt(.Run(leaf.run), .Before) } {
+            expect_child_turn(mut driver, [], .Recovered(leaf))?
+        }
+    } else {
+        expect_child_turn(mut driver, nested_programs(.Order), .Denied { intent: .Launch(leaf), reason: .Denied })?
+        require((try plasmaflow.api.Gateway.inspect(leaf)) is .Err(.Missing), "ancestor grant created grandchild")?
+        driver.notify()
+        expect_child_turn(mut driver, [], .Serviced(.Observe(shipment().handle)))?
+        expect_child_turn(mut driver, nested_programs(), .Serviced(.Launch(leaf)))?
+    }
+    require(plasmaflow.api.Gateway.inspect(leaf)?.fence.revision == 1, "grandchild advanced before its claim")?
+}

@@ -1,0 +1,31 @@
+namespace remotecoordinationcheck
+
+test "a cancelled join retains ownership until a terminal observation releases it" {
+    let child = shipment().handle
+    let state = plasmaflow.coordination.State {
+        owner: .{ handle: parent(), epoch: 1 }, root: parent(), owned: 1, joining: .Some(child),
+    }
+    assert valid_join(.Waiting, child, state, false, false)
+    assert !valid_join(.Waiting, packing_start().handle, state, false, false)
+    state.cancellation_ms = .Some(NOW)
+    assert !valid_join(.Cancelling, child, state, false, false)
+    state.joining = .None
+    assert valid_join(.Cancelling, child, state, false, false)
+    assert !valid_join(.Cancelling, child, state, true, false)
+    assert !valid_join(.Released, child, state, true, true)
+    state.owned = 0
+    assert !valid_join(.Cancelling, child, state, false, false)
+    assert !valid_join(.Released, child, state, true, false)
+    assert valid_join(.Released, child, state, true, true)
+}
+
+test "one successful send or one cancellation lookup still requires exactly one fresh permission" {
+    for cut in LostReply.values() {
+        let expected = if cut == .Observation { Counts { sends: 1 } } else { Counts { lookups: 1 } }
+        assert valid_effects(cut, 1, expected)
+        assert !valid_effects(cut, 0, expected)
+        assert !valid_effects(cut, 2, expected)
+        assert !valid_effects(cut, 1, .{ sends: 1, lookups: 1 })
+        assert !valid_effects(cut, 1, .{})
+    }
+}

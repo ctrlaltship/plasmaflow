@@ -1,0 +1,194 @@
+namespace remotecoordinationcheck
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum LostReply { Grant, Confirmation, Observation }
+
+/// Count host-issued permissions before a reply can be lost. Provider
+/// counters alone would miss a duplicate permission that never reached it.
+priv layer AuditGrants(grants: view std.sync.Mutex<u64>): plasmaflow.transport.Workers
+    needs { plasmaflow.transport.Workers } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let response = plasmaflow.transport.Workers.dispatch(worker, payload)?
+        let rpc = std.json.decode<plasmaflow.tasks.Response>(response) catch { _ => fail .Corrupt }
+        if rpc is .Receipt(saved) && saved.fresh is .Some(work) {
+            let fence = saved.state.view.fence
+            if worker != FIRST || !packing_start().handle.matches(fence) || work.dispatch != .Some(fence)
+                || work.identity.run != fence.run || work.identity.execution != fence.revision
+                || work.identity.attempt != 1 { fail .Corrupt }
+            grants.with({ mut count => { count += 1 } })
+        }
+        move response
+    }
+}
+
+priv layer LoseReply(cut: LostReply): plasmaflow.transport.Workers needs { plasmaflow.transport.Workers } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let rpc = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        let response = plasmaflow.transport.Workers.dispatch(worker, payload)?
+        match rpc.method {
+            .Confirm(_) => if cut == .Confirmation { fail .Unavailable },
+            .Act { action: .Propose(_), .. } => if cut == .Grant { fail .UnknownCommit },
+            .Act { action: .Observe { .. }, .. } => if cut == .Observation { fail .UnknownCommit },
+            _ => (),
+        }
+        move response
+    }
+}
+
+priv fn interrupt_packing(cut: LostReply) needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.worker.Operations } fails { plasmaflow.api.Error, Failure } {
+    let session = claim(packing_config())?
+    defer session.close()
+    let expected: plasmaflow.api.Error = if cut == .Confirmation { .Unavailable } else { .UnknownCommit }
+    provide { LoseReply(cut) } {
+        require((try pack_child(mut session)) == .Err(expected), "missed packing reply cut")?
+    }
+    require((try pack_child(mut session)) is .Err(.Stale), "worker reused an interrupted session")?
+}
+
+/// Cancel both ancestors while packing still owes evidence. No registration
+/// is available to the restarted driver for either cancellation.
+priv fn cancel_packing() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+    plasmaflow.api.Gateway, plasmaflow.worker.Operations, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    let leaf = packing_start().handle
+    cancel_family()?
+    let expected = plasmaflow.api.Gateway.inspect(leaf)?.fence
+    require((try plasmaflow.tasks.call(FIRST, .Confirm(expected))) is .Err(.Stale),
+        "root cancellation failed to fence the pending grandchild")?
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    defer driver.stop()
+    expect_child_turn(mut driver, [], .Serviced(.Cancel(shipment().handle)))?
+    expect_child_turn(mut driver, [], .Serviced(.Cancel(leaf)))?
+    let middle = plasmaflow.agent.read(child_config(SECOND), shipment().handle)?
+    defer middle.close()
+    require(drive_shipment(mut middle)?.reason == .Blocked && middle.state().coordination == .Some(.Closing),
+        "middle owner closed before packing reconciled")?
+    let session = plasmaflow.agent.read(packing_config(), leaf)?
+    defer session.close()
+    require(session.state().view.status == .Cancelling && session.state().pending.is_some()
+        && pack_child(mut session)?.reason == .NeedsEvidence, "lost pending packing operation")?
+    require(plasmaflow.agent.reconcile(mut session, 1)? == 0 && session.state().view.status == .Cancelled,
+        "cancelled operation retried or did not settle")?
+}
+
+priv fn finish_packing() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.worker.Operations } fails { plasmaflow.api.Error, Failure } {
+    let session = plasmaflow.agent.read(packing_config(), packing_start().handle)?
+    defer session.close()
+    let progress = pack_child(mut session)?
+    require(progress.reason == .Terminal && progress.dispatches == 0 && session.state().view.output == .Some("42"),
+        "lost observation reply repeated or changed the operation")?
+}
+
+@derive(Copy, Eq, Show)
+priv enum JoinPhase { Waiting, Cancelling, Released }
+
+/// Cancellation clears a join immediately. Its ownership count must
+/// survive until the coordinator has observed the child's terminal view.
+priv fn valid_join(phase: JoinPhase, child: plasmaflow.api.Handle, state: plasmaflow.coordination.State,
+    drained: bool, observed: bool) -> bool {
+    if drained != observed { return false }
+    if phase == .Released { return drained && state.owned == 0 && state.joining.is_none() }
+    if drained || state.owned != 1 { return false }
+    if phase == .Cancelling { return state.cancellation_ms.is_some() && state.joining.is_none() }
+    state.cancellation_ms.is_none() && state.joining == .Some(child)
+}
+
+priv fn check_join(log: plasmaflow.coordination.Session, owner: plasmaflow.api.Handle,
+    child: plasmaflow.api.Handle, phase: JoinPhase) fails { Failure } {
+    let .Some(state) = log.state_view(owner) else { fail Failure { rule: "missing nested owner" } }
+    require(valid_join(phase, child, state, log.drained(owner), log.outcome(child).is_some()),
+        "owner ${owner.run} lost its $phase gate")?
+}
+
+priv fn check_joins(order: JoinPhase, shipment_phase: JoinPhase) needs { plasmaflow.store.Journal } fails { Failure } {
+    let log = coordinator()?
+    check_join(log, parent(), shipment().handle, order)?
+    check_join(log, shipment().handle, packing_start().handle, shipment_phase)?
+}
+
+/// Check both gates against a fresh projection at each observation.
+priv fn drain_nested(cancelled: bool) needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.worker.Operations, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    let leaf = packing_start().handle
+    let child = shipment().handle
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    defer driver.stop()
+    let waiting = if cancelled { JoinPhase.Cancelling } else { JoinPhase.Waiting }
+    expect_child_turn(mut driver, [], .Serviced(.Observe(child)))?
+    check_joins(waiting, waiting)?
+    expect_child_turn(mut driver, [], .Serviced(.Observe(leaf)))?
+    check_joins(waiting, .Released)?
+    let middle = plasmaflow.agent.read(child_config(SECOND), child)?
+    defer middle.close()
+    require(drive_shipment(mut middle)?.reason == .Terminal, "shipment did not drain")?
+    check_joins(waiting, .Released)?
+    driver.notify()
+    expect_child_turn(mut driver, [], .Serviced(.Observe(child)))?
+    check_joins(.Released, .Released)?
+    let root = plasmaflow.agent.read(config(), parent())?
+    defer root.close()
+    require(drive(mut root)?.reason == .Terminal, "root did not drain")?
+    if !cancelled { require(root.state().view.output == .Some("43"), "root lost nested result")? }
+    check_nested_replay(if cancelled { .Cancelled } else { .Complete })?
+}
+
+priv fn check_nested_replay(status: plasmaflow.api.Status)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error, Failure } {
+    let log = coordinator()?
+    require(log.pending().is_empty() && log.deadline().is_none(), "leaked nested intent or deadline")?
+    let owner: Option<plasmaflow.api.Handle> = .None
+    for handle in [parent(), shipment().handle, packing_start().handle] {
+        let session = plasmaflow.durable.open(handle) catch { error => fail plasmaflow.durable.public_error(error) }
+        defer session.close()
+        require(session.status() == status && session.lease().is_none() && session.parent() == owner
+            && log.drained(handle), "nested replay lost a binding or retained an owner")?
+        if owner.is_some() {
+            require(log.outcome(handle) == .Some(.Ended(session.query())), "nested result disagrees with journal")?
+        }
+        owner = .Some(handle)
+    }
+}
+
+priv fn valid_effects(cut: LostReply, grants: u64, calls: Counts) -> bool {
+    if grants != 1 { return false }
+    match cut {
+        .Grant | .Confirmation => calls == Counts { lookups: 1 },
+        .Observation => calls == Counts { sends: 1 },
+    }
+}
+
+priv fn nested_case(side: journalfaults.Side, cut: LostReply) fails { plasmaflow.api.Error, Failure } {
+    let counts = std.sync.Mutex.new(Counts {})
+    defer { let _ = std.sync.Mutex.into_inner(move counts) }
+    let grants = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move grants) }
+    let cancelled = cut != .Observation
+    provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway,
+        plasmaflow.dispatch.Registered(nested_programs()), plasmaflow.agent.Running, Packing(counts) } {
+        provide { plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: CACHE_BYTES }), AuditGrants(grants) } {
+            interrupt_packing_launch(side)?
+            recover_packing_launch(side)?
+            interrupt_packing(cut)?
+        }
+        provide { plasmaflow.dispatch.Host, AuditGrants(grants) } {
+            if cancelled { cancel_packing()? } else { finish_packing()? }
+            drain_nested(cancelled)?
+        }
+    }
+    require(valid_effects(cut, grants.with({ mut count => count }), totals(counts)),
+        "wrong nested permission or provider count")?
+}
+
+priv fn check_nested() fails { Failure } {
+    for side in [journalfaults.Side.Before, .After] {
+        for cut in LostReply.values() {
+            nested_case(side, cut) catch {
+                Failure { rule } => fail Failure { rule: "nested $side/$cut ($rule)" },
+                error => fail Failure { rule: "nested $side/$cut ($error)" },
+            }
+        }
+    }
+}

@@ -73,6 +73,7 @@ pub fn main() fails { Failure, std.sys.IoError } {
                 },
             }
         }
+        check_nested()?
         check_collisions() catch {
             Failure { rule } => fail Failure { rule },
             error => fail Failure { rule: "child admission collision ($error)" },

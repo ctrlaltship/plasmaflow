@@ -147,8 +147,8 @@ One host scope belongs to one append-only journal namespace. Each turn checks th
 ## Check the contract
 
 ```sh
-BLOOD_NO_VERDICT_CACHE=1 blood test packages/agent packages/activation packages/dispatch packages/bridge packages/coordination packages/durable packages/supervisor --engine vm --frozen
-BLOOD_NO_VERDICT_CACHE=1 blood test packages/agent packages/activation packages/dispatch packages/bridge packages/coordination packages/durable packages/supervisor --engine native --release --frozen
+BLOOD_NO_VERDICT_CACHE=1 blood test packages/agent packages/activation packages/dispatch packages/bridge packages/coordination packages/durable packages/supervisor integration/remotecoordination --engine vm --frozen
+BLOOD_NO_VERDICT_CACHE=1 blood test packages/agent packages/activation packages/dispatch packages/bridge packages/coordination packages/durable packages/supervisor integration/remotecoordination --engine native --release --frozen
 blood run agentcheck.main --release --frozen
 blood run handoffproof.main --release --frozen
 blood run dispatchcachecheck.main --release --frozen
@@ -171,6 +171,17 @@ The [authenticated loopback exercise](../integration/agent/coordination.blood) d
 A [transfer interruption](../integration/remotecoordination/leases.blood) checks both sides of a lease change. If the run append fails before committing, the next holder sees the original refusal. If the lease has advanced but updating the coordinator fails, the host returns `.UnknownCommit`. Inspect the current lease before deciding whether to retry. The scheduler must never skip a committed takeover as a lost race.
 
 The [driver contract](../integration/remotecoordination/driver_contract.blood) uses one worker for the parent and another for the child. It interrupts launches before and after the child commit, revokes authorization, attempts recovery against a different input, and keeps changing the coordinator between probes. It checks that an interrupted low-numbered launch leaves later work reachable and that matching registrations cannot launch detached or subject work. The [deadline case](../integration/remotecoordination/driver_expiry.blood) expires a lock, checks FIFO promotion, rejects a backwards clock and observes the return to polling.
+
+The [three-level exercise](../integration/remotecoordination/nested_launch.blood) runs an order, its shipment and a packing workflow in separate worker sessions. It restarts the driver on either side of packing admission. Only a grant to the shipment can authorize a new packing run. A committed admission can be recovered after all grants are withdrawn.
+
+Each restart is paired with three [lost worker replies](../integration/remotecoordination/nested_recovery.blood). All six traces count the host's fresh permissions before dropping a reply. Each trace requires exactly one permission and reopens every journal to check ownership, lease release and the order in which the two joins drain.
+
+| Lost packing reply | Recovery on a cold host | Provider calls |
+| --- | --- | --- |
+| Initial grant or final send confirmation | Cancel the order while packing still owes evidence. The shipment and order both wait until the driver observes their respective children. | One lookup, zero sends |
+| Committed observation | Recover the recorded result and complete both joins. | One send, zero lookups |
+
+Cancellation clears the join registration immediately. The owner still counts the child until terminal observation. The [prefix checks](../integration/remotecoordination/nested_tests.blood) reject early release, a join targeting the wrong child and duplicate permissions even if the provider saw only one send.
 
 The [two-host SQL exercise](storage.md#two-active-hosts) transfers both an owning parent and its child to a replacement worker. It uses independent TLS hosts, then reopens both run journals and the coordinator after completion.
 
