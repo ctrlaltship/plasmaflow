@@ -1,0 +1,38 @@
+namespace plasmaflow.agent
+
+/// The interpreter must reproduce the operation at this prefix. A lease
+/// renewal preserves the prefix and work identity. A new read starts over.
+pub fn verify_recovery(
+    mut session: Session,
+    decide: (plasmaflow.activation.Snapshot) -> Result<plasmaflow.activation.Proposal, plasmaflow.api.Error>,
+) needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if !session.usable { fail .Stale }
+    if !session.needs_replay || (session.state.pending.is_none() && session.state.retry.is_none()) { return }
+    let snapshot = session.snapshot()?
+    let proposal = decide(snapshot)?
+    if proposal.base != snapshot.base { fail .Stale }
+    let .Request(step) = proposal.decision else { fail .Denied }
+    let .Call(operation) = step.action else { fail .Denied }
+    let work = if session.state.pending is .Some(pending) { pending }
+        else if session.state.retry is .Some(prior) { prior }
+        else { fail .Corrupt }
+    if work.identity.step != snapshot.history.len() || work.operation != operation { fail .Denied }
+    session.needs_replay = false
+}
+
+/// One explicit recovery decision and at most budget fresh executions. The
+/// provider lookup can settle an obligation but never repeats its dispatch.
+pub fn reconcile_decisions(
+    mut session: Session, budget: u64,
+    decide: (plasmaflow.activation.Snapshot) -> Result<plasmaflow.activation.Proposal, plasmaflow.api.Error>,
+) -> Progress needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, Halt }
+    fails { plasmaflow.api.Error } {
+    validate_lookup(session)?
+    if budget > 0 { verify_recovery(mut session, { snapshot => decide(snapshot) })? }
+    let dispatches = lookup(mut session, budget)?
+    Progress {
+        reason: reason(session),
+        activations: if budget > 0 { 1 } else { 0 },
+        dispatches,
+    }
+}

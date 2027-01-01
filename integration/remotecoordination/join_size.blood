@@ -1,0 +1,94 @@
+namespace remotecoordinationcheck
+
+@derive(Copy, Eq)
+priv enum ParentRunner { Embedded, Remote }
+
+priv const JOIN_BUDGET: u64 = 8
+
+priv fn collect(mut ctx: plasmaflow.Context) -> plasmaflow.interrun.Outcome fails { plasmaflow.Exit } {
+    let child = ctx.start_child("book", shipment(), .Owned)?
+    ctx.join_child("delivered", child)?
+}
+
+/// Reopen the parent after child settlement to exercise both replay paths.
+priv fn collect_turn(mode: ParentRunner, resume: bool)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    let entry = config()
+    if mode == .Remote {
+        let session = if resume { plasmaflow.agent.read(entry, parent())? } else { claim(entry)? }
+        defer session.close()
+        let result = plasmaflow.agent.drive<Plan, plasmaflow.interrun.Outcome>(mut session, JOIN_BUDGET,
+            { mut ctx, _plan => try collect(mut ctx) })?
+        require(if resume { result.reason == .Terminal } else { result.reason == .Blocked }, "remote join state")?
+        return
+    }
+    let session = plasmaflow.durable.open(parent()) catch { error => fail plasmaflow.durable.public_error(error) }
+    defer session.close()
+    let binding = plasmaflow.runner.Binding {
+        program: entry.program, workflow: move entry.workflow, version: move entry.version,
+    }
+    let result = plasmaflow.runner.drive<Plan, plasmaflow.interrun.Outcome>(mut session, binding, NOW, JOIN_BUDGET,
+        { mut ctx, _plan => try collect(mut ctx) })?
+    require(if resume { result.reason == .Terminal } else { result.reason == .Blocked }, "embedded join state")?
+}
+
+priv fn finish_shipment(padding: u64) -> plasmaflow.api.View
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations, plasmaflow.api.Gateway }
+    fails { plasmaflow.api.Error, Failure } {
+    let child = shipment()
+    require(deliver()? == .Some(.Observe(child.handle)), "missing child observation")?
+    let session = plasmaflow.durable.open(child.handle) catch { error => fail plasmaflow.durable.public_error(error) }
+    defer session.close()
+    let binding = plasmaflow.runner.Binding {
+        program: child.handle.program, workflow: move child.workflow, version: move child.version,
+    }
+    let rows: Vec<Vec<str>> = [["\"label\n\\", std.text.repeat("x", padding)]]
+    let result = plasmaflow.runner.drive<u64, Vec<Vec<str>>>(mut session, binding, NOW, JOIN_BUDGET,
+        { mut _ctx, _input => .Ok(rows.clone()) })?
+    let view = session.query()
+    require(result.reason == .Terminal && view.output == .Some(std.json.encode(rows)), "child output changed")?
+    require(deliver()?.is_none(), "child observation did not settle")?
+    move view
+}
+
+priv fn join_width(mode: ParentRunner, padding: u64) -> u64 fails { plasmaflow.api.Error, Failure } {
+    let counts = std.sync.Mutex.new(Counts {})
+    defer { let _ = std.sync.Mutex.into_inner(move counts) }
+    provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway,
+        plasmaflow.dispatch.Registered(programs()), plasmaflow.agent.Running, Packing(counts),
+        plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: CACHE_BYTES }) } {
+        launch(.Join)?
+        collect_turn(mode, false)?
+        let view = finish_shipment(padding)?
+        let full = plasmaflow.interrun.Answer.Joined(.Ended(view.clone()))
+        let width = std.json.encode(full).len()
+        collect_turn(mode, true)?
+        let child = shipment().handle
+        let projection = coordinator()?
+        require(projection.drained(parent()) && projection.outcome(child) == .Some(.Ended(view.clone()))
+            && plasmaflow.api.Gateway.inspect(child)? == view, "join lost the original child result")?
+        let expected = if width > plasmaflow.codec.MAX_PAYLOAD_BYTES {
+            plasmaflow.interrun.Outcome.TooLarge(child)
+        } else { plasmaflow.interrun.Outcome.Ended(move view) }
+        let result = plasmaflow.api.Gateway.inspect(parent())?
+        require(result.status == .Complete && result.output == .Some(std.json.encode(expected)), "wrong join reply")?
+        width
+    }
+}
+
+/// Calibrate with the actual terminal fence and journal byte fields. Each
+/// unescaped padding byte then increases the joined reply by exactly one.
+priv fn check_join_sizes() fails { plasmaflow.api.Error, Failure } {
+    let limit = plasmaflow.codec.MAX_PAYLOAD_BYTES
+    let sample = limit / 2
+    for mode in [ParentRunner.Embedded, ParentRunner.Remote] {
+        let measured = join_width(mode, sample)?
+        require(measured < limit, "unexpected size of child view")?
+        for target in [limit - 1, limit, limit + 1] {
+            let padding = sample + target - measured
+            require(join_width(mode, padding)? == target, "child boundary fixture changed width")?
+        }
+    }
+}

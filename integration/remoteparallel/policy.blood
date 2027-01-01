@@ -1,0 +1,34 @@
+namespace remoteparallel
+
+priv fn proposal(move instruction: plasmaflow.parallel.Instruction) -> plasmaflow.tasks.Action {
+    .Propose(.Request(.{ name: "test", action: .Parallel(std.json.encode(instruction)) }))
+}
+
+priv fn policy()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.api.Error } {
+    let session = acquire(WORKER)?
+    defer session.close()
+    let expected = session.state().view.fence
+    let bad = proposal(.Each { width: 2, items: [
+        .{ key: "left", operation: .{ name: "value", input: "1", recovery: .Reconcile } },
+        .{ key: "right", operation: .{ name: "value", input: "2", recovery: .Repeatable } },
+    ] })
+    let refusal = try plasmaflow.tasks.call(WORKER, .Act { expected, action: move bad })
+    require(refusal is .Err(.Denied), "skipped policy on a later item")?
+    let unsupported = proposal(.Race([.{ key: "wait", target: .Wait(1) }]))
+    let wait = try plasmaflow.tasks.call(WORKER, .Act { expected, action: move unsupported })
+    require(wait is .Err(.Denied), "admitted a wait without an authoritative reservation")?
+    let start = proposal(.Start(.{ name: "value", input: "1", recovery: .Reconcile }))
+    let response = plasmaflow.tasks.call(WORKER, .Act { expected, action: move start })?
+    let .Receipt(receipt) = move response else { fail Failure { rule: "start receipt" } }
+    require(receipt.fresh.is_none(), "start granted execution")?
+    let next = receipt.state.view.fence
+    let queued = try plasmaflow.tasks.call(WORKER, .Task { expected: next, id: 1 })
+    require(queued is .Err(.Stale), "queued work treated as claimed")?
+    let wrong = try plasmaflow.tasks.call(WORKER, .Act { expected: next, action: .ClaimTask(2) })
+    require(wrong is .Err(.Stale), "claim skipped queue head")?
+    let early = try plasmaflow.tasks.call(WORKER, .Act { expected: next, action: .DriveGroup })
+    require(early is .Err(.Stale), "drove an unready listener")?
+    require(plasmaflow.api.Gateway.inspect(handle())?.fence == next, "refusal mutated history")?
+}

@@ -1,0 +1,152 @@
+namespace remotecoordinationcheck
+
+@derive(Copy, Eq)
+priv enum Change { Cancel, Replace }
+
+/// Change ownership or announce cancellation after the committed grant and
+/// immediately before the host receives the worker's confirmation request.
+priv layer AtSend(change: Change): plasmaflow.transport.Workers needs {
+    plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+    plasmaflow.agent.Halt, plasmaflow.worker.Operations,
+} {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let rpc = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        if rpc.method is .Confirm(expected) && shipment().handle.matches(expected) {
+            if change == .Cancel {
+                cancel_family() catch { _ => fail .Corrupt }
+            } else {
+                let released = plasmaflow.tasks.call(FIRST, .Act { expected, action: .Lease(.Release) })?
+                let .Receipt(receipt) = released else { fail .Corrupt }
+                let _ = plasmaflow.tasks.call(SECOND, .Act {
+                    expected: receipt.state.view.fence, action: .Lease(.Claim(TTL)),
+                })?
+            }
+        }
+        plasmaflow.transport.Workers.dispatch(worker, payload)?
+    }
+}
+
+priv fn running_child() -> plasmaflow.agent.Session needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.api.Gateway, plasmaflow.agent.Halt, plasmaflow.worker.Operations, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    launch_family()?
+    require(deliver()? == .Some(.Observe(shipment().handle)), "child did not launch")?
+    claim(child_config())?
+}
+
+priv fn refuse_replacement(worker: u64, pending: plasmaflow.agent.Session)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    let .Some(work) = pending.state().pending else { fail Failure { rule: "missing retry target" } }
+    let expected = pending.state().view.fence
+    let negatives: Vec<plasmaflow.activation.Outcome> = [
+        .FencedAbsent, .Failed(.{ disposition: .Retryable, reason: "busy" }),
+    ]
+    for outcome in move negatives {
+        let action = plasmaflow.tasks.Action.Observe { identity: work.identity, outcome }
+        require((try plasmaflow.tasks.call(worker, .Act { expected, action })) is .Err(.Stale),
+            "a retryable observation bypassed parent cancellation")?
+        require(plasmaflow.api.Gateway.inspect(shipment().handle)?.fence == expected,
+            "a denied replacement issued a durable retry")?
+    }
+}
+
+priv fn conclusive_child() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.api.Gateway, plasmaflow.agent.Halt, plasmaflow.worker.Operations, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    let child = running_child()?
+    defer child.close()
+    provide { AtSend(.Cancel) } {
+        require((try pack_child(mut child)) is .Err(.Stale), "changed authority reached the provider")?
+    }
+    let .Some(work) = child.state().pending else { fail Failure { rule: "missing observation target" } }
+    let result = plasmaflow.tasks.call(FIRST, .Act {
+        expected: child.state().view.fence,
+        action: .Observe { identity: work.identity, outcome: .Confirmed("42") },
+    })?
+    require(result is .Receipt(saved) && saved.fresh.is_none() && saved.state.view.status == .Ready
+        && saved.state.pending.is_none(), "coordinator cancellation discarded conclusive evidence")?
+    require(deliver()? == .Some(.Observe(shipment().handle)), "gateway missed conclusive child")?
+    finish_cancellation()?
+}
+
+priv fn before_child_send(change: Change) needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.api.Gateway, plasmaflow.agent.Halt, plasmaflow.worker.Operations, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    let child = running_child()?
+    defer child.close()
+    require(child.state().coordination.is_none(), "test requires a plain child workflow")?
+    provide { AtSend(change) } {
+        require((try pack_child(mut child)) is .Err(.Stale), "changed authority reached the provider")?
+    }
+    let handle = shipment().handle
+    let current = if change == .Replace { SECOND } else { FIRST }
+    let pending = plasmaflow.agent.read(child_config(current), handle)?
+    defer pending.close()
+    require(pending.state().view.status == .Executing && pending.state().pending.is_some(),
+        "fenced child send lost its evidence obligation")?
+    if change == .Replace {
+        require(pending.state().view.fence.epoch > child.state().view.fence.epoch, "stale worker was retained")?
+        cancel_family()?
+    }
+    refuse_replacement(current, pending)?
+    require(deliver()? == .Some(.Observe(handle)), "gateway cancellation did not require evidence")?
+    let owner = plasmaflow.agent.read(child_config(current), handle)?
+    owner.release()?
+    let cleanup = claim(child_config(SECOND))?
+    defer cleanup.close()
+    require(cleanup.state().view.status == .Cancelling && plasmaflow.agent.reconcile(mut cleanup, 1)? == 0,
+        "replacement could not reconcile the cancelled child")?
+    finish_cancellation()?
+}
+
+@derive(Copy, Eq)
+priv enum Registry { Missing, Unavailable, Malformed }
+
+priv layer RegistryFault(fault: Registry): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        if run != plasmaflow.coordination.STREAM { return plasmaflow.store.Journal.head(run)? }
+        match fault {
+            .Missing => .None,
+            .Unavailable => fail .Unavailable,
+            .Malformed => .Some(.{ run, program: 2, revision: 1 }),
+        }
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.append(change, create)?
+    }
+}
+
+priv fn reject_missing_parent() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.api.Gateway, plasmaflow.agent.Halt, plasmaflow.worker.Operations, plasmaflow.store.Journal,
+    plasmaflow.store.Queue, plasmaflow.dispatch.Access } fails { plasmaflow.api.Error, Failure } {
+    let child = running_child()?
+    defer child.close()
+    let handle = shipment().handle
+    for fault in [Registry.Missing, .Unavailable, .Malformed] {
+        let expected = match fault {
+            .Missing => plasmaflow.api.Error.Stale,
+            .Unavailable => plasmaflow.api.Error.Unavailable,
+            .Malformed => plasmaflow.api.Error.Corrupt,
+        }
+        provide { RegistryFault(fault), plasmaflow.dispatch.Host } {
+            let restored = plasmaflow.agent.read(child_config(), handle)?
+            defer restored.close()
+            require((try pack_child(mut restored)) == .Err(expected), "unavailable parent registration admitted work")?
+        }
+    }
+    cancel_family()?
+    require((try pack_child(mut child)) is .Err(.Stale), "cancelled child proposed new work")?
+    require(plasmaflow.api.Gateway.inspect(handle)?.fence == child.state().view.fence, "failed gate advanced the run")?
+    require(deliver()? == .Some(.Observe(handle)), "gateway lost cancellation")?
+    finish_cancellation()?
+}

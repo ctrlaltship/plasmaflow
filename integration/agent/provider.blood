@@ -12,7 +12,8 @@ priv layer Provider(counts: view std.sync.Mutex<Counts>): plasmaflow.worker.Oper
         if request.dispatch.is_none() || request.operation.name != "twice" || request.operation.input != "21" {
             return .Confirmed("0")
         }
-        if request.identity.run == HANDOFF && request.identity.attempt == 1 { return .Confirmed("42") }
+        if (request.identity.run == HANDOFF || request.identity.run == INVENTORY_RUN)
+            && request.identity.attempt == 1 { return .Confirmed("42") }
         if request.identity.run == UNCERTAIN && request.identity.attempt == 2 { return .Inconclusive }
         .Confirmed("0")
     }

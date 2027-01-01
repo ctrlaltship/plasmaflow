@@ -56,6 +56,10 @@ blood run transportcheck.main --release --frozen
 blood run tlscheck.main --release --frozen
 blood run distribution.main --release --frozen -- check
 blood run agentcheck.main --release --frozen
+blood run checkedagentcheck.main --release --frozen
+blood run remoteparallel.main --release --frozen
+blood run remotecoordinationcheck.main --release --frozen
+blood run remoteturncheck.main --release --frozen
 blood run dispatchcachecheck.main --release --frozen
 ```
 
@@ -63,7 +67,7 @@ The [author checks](checks.md) run offline. The replay example reproduces a viol
 
 The [author proof](proofs/index.md#shortest-counterexamples) checks 3,726 small workflows against a separate breadth-first search. The regular tests cover a merge where the shortest violation is discovered second. Run the full proof with the command above. It needs no database, network or filesystem access.
 
-The [child proof](../integration/relationsproof) and [handoff proof](remote-recovery.md) reopen native memory journals. The latter checks a change of worker on either side of the final authorization read. The [executor exercise](executor.md) verifies overlapping callbacks, admission, cancellation and ownership changes with real tasks. The [transport](transport.md) and [agent](agent.md) exercises bind loopback sockets. The [TLS exercise](tls.md) checks identity, cancellation and framing. The [process example](distributed-example.md) restarts a SQLite host and transfers the run to a replacement worker. The [cache contract](dispatch-cache.md) compares the replies of both host implementations before measuring their cost.
+The [child proof](../integration/relationsproof) and [handoff proof](remote-recovery.md) reopen native memory journals. The latter checks a change of worker on either side of the final authorization read. The [executor exercise](executor.md) verifies overlapping callbacks, admission, cancellation and ownership changes with real tasks. The [transport](transport.md) and [agent](agent.md) exercises bind loopback sockets. The [TLS exercise](tls.md) checks identity, cancellation and framing. The [process example](distributed-example.md) restarts a SQLite host and transfers the run to a replacement worker. The worker checks include [finite admission](remote-admission.md), [parallel callbacks](remote-parallel.md), [coordinator ownership](remote-coordination.md) and [lease scheduling](remote-scheduling.md). The [cache contract](dispatch-cache.md) compares the replies of both host implementations before measuring their cost.
 
 ## Live databases
 
@@ -76,7 +80,7 @@ blood run pgcheck.main --release --frozen
 blood run contention.main --release --frozen -- postgres
 ```
 
-The PostgreSQL commands require `PLASMAFLOW_TEST_POSTGRES` pointing to a dedicated local test database. [Create a disposable instance](storage.md#run-the-contracts). Both SQL drivers close and reopen their connections, run the [shared contracts](../integration/profiles) and measure acknowledged writes. The [process interruption suite](../integration/crash) exercises 17 cuts per backend. [Contention](../integration/contention) uses competing processes. [Power-loss simulation](powercut.md) covers a separate SQLite failure model. Unit and proof tests require no running database.
+The PostgreSQL commands require `PLASMAFLOW_TEST_POSTGRES` pointing to a dedicated local test database. [Create a disposable instance](storage.md#run-the-contracts). Both SQL drivers close and reopen their connections, run the [shared contracts](../integration/profiles) and measure acknowledged writes. The [process interruption suite](../integration/crash) exercises [26 cuts per backend](storage.md#process-interruptions). [Contention](../integration/contention) uses competing processes. [Power-loss simulation](powercut.md) covers a separate SQLite failure model. Unit and proof tests require no running database.
 
 ## Performance
 

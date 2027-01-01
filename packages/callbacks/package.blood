@@ -1,0 +1,10 @@
+Package {
+    name: "plasmaflow.callbacks"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.worker" }
+    ]
+}

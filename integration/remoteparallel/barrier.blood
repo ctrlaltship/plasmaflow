@@ -1,0 +1,86 @@
+namespace remoteparallel
+
+priv const WATCHDOG_SECONDS: i64 = 20
+
+priv struct Gates {
+    priv pair: std.sync.Latch,
+    priv refill: std.sync.Latch,
+    priv active: std.sync.Atomic<u64>,
+    priv sends: std.sync.Atomic<u64>,
+    priv lookups: std.sync.Atomic<u64>,
+    priv now_ms: std.sync.Atomic<u64>,
+    priv stopped: std.sync.Atomic<bool>,
+    priv invalid: std.sync.Atomic<bool>,
+    priv executions: [std.sync.Atomic<u64>; 3],
+}
+
+priv fn new_gates() -> Gates {
+    Gates {
+        pair: std.sync.Latch.new(2), refill: std.sync.Latch.new(1),
+        active: std.sync.Atomic.new(0), sends: std.sync.Atomic.new(0), lookups: std.sync.Atomic.new(0),
+        now_ms: std.sync.Atomic.new(NOW), stopped: std.sync.Atomic.new(false), invalid: std.sync.Atomic.new(false),
+        executions: [std.sync.Atomic.new(0), std.sync.Atomic.new(0), std.sync.Atomic.new(0)],
+    }
+}
+
+priv fn slot(request: plasmaflow.activation.Pending) -> Option<u64> {
+    match request.operation.input { "1" => .Some(0), "2" => .Some(1), "3" => .Some(2), _ => .None }
+}
+
+priv fn valid(request: plasmaflow.activation.Pending) -> bool {
+    let .Some(fence) = request.dispatch else { return false }
+    fence.run == handle().run && fence.program == handle().program && fence.revision == request.identity.execution
+        && request.identity.run == handle().run && request.identity.step > plasmaflow.activation.TASK_BASE
+        && request.identity.attempt == 1 && !request.cancelling
+}
+
+priv fn leave(gates: Gates) { let _ = gates.active.fetch_sub(1, .SeqCst) }
+
+/// A third start depends on committing the second reply while the first
+/// callback is still running. The timeout only prevents a broken test hanging.
+priv fn synchronize(mode: ParallelCase, gates: Gates, index: u64) -> bool {
+    if index == 2 { gates.refill.count_down(); return true }
+    let deadline = std.time.seconds(WATCHDOG_SECONDS)
+    gates.pair.count_down()
+    if !gates.pair.wait_timeout(deadline) { return false }
+    if index == 0 && mode is .Refill | .Race { return gates.refill.wait_timeout(deadline) }
+    if mode == .Expiry { gates.now_ms.store(NOW + 5000, .SeqCst) }
+    if mode == .Halt { gates.stopped.store(true, .SeqCst) }
+    true
+}
+
+priv layer Barrier(mode: ParallelCase, gates: Gates):
+    plasmaflow.callbacks.Provider, plasmaflow.api.Clock, plasmaflow.agent.Halt {
+    fn now_ms() -> u64 { gates.now_ms.load(.SeqCst) }
+
+    fn requested() -> bool { gates.stopped.load(.SeqCst) }
+
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let .Some(index) = slot(request) else { gates.invalid.store(true, .SeqCst); return .Inconclusive }
+        let previous = gates.active.fetch_add(1, .SeqCst)
+        defer leave(gates)
+        let _ = gates.sends.fetch_add(1, .SeqCst)
+        if previous >= 2 || !valid(request)
+            || gates.executions[index].swap(request.identity.execution, .SeqCst) != 0
+            || !synchronize(mode, gates, index) {
+            gates.invalid.store(true, .SeqCst)
+            return .Inconclusive
+        }
+        if mode == .Failure {
+            if index == 0 { return .Inconclusive }
+            return .Failed(.{ disposition: .Final, reason: "refused" })
+        }
+        if mode == .Race && index == 0 { return .FencedAbsent }
+        .Confirmed(request.operation.input.clone())
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let .Some(index) = slot(request) else { gates.invalid.store(true, .SeqCst); return .Inconclusive }
+        let _ = gates.lookups.fetch_add(1, .SeqCst)
+        if request.dispatch.is_some() || request.identity.execution != gates.executions[index].load(.SeqCst) {
+            gates.invalid.store(true, .SeqCst)
+            return .Inconclusive
+        }
+        .Confirmed(request.operation.input.clone())
+    }
+}

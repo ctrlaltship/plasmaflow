@@ -1,0 +1,137 @@
+{
+  "compiler": "Blood 0.0.28",
+  "host": "macOS arm64, Apple M4 Pro, shared",
+  "build": "release",
+  "commands": [
+    "blood run dispatchcachecheck.main --release --frozen",
+    "blood run remotecoordinationcheck.main --release --frozen"
+  ],
+  "ordinary": [
+    {
+      "workload": "Read",
+      "steps": 4,
+      "samples": 21,
+      "calls_per_sample": 16,
+      "uncached": {
+        "median_ns": 9562,
+        "p95_ns": 15317,
+        "median_allocations": 27,
+        "median_allocated_bytes": 13381
+      },
+      "cached": {
+        "median_ns": 1859,
+        "p95_ns": 2117,
+        "median_allocations": 2,
+        "median_allocated_bytes": 1061
+      }
+    },
+    {
+      "workload": "Page",
+      "steps": 4,
+      "samples": 21,
+      "calls_per_sample": 16,
+      "uncached": {
+        "median_ns": 10164,
+        "p95_ns": 18671,
+        "median_allocations": 28,
+        "median_allocated_bytes": 15249
+      },
+      "cached": {
+        "median_ns": 2476,
+        "p95_ns": 16914,
+        "median_allocations": 3,
+        "median_allocated_bytes": 2929
+      }
+    },
+    {
+      "workload": "Append",
+      "steps": 4,
+      "samples": 21,
+      "calls_per_sample": 16,
+      "uncached": {
+        "median_ns": 36270,
+        "p95_ns": 191914,
+        "median_allocations": 66,
+        "median_allocated_bytes": 40214
+      },
+      "cached": {
+        "median_ns": 4622,
+        "p95_ns": 14500,
+        "median_allocations": 7,
+        "median_allocated_bytes": 4443
+      }
+    },
+    {
+      "workload": "Read",
+      "steps": 256,
+      "samples": 21,
+      "calls_per_sample": 16,
+      "uncached": {
+        "median_ns": 371997,
+        "p95_ns": 1527755,
+        "median_allocations": 1055,
+        "median_allocated_bytes": 675114
+      },
+      "cached": {
+        "median_ns": 2023,
+        "p95_ns": 2205,
+        "median_allocations": 2,
+        "median_allocated_bytes": 1066
+      }
+    },
+    {
+      "workload": "Page",
+      "steps": 256,
+      "samples": 21,
+      "calls_per_sample": 16,
+      "uncached": {
+        "median_ns": 372609,
+        "p95_ns": 6157315,
+        "median_allocations": 1056,
+        "median_allocated_bytes": 676997
+      },
+      "cached": {
+        "median_ns": 2520,
+        "p95_ns": 2679,
+        "median_allocations": 3,
+        "median_allocated_bytes": 2949
+      }
+    },
+    {
+      "workload": "Append",
+      "steps": 256,
+      "samples": 21,
+      "calls_per_sample": 16,
+      "uncached": {
+        "median_ns": 364143,
+        "p95_ns": 386632,
+        "median_allocations": 1092,
+        "median_allocated_bytes": 871482
+      },
+      "cached": {
+        "median_ns": 3591,
+        "p95_ns": 3820,
+        "median_allocations": 7,
+        "median_allocated_bytes": 14019
+      }
+    }
+  ],
+  "join": {
+    "samples": 21,
+    "calls": 8,
+    "revisions": 66,
+    "charge": 5988,
+    "replayed": {
+      "median_ns": 34494,
+      "p95_ns": 35104,
+      "median_allocs": 184,
+      "median_bytes": 74415
+    },
+    "retained": {
+      "median_ns": 5229,
+      "p95_ns": 5265,
+      "median_allocs": 12,
+      "median_bytes": 4895
+    }
+  }
+}

@@ -1,0 +1,23 @@
+namespace remoteturncheck
+
+priv fn deliver_child() needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Failure } {
+    let projection = plasmaflow.coordination.open() catch { _ => fail Failure { rule: "missing coordinator" } }
+    let _ = projection.dispatch(handle(2), START) catch { _ => fail Failure { rule: "child dispatch" } }
+}
+
+priv fn joined_child()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler, plasmaflow.store.Journal }
+    fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Parent)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), .{ budget: 8, poll_ms: .None })?
+    let parent = claim_owner(mut scheduler, 1, .Blocked)?
+    defer parent.close()
+    idle(mut scheduler, .Idle)?
+    deliver_child()?
+    scheduler.notify()
+    let _ = expect(mut scheduler, 2, .Terminal)?
+    deliver_child()?
+    parent.notify()
+    finish(mut parent, 1)?
+}

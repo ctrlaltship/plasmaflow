@@ -8,10 +8,25 @@ priv fn scenarios(endpoint: plasmaflow.loopback.Endpoint, key: plasmaflow.transp
     require((try plasmaflow.agent.poll(wrong, 1)) is .Err(.Denied), "unregistered program")?
     let forged = plasmaflow.agent.Config { worker: WORKER + 1, ..config() }
     require((try plasmaflow.agent.poll(forged, 1)) is .Err(.Denied), "forged worker")?
+    refuse_incompatible_claims()?
     handoff()?
     lose_reply(endpoint, key)?
     recover()?
     require(plasmaflow.agent.poll(config(), 1)?.is_empty(), "terminal run remained scheduled")?
+}
+
+/// A rejected request must leave the same candidate available to the current agent.
+priv fn refuse_incompatible_claims() needs { plasmaflow.transport.Workers, plasmaflow.agent.Halt }
+    fails { Failure, plasmaflow.api.Error } {
+    let rows = plasmaflow.agent.poll(config(), 1)?
+    require(rows.len() == 1 && rows[0].fence.run == HANDOFF, "missing version check candidate")?
+    for version in [1u32, plasmaflow.tasks.FORMAT + 1] {
+        let request = plasmaflow.tasks.Request {
+            version, method: .Act { expected: rows[0].fence, action: .Lease(.Claim(TTL_MS)) },
+        }
+        let reply = try plasmaflow.transport.Workers.dispatch(WORKER, std.json.encode(request))
+        require(reply is .Err(.WrongVersion), "incompatible worker claim")?
+    }
 }
 
 priv fn acquire(run: u64) -> plasmaflow.agent.Session

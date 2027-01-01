@@ -1,0 +1,49 @@
+namespace plasmaflow.agent
+
+priv fn held_group() -> plasmaflow.tasks.State {
+    let state = waiting(.Request)
+    state.group = .Some(.{
+        active: 2, offer: .None, drive: false,
+        claims: [.{ id: 1, execution: 4, cancelling: false }],
+    })
+    move state
+}
+
+test "resolving a lock can reveal a queued offer but cannot change a running execution" {
+    provide { At(100) } {
+        let session = owner(held_group())?
+        defer session.close()
+        let next = queued_task(.Claim)
+        resolve_gate(mut next, .Request)
+        validate_resolution(session, next)?
+        let suppressed = held_group()
+        resolve_gate(mut suppressed, .Request)
+        validate_resolution(session, suppressed)?
+        let .Some(group) = next.group else { fail plasmaflow.api.Error.Corrupt }
+        for replacement in [
+            plasmaflow.tasks.Group { active: 3, ..group.clone() },
+            .{ claims: [], ..group.clone() },
+            .{ claims: [.{ id: 1, execution: 5, cancelling: false }], ..group.clone() },
+            .{ claims: [.{ id: 1, execution: 4, cancelling: true }], ..group.clone() },
+        ] {
+            let forged = plasmaflow.tasks.State { group: .Some(replacement.clone()), ..next.clone() }
+            assert (try validate_resolution(session, forged)) is .Err(.Corrupt)
+        }
+        next.group = .None
+        assert (try validate_resolution(session, next)) is .Err(.Corrupt)
+    }
+}
+
+test "a pending coordination turn suppresses unclaimed tasks and parallel progress" {
+    let driven = waiting(.Request)
+    driven.group = .Some(.{ active: 0, offer: .None, drive: true, claims: [] })
+    for candidate in [queued_task(.Claim), move driven] {
+        let state = candidate.clone()
+        state.coordination = .Some(.Request)
+        assert (try validate_state(state, request())) is .Err(.Corrupt)
+        state.coordination = .Some(.Closing)
+        assert (try validate_state(state, request())) is .Err(.Corrupt)
+        state.coordination = .Some(.Active)
+        validate_state(state, request())?
+    }
+}

@@ -1,0 +1,120 @@
+namespace plasmaflow.dispatch
+
+/// A host fixes the resource identity, capacity, latest absolute deadline
+/// and exact canonical values the worker may write. Empty values deny writes.
+@derive(Eq)
+pub struct LockGrant {
+    pub name: str,
+    pub scope: plasmaflow.interrun.Scope = .Shared,
+    pub capacity: u32 = 1,
+    pub until_ms: u64,
+    pub values: Vec<str> = [],
+}
+
+/// A registration is scoped to one parent run of the registered program.
+/// Child starts include the entire handle, input, pin, limits and profile.
+@derive(Eq)
+pub struct Coordination {
+    pub parent: u64,
+    pub locks: Vec<LockGrant> = [],
+    pub children: Vec<plasmaflow.api.Start> = [],
+}
+
+priv fn grants(program: Program, parent: u64) -> view Coordination fails { plasmaflow.api.Error } {
+    let found: Option<u64> = .None
+    for i in 0..program.coordination.len() {
+        if program.coordination[i].parent != parent { continue }
+        if found.is_some() { fail .Conflict }
+        found = .Some(i)
+    }
+    let .Some(index) = found else { fail .Denied }
+    program.coordination[index]
+}
+
+priv fn resource(policy: Coordination, lock: plasmaflow.interrun.Lock)
+    -> view LockGrant from { policy } fails { plasmaflow.api.Error } {
+    let found: Option<u64> = .None
+    for i in 0..policy.locks.len() {
+        let listed = policy.locks[i]
+        if listed.scope != lock.scope || listed.name != lock.name { continue }
+        if found.is_some() { fail .Conflict }
+        found = .Some(i)
+    }
+    let .Some(index) = found else { fail .Denied }
+    let listed = policy.locks[index]
+    if listed.capacity != lock.capacity || lock.expires_ms > listed.until_ms { fail .Denied }
+    if !plasmaflow.api.valid_pin(lock.name) || lock.capacity == 0
+        || lock.capacity > plasmaflow.coordination.MAX_CAPACITY || lock.expires_ms == 0 { fail .Invalid }
+    listed
+}
+
+priv fn owned(policy: Coordination, start: plasmaflow.api.Start) fails { plasmaflow.api.Error } {
+    if start.handle.run == policy.parent { fail .Denied }
+    let found = false
+    for listed in policy.children {
+        if listed.handle.run != start.handle.run { continue }
+        if found { fail .Conflict }
+        if listed != start { fail .Denied }
+        found = true
+    }
+    if !found { fail .Denied }
+    if !start.valid() { fail .Invalid }
+    plasmaflow.codec.validate(start.input) catch { _ => fail .Invalid }
+}
+
+/// Recover only the issuance for this exact canonical result, never a worker
+/// supplied resource name. A completed release retires its ticket.
+priv fn issuance(history: plasmaflow.history.History, answer: plasmaflow.interrun.Answer)
+    -> plasmaflow.interrun.Request fails { plasmaflow.api.Error } {
+    let wanted = std.json.encode(answer)
+    let retired: Option<str> = .None
+    if answer is .Held(grant) { retired = .Some(std.json.encode(plasmaflow.interrun.Request.Release(grant))) }
+    let index = history.len()
+    while index > 0 {
+        index -= 1
+        let .Some(entry) = history.at(index) else { fail .Corrupt }
+        let .Coordinate(request) = entry.step.action else { continue }
+        if retired is .Some(release) && release == request { fail .Denied }
+        if entry.result is .Value(bytes) && bytes == wanted {
+            return plasmaflow.codec.decode<plasmaflow.interrun.Request>(
+                request, plasmaflow.codec.MAX_PAYLOAD_BYTES,
+            ) catch { _ => fail .Corrupt }
+        }
+    }
+    fail .Denied
+}
+
+priv fn held(policy: Coordination, snapshot: plasmaflow.activation.Snapshot, grant: plasmaflow.interrun.Grant)
+    -> view LockGrant from { policy } fails { plasmaflow.api.Error } {
+    if grant.epoch != snapshot.base.epoch || grant.ticket == 0 { fail .Denied }
+    let .Acquire(lock) = issuance(snapshot.history, .Held(grant))? else { fail .Corrupt }
+    resource(policy, lock)?
+}
+
+priv fn authorize_request(program: Program, snapshot: plasmaflow.activation.Snapshot, encoded: str)
+    fails { plasmaflow.api.Error } {
+    let policy = grants(program, snapshot.base.run)?
+    let request = plasmaflow.codec.decode<plasmaflow.interrun.Request>(
+        encoded, plasmaflow.codec.MAX_PAYLOAD_BYTES,
+    ) catch { _ => fail .Invalid }
+    match request {
+        .Acquire(lock) => { let _ = resource(policy, lock)? },
+        .Release(grant) => { let _ = held(policy, snapshot, grant)? },
+        .Renew { grant, expires_ms } => {
+            if expires_ms == 0 || expires_ms > held(policy, snapshot, grant)?.until_ms { fail .Denied }
+        },
+        .Write { grant, value } => {
+            let listed = held(policy, snapshot, grant)?
+            if !listed.values.contains(value) { fail .Denied }
+            plasmaflow.codec.validate(value) catch { _ => fail .Invalid }
+        },
+        .Start { start, policy: .Owned } => owned(policy, start)?,
+        .Join(child) | .Cancel(child) => {
+            let original = issuance(snapshot.history, .Started(child.clone()))?
+            let .Start { start, policy: .Owned } = original else { fail .Denied }
+            if start.handle != child.handle { fail .Denied }
+            owned(policy, start)?
+        },
+        .Start { policy: .Detached, .. } | .Latest { .. } => fail .Denied,
+    }
+}

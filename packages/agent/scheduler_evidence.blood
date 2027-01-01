@@ -1,0 +1,68 @@
+namespace plasmaflow.agent
+
+/// Maximum number of acknowledged evidence waits in a single cursor.
+pub const MAX_PARKED_EVIDENCE: u64 = 256
+
+@derive(Copy, Eq)
+pub enum EvidencePolicy { Park(u64), Poll }
+
+@derive(Copy, Eq)
+priv struct EvidenceWait {
+    priv fence: plasmaflow.types.Fence,
+    priv deadline_ms: Option<u64>,
+}
+
+/// Pending evidence must never hide an eligible sibling, a due timer or
+/// a coordinator request, including cancellation cleanup.
+priv fn eligible_work(session: Session) -> bool {
+    let state = session.state
+    if state.view.paused || terminal(state.view.status) || restricted(session) { return false }
+    state.view.status == .Ready || coordinating(state) || due_action(session).is_some()
+}
+
+priv fn evidence_only(session: Session) -> bool {
+    let state = session.state
+    if state.view.paused || terminal(state.view.status) || eligible_work(session) { return false }
+    if state.group is .Some(group) && !group.claims.is_empty() { return true }
+    state.pending.is_some() && !state.deferred
+}
+
+/// Only a validated release response can identify the exact fence to park.
+/// A changed grant may expose a new offer on this very response.
+priv fn release_waiting(move session: Session) -> Option<EvidenceWait>
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    let held = move session
+    defer held.close()
+    lease_change(mut held, .Release)?
+    if !evidence_only(held) { return .None }
+    let view = held.state.view
+    let deadline_ms: Option<u64> = if restricted(held) { .None } else { view.deadline_ms }
+    .Some(.{ fence: view.fence, deadline_ms })
+}
+
+/// A targeted notification allows another claim. It grants no authority to
+/// retry a send or to resume a suspended cursor.
+pub fn Scheduler.notify_evidence(mut scheduler: Scheduler, handle: plasmaflow.api.Handle) -> bool {
+    if scheduler.next() == .Stopped || handle.program != scheduler.config.program { return false }
+    if scheduler.parked.remove(handle.run).is_none() { return false }
+    scheduler.notify()
+    true
+}
+
+priv fn evidence_capacity(scheduler: Scheduler) -> bool {
+    scheduler.policy.evidence is .Park(limit) && scheduler.parked.len() < limit
+}
+
+/// Called after cursor advancement. An older observation cannot invalidate
+/// the acknowledged wait. The host still checks every attempted claim.
+priv fn waiting_for_evidence(mut scheduler: Scheduler, fence: plasmaflow.types.Fence)
+    -> bool needs { plasmaflow.api.Clock } {
+    let .Some(wait) = scheduler.parked.lookup(fence.run) else { return false }
+    if fence.revision < wait.fence.revision { return true }
+    if fence == wait.fence {
+        let .Some(at) = wait.deadline_ms else { return true }
+        if plasmaflow.api.Clock.now_ms() < at { return true }
+    }
+    let _ = scheduler.parked.remove(fence.run)
+    false
+}

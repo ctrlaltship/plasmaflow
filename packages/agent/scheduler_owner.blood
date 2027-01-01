@@ -1,0 +1,144 @@
+namespace plasmaflow.agent
+
+/// One event-loop slot. A live coordinated session never returns to the
+/// queue between callbacks because a lease transfer revokes its lock tickets.
+pub linear struct Owner {
+    priv held: Option<Session>,
+    priv policy: Policy = .{},
+    priv work: Next = .Idle,
+    priv renew_ms: u64 = 0,
+}
+
+pub fn Owner.new() -> Owner { Owner { held: .None } }
+
+pub fn Owner.handle(owner: Owner) -> Option<plasmaflow.api.Handle> {
+    let .Some(session) = owner.held else { return .None }
+    .Some(session.start.handle)
+}
+
+/// Transfer the actual session without changing its epoch.
+pub fn Owner.take(move owner: Owner) -> Option<Session> {
+    let Owner { held, .. } = move owner
+    move held
+}
+
+/// Abandon the local copy. No RPC, transfer or retry takes place.
+pub fn Owner.close(move owner: Owner) {
+    if move owner.take() is .Some(session) { session.close() }
+}
+
+/// Explicitly relinquish the lease. This revokes epoch-bound reservations.
+pub fn Owner.release(move owner: Owner)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if move owner.take() is .Some(session) { session.release()? }
+}
+
+pub fn Owner.notify(mut owner: Owner) {
+    if owner.held.is_some() && owner.work != .Suspended { owner.work = .Now }
+}
+
+priv fn earlier(next: Next, at_ms: u64) -> Next {
+    if next == .Now || (next is .At(at) && at <= at_ms) { return next }
+    .At(at_ms)
+}
+
+pub fn Owner.next(owner: Owner) -> Next {
+    if owner.held.is_none() || owner.work == .Suspended { return owner.work }
+    earlier(owner.work, owner.renew_ms)
+}
+
+priv fn next_work(session: Session, progress: Progress, poll_ms: Option<u64>) -> Next {
+    if progress.reason == .Yielded { return .Now }
+    let now = session.high_water_ms
+    let next = poll_at(now, poll_ms)
+    if !session.state.view.paused && session.state.view.deadline_ms is .Some(at) {
+        if at > now { return earlier(next, at) }
+        if progress.activations > 0 { return .Now }
+    }
+    next
+}
+
+/// Expiry is exclusive. A slow turn can leave only the current millisecond
+/// available for a renewal, even with a lease longer than the minimum.
+priv fn renewal_deadline(now: u64, expires: u64, ttl: u64) -> u64 {
+    let halfway = expires - std.num.min(expires, ttl / 2)
+    std.num.min(std.num.max(now + 1, halfway), expires - 1)
+}
+
+/// Use an absolute renewal deadline. Early event-loop calls cannot postpone
+/// it. A pure renewal never resets a pending poll or workflow timer.
+priv fn retain_owner(mut owner: Owner, move session: Session)
+    needs { plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    let held = move session
+    live(mut held) catch { error => { held.close(); fail error } }
+    let .Some(lease) = held.state.lease else { held.close(); fail .Stale }
+    owner.renew_ms = renewal_deadline(held.high_water_ms, lease.expires_ms, owner.policy.ttl_ms)
+    let prior = std.mem.replace(mut owner.held, .Some(move held))
+    if move prior is .Some(unexpected) { unexpected.close(); fail .Corrupt }
+}
+
+/// External signals, pause and cancellation can advance the leased revision.
+/// A later epoch always belongs to a different owner, even for the same worker.
+priv fn refresh_owner(mut session: Session)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    live(mut session)?
+    let current = read(session.config, session.start.handle)?
+    let Session { start, state, high_water_ms, .. } = move current
+    if start != session.start { fail .Corrupt }
+    let before = session.state.view.fence
+    let after = state.view.fence
+    if before.epoch != after.epoch || before.revision > after.revision { fail .Stale }
+    if before == after { return unchanged(mut session, move state)? }
+    if state.view.steps < session.state.view.steps || state.coordination.is_none() { fail .Corrupt }
+    session.high_water_ms = std.num.max(session.high_water_ms, high_water_ms)
+    validate_owner(state, session.config.worker, session.high_water_ms)?
+    session.state = move state
+}
+
+priv fn due_now(next: Next, now: u64) -> bool {
+    next == .Now || (next is .At(at) && at <= now)
+}
+
+priv fn prepare_owner(mut session: Session, renew_ms: u64, ttl_ms: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    refresh_owner(mut session)?
+    if !Halt.requested() && session.high_water_ms >= renew_ms { session.renew(ttl_ms)? }
+}
+
+priv fn resume_owner(mut owner: Owner, move session: Session) -> Option<Progress>
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { plasmaflow.api.Error } {
+    let held = move session
+    if Halt.requested() {
+        owner.work = .Stopped
+        held.release()?
+        return .None
+    }
+    prepare_owner(mut held, owner.renew_ms, owner.policy.ttl_ms) catch {
+        error => { held.close(); fail error },
+    }
+    if !Halt.requested() && !due_now(owner.work, held.high_water_ms) {
+        retain_owner(mut owner, move held)?
+        return .None
+    }
+    let (progress, _) = run_handler(mut owner, move held)?
+    .Some(progress)
+}
+
+/// A parked owner renews its lease without executing the workflow. A failed
+/// RPC discards the local session and never triggers automatic recovery.
+pub fn Owner.turn(mut owner: Owner) -> Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
+    if owner.next() == .Suspended { return .{ next: .Suspended } }
+    let .Some(handle) = owner.handle() else { return .{ next: owner.next() } }
+    if !Halt.requested() && !due_now(owner.next(), plasmaflow.api.Clock.now_ms()) { return .{ next: owner.next() } }
+    let taken = std.mem.replace(mut owner.held, .None)
+    let .Some(session) = move taken else { fail TurnError { cause: .Corrupt, handle: .Some(handle) } }
+    let result = resume_owner(mut owner, move session) catch {
+        cause => {
+            owner.work = if Halt.requested() { .Stopped } else { .Suspended }
+            fail TurnError { cause, handle: .Some(handle) }
+        },
+    }
+    let run: Option<Activity> = if result is .Some(progress) { .Some(.{ handle, progress }) } else { .None }
+    Turn { next: owner.next(), run }
+}

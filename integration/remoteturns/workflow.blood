@@ -1,0 +1,79 @@
+namespace remoteturncheck
+
+priv const WORKER: u64 = 11
+priv const PEER: u64 = 12
+priv const PROGRAM: u64 = 13
+priv const START: u64 = 100
+priv const DELAY: u64 = 10
+
+@derive(Copy, Eq, std.Json)
+priv enum Job { Return, Send, Staged, Alarm, Locked, Parent, Restricted, Pair }
+
+priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: PROGRAM } }
+
+priv fn config(worker: u64 = WORKER) -> plasmaflow.agent.Config {
+    .{ worker, program: PROGRAM, workflow: "report", version: "v1" }
+}
+
+priv fn grant(worker: u64) -> plasmaflow.dispatch.Program {
+    let binding = config(worker)
+    .{ worker, program: binding.program, workflow: binding.workflow, version: binding.version,
+        operations: [.{ name: "publish", recovery: .Reconcile }] }
+}
+
+priv fn start(run: u64, job: Job) -> plasmaflow.api.Start {
+    let binding = config()
+    .{ handle: handle(run), workflow: binding.workflow, version: binding.version, input: std.json.encode(job) }
+}
+
+priv fn launch(run: u64, job: Job) needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let _ = plasmaflow.api.Gateway.launch(start(run, job))?
+}
+
+priv fn report(mut ctx: plasmaflow.Context, job: Job) -> u64 fails { plasmaflow.Exit } {
+    match job {
+        .Return => 42,
+        .Send => ctx.step("publish", plasmaflow.operation<u64, u64>("publish", .Reconcile, 21u64))?,
+        .Staged => ctx.record("total", 42u64)?,
+        .Alarm => { ctx.sleep_until("scheduled", START + DELAY)?; 42 },
+        .Locked => {
+            let ticket = ctx.acquire("open", .{ name: LOCK_NAME, expires_ms: LOCK_UNTIL })?
+            ctx.sleep_until("scheduled", WAKE_MS)?
+            ctx.write_locked("count", ticket, 42u64)?
+            ctx.release("close", ticket)?
+            42
+        },
+        .Pair => {
+            let first = ctx.start("left", plasmaflow.operation<u64, u64>("publish", .Reconcile, 21u64))?
+            let second = ctx.start("right", plasmaflow.operation<u64, u64>("publish", .Reconcile, 21u64))?
+            let _ = ctx.join("pair", [first, second])?
+            42
+        },
+        .Restricted => {
+            let item = ctx.start("deliver", plasmaflow.operation<u64, u64>("publish", .Reconcile, 21u64))?
+            let ticket = ctx.acquire("open", .{ name: LOCK_NAME, expires_ms: LOCK_UNTIL })?
+            let _ = ctx.join("published", [item])?
+            ctx.write_locked("count", ticket, 42u64)?
+            ctx.release("close", ticket)?
+            42
+        },
+        .Parent => {
+            let child = ctx.start_child("report", start(2, .Return), .Owned)?
+            let .Ended(view) = ctx.join_child("published", child)? else { return 0 }
+            if view.status == .Complete && view.output == .Some("42") { 42 } else { 0 }
+        },
+    }
+}
+
+priv layer Reports: plasmaflow.agent.TurnHandler
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations } {
+    fn run(mut session: plasmaflow.agent.Session, budget: u64) -> plasmaflow.agent.Progress
+        fails { plasmaflow.api.Error } {
+        plasmaflow.agent.drive<Job, u64>(mut session, budget, { mut ctx, job => try report(mut ctx, job) })?
+    }
+}
+
+priv layer Reject: plasmaflow.agent.TurnHandler {
+    fn run(mut _session: plasmaflow.agent.Session, _budget: u64) -> plasmaflow.agent.Progress
+        fails { plasmaflow.api.Error } { fail .Denied }
+}

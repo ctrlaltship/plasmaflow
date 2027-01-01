@@ -1,0 +1,133 @@
+namespace remotecoordinationcheck
+
+priv const PAIRS: u64 = 21
+priv const CALLS: u64 = 8
+priv const BACKGROUND: u64 = 64
+
+priv struct Workload {
+    priv request: str,
+    priv expected: str,
+    priv charge: u64,
+    priv revision: u64,
+}
+
+/// Both lanes share an immutable parent fence and coordinator prefix. Other
+/// activity in the same journal makes cold projection rebuilding visible.
+priv fn workload() -> Workload needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.worker.Operations, plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { plasmaflow.api.Error, Failure } {
+    let log = coordinator()?
+    for index in 0..BACKGROUND {
+        let _ = log.submit(.{ key: index + 1, at_ms: NOW, action: .Advance }) catch {
+            error => fail Failure { rule: "seed interrupted ($error)" },
+        }
+    }
+    let bytes = log.journal_bytes()
+    require(bytes > 0 && coordinator()?.journal_bytes() == bytes, "restored prefix size changed")?
+    launch(.Join)?
+    let session = claim(config())?
+    defer session.close()
+    require(drive(mut session)?.reason == .Blocked, "benchmark did not park")?
+    let state = session.state()
+    let request = plasmaflow.tasks.Request { method: .Coordinate(state.view.fence) }
+    let expected = plasmaflow.tasks.Response.Receipt(.{ state: state.to_owned() })
+    let prefix = coordinator()?
+    Workload {
+        request: std.json.encode(request), expected: std.json.encode(expected),
+        charge: prefix.journal_bytes(), revision: prefix.revision(),
+    }
+}
+
+@derive(Copy)
+priv struct Batch {
+    priv nanos: u64,
+    priv allocs: u64,
+    priv bytes: u64,
+}
+
+priv fn measure(work: Workload, budget: u64) -> Batch
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock, plasmaflow.dispatch.Access }
+    fails { plasmaflow.api.Error, Failure } {
+    provide { plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: budget }) } {
+        require(plasmaflow.transport.Workers.dispatch(FIRST, work.request)? == work.expected, "warm-up drift")?
+        let heap = std.perf.heap_bytes()
+        let allocations = std.perf.heap_allocs()
+        let start = std.perf.now_ns()
+        for _ in 0..CALLS {
+            require(plasmaflow.transport.Workers.dispatch(FIRST, work.request)? == work.expected, "reply drift")?
+        }
+        let elapsed = std.perf.now_ns() - start
+        Batch {
+            nanos: elapsed / CALLS, allocs: (std.perf.heap_allocs() - allocations) / CALLS,
+            bytes: (std.perf.heap_bytes() - heap) / CALLS,
+        }
+    }
+}
+
+priv struct Samples {
+    priv nanos: Vec<u64> = [],
+    priv allocs: Vec<u64> = [],
+    priv bytes: Vec<u64> = [],
+}
+
+priv fn Samples.push(mut samples: Samples, batch: Batch) {
+    samples.nanos.push(batch.nanos)
+    samples.allocs.push(batch.allocs)
+    samples.bytes.push(batch.bytes)
+}
+
+@derive(Copy, std.Json)
+priv struct Metrics {
+    priv median_ns: u64,
+    priv p95_ns: u64,
+    priv median_allocs: u64,
+    priv median_bytes: u64,
+}
+
+priv fn summarize(mut samples: Samples) -> Metrics {
+    samples.nanos.sort()
+    samples.allocs.sort()
+    samples.bytes.sort()
+    let median = PAIRS / 2
+    Metrics {
+        median_ns: samples.nanos[median], p95_ns: samples.nanos[(PAIRS * 95 + 99) / 100 - 1],
+        median_allocs: samples.allocs[median], median_bytes: samples.bytes[median],
+    }
+}
+
+@derive(std.Json)
+priv struct Comparison {
+    priv samples: u64 = PAIRS,
+    priv calls: u64 = CALLS,
+    priv revisions: u64,
+    priv charge: u64,
+    priv replayed: Metrics,
+    priv retained: Metrics,
+}
+
+priv fn benchmark() -> Comparison fails { plasmaflow.api.Error, Failure } {
+    let counts = std.sync.Mutex.new(Counts {})
+    defer { let _ = std.sync.Mutex.into_inner(move counts) }
+    provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway,
+        plasmaflow.dispatch.Registered(programs()), plasmaflow.agent.Running, Packing(counts), plasmaflow.dispatch.Host } {
+        let work = workload()?
+        let cold = Samples {}
+        let warm = Samples {}
+        for pair in 0..PAIRS {
+            if pair % 2 == 0 { cold.push(measure(work, 0)?) }
+            warm.push(measure(work, work.charge)?)
+            if pair % 2 == 1 { cold.push(measure(work, 0)?) }
+        }
+        require(coordinator()?.revision() == work.revision && totals(counts) == Counts {},
+            "a repeated wait mutated the projection or sent work")?
+        check_retention(work, work.charge - 1)?
+        check_retention(work, work.charge)?
+        cancel()?
+        let cleanup = plasmaflow.agent.read(config(), parent())?
+        defer cleanup.close()
+        require(drive(mut cleanup)?.reason == .Terminal && coordinator()?.drained(parent()), "benchmark cleanup")?
+        Comparison {
+            revisions: work.revision, charge: work.charge, replayed: summarize(mut cold), retained: summarize(mut warm),
+        }
+    }
+}

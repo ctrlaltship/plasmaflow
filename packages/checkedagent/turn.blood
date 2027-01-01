@@ -1,0 +1,28 @@
+namespace plasmaflow.checkedagent
+
+@derive(Copy, Eq)
+pub enum PendingPolicy { Park, Reconcile }
+
+/// Select the next action before binding any operation provider.
+priv fn prepare_turn(registry: plasmaflow.catalog.Registry, pending: PendingPolicy,
+    mut session: plasmaflow.agent.Session, budget: u64) -> (plasmaflow.catalog.Admission, Action)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.placement.Inventory } fails { plasmaflow.api.Error } {
+    let admission = restore(registry, session)?
+    let active = budget > 0 && !session.state().view.paused && !plasmaflow.agent.Halt.requested()
+    if active { verify_recovery(mut session, admission)? }
+    let lookup = active && pending == .Reconcile && !session.state().deferred && session.state().pending.is_some()
+    (move admission, if lookup { .Reconcile } else { .Drive })
+}
+
+/// The scheduler owns the lease and its cleanup. A handler restores one
+/// admission for this turn and never polls, claims or releases the run.
+pub layer Turns(registry: view plasmaflow.catalog.Registry, pending: PendingPolicy): plasmaflow.agent.TurnHandler
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.placement.Inventory, plasmaflow.worker.Operations } {
+    fn run(mut session: plasmaflow.agent.Session, budget: u64) -> plasmaflow.agent.Progress
+        fails { plasmaflow.api.Error } {
+        let (admission, action) = prepare_turn(registry, pending, mut session, budget)?
+        guarded(mut session, admission, budget, action)?
+    }
+}

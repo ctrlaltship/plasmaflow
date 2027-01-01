@@ -1,0 +1,66 @@
+namespace plasmaflow.checkedagent
+
+/// One checked lease owns its reconstructed program and worker identity.
+/// Only the underlying agent can issue a send or advance the durable fence.
+pub linear struct Session {
+    priv remote: plasmaflow.agent.Session,
+    priv admission: plasmaflow.catalog.Admission,
+}
+
+pub fn Session.state(session: Session) -> view plasmaflow.tasks.State { session.remote.state() }
+
+pub fn Session.close(move session: Session) {
+    let Session { remote, .. } = move session
+    remote.close()
+}
+
+pub fn Session.release(move session: Session)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt }
+    fails { plasmaflow.api.Error } {
+    let Session { remote, .. } = move session
+    remote.release()?
+}
+
+pub fn Session.renew(mut session: Session, ttl_ms: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.placement.Inventory }
+    fails { plasmaflow.api.Error } {
+    authorize(session.remote.worker(), session.admission)?
+    session.remote.renew(ttl_ms)?
+}
+
+pub fn claim(registry: plasmaflow.catalog.Registry, config: plasmaflow.agent.Config,
+    due: plasmaflow.store.Due, ttl_ms: u64) -> Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.placement.Inventory }
+    fails { plasmaflow.api.Error } {
+    let remote = plasmaflow.agent.claim(config, due, ttl_ms)?
+    // This call acquired the lease. A local pin or inventory mismatch must
+    // relinquish it, and an uncertain release is itself a recovery obligation.
+    let admission = restore(registry, remote) catch {
+        error => { remote.release()?; fail error }
+    }
+    open(move admission, move remote)?
+}
+
+pub fn read(registry: plasmaflow.catalog.Registry, config: plasmaflow.agent.Config, handle: plasmaflow.api.Handle)
+    -> Session needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.placement.Inventory } fails { plasmaflow.api.Error } {
+    let remote = plasmaflow.agent.read(config, handle)?
+    // A read acquired no lease. Refusal must not release another session.
+    let admission = restore(registry, remote) catch {
+        error => { remote.close(); fail error }
+    }
+    open(move admission, move remote)?
+}
+
+priv fn restore(registry: plasmaflow.catalog.Registry, remote: plasmaflow.agent.Session)
+    -> plasmaflow.catalog.Admission needs { plasmaflow.placement.Inventory } fails { plasmaflow.api.Error } {
+    plasmaflow.placement.restore(registry, remote.worker(), remote.start_request())?
+}
+
+priv fn open(move admission: plasmaflow.catalog.Admission, move remote: plasmaflow.agent.Session)
+    -> Session needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.placement.Inventory } fails { plasmaflow.api.Error } {
+    errdefer remote.close()
+    verify_recovery(mut remote, admission)?
+    Session { remote, admission }
+}

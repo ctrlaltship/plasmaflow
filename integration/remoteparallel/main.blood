@@ -1,0 +1,89 @@
+namespace remoteparallel
+
+priv const WORKER: u64 = 10
+priv const PEER: u64 = 11
+priv const NOW: u64 = 100
+priv const SLICE: u64 = 40
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Scenario { Budget, Handoff, LostClaim, Cancel, Policy }
+
+@derive(Show)
+priv struct Failure { priv rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn handle() -> plasmaflow.api.Handle { .{ run: 501, program: 8 } }
+
+priv fn config(worker: u64) -> plasmaflow.agent.Config {
+    .{ worker, program: handle().program, workflow: "sum", version: "2", page_size: 1 }
+}
+
+priv fn registration(worker: u64, enabled: bool = true) -> plasmaflow.dispatch.Program {
+    .{
+        worker, program: handle().program, workflow: "sum", version: "2", parallel: enabled,
+        operations: [.{ name: "value", recovery: .Reconcile }],
+        coordination: [.{ parent: handle().run, locks: [.{ name: "stock", until_ms: NOW + 10000 }] }],
+    }
+}
+
+priv layer Clock: plasmaflow.api.Clock {
+    fn now_ms() -> u64 { NOW }
+}
+
+pub fn main() fails { Failure } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        run_contract() catch {
+            Failure { rule } => { std.sys.Stdio.eprintln(rule); fail Failure { rule } },
+        }
+    }
+}
+
+priv fn run_contract() needs { std.tasks.Tasks } fails { Failure } {
+    for mode in Scenario.values() {
+        let grants: Vec<plasmaflow.dispatch.Program> = [registration(WORKER), registration(PEER), registration(PEER + 1, false)]
+        provide { plasmaflow.memory.Journal, Clock, plasmaflow.durable.TimedGateway, plasmaflow.agent.Running,
+            plasmaflow.dispatch.Registered(grants), Provider(mode), plasmaflow.dispatch.CachedHost(.{}) } {
+            exercise(mode)?
+        } catch {
+            Failure { rule } => fail Failure { rule: "${mode.name()} $rule" },
+            reason => fail Failure { rule: "${mode.name()} $reason" },
+        }
+    }
+    for mode in ParallelCase.values() { parallel_case(mode, new_gates())? }
+    for mode in Mixed.values() { mixed_case(mode)? }
+    verify_grant_changes()?
+}
+
+priv fn acquire(worker: u64) -> plasmaflow.agent.Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt }
+    fails { plasmaflow.api.Error, Failure } {
+    let rows = plasmaflow.agent.poll(config(worker), 1)?
+    require(rows.len() == 1 && rows[0].fence.run == handle().run, "run unavailable")?
+    plasmaflow.agent.claim(config(worker), rows[0], 5000)?
+}
+
+priv fn exercise(mode: Scenario)
+    needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let _ = plasmaflow.api.Gateway.launch(.{
+        handle: handle(), workflow: "sum", version: "2", input: "1", limits: .{ parallelism: 2 },
+    })?
+    match mode {
+        .Budget => budgeted()?,
+        .Handoff => handoff()?,
+        .Cancel => cancel()?,
+        .LostClaim => lost_claim()?,
+        .Policy => return policy()?,
+    }
+    let final = plasmaflow.api.Gateway.inspect(handle())?
+    if mode == .Cancel {
+        require(final.status == .Cancelled && final.output.is_none(), "cancel left work running")?
+    } else {
+        require(final.status == .Complete && final.output == .Some("15"), "replay output changed")?
+    }
+    require(plasmaflow.agent.poll(config(WORKER), 1)?.is_empty(), "terminal run still queued")?
+}

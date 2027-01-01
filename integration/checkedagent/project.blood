@@ -1,0 +1,81 @@
+namespace checkedagentcheck
+
+priv const WORKER: u64 = 317
+priv const CONTROLLER: u64 = 318
+priv const PROGRAM: u64 = 71
+priv const ORDER: u64 = 42
+priv const APPROVED: u64 = 101
+priv const REJECTED: u64 = 102
+priv const LOST_GRANT: u64 = 103
+priv const LOST_RECEIPT: u64 = 104
+priv const MALFORMED: u64 = 105
+priv const REVOKED: u64 = 106
+priv const CANCELLED: u64 = 107
+priv const SCHEDULED: u64 = 108
+priv const TTL_MS: u64 = 30000
+
+priv fn runs() -> Vec<u64> {
+    [APPROVED, REJECTED, LOST_GRANT, LOST_RECEIPT, MALFORMED, REVOKED, CANCELLED, SCHEDULED]
+}
+
+priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: PROGRAM } }
+
+priv fn config() -> plasmaflow.agent.Config {
+    .{ worker: WORKER, program: PROGRAM, workflow: "fulfill", version: "1", page_size: 1 }
+}
+
+priv fn selector() -> plasmaflow.catalog.Selector {
+    .{ project: .{ id: "orders", version: "1" } }
+}
+
+priv fn review() -> plasmaflow.catalog.Operation {
+    .{
+        contract: .{ name: "review", version: "1", input: .Unsigned, output: .Boolean, recovery: .Reconcile },
+    }
+}
+
+priv fn ship() -> plasmaflow.catalog.Operation {
+    .{
+        contract: .{ name: "ship", version: "2", input: .Unsigned, output: .Unit, recovery: .Reconcile },
+        needs: [.{ demand: .Access(.Service("carrier")) }],
+    }
+}
+
+priv fn authority() -> plasmaflow.catalog.Authority {
+    .{
+        binding: .{ program: PROGRAM, workflow: "fulfill", version: "1" },
+        environment: "prod", pool: "default",
+        capabilities: [.Service("carrier")], operations: [review().contract, ship().contract],
+    }
+}
+
+/// Host and worker reconstruct their own programs. A different default changes
+/// the canonical release even if both parties agree on the program number.
+priv fn registry(order: u64) -> plasmaflow.catalog.Registry fails { plasmaflow.catalog.Error } {
+    let registry = plasmaflow.catalog.Registry.new()
+    registry.publish(.{
+        release: selector().project, default_workflow: "fulfill",
+        placement: .{ environments: ["prod"], pool: .Some("default") },
+        operations: [review(), ship()],
+        workflows: [.{
+            id: "fulfill", version: "1", program: PROGRAM,
+            inputs: [.{ name: "order", kind: .Unsigned, fallback: .Some(.Unsigned(order)) }],
+            operations: ["review", "ship"],
+            limits: .{ administrative_bytes: .Some(65536) },
+            invariants: [.{
+                name: "approve-before-shipping", when: .Before("dispatch"),
+                rule: .Require(.{ step: "approve", branch: .Some(true) }),
+            }],
+            entry: .Finite([
+                .Call {
+                    name: "approve", operation: "review", input: .Input("order"),
+                    resume: .Boolean(.{ yes: 1, no: 4 }),
+                },
+                .Call { name: "dispatch", operation: "ship", input: .Input("order"), resume: .Unit(2) },
+                .Record { name: "sent", value: .Input("order"), next: 3 },
+                .Return(true), .Return(false),
+            ]),
+        }],
+    })?
+    move registry
+}

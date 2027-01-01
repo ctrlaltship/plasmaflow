@@ -1,0 +1,106 @@
+namespace remoteparallel
+
+priv fn budgeted()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let owner = acquire(WORKER)?
+    defer owner.close()
+    let dispatched: u64 = 0
+    for _ in 0..SLICE {
+        let progress = drive(mut owner, 1)?
+        require(progress.dispatches <= 1 && progress.activations <= 1, "exceeded worker budget")?
+        dispatched += progress.dispatches
+        if progress.reason == .Terminal { break }
+    }
+    require(dispatched == 6 && owner.state().group.is_none(), "leaked or repeated a callback")?
+    require(drive(mut owner)?.activations == 0, "replayed terminal work")?
+}
+
+priv fn unresolved() -> plasmaflow.agent.Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let owner = acquire(WORKER)?
+    errdefer owner.close()
+    let blocked = drive(mut owner)?
+    require(blocked.reason == .NeedsEvidence && blocked.dispatches == 2, "did not drain sibling")?
+    let .Some(group) = owner.state().group else { fail Failure { rule: "missing claimed execution" } }
+    require(group.claims.len() == 1 && group.claims[0].id == 1 && group.offer.is_none(), "lost claim")?
+    require((try plasmaflow.agent.reconcile_task(mut owner, 2)) is .Err(.Invalid), "lookup of completed task")?
+    move owner
+}
+
+priv fn recover(mut session: plasmaflow.agent.Session)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let blocked = drive(mut session)?
+    require(blocked.reason == .NeedsEvidence && blocked.dispatches == 0, "replay repeated a callback")?
+    plasmaflow.agent.reconcile_task(mut session, 1)?
+    let completed = drive(mut session)?
+    require(completed.reason == .Terminal && completed.dispatches == 4, "failed to finish recovered work")?
+}
+
+priv fn handoff()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let first = unresolved()?
+    let before = first.state().view.fence
+    first.release()?
+    let rows = plasmaflow.agent.poll(config(PEER + 1), 1)?
+    require(rows.len() == 1, "released work was not discoverable")?
+    let denied = try plasmaflow.agent.claim(config(PEER + 1), rows[0], 5000)
+    match move denied {
+        .Ok(unregistered) => {
+            unregistered.close()
+            fail Failure { rule: "serial worker assumed a group" }
+        },
+        .Err(reason) => require(reason == .Denied, "unexpected handoff error")?,
+    }
+    let second = acquire(PEER)?
+    defer second.close()
+    require(second.state().view.fence.epoch > before.epoch, "ownership stayed in old epoch")?
+    let stale = try plasmaflow.tasks.call(WORKER, .Task { expected: before, id: 1 })
+    require(stale is .Err(.Stale), "read evidence at a stale fence")?
+    recover(mut second)?
+}
+
+priv fn cancel()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations,
+        plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.api.Error } {
+    let first = unresolved()?
+    let expected = first.state().view.fence
+    first.close()
+    let _ = plasmaflow.api.Gateway.send(.{ key: 1, at_ms: NOW, request: .{ expected, command: .Cancel } })?
+    let session = plasmaflow.agent.read(config(WORKER), handle())?
+    defer session.close()
+    require(session.state().view.status == .Cancelling, "lost outstanding execution on cancellation")?
+    plasmaflow.agent.reconcile_task(mut session, 1)?
+    let finished = drive(mut session)?
+    require(finished.reason == .Terminal && finished.dispatches == 0
+        && session.state().view.status == .Cancelled, "fenced absence did not settle")?
+}
+
+priv layer LoseClaim: plasmaflow.transport.Workers
+    needs { plasmaflow.transport.Workers } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let answer = plasmaflow.transport.Workers.dispatch(worker, payload)?
+        if request.method is .Act { action: .ClaimTask(1), .. } { fail .UnknownCommit }
+        move answer
+    }
+}
+
+priv fn lost_claim()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let owner = acquire(WORKER)?
+    defer owner.close()
+    let lost = provide { LoseClaim } { try drive(mut owner) }
+    require(lost is .Err(.UnknownCommit), "lost acknowledgment accepted")?
+    require((try drive(mut owner)) is .Err(.Stale), "uncertain session was reused")?
+    let restored = plasmaflow.agent.read(config(WORKER), handle())?
+    defer restored.close()
+    let sibling = drive(mut restored)?
+    require(sibling.reason == .NeedsEvidence && sibling.dispatches == 1, "replayed lost claim")?
+    recover(mut restored)?
+}

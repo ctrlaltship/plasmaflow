@@ -1,0 +1,23 @@
+namespace plasmaflow.dispatch
+
+/// Include decoding and every operation policy check in the measurement.
+pub fn bench_registered_tasks_64(mut b: std.perf.Bencher) -> u64 {
+    let program = Program { worker: 1, program: 2, workflow: "sum", version: "2", parallel: true }
+    let items = Vec.with_capacity<plasmaflow.parallel.Item>(64)
+    for index in 0..8 {
+        program.operations.push(.{ name: "value-$index", recovery: .Reconcile })
+    }
+    for index in 0..64 {
+        let operation = plasmaflow.definition.Operation {
+            name: "value-${index % 8}", input: std.json.encode(index), recovery: .Reconcile,
+        }
+        items.push(.{ key: "key-$index", operation })
+    }
+    let body = std.json.encode(plasmaflow.parallel.Instruction.Each { width: 8, items })
+    let checked: u64 = 0
+    while b.step() {
+        let result = try permit_group(program, .{}, body)
+        if result.is_ok().black_box() { checked = checked.wrapping_add(1) }
+    }
+    checked
+}

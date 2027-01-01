@@ -62,11 +62,13 @@ priv fn fold(mut session: Session, records: Vec<plasmaflow.store.Record>, offset
 
 pub fn restore(mut session: Session, row: plasmaflow.store.Record) fails { Error } {
     if row.prior != session.fence() || row.command == 0 { fail .Corrupt }
-    let request = decode<Mutation>(row.event)?
+    let (request, binding) = decode_mutation(row.event)?
     if request.expected != row.prior || request.command != row.command { fail .Corrupt }
-    let used = budget(session, request.event, row.event.len())?
+    let parent = parent_after(session, request, binding)?
+    let used = budget(session, request, row.event.len(), binding.is_some())?
     let update = prepare(session, move request)?
     if update.wake_at() != row.wake_at { fail .Corrupt }
     session.run.restore(move update, row.committed) catch { _ => fail .Corrupt }
     session.usage = used
+    session.parent = parent
 }

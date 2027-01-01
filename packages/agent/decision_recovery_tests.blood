@@ -1,0 +1,89 @@
+namespace plasmaflow.agent
+
+priv fn finite_owner(move state: plasmaflow.tasks.State) -> Session
+    needs { plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    let start = request()
+    start.profile = .Finite
+    open(binding(), target(), .{ state, start: .Some(move start) })?
+}
+
+priv fn expected_call(snapshot: plasmaflow.activation.Snapshot) -> plasmaflow.activation.Proposal {
+    .{ base: snapshot.base, decision: .Request(.{ name: "scale", action: .Call(work().operation.clone()) }) }
+}
+
+@derive(Copy)
+priv struct Echo {}
+
+impl Workflow<u64, u64> for Echo {
+    fn activate(mut _ctx: plasmaflow.Context, input: u64) -> Result<u64, plasmaflow.Exit> { .Ok(input) }
+}
+
+test "general callbacks and unguarded lookups cannot handle a finite lease" {
+    provide { Running, At(100), Lost, Unknown } {
+        let session = finite_owner(ready())?
+        defer session.close()
+        let called = false
+        let result = try drive<u64, u64>(mut session, 1, { mut _ctx, input =>
+            called = true
+            .Ok(input)
+        })
+        assert result is .Err(.Denied)
+        assert !called && session.state() == ready()
+        assert (try plan_callbacks<u64, u64, Echo>(mut session, 1)) is .Err(.Denied)
+        let prior = finite_owner(pending())?
+        defer prior.close()
+        assert prior.worker() == WORKER
+        assert (try reconcile(mut prior, 1)) is .Err(.Denied)
+        assert prior.usable && prior.state() == pending()
+    }
+}
+
+test "recovered work requires the exact proposal and revision before provider lookup" {
+    provide { Running, At(100), Lost, Unknown } {
+        let session = finite_owner(pending())?
+        defer session.close()
+        let old = try reconcile_decisions(mut session, 1, { snapshot =>
+            let proposal = expected_call(snapshot)
+            proposal.base.revision -= 1
+            .Ok(move proposal)
+        })
+        assert old is .Err(.Stale)
+        let forged = try reconcile_decisions(mut session, 1, { snapshot =>
+            let operation = work().operation.clone()
+            operation.input = "22"
+            .Ok(.{ base: snapshot.base, decision: .Request(.{ name: "scale", action: .Call(move operation) }) })
+        })
+        assert forged is .Err(.Denied)
+        let skipped = try drive_decisions(mut session, 1, { snapshot =>
+            .Ok(.{ base: snapshot.base, decision: .Return("42") })
+        })
+        assert skipped is .Err(.Denied)
+        assert session.state() == pending()
+        assert session.usable
+    }
+}
+
+test "one successful prefix replay covers a parked turn and its later lookup" {
+    provide { Running, At(100), Lost, Unknown } {
+        let session = finite_owner(pending())?
+        defer session.close()
+        let replays: u64 = 0
+        let noop = reconcile_decisions(mut session, 0, { snapshot =>
+            replays += 1
+            .Ok(expected_call(snapshot))
+        })?
+        assert noop.activations == 0 && replays == 0
+        let blocked = drive_decisions(mut session, 1, { snapshot =>
+            replays += 1
+            .Ok(expected_call(snapshot))
+        })?
+        assert blocked.reason == .NeedsEvidence && replays == 1
+        let result = try reconcile_decisions(mut session, 1, { snapshot =>
+            replays += 1
+            .Ok(expected_call(snapshot))
+        })
+        assert result is .Err(.UnknownCommit)
+        assert replays == 1
+        assert !session.usable
+    }
+}

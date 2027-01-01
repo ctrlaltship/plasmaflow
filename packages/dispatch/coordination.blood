@@ -1,0 +1,78 @@
+namespace plasmaflow.dispatch
+
+priv fn coordination(session: plasmaflow.durable.Session) -> Option<plasmaflow.tasks.Coordination> {
+    if !session.coordinated() || session.status() is .Complete | .Failed | .Cancelled { return .None }
+    if session.obligation().is_some() { return .Some(.Request) }
+    if session.closing().is_some() { return .Some(.Closing) }
+    .Some(.Active)
+}
+
+priv fn check_registry(session: plasmaflow.durable.Session, kind: plasmaflow.bridge.Admission)
+    -> Option<plasmaflow.api.Handle> needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Prefixes }
+    fails { plasmaflow.api.Error } {
+    if !plasmaflow.bridge.needs_registry(session)? { return .None }
+    let coordinator = Prefixes.coordinator()
+    let parent = plasmaflow.bridge.admit(session, mut coordinator, kind)?
+    Prefixes.preserve(move coordinator)
+    parent
+}
+
+priv fn immediate_retry(session: plasmaflow.durable.Session, event: plasmaflow.engine.Event) -> bool {
+    let .Observe { identity, outcome } = event else { return false }
+    if identity.step >= plasmaflow.activation.TASK_BASE || !outcome.retryable() { return false }
+    let .Some(work) = session.pending() else { return false }
+    work.replacement(session.start_request().limits.attempts, session.paused()) == .Immediate
+}
+
+/// Bind the first positive observation to the run journal. A plain start or
+/// a legacy lease remains subject to a new registry lookup on every turn.
+priv fn discover_parent(session: plasmaflow.durable.Session, event: plasmaflow.engine.Event)
+    -> Option<plasmaflow.api.Handle> needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Prefixes }
+    fails { plasmaflow.api.Error } {
+    let parent = if event is .Lease(.Claim(_)) | .Lease(.Renew(_)) {
+        check_registry(session, .Lease)?
+    } else if plasmaflow.bridge.requires_authority(event) || immediate_retry(session, event)
+        || (event is .Parallel(.Drive) && session.status() != .Cancelling) {
+        check_registry(session, .Work)?
+    } else { return .None }
+    if session.parent().is_some() { return .None }
+    parent
+}
+
+priv fn follow(session: plasmaflow.durable.Session, now: u64)
+    needs { plasmaflow.store.Journal, Prefixes } fails { plasmaflow.api.Error } {
+    let coordinator = Prefixes.coordinator()
+    plasmaflow.bridge.follow(session, mut coordinator, now)?
+    Prefixes.preserve(move coordinator)
+}
+
+/// Reauthorize the exact committed proposal after every interruption. A closing
+/// parent can always drain its existing obligations, including after revocation.
+priv fn authorize_wait(session: plasmaflow.durable.Session, worker: u64)
+    needs { Access } fails { plasmaflow.api.Error } {
+    if session.paused() { fail .Stale }
+    if session.closing().is_some() { return }
+    let .Some(step) = session.coordination_step() else { fail .Stale }
+    let snapshot = plasmaflow.activation.Snapshot { base: session.fence(), history: session.history() }
+    Access.propose(worker, session.start_request(), snapshot, .Request(step.to_owned()))?
+}
+
+priv fn coordinate(mut session: plasmaflow.durable.Session, worker: u64)
+    -> plasmaflow.tasks.Receipt needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Access, Prefixes }
+    fails { plasmaflow.api.Error } {
+    let _ = authorize(session, worker)?
+    authorize_wait(session, worker)?
+    let coordinator = Prefixes.coordinator()
+    let event = plasmaflow.bridge.coordinate(session, mut coordinator, authorize(session, worker)?)?
+    let now = authorize(session, worker)?
+    if move event is .Some(next) {
+        let applied = session.advance(now, move next, worker) catch {
+            reason => fail plasmaflow.durable.public_error(reason),
+        }
+        let _ = plasmaflow.durable.Applied.passive(move applied) catch {
+            reason => fail plasmaflow.durable.public_error(reason),
+        }
+    }
+    Prefixes.preserve(move coordinator)
+    receipt(session, worker, plasmaflow.api.Clock.now_ms(), false, .None)?
+}

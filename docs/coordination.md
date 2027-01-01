@@ -48,6 +48,8 @@ pub fn build(mut ctx: plasmaflow.Context, move start: plasmaflow.api.Start)
 
 The child start intent and parent address are one coordinator record. The bridge derives the address from the parent's committed step ordinal. The parent can inspect or cancel only a matching child handle at that address. The root owns a maximum depth of 32 and a cumulative limit of 4,096 descendants, including detached children. Terminal children remain in lineage and count toward the cumulative bound.
 
+`ctx.join_child` returns `.Ended(view)` when the entire encoded join reply fits in 256 KiB, including the envelope and escaped output. A larger terminal view produces `.TooLarge(handle)` for that same child. Both cases settle the join. The coordinator retains the complete view. An authorized host can read it with `session.outcome(handle)` or `plasmaflow.api.Gateway.inspect(handle)` outside workflow replay. Include `.TooLarge` in exhaustive matches and upgrade readers before recording that variant. Existing replies that fit keep their original bytes.
+
 | Policy | On parent cancellation | On parent completion |
 | --- | --- | --- |
 | `.Owned` | Propagate the request recursively. Await all attached outcomes. | Hold the terminal gate until every attached child settles. |
@@ -97,6 +99,7 @@ Submit `.Deliver(delivery)` once per source identity. The durable key is the tri
 BLOOD_NO_VERDICT_CACHE=1 blood test packages/coordination packages/triggers packages/bridge --engine vm --frozen
 BLOOD_NO_VERDICT_CACHE=1 blood test packages/coordination packages/triggers packages/bridge --engine native --release --frozen
 blood run memorycheck.main --release --frozen
+blood run remotecoordinationcheck.main --release --frozen
 blood run sqlitecheck.main --release --frozen
 blood bench packages/coordination packages/triggers --frozen --samples 9 --warmup-ms 100 --min-ms 100
 ```
@@ -106,8 +109,11 @@ Use the [disposable PostgreSQL instructions](storage.md#run-the-contracts) for `
 | Production refinement | States | Edges | Depth | Domain and negative control |
 | --- | ---: | ---: | ---: | --- |
 | [FIFO allocation](../packages/coordination/refinement_tests.blood) | 71 | 304 | 8 | Three ordered tickets, capacities one and two, three distinct deadlines, release, cancellation, revocation and reconstruction. A mutant accepts a stale or waiting writer. |
-| [Child ownership](../packages/coordination/child_refinement_tests.blood) | 14 | 30 | 6 | One attached child, authorization, launch, refusal, cancellation, terminal observation and reconstructed prefixes. A mutant drops an unresolved authorized child. |
+| [Child ownership](../packages/coordination/child_refinement_tests.blood) | 14 | 30 | 6 | One attached child, authorization, launch, refusal, cancellation, terminal observation and reconstructed prefixes. Mutants drop an unresolved child, admit before launch, ignore cancellation or lose a known parent. |
+| [Child join size](../packages/bridge/join_refinement_tests.blood) | 1 | 12 | 1 | Three encoded sizes around the limit crossed with the requested child, wrong run, wrong program and unfinished child. Mutants reject an exact fit, ignore encoding overhead or redirect the handle. |
 | [Schedule boundaries](../packages/triggers/schedule_refinement_tests.blood) | 1 | 324 | 1 | Two nine-millisecond windows at the ends of the unsigned clock, three intervals, three cursor positions, nine observation times and both missed-tick policies. Independent enumeration checks the due instant and omitted count. A mutant discards the omitted count. |
 | [Overlap selection](../packages/triggers/overlap_tests.blood) | 1 | 8 | 1 | Every policy crossed with both occupancy values. A mutant launches an immediate replacement. |
+
+The [join boundary exercise](../integration/remotecoordination/join_size.blood) reopens embedded and remote parents against a memory journal. It checks nested, escaped results one byte below the limit, exactly at it and one byte above it. Each case verifies the settled parent and the original child view.
 
 Each check requires an exhausted graph, a proved implementation refinement and a violated mutant. The FIFO snapshot retains the surviving tickets and grants. Recovery reconstructs their production indexes and checks the owner, deadline and queue membership. The child check reconstructs typed decisions and compares the cursor against every expected outbox state. The [live scheduling exercise](../integration/coordination/scheduling.blood) checks replacement cleanup, lost expiry acknowledgements and promotions behind the cursor. The schedule check bounds clock values and intervals. The overlap check covers the selector alone. Arbitrary histories, unbounded contention, cross-stream failure interleavings, storage isolation and external resource fencing remain separate obligations.

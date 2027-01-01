@@ -12,17 +12,31 @@ priv fn write(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store
 }
 
 /// The exact prior request is recoverable even after a later transition. This never grants a send.
-pub fn resolve(request: Mutation) -> Option<plasmaflow.store.Commit>
+pub fn resolve(request: Mutation, parent: Option<plasmaflow.api.Handle> = .None) -> Option<plasmaflow.store.Commit>
     needs { plasmaflow.store.Journal } fails { Error } {
     let prior = plasmaflow.store.Journal.lookup(request.expected.run, request.command) catch {
         reason => fail .Storage(reason),
     }
     let .Some(row) = prior else { return .None }
+    .Some(compare_command(row, request, parent)?)
+}
+
+priv fn compare_command(row: plasmaflow.store.Record, request: Mutation, parent: Option<plasmaflow.api.Handle>)
+    -> plasmaflow.store.Commit fails { Error } {
     let change = plasmaflow.store.Change {
-        expected: request.expected, command: request.command, event: encode(request)?,
+        expected: request.expected, command: request.command, event: encode_mutation(request, parent)?,
         wake_at: row.wake_at, replace_worker: request.event.replaces(),
     }
-    .Some(row.receipt().replay(change))
+    row.receipt().replay(change)
+}
+
+priv fn parent_after(session: Session, request: Mutation, binding: Option<plasmaflow.api.Handle>)
+    -> Option<plasmaflow.api.Handle> fails { Error } {
+    let .Some(parent) = binding else { return session.parent }
+    let max = std.i64.MAX.to_u64()
+    if session.parent.is_some() || request.worker == 0 || parent.run == 0
+        || parent.run == session.fence().run || parent.run > max || parent.program > max { fail .InvalidPayload }
+    binding
 }
 
 priv fn prepare(session: Session, move request: Mutation) -> plasmaflow.engine.Update fails { Error } {
@@ -35,16 +49,17 @@ priv fn prepare(session: Session, move request: Mutation) -> plasmaflow.engine.U
     }
 }
 
-pub fn Session.apply(mut session: Session, move request: Mutation) -> Applied
-    needs { plasmaflow.store.Journal } fails { Error } {
+pub fn Session.apply(mut session: Session, move request: Mutation, binding: Option<plasmaflow.api.Handle> = .None)
+    -> Applied needs { plasmaflow.store.Journal } fails { Error } {
     if request.expected.run != session.fence().run { fail .UnknownRun }
     if request.expected != session.fence() {
-        if resolve(request)? is .Some(receipt) { return Applied { receipt, permit: .None } }
+        if resolve(request, binding)? is .Some(receipt) { return Applied { receipt, permit: .None } }
     }
-    let event = encode(request)?
+    let parent = parent_after(session, request, binding)?
+    let event = encode_mutation(request, binding)?
     let replace_worker = request.event.replaces()
     let command = request.command
-    let used = budget(session, request.event, event.len())?
+    let used = budget(session, request, event.len(), binding.is_some())?
     let update = prepare(session, move request)?
     let change = plasmaflow.store.Change {
         expected: session.fence(), command, event, wake_at: update.wake_at(), replace_worker,
@@ -54,6 +69,7 @@ pub fn Session.apply(mut session: Session, move request: Mutation) -> Applied
     let answer = update.operation_answer()
     let permit = session.run.accept(move update, receipt) catch { _ => fail .Corrupt }
     session.usage = used
+    session.parent = parent
     Applied { receipt, permit, answer }
 }
 
@@ -79,11 +95,11 @@ priv fn runner_key(expected: plasmaflow.types.Fence) -> u64 fails { Error } {
 
 /// Scheduler commands have a unique key at each revision. A stale sender must
 /// reload the committed prefix, even when its proposed bytes were identical.
-pub fn Session.advance(mut session: Session, at_ms: u64, move event: plasmaflow.engine.Event, worker: u64 = 0)
-    -> Applied needs { plasmaflow.store.Journal } fails { Error } {
+pub fn Session.advance(mut session: Session, at_ms: u64, move event: plasmaflow.engine.Event, worker: u64 = 0,
+    parent: Option<plasmaflow.api.Handle> = .None) -> Applied needs { plasmaflow.store.Journal } fails { Error } {
     let expected = session.fence()
     let command = runner_key(expected)?
-    let applied = session.apply(.{ expected, command, at_ms, event, worker })?
+    let applied = session.apply(.{ expected, command, at_ms, event, worker }, parent)?
     if !(applied.receipt is .Fresh(_)) {
         let _ = Applied.passive(move applied)?
         fail .Rejected(.WrongExecution)

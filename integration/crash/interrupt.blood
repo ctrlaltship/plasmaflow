@@ -1,0 +1,47 @@
+namespace crash
+
+/// A stage names a protocol boundary, independent of the number of journal writes.
+@derive(Copy, Eq, Show, std.Json, std.Variants)
+priv enum Stage {
+    Lease, BeforeClaim, Grant, Body, Confirmation, Effect, Observation, Join, Completion,
+}
+
+@derive(Copy, Eq)
+priv enum Recovery { Dispatch, Absent, Recorded, Settled, Complete }
+
+priv fn recovery(stage: Stage) -> Recovery {
+    match stage {
+        .Lease | .BeforeClaim => .Dispatch,
+        .Grant | .Body | .Confirmation => .Absent,
+        .Effect => .Recorded,
+        .Observation | .Join => .Settled,
+        .Completion => .Complete,
+    }
+}
+
+priv fn stop_at(stage: Stage, method: plasmaflow.tasks.Method) -> bool {
+    match stage {
+        .Lease => method is .Act { action: .Lease(.Claim(_)), .. },
+        .BeforeClaim | .Grant => method is .Act { action: .ClaimTask(1), .. },
+        .Body => method is .Task { id: 1, .. },
+        .Confirmation => method is .Confirm(_),
+        .Effect => false,
+        .Observation => method is .Act { action: .Observe { .. }, .. },
+        .Join => method is .Act { action: .DriveGroup, .. },
+        .Completion => method is .Act { action: .Propose(.Return(_)), .. },
+    }
+}
+
+/// Discard an acknowledgment after a successful host call. The one pre-claim
+/// cut instead leaves a queued task with no execution or provider authority.
+priv layer Interrupt(stage: Stage): plasmaflow.transport.Workers
+    needs { plasmaflow.transport.Workers, std.sys.Process } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let stop = stop_at(stage, request.method)
+        if stop && stage == .BeforeClaim { std.sys.Process.exit(CUT_EXIT) }
+        let answer = plasmaflow.transport.Workers.dispatch(worker, payload)?
+        if stop { std.sys.Process.exit(CUT_EXIT) }
+        move answer
+    }
+}

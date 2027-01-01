@@ -8,15 +8,22 @@ priv const TIMEOUT_NS: u64 = 30000000000
 @derive(Show)
 pub struct Failure { pub rule: str }
 
-@derive(Copy, Eq, std.Json)
-priv enum Point { Before, After, Provider, Resume }
+@derive(Copy, Eq, Show, std.Json)
+priv enum Point { Before, After }
+
+@derive(Copy, Eq, Show, std.Json)
+priv enum Probe {
+    Journal { revision: u64, point: Point },
+    Provider,
+    Leased(Stage),
+}
 
 @derive(std.Json)
 pub struct Job {
     pub path: str,
     priv run: u64,
-    priv revision: u64,
-    priv point: Point,
+    priv probe: Probe,
+    priv resume: bool = false,
 }
 
 pub fn child() -> Option<Job> needs { std.sys.Env } fails { Failure } {
@@ -35,25 +42,33 @@ priv fn launch(job: Job, expected: u8) needs { std.sys.Process } fails { std.sys
     cmd.timeout_ns = TIMEOUT_NS
     let response = std.sys.Process.run_status(cmd)?
     if response.status != (std.sys.Exit.Code { code: expected }) || response.timed_out {
-        fail Failure { rule: "revision ${job.revision}, expected exit $expected: ${response.stderr}" }
+        fail Failure { rule: "${job.probe}, expected exit $expected: ${response.stderr}" }
     }
 }
 
-/// Each child is a new process and owns all of its connections. No database URL travels in argv.
+/// Each child owns its connections. No database URL travels in argv.
+priv fn interrupt(path: str, run: u64, probe: Probe)
+    needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let job = Job { path: path.clone(), run, probe }
+    launch(job, CUT_EXIT)?
+    job.resume = true
+    launch(job, 0)?
+}
+
 pub fn sweep(path: str, first: u64) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Failure } {
     let id = first
     for revision in 1..(WRITE_COUNT + 1) {
         for point in [Point.Before, Point.After] {
-            let job = Job { path: path.clone(), run: id, revision, point }
-            launch(job, CUT_EXIT)?
-            job.point = .Resume
-            launch(job, 0)?
+            interrupt(path, id, .Journal { revision, point })?
             id += 1
         }
     }
-    let probe = Job { path: path.clone(), run: id, revision: 0, point: .Provider }
-    launch(probe, CUT_EXIT)?
-    probe.point = .Resume
-    launch(probe, 0)?
-    std.sys.Stdio.write_out("Recovery passed · 17 process interruptions, one effect per workflow\n")?
+    interrupt(path, id, .Provider)?
+    let embedded = id - first + 1
+    let stages = Stage.values()
+    for stage in stages {
+        id += 1
+        interrupt(path, id, .Leased(stage))?
+    }
+    std.sys.Stdio.write_out("Recovery passed · $embedded embedded and ${stages.len()} leased process interruptions\n")?
 }

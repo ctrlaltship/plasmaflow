@@ -14,11 +14,15 @@ pub layer Host: plasmaflow.transport.Workers
 priv service Prefixes {
     fn take(worker: u64, handle: plasmaflow.api.Handle) -> Option<plasmaflow.durable.Session>
     fn retain(worker: u64, now: u64, move session: plasmaflow.durable.Session)
+    fn coordinator() -> plasmaflow.coordination.Session
+    fn preserve(move projection: plasmaflow.coordination.Session)
 }
 
 priv layer Uncached: Prefixes {
     fn take(_worker: u64, _handle: plasmaflow.api.Handle) -> Option<plasmaflow.durable.Session> { .None }
     fn retain(_worker: u64, _now: u64, move session: plasmaflow.durable.Session) { session.close() }
+    fn coordinator() -> plasmaflow.coordination.Session { plasmaflow.coordination.Session.new() }
+    fn preserve(move _projection: plasmaflow.coordination.Session) {}
 }
 
 priv fn execute(worker: u64, payload: str) -> str
@@ -29,15 +33,31 @@ priv fn execute(worker: u64, payload: str) -> str
     let request = plasmaflow.codec.decode<plasmaflow.tasks.Request>(payload, limit) catch { _ => fail .Invalid }
     if request.version != plasmaflow.tasks.FORMAT { fail .WrongVersion }
     let session = match request.method {
-        .Poll { program, limit: count } => return encode(poll(worker, program, count)?)?,
+        .Poll { program, limit: count } => return encode(poll(worker, program, .None, count)?)?,
+        .PollAfter { program, cursor, limit: count } => return encode(poll(worker, program, .Some(cursor), count)?)?,
         .Read(handle) => load(worker, handle)?,
-        .Page { expected, .. } | .Act { expected, .. } => current(worker, expected)?,
+        .Page { expected, .. } | .Act { expected, .. } | .Task { expected, .. }
+        | .Coordinate(expected) | .Confirm(expected) => current(worker, expected)?,
     }
     errdefer session.close()
-    let (now, response) = serve(mut session, worker, move request.method)?
-    let encoded = encode(response)?
+    let prior = session.fence()
+    let (now, encoded) = reply(mut session, worker, move request.method) catch {
+        error => {
+            // A lease can commit before coordinator follow, policy refresh
+            // or response encoding fails. Never report a losing claim then.
+            if session.fence() != prior { fail .UnknownCommit }
+            fail error
+        },
+    }
     Prefixes.retain(worker, now, move session)
     move encoded
+}
+
+priv fn reply(mut session: plasmaflow.durable.Session, worker: u64, move method: plasmaflow.tasks.Method)
+    -> (u64, str) needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Access, Prefixes }
+    fails { plasmaflow.api.Error } {
+    let (now, response) = serve(mut session, worker, move method)?
+    (now, encode(response)?)
 }
 
 priv fn encode(response: plasmaflow.tasks.Response) -> str fails { plasmaflow.api.Error } {
@@ -45,11 +65,13 @@ priv fn encode(response: plasmaflow.tasks.Response) -> str fails { plasmaflow.ap
     std.json.encode(response)
 }
 
-priv fn poll(worker: u64, program: u64, limit: u32) -> plasmaflow.tasks.Response
+priv fn poll(worker: u64, program: u64, cursor: Option<plasmaflow.store.Due>, limit: u32)
+    -> plasmaflow.tasks.Response
     needs { plasmaflow.store.Queue, plasmaflow.api.Clock, Access } fails { plasmaflow.api.Error } {
     Access.program(worker, program)?
+    if cursor is .Some(row) && !plasmaflow.tasks.valid_candidate(row, program) { fail .Invalid }
     let now = plasmaflow.api.Clock.now_ms()
-    let due = plasmaflow.store.Queue.due(program, now, limit) catch {
+    let due = plasmaflow.store.Queue.after(program, now, cursor, limit) catch {
         plasmaflow.store.Fault.OutOfRange => fail .Limit,
         plasmaflow.store.Fault.InvalidData => fail .Corrupt,
         _ => fail .Unavailable,
@@ -58,22 +80,40 @@ priv fn poll(worker: u64, program: u64, limit: u32) -> plasmaflow.tasks.Response
 }
 
 priv fn serve(mut session: plasmaflow.durable.Session, worker: u64, move method: plasmaflow.tasks.Method)
-    -> (u64, plasmaflow.tasks.Response) needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Access }
+    -> (u64, plasmaflow.tasks.Response) needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Access, Prefixes }
     fails { plasmaflow.api.Error } {
     match move method {
         .Read(_) => {
             let now = authorize(session, worker)?
-            (now, plasmaflow.tasks.Response.Receipt(receipt(session, now, true, .None)))
+            (now, plasmaflow.tasks.Response.Receipt(receipt(session, worker, now, true, .None)?))
+        },
+        .Task { expected, id } => {
+            let now = authorize(session, worker)?
+            let .Some(pending) = session.task(id) else { fail .Stale }
+            Access.operation(worker, session.start_request(), pending)?
+            (now, plasmaflow.tasks.Response.Task(.{ fence: expected, now_ms: now, pending }))
+        },
+        .Confirm(_) => {
+            let _ = authorize(session, worker)?
+            if session.paused() || session.status() == .Cancelling
+                || (session.status() != .Executing && session.claim_ids().is_empty()) { fail .Stale }
+            let _ = check_registry(session, .Work)?
+            let now = authorize(session, worker)?
+            (now, plasmaflow.tasks.Response.Receipt(receipt(session, worker, now, true, .None)?))
+        },
+        .Coordinate(_) => {
+            let committed = coordinate(mut session, worker)?
+            (committed.state.now_ms, plasmaflow.tasks.Response.Receipt(move committed))
         },
         .Page { offset, limit, .. } => {
             let now = authorize(session, worker)?
-            (now, plasmaflow.tasks.Response.Page(page(session, offset, limit)?))
+            (now, plasmaflow.tasks.Response.Page(page(session, worker, offset, limit)?))
         },
         .Act { action, .. } => {
             let committed = act(mut session, worker, move action)?
             (committed.state.now_ms, plasmaflow.tasks.Response.Receipt(move committed))
         },
-        .Poll { .. } => fail .Invalid,
+        .Poll { .. } | .PollAfter { .. } => fail .Invalid,
     }
 }
 
@@ -91,6 +131,7 @@ priv fn load(worker: u64, handle: plasmaflow.api.Handle) -> plasmaflow.durable.S
     let session = refresh(worker, handle) catch { reason => fail plasmaflow.durable.public_error(reason) }
     errdefer session.close()
     Access.admit(worker, session.start_request())?
+    admit_group(session, worker)?
     if session.pending() is .Some(pending) { Access.operation(worker, session.start_request(), pending)? }
     if session.retry() is .Some(retry) { Access.operation(worker, session.start_request(), retry)? }
     move session

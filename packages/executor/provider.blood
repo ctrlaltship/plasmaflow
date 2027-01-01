@@ -18,64 +18,13 @@ pub layer Local: plasmaflow.worker.Operations needs { Provider } {
     }
 }
 
-priv struct Report {
-    priv ticket: u64,
-    priv identity: plasmaflow.activation.Identity,
-    priv observation: plasmaflow.activation.Observation,
-    priv sent: bool,
-}
-
-priv fn abandon(move permit: plasmaflow.activation.Permit) {
-    let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
-}
-
-priv fn submit(inbox: std.sync.Channel<plasmaflow.activation.Permit>, move permit: plasmaflow.activation.Permit)
-    fails { plasmaflow.api.Error } {
-    match inbox.try_send(move permit) {
-        .Ok(_) => (),
-        .Err(.Full(item)) | .Err(.Closed(item)) => {
-            abandon(move item)
-            fail .Corrupt
-        },
+/// Keep embedded provider bindings usable by the shared callback pool.
+priv layer Forward: plasmaflow.callbacks.Provider needs { Provider } {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        Provider.execute(request)
     }
-}
 
-priv fn dispatch(ticket: u64, move permit: plasmaflow.activation.Permit) -> Report needs { Provider } {
-    let identity = permit.identity
-    let sent = !std.tasks.scope_cancelled()
-    let observation = if sent {
-        provide { Local } { plasmaflow.worker.dispatch(move permit) }
-    } else {
-        plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        Provider.reconcile(request)
     }
-    Report { ticket, identity, observation, sent }
-}
-
-/// A permit is enqueued before its fork. One ticket reserves one result cell,
-/// so neither side of a callback needs to wait for the journal owner.
-priv fn invoke(ticket: u64, inbox: std.sync.Channel<plasmaflow.activation.Permit>, replies: std.sync.Channel<Report>)
-    needs { Provider } {
-    let .Ok(permit) = move inbox.try_recv() else { replies.close(); return }
-    let report = dispatch(ticket, move permit)
-    if replies.try_send(move report) is .Err(_) { replies.close() }
-}
-
-priv linear struct Channels {
-    priv width: u64,
-    priv inbox: std.sync.Channel<plasmaflow.activation.Permit>,
-    priv replies: std.sync.Channel<Report>,
-}
-
-priv fn open_channels(width: u64) -> Channels {
-    Channels {
-        width,
-        inbox: std.sync.Channel.new<plasmaflow.activation.Permit>(width),
-        replies: std.sync.Channel.new<Report>(width),
-    }
-}
-
-priv fn close_channels(move channels: Channels) {
-    let Channels { inbox, replies, .. } = move channels
-    inbox.close_drain({ move item => abandon(move item) })
-    replies.release()
 }

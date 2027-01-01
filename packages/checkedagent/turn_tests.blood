@@ -1,0 +1,33 @@
+namespace plasmaflow.checkedagent
+
+/// Reuse the leased read and history pages of the manual owner tests.
+priv fn restored_turn(registry: plasmaflow.catalog.Registry, policy: PendingPolicy,
+    prefix: Prefix, mode: Recovery, budget: u64 = 1) -> Action fails { plasmaflow.api.Error } {
+    provide { plasmaflow.agent.Running, At(10), Members(.Clean), Replies(prefix, mode) } {
+        let session = plasmaflow.agent.read(config(), .{ run: SAMPLE_RUN, program: SAMPLE_PROGRAM })?
+        defer session.close()
+        let (_, action) = prepare_turn(registry, policy, mut session, budget)?
+        action
+    }
+}
+
+test "both scheduled policies check the exact pin and branch before recovering a leased operation" {
+    let registry = sample_registry()?
+    for policy in [PendingPolicy.Park, .Reconcile] {
+        for mode in [Recovery.Pending, .Deferred, .Retry] {
+            assert (try restored_turn(registry, policy, .ChangedPin, mode)) is .Err(.WrongVersion)
+            assert (try restored_turn(registry, policy, .General, mode)) is .Err(.WrongVersion)
+            assert (try restored_turn(registry, policy, .Rejected, mode)) is .Err(.Denied)
+            assert (try restored_turn(registry, policy, .Malformed, mode)) is .Err(.Corrupt)
+        }
+    }
+}
+
+test "only explicit recovery of an active pending operation may select a provider lookup" {
+    let registry = sample_registry()?
+    assert restored_turn(registry, .Reconcile, .Approved, .Pending)? is .Reconcile
+    assert restored_turn(registry, .Park, .Approved, .Pending)? is .Drive
+    assert restored_turn(registry, .Reconcile, .Approved, .Pending, 0)? is .Drive
+    assert restored_turn(registry, .Reconcile, .Approved, .Deferred)? is .Drive
+    assert restored_turn(registry, .Reconcile, .Approved, .Retry)? is .Drive
+}

@@ -74,7 +74,7 @@ The [reminder example](../examples/supervision) submits a workflow, parks it unt
 | Handle a failed or uncertain provider call | [Operations](operations.md), [operator evidence](resolution.md) and [manual retries](lineage.md) |
 | Run independent work at the same time | [Starts, races and joins](parallel.md) and the [native executor](executor.md) |
 | Start a child or protect a shared resource | [Coordination](coordination.md) |
-| Move a serial worker to another process on the same host | [Agent](agent.md) and [loopback transport](transport.md) |
+| Move a worker to another process on the same host | [Agent](agent.md) and [loopback transport](transport.md) |
 | Inspect a retained journal | [Read-only audit](audit.md) |
 | Review what is covered by proofs | [Verification ledger](proofs/index.md) and [remaining work](roadmap.md) |
 

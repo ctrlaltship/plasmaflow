@@ -5,8 +5,14 @@ pub enum Closure { Complete, Cancel, Revoke }
 
 pub fn Run.coordinated(run: Run) -> bool { run.coordinated }
 
+/// A host reauthorizes the original step before resolving a restored wait.
+pub fn Run.coordination_step(run: Run) -> Option<view plasmaflow.definition.Step> {
+    if run.phase is .Coordinating(step) { return .Some(step) }
+    .None
+}
+
 pub fn Run.obligation(run: Run) -> Option<view str> {
-    let .Coordinating(step) = run.phase else { return .None }
+    let .Some(step) = run.coordination_step() else { return .None }
     let .Coordinate(request) = step.action else { return .None }
     .Some(request)
 }

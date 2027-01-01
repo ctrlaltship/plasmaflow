@@ -1,0 +1,76 @@
+namespace remotecoordinationcheck
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Scenario {
+    DirectHost, CachedHost, Closing, Withdraw, Cancel, Denied, Interrupt, Replacement, Expiry, Contention, LeaseLoss, TransferCut,
+    InterruptedChild, LegacyChild, AdoptedChild, MissingParent, ChildCancelled, ChildReplaced, ChildConfirmed,
+}
+
+priv fn exercise(scenario: Scenario) fails { plasmaflow.api.Error, Failure } {
+    let counts = std.sync.Mutex.new(Counts {})
+    defer { let _ = std.sync.Mutex.into_inner(move counts) }
+    provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway,
+        plasmaflow.dispatch.Registered(programs()), plasmaflow.agent.Running, Packing(counts) } {
+        if scenario == .DirectHost {
+            provide { plasmaflow.dispatch.Host } { fulfil_order()? }
+        } else {
+            provide { plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: CACHE_BYTES }) } {
+                match scenario {
+                    .DirectHost | .CachedHost => fulfil_order()?,
+                    .Closing => complete_after_child()?,
+                    .Withdraw => withdraw()?,
+                    .Cancel => cancel_launch()?,
+                    .Denied => reject_unregistered()?,
+                    .Interrupt => interrupt_request()?,
+                    .Replacement => change_owner()?,
+                    .Expiry => expire_before_send()?,
+                    .Contention => contend()?,
+                    .LeaseLoss | .TransferCut => replace_after_expiry(scenario == .TransferCut)?,
+                    .InterruptedChild => interrupted_child()?,
+                    .LegacyChild => recover_unmarked(.Legacy)?,
+                    .AdoptedChild => recover_unmarked(.Independent)?,
+                    .MissingParent => reject_missing_parent()?,
+                    .ChildCancelled => before_child_send(.Cancel)?,
+                    .ChildReplaced => before_child_send(.Replace)?,
+                    .ChildConfirmed => conclusive_child()?,
+                }
+            }
+        }
+        let expected = match scenario {
+            .DirectHost | .CachedHost | .LegacyChild | .AdoptedChild => Counts { sends: 1 },
+            .Expiry | .ChildCancelled | .ChildReplaced => Counts { lookups: 1 },
+            _ => Counts {},
+        }
+        require(totals(counts) == expected, "wrong provider effects in $scenario")?
+        let restored = coordinator()?
+        require(restored.pending().is_empty() && restored.deadline().is_none(), "leaked work in $scenario")?
+    }
+}
+
+pub fn main() fails { Failure, std.sys.IoError } {
+    provide { std.sys.Host } {
+        for scenario in Scenario.values() {
+            exercise(scenario) catch {
+                Failure { rule } => {
+                    std.sys.Stdio.eprintln("$scenario failed ($rule)")
+                    fail Failure { rule }
+                },
+                reason => {
+                    std.sys.Stdio.eprintln("$scenario failed ($reason)")
+                    fail Failure { rule: "$scenario failed ($reason)" }
+                },
+            }
+        }
+        check_join_sizes() catch {
+            Failure { rule } => fail Failure { rule },
+            error => fail Failure { rule: "child result boundary ($error)" },
+        }
+        std.sys.Stdio.write_out("Remote lock, child ownership, cancellation and recovery checks passed\n")?
+        let result = benchmark() catch {
+            Failure { rule } => fail Failure { rule },
+            error => fail Failure { rule: "benchmark failed ($error)" },
+        }
+        std.sys.Stdio.write_out(std.json.encode(result))?
+        std.sys.Stdio.write_out("\n")?
+    }
+}

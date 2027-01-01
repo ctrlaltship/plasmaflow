@@ -72,7 +72,7 @@ priv fn guarded(session: plasmaflow.durable.Session, mut coordinator: plasmaflow
     now_ms: u64, move permit: plasmaflow.activation.Permit)
     -> plasmaflow.activation.Permit needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     if session.coordinated() {
-        confirm_authority(session, mut coordinator, now_ms) catch {
+        plasmaflow.bridge.confirm_authority(session, mut coordinator, now_ms) catch {
             reason => {
                 leave_pending(move permit)
                 fail reason

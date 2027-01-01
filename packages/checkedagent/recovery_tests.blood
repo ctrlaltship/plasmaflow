@@ -1,0 +1,105 @@
+namespace plasmaflow.checkedagent
+
+priv fn config() -> plasmaflow.agent.Config {
+    .{ worker: SAMPLE_WORKER, program: SAMPLE_PROGRAM, workflow: "release", version: "1", page_size: 1 }
+}
+
+priv fn restored_state() -> plasmaflow.tasks.State {
+    .{
+        view: .{
+            fence: .{ run: SAMPLE_RUN, program: SAMPLE_PROGRAM, revision: 5, epoch: 1 },
+            steps: 1, bytes: 42, status: .Executing, output: .None, deadline_ms: .None,
+        },
+        now_ms: 10, lease: .Some(.{ worker: SAMPLE_WORKER, expires_ms: 200 }),
+        pending: .Some(sample_pending()), deferred: false,
+    }
+}
+
+priv layer At(now: u64): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { now }
+}
+
+@derive(Copy, Eq)
+priv enum Prefix { Approved, Rejected, Malformed, ChangedPin, General }
+
+@derive(Copy, Eq)
+priv enum Recovery { Pending, Deferred, Retry }
+
+priv fn read_reply(prefix: Prefix, mode: Recovery)
+    -> plasmaflow.tasks.Receipt fails { plasmaflow.api.Error } {
+    let registry = sample_registry() catch { _ => fail .Corrupt }
+    let admission = registry.admit(sample_selector(), .{}, SAMPLE_RUN, .Checked) catch { _ => fail .Corrupt }
+    let start = admission.start_request().to_owned()
+    if prefix == .ChangedPin {
+        let other = registry.admit(sample_selector(), .{}, SAMPLE_RUN + 1, .Checked) catch { _ => fail .Corrupt }
+        start.input = other.start_request().input.clone()
+    }
+    if prefix == .General { start.profile = .General }
+    let state = restored_state()
+    if mode == .Deferred { state.deferred = true }
+    if mode == .Retry {
+        state.view.status = .Sleeping
+        state.view.deadline_ms = .Some(0)
+        state.pending = .None
+        state.retry = .Some(sample_pending())
+    }
+    .{ state, start: .Some(move start) }
+}
+
+priv layer Replies(prefix: Prefix, mode: Recovery): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != SAMPLE_WORKER { fail .Denied }
+        let rpc = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        let response: plasmaflow.tasks.Response = match rpc.method {
+            .Read(_) => .Receipt(read_reply(prefix, mode)?),
+            .Page { expected, offset, limit } => {
+                if expected != restored_state().view.fence || offset != 0 || limit != 1 { fail .Corrupt }
+                let answer = match prefix { .Approved => "true", .Rejected => "false", _ => "null" }
+                .Page(.{
+                    fence: expected, offset,
+                    entries: [.{ step: .{ name: "review", action: .Signal("vote") }, result: .Value(answer) }],
+                })
+            },
+            _ => fail .UnknownCommit,
+        }
+        std.json.encode(response)
+    }
+}
+
+priv fn recover(registry: plasmaflow.catalog.Registry, prefix: Prefix, mode: Recovery)
+    fails { plasmaflow.api.Error } {
+    provide { plasmaflow.agent.Running, At(10), Members(.Clean), Replies(prefix, mode) } {
+        let owner = read(registry, config(), .{ run: SAMPLE_RUN, program: SAMPLE_PROGRAM })?
+        owner.close()
+    }
+}
+
+test "a recovered descriptor must be the exact call on this branch before lookup or retry" {
+    let registry = sample_registry()?
+    for mode in [Recovery.Pending, .Deferred, .Retry] {
+        recover(registry, .Approved, mode)?
+        assert (try recover(registry, .Rejected, mode)) is .Err(.Denied)
+        assert (try recover(registry, .Malformed, mode)) is .Err(.Corrupt)
+    }
+}
+
+test "changing canonical pin bytes or the finite profile refuses a leased read" {
+    let registry = sample_registry()?
+    for prefix in [Prefix.ChangedPin, .General] {
+        assert (try recover(registry, prefix, .Pending)) is .Err(.WrongVersion)
+    }
+}
+
+test "losing local membership blocks renewal of a live lease" {
+    let registry = sample_registry()?
+    provide { plasmaflow.agent.Running, At(10), Members(.Clean), Replies(.Approved, .Pending) } {
+        let owner = read(registry, config(), .{ run: SAMPLE_RUN, program: SAMPLE_PROGRAM })?
+        defer owner.close()
+        provide { Revoked } {
+            assert (try owner.renew(500)) is .Err(.Denied)
+        }
+        assert owner.state() == restored_state()
+        assert (try owner.renew(500)) is .Err(.UnknownCommit)
+        assert (try owner.renew(500)) is .Err(.Stale)
+    }
+}

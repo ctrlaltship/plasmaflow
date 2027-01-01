@@ -48,6 +48,16 @@ priv fn child_result(move result: plasmaflow.coordination.Outcome) -> plasmaflow
     }
 }
 
+/// Validate before replacing a large view so a mismatched child cannot become
+/// a valid handle. Count the complete reply, including the escaped output.
+priv fn bounded_answer(request: plasmaflow.interrun.Request, move answer: plasmaflow.interrun.Answer)
+    -> plasmaflow.interrun.Answer fails { plasmaflow.coordination.Error } {
+    if !request.accepts(answer) { fail .Corrupt }
+    if plasmaflow.codec.encoded_size(answer) <= plasmaflow.codec.MAX_PAYLOAD_BYTES { return move answer }
+    if request is .Join(child) && answer is .Joined(.Ended(_)) { return .Joined(.TooLarge(child.handle)) }
+    fail .Limit
+}
+
 priv fn resolve(session: plasmaflow.coordination.Session, parent: plasmaflow.coordination.Owner,
     step: u64, ticket: u64, request: plasmaflow.interrun.Request) -> Option<plasmaflow.interrun.Answer>
     fails { plasmaflow.coordination.Error } {

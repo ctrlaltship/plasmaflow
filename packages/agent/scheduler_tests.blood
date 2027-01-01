@@ -1,0 +1,151 @@
+namespace plasmaflow.agent
+
+test "a scheduler validates the pin, lease, queue, budget and quiet delay at construction" {
+    let bad = binding()
+    bad.version = ""
+    assert (try Scheduler.new(move bad)) is .Err(.Invalid)
+    assert (try Scheduler.new(binding(), .{ ttl_ms: 0 })) is .Err(.Invalid)
+    assert (try Scheduler.new(binding(), .{ ttl_ms: 1 })) is .Err(.Invalid)
+    assert (try Scheduler.new(binding(), .{ ttl_ms: plasmaflow.leases.MAX_TTL_MS + 1 })) is .Err(.Invalid)
+    assert (try Scheduler.new(binding(), .{ queue_page_size: 0 })) is .Err(.Limit)
+    assert (try Scheduler.new(binding(), .{ queue_page_size: plasmaflow.store.MAX_DUE + 1 })) is .Err(.Limit)
+    assert (try Scheduler.new(binding(), .{ budget: 0 })) is .Err(.Limit)
+    assert (try Scheduler.new(binding(), .{ budget: MAX_TURN_BUDGET + 1 })) is .Err(.Limit)
+    assert (try Scheduler.new(binding(), .{ evidence: .Park(0) })) is .Err(.Limit)
+    assert (try Scheduler.new(binding(), .{ evidence: .Park(MAX_PARKED_EVIDENCE + 1) })) is .Err(.Limit)
+    assert (try Scheduler.new(binding(), .{ poll_ms: .Some(0) })) is .Err(.Invalid)
+    assert (try Scheduler.new(binding(), .{ poll_ms: .Some(std.i64.MAX.to_u64() + 1) })) is .Err(.Invalid)
+}
+
+test "quiet scans sleep until the requested instant and saturate at the storage ceiling" {
+    let scan = Scan {}
+    finish_scan(mut scan, 100, .Some(10))
+    assert scan.next == .At(110)
+    assert !scan_ready(mut scan, 109) && !scan_ready(mut scan, 90)
+    assert scan_ready(mut scan, 110)
+    let high = std.i64.MAX.to_u64()
+    finish_scan(mut scan, high - 1, .Some(high))
+    assert scan.next == .At(high)
+    assert scan_ready(mut scan, high)
+    finish_scan(mut scan, high, .Some(10))
+    assert scan.next == .Idle && !scan_ready(mut scan, high)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn take_notified(mut scan: Scan) -> Option<plasmaflow.store.Due> {
+    wake_scan(mut scan)
+    take_candidate(mut scan)
+}
+
+test "selecting a prepared candidate across notifications allocates nothing" {
+    let scan = Scan {}
+    for i in 0..plasmaflow.store.MAX_DUE.to_u64() {
+        let due = plasmaflow.store.Due { fence: fence(), at_ms: 90 }
+        due.fence.run += i
+        scan.page.push(due)
+    }
+    for i in 0..scan.page.len() {
+        let row = scan.page[i]
+        assert take_notified(mut scan) == .Some(row)
+        assert scan.after == .Some(row)
+    }
+    assert take_notified(mut scan).is_none()
+    finish_scan(mut scan, 100, .None)
+    assert scan.next == .Now && scan.after.is_none()
+    finish_scan(mut scan, 100, .None)
+    assert scan.next == .Idle
+}
+
+priv layer RunSlice: TurnHandler
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, Halt } {
+    fn run(mut session: Session, budget: u64) -> Progress fails { plasmaflow.api.Error } {
+        slice(mut session, budget)?
+    }
+}
+
+test "a failed page fetch suspends until explicitly resumed and cancellation is final" {
+    let scheduler = Scheduler.new(binding())?
+    let slot = Owner.new()
+    defer slot.close()
+    provide { Lost, At(100), Unknown, Running, RunSlice } {
+        assert (try scheduler.turn(mut slot)) == .Err(TurnError { cause: .UnknownCommit })
+        scheduler.notify()
+        assert scheduler.turn(mut slot)? == Turn { next: .Suspended }
+        scheduler.resume()
+        assert scheduler.next() == .Now
+        provide { Stopped } { assert scheduler.turn(mut slot)? == Turn { next: .Stopped } }
+        scheduler.notify()
+        scheduler.resume()
+        scheduler.stop()
+        assert scheduler.turn(mut slot)? == Turn { next: .Stopped }
+    }
+}
+
+priv layer Misreport(progress: Progress): TurnHandler {
+    fn run(mut _session: Session, _budget: u64) -> Progress fails { plasmaflow.api.Error } { progress }
+}
+
+test "callbacks cannot request a repeat without progress or report more than their budget" {
+    provide { Running, At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        for count in [0u64, 1u64] {
+            provide { Misreport(.{ reason: .Yielded, activations: count, dispatches: 0 }) } {
+                assert (try invoke_handler(mut session, 1)) is .Err(.Invalid)
+            }
+        }
+        provide { Misreport(.{ reason: .Blocked, activations: 2, dispatches: 0 }) } {
+            assert (try invoke_handler(mut session, 1)) is .Err(.Limit)
+        }
+        provide { Misreport(.{ reason: .Blocked, activations: 0, dispatches: 2 }) } {
+            assert (try invoke_handler(mut session, 1)) is .Err(.Limit)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn notify_owner(mut slot: Owner) -> bool {
+    if slot.next() != .At(150) || slot.handle() != .Some(target()) { return false }
+    slot.notify()
+    slot.next() == .Now
+}
+
+test "a prepared owner wakes without an allocation or a copied session" {
+    let slot = Owner.new()
+    defer slot.close()
+    slot.policy = .{ ttl_ms: 100, poll_ms: .None }
+    provide { At(100) } { retain_owner(mut slot, owner(parked())?)? }
+    assert notify_owner(mut slot)
+}
+
+test "a coordinated handoff preserves the exact lease without automatic renewals or release" {
+    let handoff = Progress { reason: .NeedsHandoff, activations: 0, dispatches: 0 }
+    provide { Running, At(100), Lost, Misreport(handoff) } {
+        let session = owner(parked())?
+        let slot = Owner.new()
+        let result = try run_handler(mut slot, move session)
+        assert result == .Ok((handoff, .None))
+        assert slot.handle() == .Some(target()) && slot.next() == .Suspended
+        slot.notify()
+        provide { At(HEARTBEAT) } { assert (try slot.turn()) == .Ok(Turn { next: .Suspended }) }
+        provide { Stopped } { assert (try slot.turn()) == .Ok(Turn { next: .Suspended }) }
+        let held = slot.take()
+        let .Some(current) = move held else { assert false; return }
+        defer current.close()
+        assert current.state().view.fence == fence() && current.usable
+    }
+}
+
+test "every live millisecond retains a renewal opportunity before exclusive expiry" {
+    for ttl in MIN_TURN_TTL_MS..18 {
+        for expiry in [100u64, std.i64.MAX.to_u64()] {
+            for age in 0..ttl {
+                let now = expiry - ttl + age
+                let at = renewal_deadline(now, expiry, ttl)
+                assert now <= at && at < expiry
+                assert at >= expiry - ttl / 2
+                assert (at == now) == (now == expiry - 1)
+            }
+        }
+    }
+}

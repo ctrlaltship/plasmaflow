@@ -1,0 +1,14 @@
+namespace plasmaflow.agent
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn validate_insert(before: plasmaflow.tasks.State, after: plasmaflow.tasks.State, id: u64)
+    fails { plasmaflow.api.Error } {
+    validate_group_change(before, .ClaimTask(id), after)?
+}
+
+test "validating the maximum live claim set does not allocate or copy any buffers" {
+    let (before, after, id) = claim_fixture(plasmaflow.tasks.MAX_CLAIMS)
+    validate_insert(before, after, id)?
+    assert (try validate_insert(before, after, id - 1)) is .Err(.Corrupt)
+    assert (try validate_insert(before, after, id + 1)) is .Err(.Corrupt)
+}

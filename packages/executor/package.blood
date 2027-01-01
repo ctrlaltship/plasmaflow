@@ -6,6 +6,7 @@ Package {
         Dep { name: "plasmaflow" }
         Dep { name: "plasmaflow.activation" }
         Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.callbacks" }
         Dep { name: "plasmaflow.coordination" }
         Dep { name: "plasmaflow.durable" }
         Dep { name: "plasmaflow.runner" }

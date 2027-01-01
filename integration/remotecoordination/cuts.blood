@@ -1,0 +1,134 @@
+namespace remotecoordinationcheck
+
+priv fn interrupted_turn(stream: u64, move point: journalfaults.Point, reason: plasmaflow.api.Error)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access }
+    fails { plasmaflow.api.Error, Failure } {
+    let session = plasmaflow.agent.read(config(), parent())?
+    defer session.close()
+    require(session.state().coordination == .Some(.Request), "unresolved child request disappeared")?
+    provide { journalfaults.Interrupt(.Run(stream), move point), plasmaflow.dispatch.Host } {
+        require((try drive(mut session, 1)) == .Err(reason), "wrong interruption result for stream $stream")?
+    }
+    require((try drive(mut session, 1)) is .Err(.Stale), "ambiguous worker session was reused")?
+}
+
+priv fn interrupt_request() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.store.Queue,
+    plasmaflow.api.Gateway, plasmaflow.dispatch.Access } fails { plasmaflow.api.Error, Failure } {
+    launch(.Join)?
+    let session = claim(config())?
+    defer session.close()
+    require(drive(mut session, 1)?.reason == .Yielded, "a committed request did not yield at budget")?
+    let fence = session.state().view.fence
+    provide { plasmaflow.dispatch.Registered([program(FIRST, false)]), plasmaflow.dispatch.Host } {
+        require((try plasmaflow.tasks.call(FIRST, .Coordinate(fence))) is .Err(.Denied),
+            "restored request bypassed grant revocation")?
+    }
+    require(coordinator()?.revision() == 0, "denied request touched the coordinator")?
+    interrupted_turn(plasmaflow.coordination.STREAM, .Before, .Unavailable)?
+    require(coordinator()?.revision() == 0, "uncommitted interruption advanced the coordinator")?
+    interrupted_turn(plasmaflow.coordination.STREAM, .After, .UnknownCommit)?
+    let projection = coordinator()?
+    require(projection.revision() == 1 && projection.pending() == [.Launch(shipment().handle)],
+        "interrupted acknowledgment lost the launch")?
+    interrupted_turn(parent().run, .Before, .Unavailable)?
+    require(plasmaflow.api.Gateway.inspect(parent())?.fence == fence, "parent changed before append")?
+    interrupted_turn(parent().run, .After, .UnknownCommit)?
+    let restored = plasmaflow.agent.read(config(), parent())?
+    defer restored.close()
+    require(restored.state().view.steps == 1 && restored.state().view.fence.revision == fence.revision + 1
+        && coordinator()?.revision() == 1, "interrupted request duplicated a journal mutation")?
+    require((try plasmaflow.tasks.call(FIRST, .Coordinate(fence))) is .Err(.Stale), "old fence was accepted")?
+    cancel()?
+    let cancelled = plasmaflow.agent.read(config(), parent())?
+    defer cancelled.close()
+    require(drive(mut cancelled)?.reason == .Terminal && cancelled.state().view.status == .Cancelled
+        && coordinator()?.outcome(shipment().handle) == .Some(.Withdrawn), "interrupted request leaked a child")?
+}
+
+priv fn reject_unregistered() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    launch(.Join)?
+    let session = claim(config())?
+    defer session.close()
+    let expected = session.state().view.fence
+    let forged = plasmaflow.api.Start { input: "43", ..shipment() }
+    let attempts: Vec<plasmaflow.interrun.Request> = [
+        .Start { start: forged, policy: .Owned }, .Start { start: shipment(), policy: .Detached },
+        .Latest { subject: "stock", start: shipment() }, .Acquire(.{ name: "private", expires_ms: INITIAL_MS }),
+        .Write { grant: .{ ticket: 1, epoch: expected.epoch }, value: "42" },
+        .Cancel(.{ handle: shipment().handle, address: "workflow/0" }),
+    ]
+    for attempt in attempts {
+        let method = plasmaflow.tasks.Method.Act {
+            expected, action: .Propose(.Request(.{ name: "extra", action: .Coordinate(std.json.encode(attempt)) })),
+        }
+        require((try plasmaflow.tasks.call(FIRST, move method)) is .Err(.Denied), "unauthorized coordination")?
+    }
+    require((try plasmaflow.tasks.call(FIRST, .Coordinate(expected))) is .Err(.Stale),
+        "worker manufactured an obligation")?
+    require(plasmaflow.api.Gateway.inspect(parent())?.fence == expected && coordinator()?.revision() == 0,
+        "rejected requests moved a journal")?
+}
+
+priv fn reserve_stock() -> plasmaflow.agent.Session needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    launch(.Fulfil)?
+    let holder = claim(config())?
+    errdefer holder.close()
+    require(drive(mut holder, 4)?.reason == .Yielded && coordinator()?.deadline() == .Some(EXTENDED_MS),
+        "acquisition did not retain the inventory ticket")?
+    move holder
+}
+
+priv fn change_owner() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    let holder = reserve_stock()?
+    holder.release()?
+    require(coordinator()?.deadline().is_none(), "lease release left an eligible ticket")?
+    let successor = claim(config(SECOND))?
+    defer successor.close()
+    require((try drive(mut successor)) is .Err(.Stale), "successor inherited a previous grant")?
+    cancel()?
+    let cleanup = plasmaflow.agent.read(config(SECOND), parent())?
+    defer cleanup.close()
+    require(drive(mut cleanup)?.reason == .Terminal && cleanup.state().view.status == .Cancelled
+        && coordinator()?.drained(parent()), "revocation prevented cancellation")?
+}
+
+/// Delay the confirmation RPC until the exact exclusive lock deadline. A
+/// lookup remains legal so the host can settle the unexecuted obligation.
+priv layer ExpireBeforeSend: plasmaflow.transport.Workers
+    needs { plasmaflow.transport.Workers, plasmaflow.store.Journal, plasmaflow.store.Queue,
+        plasmaflow.dispatch.Access } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let rpc = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        if rpc.method is .Confirm(_) {
+            provide { Time(EXTENDED_MS), plasmaflow.dispatch.Host } {
+                return plasmaflow.transport.Workers.dispatch(worker, payload)?
+            }
+        }
+        plasmaflow.transport.Workers.dispatch(worker, payload)?
+    }
+}
+
+priv fn expire_before_send() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.store.Queue,
+    plasmaflow.api.Gateway, plasmaflow.dispatch.Access } fails { plasmaflow.api.Error, Failure } {
+    launch(.Fulfil)?
+    let session = claim(config())?
+    defer session.close()
+    provide { ExpireBeforeSend } {
+        require((try drive(mut session)) is .Err(.Stale), "expired gate allowed a provider send")?
+    }
+    provide { Time(EXTENDED_MS), plasmaflow.durable.TimedGateway, plasmaflow.dispatch.Host } {
+        cancel()?
+        let cleanup = plasmaflow.agent.read(config(), parent())?
+        defer cleanup.close()
+        require(cleanup.state().pending.is_some(), "uncertain attempt was erased")?
+        require(plasmaflow.agent.reconcile(mut cleanup, 1)? == 0, "cancellation retried a lost send")?
+        require(drive(mut cleanup)?.reason == .Terminal && cleanup.state().view.status == .Cancelled,
+            "expired reservation prevented cleanup")?
+    }
+}

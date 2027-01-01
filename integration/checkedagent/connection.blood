@@ -1,0 +1,55 @@
+namespace checkedagentcheck
+
+priv linear struct Keys {
+    priv worker: plasmaflow.transport.Credential,
+    priv controller: plasmaflow.transport.Credential,
+}
+
+priv fn close_keys(move keys: Keys) {
+    let Keys { worker, controller } = move keys
+    worker.close()
+    controller.close()
+}
+
+priv fn issue(mut registry: plasmaflow.transport.Registry, id: u64, role: plasmaflow.transport.Role)
+    -> plasmaflow.transport.Credential needs { std.sys.Random } fails { plasmaflow.api.Error } {
+    let secret = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch { _ => fail .Unavailable }
+    registry.add(role, plasmaflow.transport.Credential.new(id, secret.clone())?)?
+    plasmaflow.transport.Credential.new(id, move secret)?
+}
+
+priv fn endpoints(mut registry: plasmaflow.transport.Registry) -> Keys
+    needs { std.sys.Random } fails { plasmaflow.api.Error } {
+    let worker = issue(mut registry, WORKER, .Worker)?
+    errdefer worker.close()
+    let controller = issue(mut registry, CONTROLLER, .Client(.Run(handle(CANCELLED))))?
+    Keys { worker, controller }
+}
+
+priv fn transfer(channel: std.sync.Channel<Keys>, move keys: Keys) fails { plasmaflow.api.Error } {
+    match channel.try_send(move keys) {
+        .Ok(_) => (),
+        .Err(.Full(item)) | .Err(.Closed(item)) => { close_keys(move item); fail .Unavailable },
+    }
+}
+
+priv fn worker(port: u16, channel: std.sync.Channel<Keys>, stop: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+    defer stop.cancel()
+    let keys = channel.recv() catch { _ => fail Failure { rule: "missing worker credentials" } }
+    defer close_keys(move keys)
+    let endpoint = plasmaflow.loopback.Endpoint { port, timeout_ms: 10000 }
+    let effects = std.sync.Mutex.new(Effects {})
+    defer { let _ = std.sync.Mutex.into_inner(move effects) }
+    provide {
+        Clock, plasmaflow.agent.Watch(stop), Inventory(effects), Provider(effects),
+        plasmaflow.loopback.Workers(endpoint, keys.worker), plasmaflow.loopback.Gateway(endpoint, keys.controller),
+    } {
+        scenarios(effects) catch {
+            Failure { rule } => fail Failure { rule },
+            error => fail Failure { rule: "checked endpoint $error" },
+        }
+    }
+    let totals = effects.with({ mut state => state })
+    require(totals == Effects { reviews: 9, shipments: 3, lookups: 6, lookup_revoked: true }, "unexpected provider effects")?
+}

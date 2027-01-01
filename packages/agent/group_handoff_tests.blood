@@ -1,0 +1,182 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum HandoffPoint { Ready, Waiting, Timer, Serial, Deferred, Retry }
+
+@derive(Copy, Eq)
+priv struct HandoffCase {
+    priv point: HandoffPoint,
+    priv claim: bool,
+    priv budget: u64,
+}
+
+priv fn blocked_group(claim: bool, denied: Option<u64>) -> plasmaflow.tasks.Group {
+    let claims: Vec<plasmaflow.tasks.Claim> = []
+    if claim { claims.push(.{ id: 1, execution: 4, cancelling: false }) }
+    .{ active: claims.len() + 1, offer: .None, denied, claims, drive: false }
+}
+
+priv fn handoff_state(item: HandoffCase, hide: bool) -> plasmaflow.tasks.State {
+    let state = match item.point {
+        .Ready => ready(),
+        .Waiting => queued_task(.Claim),
+        .Timer => prior(.Timer),
+        .Serial => pending(),
+        .Deferred => prior(.Resume),
+        .Retry => prior(.Wake),
+    }
+    let marker: Option<u64> = if hide { .None } else { .Some(2) }
+    state.group = .Some(blocked_group(item.claim, marker))
+    move state
+}
+
+test "a denied head obeys the same capacity and ownership constraints as an offer" {
+    let state = queued_task(.Claim)
+    let group = blocked_group(true, .Some(2))
+    validate_group(group, state.view, request())?
+    for id in [0u64, 1u64, request().limits.steps + 1] {
+        assert (try validate_group(blocked_group(true, .Some(id)), state.view, request())) is .Err(.Corrupt)
+    }
+    let narrow = request()
+    narrow.limits.parallelism = 1
+    assert (try validate_group(group, state.view, narrow)) is .Err(.Corrupt)
+    state.group = .Some(group.clone())
+    state.coordination = .Some(.Request)
+    assert (try validate_state(state, request())) is .Err(.Corrupt)
+    state.coordination = .None
+    state.view.paused = true
+    assert (try validate_state(state, request())) is .Err(.Corrupt)
+    group.offer = .Some(.{ id: 2, operation: work().operation.clone() })
+    assert (try validate_group(group, ready().view, request())) is .Err(.Corrupt)
+}
+
+test "a live grant can hide or restore only the same queue head at a fixed fence" {
+    provide { At(100) } {
+        let session = owner(queued_task(.Claim))?
+        defer session.close()
+        let next = queued_task(.Claim)
+        next.group = .Some(blocked_group(true, .Some(2)))
+        unchanged(mut session, move next)?
+        assert restricted(session)
+        unchanged(mut session, queued_task(.Claim))?
+        assert !restricted(session)
+        let substituted = queued_task(.Claim)
+        let group = blocked_group(true, .None)
+        let operation = work().operation.clone()
+        operation.input = "22"
+        group.offer = .Some(.{ id: 2, operation: move operation })
+        substituted.group = .Some(move group)
+        assert (try unchanged(mut session, move substituted)) is .Err(.Stale)
+        let wrong = queued_task(.Claim)
+        wrong.group = .Some(blocked_group(true, .Some(3)))
+        assert (try unchanged(mut session, move wrong)) is .Err(.Stale)
+        let changed = queued_task(.Claim)
+        changed.group = .Some(blocked_group(true, .Some(2)))
+        changed.view.fence.epoch += 1
+        assert (try unchanged(mut session, move changed)) is .Err(.Stale)
+    }
+}
+
+priv layer RefusedPage: plasmaflow.transport.Workers {
+    fn dispatch(_worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        if request.method is .Page { .. } { fail .Denied }
+        fail .UnknownCommit
+    }
+}
+
+test "a refused replay preserves recovery rights and cannot issue a callback" {
+    provide { At(100), Running, RefusedPage, Unknown } {
+        for claim in [false, true] {
+            let state = ready()
+            state.view.steps = 3
+            state.group = .Some(blocked_group(claim, .None))
+            let session = owner(move state)?
+            defer session.close()
+            let stop = if claim { Stop.NeedsEvidence } else { Stop.NeedsHandoff }
+            let progress = slice(mut session, 1)?
+            assert progress == Progress { reason: stop, activations: 0, dispatches: 0 }
+            assert session.usable && restricted(session) && due_action(session).is_none()
+            provide { Lost } { assert slice(mut session, 1)? == progress }
+            provide { Pages(.Short) } { load_history(mut session)? }
+            assert !restricted(session)
+        }
+    }
+}
+
+@derive(Copy)
+priv struct HandoffContract {}
+
+impl verify.Model<bool, HandoffCase> for HandoffContract {
+    fn init(_spec: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_spec: Self, _state: bool, mut out: Vec<HandoffCase>) {
+        for point in HandoffPoint.values() {
+            for claim in [false, true] {
+                for budget in [0u64, 1u64] { out.push(.{ point, claim, budget }) }
+            }
+        }
+    }
+
+    fn step(_spec: Self, state: bool, _item: HandoffCase) -> Option<bool> { .Some(state) }
+    fn check(_spec: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<HandoffCase> for HandoffContract {
+    fn action_name(_spec: Self, item: HandoffCase) -> str { "${item.point} claim ${item.claim} budget ${item.budget}" }
+}
+
+priv fn handoff_progress(item: HandoffCase, hide: bool) -> Progress fails { plasmaflow.api.Error } {
+    // Every RPC fails. A request to replay a restricted history would fail the refinement.
+    provide { At(100), Running, Lost, Unknown } {
+        let session = owner(handoff_state(item, hide))?
+        defer session.close()
+        slice(mut session, item.budget)?
+    }
+}
+
+@derive(Copy)
+priv struct HandoffDriver {
+    priv hide: bool,
+    priv result: Option<Progress> = .None,
+}
+
+impl verify.Sut<bool, HandoffCase> for HandoffDriver {
+    fn reset(mut sut: Self) { sut.result = .None }
+    fn apply(mut sut: Self, item: HandoffCase) fails { verify.Refused } {
+        sut.result = match try handoff_progress(item, sut.hide) {
+            .Ok(progress) => .Some(progress),
+            .Err(_) => .None,
+        }
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for HandoffDriver {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _snap: bool) { sut.result = .None }
+}
+
+priv fn expected_handoff(item: HandoffCase) -> Progress {
+    let reason = if item.claim || item.point == .Serial { Stop.NeedsEvidence } else { Stop.NeedsHandoff }
+    .{ reason, activations: 0, dispatches: 0 }
+}
+
+priv fn prove_handoff(hide: bool) -> verify.Proof<HandoffCase> needs { std.test.Asserts } {
+    let spec = verify.spec<HandoffContract, bool, HandoffCase>(HandoffContract {})
+    let found = spec.try_explore(.{ name: "restricted queue heads" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 24, depth: 1, .. } }
+    let driver = HandoffDriver { hide }
+    spec.try_refine_out(
+        found.space, mut driver, .{ name: "evidence before handoff" },
+        { state => state },
+        { _prior, item, sut => sut.result == .Some(expected_handoff(item)) },
+    )
+}
+
+test "a worker with a denied head reports obligations or hands off without replaying" {
+    prove_handoff(false).assert_proved()
+    verify.breaks("missing restriction", prove_handoff(true), kind: .Some(.ConformOutput)).assert_caught()
+}

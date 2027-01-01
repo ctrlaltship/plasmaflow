@@ -46,22 +46,26 @@ priv fn cleanup(session: Session, event: plasmaflow.engine.Event) -> bool {
     }
 }
 
-priv fn budget(session: Session, event: plasmaflow.engine.Event, size: u64) -> Usage fails { Error } {
+priv fn budget(session: Session, request: Mutation, size: u64, adopting: bool) -> Usage fails { Error } {
     let limits = session.request.limits
     let used = session.usage
-    if cleanup(session, event) {
+    if cleanup(session, request.event) {
         used.cleanup = charge(used.cleanup, size, cleanup_limit(limits))?
         return used
     }
     // Replacement owners cannot spend the reserved receipt and result bytes.
-    if session.status() == .Cancelling && event is .Lease(_) | .Handoff {
+    if session.status() == .Cancelling && request.event is .Lease(_) | .Handoff {
         used.recovery = charge(used.recovery, size, RECOVERY_BYTES)?
         return used
     }
     used.work = charge(used.work, size, limits.bytes)?
-    if administrative(event) {
+    // A late parent can be discovered on a work event. Only its extra
+    // envelope belongs to the administrative allowance in that case.
+    let admin = administrative(request.event)
+    if admin || adopting {
         let allowance = limits.administrative_bytes ?? limits.bytes
-        used.administrative = charge(used.administrative, size, allowance)?
+        let reserved = if admin { size } else { size - encode(request)?.len() }
+        used.administrative = charge(used.administrative, reserved, allowance)?
     }
     used
 }

@@ -15,7 +15,16 @@ priv fn load_history(mut session: Session)
         session.usable = false
         let expected = session.state.view.fence
         let offset = session.history.len()
-        let reply = plasmaflow.tasks.call(session.config.worker, .Page { expected, offset, limit })?
+        let reply = plasmaflow.tasks.call(session.config.worker, .Page { expected, offset, limit }) catch {
+            plasmaflow.api.Error.Denied => {
+                // A definitive refusal of an immutable page leaves the
+                // current fence intact for evidence and lease release.
+                session.replay_denied = true
+                session.usable = true
+                fail .Denied
+            },
+            error => fail error,
+        }
         let .Page(page) = move reply else { fail .Corrupt }
         if page.fence != expected { fail .Stale }
         if page.offset != offset || page.entries.is_empty() || page.entries.len() > limit.to_u64() { fail .Corrupt }
@@ -24,6 +33,7 @@ priv fn load_history(mut session: Session)
     }
     check_running()?
     live(mut session)?
+    session.replay_denied = false
 }
 
 priv fn append_entries(mut session: Session, move entries: Vec<plasmaflow.history.Entry>)

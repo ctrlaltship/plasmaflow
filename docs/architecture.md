@@ -19,7 +19,9 @@ The [onboarding workflow](../examples/onboarding) uses virtual time. The [superv
 | Storage | Memory for rehearsal, SQLite or PostgreSQL for process recovery | A shared journal with conditional writes per stream |
 | Shutdown | Stop intake, drain workers, then release the store | Withdraw capacity, finish or relinquish leases, then close listeners and connections |
 
-A single machine can host all roles. The application supplies the store, operation handlers, clock and resource limits. The SDK has no database access. The [loopback adapter](transport.md) and [TLS adapter](tls.md) share one authenticated protocol. The [distributed example](distributed-example.md) gives each process a different credential. Its [remote worker](agent.md) handles serial operations and waits. The [concurrent executor](executor.md) and [cross-run coordinator](coordination.md) currently run on the embedded path.
+A single machine can host all roles. The application supplies the store, operation handlers, clock and resource limits. The SDK has no database access. The [loopback adapter](transport.md) and [TLS adapter](tls.md) share one authenticated protocol. The [distributed example](distributed-example.md) gives each process a different credential.
+
+The [remote scheduler](remote-scheduling.md) owns queue traversal. A worker slot keeps a live lease when the workflow must retain a lock. A [checked agent](remote-admission.md) restores the pinned finite program and rechecks provider access. A general agent can run [parallel operations](remote-parallel.md), hold locks and [launch owned children](remote-coordination.md). Both the [embedded executor](executor.md) and remote agent use the same scoped callback pool. Only the session owner updates history.
 
 ## Where decisions happen
 
@@ -32,12 +34,18 @@ flowchart TD
     Check --> Worker["Worker"]
     App["Application client"] --> Gateway["Gateway"]
     Catalog -->|Pinned start| Gateway
-    Agent["Remote agent"] -->|Authenticated RPC| Transport["Loopback or TLS listener"]
+    Scheduler["Remote scheduler"] --> Owner["Lease owner"]
+    Owner --> Agent["Remote agent"]
+    Catalog --> CheckedAgent["Checked agent"]
+    CheckedAgent --> Agent
+    Agent -->|Authenticated RPC| Transport["Loopback or TLS listener"]
     Transport --> Gateway
     Transport --> Dispatcher["Lease and task dispatcher"]
     Agent --> Worker
     Supervisor["Local supervisor"] --> Runner["Runner"]
     Executor["Concurrent executor"] --> Runner
+    Executor --> Callbacks["Scoped provider callbacks"]
+    Agent --> Callbacks
     Runner --> Worker
     Worker --> SDK["Workflow and SDK"]
     SDK --> Runtime["Runtime and borrowed history"]
@@ -45,6 +53,7 @@ flowchart TD
     Gateway --> Durable["Durable session"]
     Runner --> Durable
     Dispatcher --> Durable
+    Dispatcher --> Bridge
     Durable --> Engine["Pure transition rules"]
     Durable --> Journal["Journal and due queue"]
     Bridge --> Journal
@@ -62,8 +71,9 @@ flowchart TD
 2. **Claim.** An eligible worker polls for work and requests a lease. The engine persists a new epoch before returning a snapshot. The worker must have the exact version on that snapshot.
 3. **Replay.** The worker calls the function from the beginning with a fresh SDK context. The runtime consumes matching results and completion ordinals. When it reaches new work, it returns a proposal. A mismatch stops the activation.
 4. **Commit.** The engine checks identity, current revision, lease, cancellation, permissions and budgets. One transaction appends facts, advances the run and stores all resulting wake-ups and receipts. Only a fresh authorization can start an external effect.
-5. **Observe.** The worker reports a result or submits evidence about an interrupted operation. The engine commits the outcome before making it visible to replay. A timer or signal advances the run in a journal transaction. Child completions cross from the coordinator through a recoverable handoff.
-6. **Close.** The engine closes admission of new work, resolves live operations, releases owned resources and publishes the terminal result. A projection can lag without changing execution.
+5. **Confirm.** The remote worker revalidates the exact fence and provider authority. A task lookup can describe work but cannot authorize another execution. After confirmation the provider must still fence delayed effects.
+6. **Observe.** The worker reports a result or submits evidence about an interrupted operation. The engine commits the outcome before making it visible to replay. A timer or signal advances the run in a journal transaction. Child completions cross from the coordinator through a recoverable handoff.
+7. **Close.** The engine closes admission of new work, resolves live operations, releases owned resources and publishes the terminal result. A projection can lag without changing execution.
 
 ```mermaid
 sequenceDiagram
@@ -82,6 +92,9 @@ sequenceDiagram
     E->>S: Authorize operation
     S-->>E: Fresh commit
     E-->>W: Single permission
+    W->>E: Confirm acknowledged fence
+    E->>S: Check owner and reservations
+    E-->>W: Current obligations, no new permission
     W->>P: Execute with key
     P-->>W: Receipt
     W->>E: Report outcome

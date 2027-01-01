@@ -1,0 +1,132 @@
+namespace plasmaflow.bridge
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum JoinWidth { Below, Exact, Above }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum ViewSource { Child, WrongRun, WrongProgram, Unfinished }
+
+@derive(Copy, Eq)
+priv struct JoinCase {
+    priv width: JoinWidth,
+    priv source: ViewSource,
+}
+
+@derive(Copy)
+priv struct JoinContract {}
+
+impl verify.Model<bool, JoinCase> for JoinContract {
+    fn init(_spec: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_spec: Self, _state: bool, mut out: Vec<JoinCase>) {
+        for source in ViewSource.values() {
+            for width in JoinWidth.values() { out.push(.{ width, source }) }
+        }
+    }
+
+    fn step(_spec: Self, state: bool, _item: JoinCase) -> Option<bool> { .Some(state) }
+    fn check(_spec: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<JoinCase> for JoinContract {
+    fn action_name(_spec: Self, item: JoinCase) -> str { "${item.source} ${item.width}" }
+}
+
+priv fn child_handle() -> plasmaflow.api.Handle { .{ run: 8, program: 2 } }
+
+priv fn encoded_width(width: JoinWidth) -> u64 {
+    let limit = plasmaflow.codec.MAX_PAYLOAD_BYTES
+    match width { .Below => limit - 1, .Exact => limit, .Above => limit + 1 }
+}
+
+/// The oracle builds a real nested JSON string and measures the finished
+/// wire encoding, independently of the production counting sink.
+priv fn observation(source: ViewSource, padding: u64) -> plasmaflow.interrun.Answer {
+    let child = child_handle()
+    let rows: Vec<Vec<str>> = [["\"line\n\\", std.text.repeat("x", padding)]]
+    let output = std.json.encode(rows)
+    let view = plasmaflow.api.View {
+        fence: .{ run: child.run, program: child.program, revision: 3 },
+        status: .Complete, steps: 1, bytes: 300000, deadline_ms: .None, output: .Some(move output),
+    }
+    if source == .WrongRun { view.fence.run += 1 }
+    if source == .WrongProgram { view.fence.program += 1 }
+    if source == .Unfinished { view.status = .Waiting }
+    .Joined(.Ended(move view))
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn measure(request: plasmaflow.interrun.Request, move answer: plasmaflow.interrun.Answer)
+    -> plasmaflow.interrun.Answer fails { plasmaflow.coordination.Error } {
+    bounded_answer(request, move answer)?
+}
+
+@derive(Copy, Eq)
+priv enum JoinFault { None, ExcludeLimit, IgnoreEnvelope, Redirect }
+
+@derive(Copy, Eq)
+priv enum JoinReply { Original, Reference, Corrupt, Invalid }
+
+priv fn expected(item: JoinCase) -> JoinReply {
+    if item.source != .Child { return .Corrupt }
+    if item.width == .Above { .Reference } else { .Original }
+}
+
+@derive(Copy)
+priv struct JoinWorker {
+    priv fault: JoinFault,
+    priv reply: JoinReply = .Invalid,
+}
+
+priv fn receive(item: JoinCase, fault: JoinFault) -> JoinReply {
+    let child = child_handle()
+    let request = plasmaflow.interrun.Request.Join(.{ handle: child, address: "workflow/1" })
+    let empty = std.json.encode(observation(item.source, 0)).len()
+    let original = observation(item.source, encoded_width(item.width) - empty)
+    let bytes = std.json.encode(original)
+    if bytes.len() != encoded_width(item.width) { return .Invalid }
+    let reply = try measure(request, move original)
+    if reply is .Err(.Corrupt) { return .Corrupt }
+    let .Ok(answer) = move reply else { return .Invalid }
+    if fault == .ExcludeLimit && bytes.len() >= plasmaflow.codec.MAX_PAYLOAD_BYTES {
+        answer = .Joined(.TooLarge(child))
+    }
+    if fault == .IgnoreEnvelope { answer = observation(item.source, bytes.len() - empty) }
+    if fault == .Redirect && answer is .Joined(.TooLarge(_)) {
+        answer = .Joined(.TooLarge(.{ run: child.run + 1, program: child.program }))
+    }
+    if !request.accepts(answer) { return .Invalid }
+    if answer is .Joined(.TooLarge(_)) { return .Reference }
+    if std.json.encode(answer) == bytes { .Original } else { .Invalid }
+}
+
+impl verify.Sut<bool, JoinCase> for JoinWorker {
+    fn reset(mut sut: Self) { sut.reply = .Invalid }
+    fn apply(mut sut: Self, item: JoinCase) fails { verify.Refused } { sut.reply = receive(item, sut.fault) }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for JoinWorker {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _snap: bool) { sut.reply = .Invalid }
+}
+
+priv fn prove_joins(fault: JoinFault) -> verify.Proof<JoinCase> needs { std.test.Asserts } {
+    let spec = verify.spec<JoinContract, bool, JoinCase>(JoinContract {})
+    let found = spec.try_explore(.{ name: "child result boundaries" })
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 12, depth: 1, .. } }
+    let worker = JoinWorker { fault }
+    spec.try_refine_out(
+        found.space, mut worker, .{ name: "the parent receives exact bytes or its own child handle" },
+        { state => state },
+        { _prior, item, sut => sut.reply == expected(item) },
+    )
+}
+
+test "child joins count the full encoded view and validate its owner before any substitution" {
+    prove_joins(.None).assert_proved()
+    verify.breaks("exclusive limit", prove_joins(.ExcludeLimit), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("output only", prove_joins(.IgnoreEnvelope), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("wrong child", prove_joins(.Redirect), kind: .Some(.ConformOutput)).assert_caught()
+}

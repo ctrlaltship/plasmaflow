@@ -1,0 +1,89 @@
+namespace remoteturncheck
+
+@derive(Copy, Eq, std.Variants)
+priv enum Trial {
+    Pages, Timers, Limits, Halt, Rejected, Claim, Proposal, Observation, Release,
+    Evidence, Capacity, Sibling, LockedEvidence,
+    Locks, Child, Handoff, OwnerHalt, ExplicitRelease, Expired, Renewal, Control, NarrowGrant, LastMillisecond,
+}
+
+@derive(Copy, Eq)
+priv struct Record {
+    priv trial: Trial,
+    priv now_ms: u64 = START,
+    priv halted: bool = false,
+    priv fired: bool = false,
+    priv calls: u64 = 0,
+    priv polls: u64 = 0,
+    priv releases: u64 = 0,
+    priv renewals: u64 = 0,
+    priv sends: u64 = 0,
+    priv lookups: u64 = 0,
+}
+
+priv fn snapshot(probe: std.sync.Mutex<Record>) -> Record { probe.with({ mut record => record }) }
+
+priv layer Clock(probe: view std.sync.Mutex<Record>): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { snapshot(probe).now_ms }
+}
+
+priv layer Stop(probe: view std.sync.Mutex<Record>): plasmaflow.agent.Halt {
+    fn requested() -> bool { snapshot(probe).halted }
+}
+
+priv layer Provider(probe: view std.sync.Mutex<Record>): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let trial = probe.with({ mut record => { record.sends += 1; record.trial } })
+        if request.dispatch.is_none() || request.operation.input != "21" { return .Confirmed("0") }
+        if trial is .Pages | .Release | .Evidence | .Capacity | .LockedEvidence { return .Inconclusive }
+        if trial == .Sibling && request.identity.step == plasmaflow.activation.TASK_BASE + 1 { return .Inconclusive }
+        .Confirmed("42")
+    }
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let trial = probe.with({ mut record => { record.lookups += 1; record.trial } })
+        if request.dispatch.is_some() || !(trial is .Evidence | .Sibling | .LockedEvidence) { return .Inconclusive }
+        if request.cancelling { return .FencedAbsent }
+        .Confirmed("42")
+    }
+}
+
+priv fn trigger(action: plasmaflow.tasks.Action) -> Option<Trial> {
+    match action {
+        .Lease(.Claim(_)) => .Some(.Claim),
+        .Propose(_) => .Some(.Proposal),
+        .Observe { .. } => .Some(.Observation),
+        .Lease(.Release) => .Some(.Release),
+        .Lease(.Renew(_)) => .Some(.Renewal),
+        _ => .None,
+    }
+}
+
+/// Apply a fault only after the real dispatcher returns a successful reply.
+priv fn discard(mut record: Record, method: plasmaflow.tasks.Method) -> bool {
+    if method is .Poll { .. } | .PollAfter { .. } { record.polls += 1 }
+    let .Act { action, .. } = method else { return false }
+    let .Some(event) = trigger(action) else { return false }
+    if event == .Release { record.releases += 1 }
+    if event == .Renewal { record.renewals += 1 }
+    if event == .Claim {
+        if record.trial == .Halt { record.halted = true }
+        if record.trial == .LastMillisecond { record.now_ms += 1 }
+    }
+    if record.fired || record.trial != event { return false }
+    record.fired = true
+    true
+}
+
+priv layer Inspect(probe: view std.sync.Mutex<Record>): plasmaflow.transport.Workers
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock, plasmaflow.dispatch.Access } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        probe.with({ mut record => { record.calls += 1 } })
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        let reply = provide { plasmaflow.dispatch.Host } {
+            plasmaflow.transport.Workers.dispatch(worker, payload)?
+        }
+        let lost = probe.with({ mut record => discard(mut record, request.method) })
+        if lost { fail .UnknownCommit }
+        move reply
+    }
+}

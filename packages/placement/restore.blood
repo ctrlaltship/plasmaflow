@@ -1,0 +1,9 @@
+namespace plasmaflow.placement
+
+/// Rebuild an immutable checked program under the same policy the host uses.
+/// The worker still needs a current inventory at each use of the admission.
+pub fn restore(registry: plasmaflow.catalog.Registry, worker: u64, start: plasmaflow.api.Start)
+    -> plasmaflow.catalog.Admission needs { Inventory } fails { plasmaflow.api.Error } {
+    let grant = resolve(registry, worker, start)?
+    move grant.admission
+}

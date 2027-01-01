@@ -1,7 +1,7 @@
 namespace crash
 
 /// Terminate the *current test child* without running a single unwinding action.
-priv layer Cut(target: u64, point: Point): plasmaflow.store.Journal
+priv layer Cut(probe: Option<Probe>): plasmaflow.store.Journal
     needs { plasmaflow.store.Journal, std.sys.Process } {
     fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
         plasmaflow.store.Journal.head(run)?
@@ -17,7 +17,10 @@ priv layer Cut(target: u64, point: Point): plasmaflow.store.Journal
 
     fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
         fails { plasmaflow.store.Fault } {
-        let interrupt = target != 0 && change.expected.revision == target - 1
+        let .Some(.Journal { revision, point }) = probe else {
+            return plasmaflow.store.Journal.append(change, create)?
+        }
+        let interrupt = revision != 0 && change.expected.revision == revision - 1
         if interrupt && point == .Before { std.sys.Process.exit(CUT_EXIT) }
         let reply = plasmaflow.store.Journal.append(change, create)?
         if interrupt && point == .After && reply is .Fresh(_) { std.sys.Process.exit(CUT_EXIT) }

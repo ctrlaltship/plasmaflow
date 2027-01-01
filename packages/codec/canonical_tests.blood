@@ -1,0 +1,36 @@
+namespace plasmaflow.codec
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn compare_small(text: str, value: str) -> bool { canonical(text, value) }
+
+test "the typed frame comparison preserves exact encoder bytes on both sides of the buffer limit" {
+    let cases: u64 = 0
+    for target in [1u64, 2, 15, 127, 255, 510, 511, 512, 513, 514, 1024] {
+        for prefix in ["", "\n", "λ", "\\\"", "🐝"] {
+            let start = std.json.encode(prefix).len()
+            if target < start { continue }
+            let suffix = std.text.repeat("x", target - start)
+            let value = "$prefix$suffix"
+            let exact = std.json.encode(value)
+            assert exact.len() == target && decode<str>(exact, target)? == value
+            if target <= 512 { assert compare_small(exact, value) }
+            let other = std.text.repeat("y", target - start)
+            let changed = std.json.encode("$prefix$other")
+            let shorter = exact[0..target - 1].clone()
+            for input in [exact.clone(), changed, shorter, " $exact", "$exact ", ""] {
+                assert canonical(input, value) == (input == exact)
+                cases += 1
+            }
+        }
+    }
+    assert cases == 276
+}
+
+test "a small supplied frame cannot truncate a longer canonical value" {
+    let value = std.text.repeat("a", 900)
+    let encoded = std.json.encode(value)
+    assert !compare_small(encoded[0..512], value)
+    assert !compare_small(encoded[0..511], value)
+    assert !canonical(encoded[0..513], value)
+    assert canonical(encoded, value)
+}

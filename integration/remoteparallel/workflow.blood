@@ -1,0 +1,49 @@
+namespace remoteparallel
+
+priv fn value(input: u64) -> plasmaflow.Call<u64> { plasmaflow.operation("value", .Reconcile, input) }
+
+priv fn workflow(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let first = ctx.start("left", value(input))?
+    let second = ctx.start("right", value(input + 1))?
+    let pair = ctx.join("pair", [second, first])?
+    let .Value(2) = pair[0].outcome else { fail plasmaflow.Exit {} }
+    let .Value(1) = pair[1].outcome else { fail plasmaflow.Exit {} }
+    let winner = ctx.race("first answer", [first.entry("left"), second.entry("right")])?
+    if winner.completion.ordinal != 1 { fail plasmaflow.Exit {} }
+    let spare = ctx.start("withdraw", value(99))?
+    ctx.stop("stop", spare)?
+    let items = ctx.each("remaining", 2, [
+        plasmaflow.item("third", value(3)), plasmaflow.item("fourth", value(4)), plasmaflow.item("fifth", value(5)),
+    ])?
+    let total: u64 = 3
+    for result in items {
+        let .Value(n) = result.outcome else { fail plasmaflow.Exit {} }
+        total += n
+    }
+    ctx.step("record", value(total))?
+}
+
+priv fn drive(mut session: plasmaflow.agent.Session, budget: u64 = SLICE) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<u64, u64>(mut session, budget, { mut ctx, input => try workflow(mut ctx, input) })?
+}
+
+priv layer Provider(mode: Scenario): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let .Some(fence) = request.dispatch else { return .FencedAbsent }
+        if fence.run != handle().run || fence.revision != request.identity.execution
+            || request.identity.attempt != 1 || request.cancelling || request.operation.input == "99" {
+            return .FencedAbsent
+        }
+        if request.operation.input == "1" && mode is .Handoff | .Cancel { return .Inconclusive }
+        .Confirmed(request.operation.input.clone())
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_some() || request.identity.step != plasmaflow.activation.TASK_BASE + 1
+            || request.operation.input != "1" || request.cancelling != (mode == .Cancel) { return .Inconclusive }
+        if mode == .Cancel { return .FencedAbsent }
+        .Confirmed("1")
+    }
+}

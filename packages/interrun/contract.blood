@@ -27,6 +27,8 @@ pub enum Outcome {
     Withdrawn,
     Superseded(plasmaflow.api.Handle),
     Rejected(plasmaflow.api.Error),
+    /// The full terminal view is available by handle outside the workflow.
+    TooLarge(plasmaflow.api.Handle),
 }
 
 /// The engine supplies the owning run, epoch and occurrence. Workflow bytes cannot replace them.
@@ -57,6 +59,7 @@ pub fn Request.accepts(request: Request, answer: Answer) -> bool {
         (.Start { start, .. }, .Started(child)) => child.handle == start.handle && plasmaflow.api.valid_pin(child.address),
         (.Join(child), .Joined(.Ended(view))) => child.handle.matches(view.fence)
             && (view.status == .Complete || view.status == .Failed || view.status == .Cancelled),
+        (.Join(child), .Joined(.TooLarge(handle))) => child.handle == handle,
         (.Join(_), .Joined(_)) => true,
         (.Latest { start, .. }, .Admitted(handle)) => handle == start.handle,
         (.Release(_), .Done) | (.Renew { .. }, .Done) | (.Write { .. }, .Done) | (.Cancel(_), .Done) => true,

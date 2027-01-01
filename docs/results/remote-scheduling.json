@@ -1,0 +1,20 @@
+[
+  {
+    "queue_page_size": 1,
+    "samples": 21,
+    "runs_per_sample": 32,
+    "median_ns": 14093,
+    "p95_ns": 14167,
+    "median_heap_allocs": 37,
+    "median_heap_bytes": 13728
+  },
+  {
+    "queue_page_size": 16,
+    "samples": 21,
+    "runs_per_sample": 32,
+    "median_ns": 13127,
+    "p95_ns": 13173,
+    "median_heap_allocs": 32,
+    "median_heap_bytes": 12545
+  }
+]

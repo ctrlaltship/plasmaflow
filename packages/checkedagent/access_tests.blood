@@ -1,0 +1,57 @@
+namespace plasmaflow.checkedagent
+
+test "a live grant resolves checked evidence for exactly one worker" {
+    let registry = sample_registry()?
+    let admission = registry.admit(sample_selector(), .{}, SAMPLE_RUN, .Checked)?
+    provide { Members(.Clean) } {
+        let start = admission.start_request()
+        let restored = plasmaflow.placement.restore(registry, SAMPLE_WORKER, start)?
+        assert restored.start_request() == start
+        assert (try plasmaflow.placement.restore(registry, SAMPLE_WORKER + 1, start)) is .Err(.Denied)
+        authorize(SAMPLE_WORKER, restored)?
+    }
+}
+
+test "a guarded lookup returns the checked boolean only under its exact permission" {
+    let registry = sample_registry()?
+    let admission = registry.admit(sample_selector(), .{}, SAMPLE_RUN, .Checked)?
+    provide { Members(.Clean), Confirmed } {
+        assert invoke(SAMPLE_WORKER, admission, sample_pending(), .Lookup) == .Confirmed("false")
+        assert invoke(SAMPLE_WORKER, admission, sample_pending(), .Execute) == .Inconclusive
+    }
+}
+
+priv layer Revoked: plasmaflow.placement.Inventory {
+    fn lookup(_worker: u64, _program: u64) -> plasmaflow.catalog.Authority fails { plasmaflow.api.Error } {
+        fail .Denied
+    }
+}
+
+test "an inventory change after the provider call cannot supply evidence for a retry" {
+    let registry = sample_registry()?
+    let admission = registry.admit(sample_selector(), .{}, SAMPLE_RUN, .Checked)?
+    let request = sample_pending()
+    provide { Members(.Clean) } {
+        assert request_allowed(SAMPLE_WORKER, admission, request)
+    }
+    provide { Revoked } {
+        assert receipt(SAMPLE_WORKER, admission, request, .FencedAbsent) == .Inconclusive
+        assert receipt(SAMPLE_WORKER, admission, request, .Confirmed("true")) == .Inconclusive
+    }
+}
+
+/// Two live inventories and exact request and receipt validation. No pin
+/// decoding, program reconstruction or history copies belong in this path.
+@budget(max_heap_allocs: 8, max_buffer_copies: 4)
+priv fn guarded_lookup(admission: plasmaflow.catalog.Admission, pending: plasmaflow.activation.Pending)
+    -> plasmaflow.activation.Outcome {
+    provide { Members(.Clean), Confirmed } {
+        invoke(SAMPLE_WORKER, admission, pending, .Lookup)
+    }
+}
+
+test "a prepared checked lookup stays within the live inventory budget" {
+    let registry = sample_registry()?
+    let admission = registry.admit(sample_selector(), .{}, SAMPLE_RUN, .Checked)?
+    assert guarded_lookup(admission, sample_pending()) == .Confirmed("false")
+}

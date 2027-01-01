@@ -124,9 +124,36 @@ priv fn expected_work(state: Lineage) -> Vec<Intent> {
 @derive(Eq)
 priv struct Trace { priv log: Vec<ChildEvent> = [], priv state: Lineage = .{} }
 
+@derive(Copy, Eq)
+priv enum ChildFault { None, ClosedEarly, BeforeLaunch, AfterCancellation, LostParent }
+
+/// Compare the real registry projection to the protocol's expected claim,
+/// existing lease and drain rights, including after reconstruction.
+priv fn admission_agrees(session: Session, state: Lineage, fault: ChildFault) -> bool {
+    let parent = owner(1).handle
+    let target = owner(2).handle
+    let expected = Readiness.Managed(.Some(parent))
+    let open = state.stage == .Active && !state.parent_closed
+    let draining = state.stage is .Active | .Stopping
+    let fresh = readiness_for(session, target, .Ready, .None)
+    let held = readiness_for(session, target, .Executing, .Some(parent))
+    let cleanup = readiness_for(session, target, .Cancelling, .Some(parent))
+    if fault == .BeforeLaunch && state.stage == .Authorized { fresh = expected }
+    if fault == .AfterCancellation && state.stage == .Active && state.parent_closed { held = expected }
+    if fault == .LostParent && state.stage == .Empty { held = .Absent }
+    let unbound = if state.stage == .Empty { Readiness.Absent } else { Readiness.Blocked }
+    let other = plasmaflow.api.Handle { program: target.program + 1, ..target }
+    fresh == (if open { expected } else { unbound })
+        && held == (if open { expected } else { .Blocked })
+        && cleanup == (if draining { expected } else { .Blocked })
+        && readiness_for(session, target, .Ready, .Some(owner(3).handle)) == .Blocked
+        && readiness_for(session, other, .Ready, .None) == unbound
+}
+
 priv struct ChildMachine {
     priv trace: Trace = .{},
-    priv closed_early: bool,
+    priv fault: ChildFault,
+    priv admitted: bool = true,
     priv held: bool = false,
     priv pending: Vec<Intent> = [],
     priv ordered: bool = true,
@@ -141,6 +168,7 @@ impl verify.Sut<Lineage, ChildEvent> for ChildMachine {
     fn reset(mut sut: Self) {
         sut.trace = Trace {}
         sut.held = false
+        sut.admitted = true
         sut.pending.clear()
         sut.ordered = true
     }
@@ -156,30 +184,36 @@ impl verify.Sut<Lineage, ChildEvent> for ChildMachine {
         sut.pending = session.pending()
         sut.ordered = cursor_agrees(session, sut.pending)
         sut.held = state.stage != .Empty && !session.drained(owner(1).handle)
-        if sut.closed_early && state.stage == .Authorized && state.parent_closed { sut.held = false }
+        sut.admitted = admission_agrees(session, state, sut.fault)
+        if sut.fault == .ClosedEarly && state.stage == .Authorized && state.parent_closed { sut.held = false }
     }
 
     fn observe(sut: Self) -> Lineage { sut.trace.state }
 }
 
-priv fn child_proof(closed_early: bool) -> verify.Proof<ChildEvent> needs { std.test.Asserts } {
+priv fn child_proof(fault: ChildFault) -> verify.Proof<ChildEvent> needs { std.test.Asserts } {
     let spec = verify.spec<ChildProtocol, Lineage, ChildEvent>(ChildProtocol {})
     let found = spec.try_explore(.{ name: "child ownership" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
     assert found.verdict is .Proved { stats: .Graph { states: 14, edges: 30, depth: 6, .. } }
-    let machine = ChildMachine { closed_early }
+    let machine = ChildMachine { fault }
     spec.try_refine_out(
         found.space, mut machine, .{ name: "outbox and parent gate" },
         { state => state },
         { _state, _event, sut =>
-            sut.ordered && sut.held == attached(sut.trace.state.stage)
+            sut.admitted && sut.ordered && sut.held == attached(sut.trace.state.stage)
                 && sut.pending == expected_work(sut.trace.state)
         },
     )
 }
 
 test "attachment and outbox agree after every child transition and rebuilt prefix" {
-    child_proof(false).assert_proved()
-    assert child_proof(true) is .Violated { .. }
+    child_proof(.None).assert_proved()
+}
+
+test "early closure, unacknowledged starts, ignored cancellation and missing parents violate ownership" {
+    for fault in [ChildFault.ClosedEarly, .BeforeLaunch, .AfterCancellation, .LostParent] {
+        verify.breaks("child admission", child_proof(fault), kind: .Some(.ConformOutput)).assert_caught()
+    }
 }

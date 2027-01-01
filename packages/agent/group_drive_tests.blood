@@ -1,0 +1,118 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Boundary {
+    Request, Closing, Cancelling, WithClaim, Paused, Evidence,
+    DueTimer, FutureTimer, DueWait, FutureWait, DueResume, FutureResume,
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Spent { Neither, Activations, Dispatches, Both }
+
+@derive(Copy, Eq)
+priv struct StopCase { priv boundary: Boundary, priv spent: Spent, priv halted: bool }
+
+priv fn boundary_state(boundary: Boundary) -> plasmaflow.tasks.State {
+    let state = match boundary {
+        .Request | .Paused => waiting(.Request),
+        .Closing => waiting(.Complete),
+        .Cancelling => waiting(.Cancel),
+        .WithClaim => held_group(),
+        .Evidence | .DueResume | .FutureResume => pending(),
+        _ => ready(),
+    }
+    state.view.paused = boundary == .Paused
+    state.deferred = boundary is .DueResume | .FutureResume
+    if boundary is .DueTimer | .FutureTimer { state.view.status = .Sleeping }
+    if boundary is .DueWait | .FutureWait { state.view.status = .Waiting }
+    if boundary is .DueTimer | .DueWait | .DueResume { state.view.deadline_ms = .Some(100) }
+    if boundary is .FutureTimer | .FutureWait | .FutureResume { state.view.deadline_ms = .Some(101) }
+    move state
+}
+
+/// An action left at the turn boundary needs an immediate successor. An
+/// attempted wait with remaining room requires an external event or evidence.
+priv fn expected_stop(input: StopCase) -> Stop {
+    if input.halted { return .Halted }
+    let limited = input.spent != .Neither
+    match input.boundary {
+        .Request | .Closing | .Cancelling => if limited { .Yielded } else { .Blocked },
+        .DueTimer | .DueWait | .DueResume => .Yielded,
+        .WithClaim => if limited { .Yielded } else { .NeedsEvidence },
+        .Evidence => .NeedsEvidence,
+        .Paused | .FutureTimer | .FutureWait | .FutureResume => .Blocked,
+    }
+}
+
+@derive(Copy)
+priv struct Stops {}
+
+impl verify.Model<bool, StopCase> for Stops {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+    fn actions(_model: Self, _state: bool, mut out: Vec<StopCase>) {
+        for boundary in Boundary.values() {
+            for spent in Spent.values() {
+                for halted in [true, false] { out.push(.{ boundary, spent, halted }) }
+            }
+        }
+    }
+    fn step(_model: Self, state: bool, _input: StopCase) -> Option<bool> { .Some(state) }
+    fn check(_model: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<StopCase> for Stops {
+    fn action_name(_model: Self, input: StopCase) -> str { "${input.boundary} ${input.spent} halt=${input.halted}" }
+}
+
+@derive(Copy, Eq)
+priv enum Miscount { None, IgnoreActivations, IgnoreDispatches, PollBlocked }
+
+@derive(Copy)
+priv struct StopProbe { priv fault: Miscount, priv observed: Stop = .Blocked }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn measured_stop(session: Session, spent: Spent, fault: Miscount) -> Stop needs { Halt } {
+    let activations = if spent is .Activations | .Both && fault != .IgnoreActivations { 2u64 } else { 1u64 }
+    let dispatches = if spent is .Dispatches | .Both && fault != .IgnoreDispatches { 2u64 } else { 1u64 }
+    let budget = if fault == .PollBlocked && spent == .Neither { 1u64 } else { 2u64 }
+    finish_turn(session, budget, activations, dispatches).reason
+}
+
+impl verify.Snapshot<bool> for StopProbe {
+    fn save(_probe: Self) -> bool { false }
+    fn restore(mut probe: Self, move _prior: bool) { probe.observed = .Blocked }
+}
+
+impl verify.Sut<bool, StopCase> for StopProbe {
+    fn reset(mut probe: Self) { probe.observed = .Blocked }
+    fn observe(_probe: Self) -> bool { false }
+    fn apply(mut probe: Self, input: StopCase) fails { verify.Refused } {
+        let session = provide { At(100) } {
+            owner(boundary_state(input.boundary)) catch { _ => fail verify.Refused {} }
+        }
+        defer session.close()
+        probe.observed = if input.halted {
+            provide { Stopped } { measured_stop(session, input.spent, probe.fault) }
+        } else {
+            provide { Running } { measured_stop(session, input.spent, probe.fault) }
+        }
+    }
+}
+
+test "turns preserve due work across both budgets and park after a pending coordinator reply" {
+    let model = verify.spec<Stops, bool, StopCase>(Stops {})
+    let found = model.try_explore(.{ name: "worker turn boundaries" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 96, depth: 1, .. } }
+    for fault in [Miscount.None, .IgnoreActivations, .IgnoreDispatches, .PollBlocked] {
+        let probe = StopProbe { fault }
+        let proof = model.try_refine_out(
+            found.space, mut probe, .{ name: "worker scheduling decision" },
+            { state => state },
+            { _state, input, result => result.observed == expected_stop(input) },
+        )
+        if fault == .None { proof.assert_proved() }
+        else { verify.breaks("incorrect budget", proof, kind: .Some(.ConformOutput)).assert_caught() }
+    }
+}

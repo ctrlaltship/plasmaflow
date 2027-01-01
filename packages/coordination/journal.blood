@@ -33,10 +33,15 @@ priv fn unpack(row: plasmaflow.store.Record) -> Entry fails { Error } {
     move entry
 }
 
+priv fn charge(mut session: Session, bytes: u64) {
+    session.journal_bytes += std.num.min(bytes, std.u64.MAX - session.journal_bytes)
+}
+
 priv fn restore(mut session: Session, row: plasmaflow.store.Record) fails { Error } {
     let entry = unpack(row)?
     let decision = prepare(session, entry) catch { _ => fail .Corrupt }
     install(mut session, entry, decision)
+    charge(mut session, row.event.len())
 }
 
 priv fn head() -> plasmaflow.types.Fence needs { plasmaflow.store.Journal } fails { Error } {
@@ -115,6 +120,7 @@ priv fn append(mut session: Session, entry: Entry) -> Ack needs { plasmaflow.sto
         .Fresh(saved) | .Duplicate(saved) => if saved != target { fail .Corrupt },
     }
     install(mut session, entry, decision)
+    charge(mut session, change.event.len())
     Ack { revision: target.revision, duplicate: receipt is .Duplicate(_) }
 }
 

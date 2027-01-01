@@ -1,0 +1,55 @@
+namespace remotecoordinationcheck
+
+priv const INVENTORY: str = "warehouse/east"
+priv const INITIAL_MS: u64 = 80
+priv const EXTENDED_MS: u64 = 100
+
+priv fn shipment() -> plasmaflow.api.Start {
+    .{ handle: .{ run: 2, program: 102 }, workflow: "ship", version: "v1", input: "42" }
+}
+
+priv fn reserve(mut ctx: plasmaflow.Context, grant: plasmaflow.interrun.Grant) -> u64 fails { plasmaflow.Exit } {
+    ctx.renew_lock("extend", grant, EXTENDED_MS)?
+    let units = ctx.step("pack", plasmaflow.operation<u64, u64>("packs", .Reconcile, 21))?
+    ctx.write_locked("count", grant, units)?
+    units
+}
+
+@derive(Copy, Eq, std.Json)
+priv enum Plan { Fulfil, Join, Return, Withdraw }
+
+/// The host supplies the exact child start when registering this program.
+priv fn fulfil(mut ctx: plasmaflow.Context, plan: Plan) -> u64 fails { plasmaflow.Exit } {
+    if plan == .Fulfil {
+        let _ = ctx.lock<u64>("stock", .{ name: INVENTORY, expires_ms: INITIAL_MS }, { mut inner, move grant =>
+            try reserve(mut inner, grant)
+        })?
+    }
+    let child = ctx.start_child("book", shipment(), .Owned)?
+    if plan == .Return { return 1 }
+    if plan == .Withdraw { ctx.cancel_child("withdraw", child)? }
+    match ctx.join_child("delivered", child)? {
+        .Ended(view) => if view.status == .Complete && view.output == .Some("43") { 43 } else { 0 },
+        .Withdrawn => 2,
+        _ => 0,
+    }
+}
+
+priv fn drive(mut session: plasmaflow.agent.Session, budget: u64 = 32) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, plasmaflow.agent.Halt }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<Plan, u64>(mut session, budget, { mut ctx, plan => try fulfil(mut ctx, plan) })?
+}
+
+priv fn child_config(worker: u64 = FIRST) -> plasmaflow.agent.Config {
+    let child = shipment()
+    .{ worker, program: child.handle.program, workflow: child.workflow, version: child.version }
+}
+
+priv fn ship() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.worker.Operations, plasmaflow.agent.Halt } fails { plasmaflow.api.Error, Failure } {
+    let session = claim(child_config())?
+    defer session.close()
+    let result = plasmaflow.agent.drive<u64, u64>(mut session, 1, { mut _ctx, input => .Ok(input + 1) })?
+    require(result.reason == .Terminal && session.state().view.output == .Some("43"), "shipment output")?
+}

@@ -1,0 +1,60 @@
+namespace plasmaflow.dispatch
+
+priv fn enable_group(program: Program, limits: plasmaflow.api.Limits) fails { plasmaflow.api.Error } {
+    if !program.parallel { fail .Denied }
+    if limits.parallelism.to_u64() > plasmaflow.tasks.MAX_CLAIMS { fail .Limit }
+}
+
+priv fn permit_task(program: Program, operation: plasmaflow.definition.Operation) fails { plasmaflow.api.Error } {
+    if operation.retry.is_some() || operation.settle.is_some() { fail .Denied }
+    permitted(program, operation)?
+}
+
+priv fn permit_work(program: Program, limits: plasmaflow.api.Limits, pending: plasmaflow.activation.Pending)
+    fails { plasmaflow.api.Error } {
+    if pending.identity.step < plasmaflow.activation.TASK_BASE { return permitted(program, pending.operation)? }
+    enable_group(program, limits)?
+    permit_task(program, pending.operation)?
+}
+
+priv fn decode_group(limits: plasmaflow.api.Limits, body: str)
+    -> plasmaflow.parallel.Instruction fails { plasmaflow.api.Error } {
+    let bounds = plasmaflow.parallel.Limits {
+        steps: limits.steps, items: limits.items.to_u64(), width: limits.parallelism.to_u64(),
+    }
+    plasmaflow.parallel.decode_instruction(body, bounds) catch {
+        plasmaflow.parallel.Error.ItemLimit | plasmaflow.parallel.Error.InvalidWidth => fail .Limit,
+        _ => fail .Invalid,
+    }
+}
+
+priv fn check_descriptors(instruction: plasmaflow.parallel.Instruction,
+    check: (plasmaflow.definition.Operation) -> Result<(), plasmaflow.api.Error>) fails { plasmaflow.api.Error } {
+    match instruction {
+        .Start(operation) => check(operation)?,
+        .Each { items, .. } => { for item in items { check(item.operation)? } },
+        .Join(_) | .Stop(_) | .Race(_) => (),
+    }
+}
+
+/// Validate every item before the batch can reserve an address. Only the
+/// durable pool may resolve joins and select the winner among started tasks.
+priv fn permit_group(program: Program, limits: plasmaflow.api.Limits, body: str) fails { plasmaflow.api.Error } {
+    enable_group(program, limits)?
+    let instruction = decode_group(limits, body)?
+    if instruction is .Race(entries) {
+        for entry in entries {
+            if entry.target is .Wait(_) { fail .Denied }
+        }
+    }
+    check_descriptors(instruction, { operation => try permit_task(program, operation) })?
+}
+
+/// A recorded start can contain the same body as a redacted offer. Reject
+/// the whole page before any unauthorized descriptor can leave the host.
+priv fn admit_replay(worker: u64, start: plasmaflow.api.Start, body: str)
+    needs { Access } fails { plasmaflow.api.Error } {
+    Access.parallel(worker, start, .None)?
+    let instruction = decode_group(start.limits, body) catch { _ => fail .Corrupt }
+    check_descriptors(instruction, { operation => try Access.parallel(worker, start, .Some(operation)) })?
+}

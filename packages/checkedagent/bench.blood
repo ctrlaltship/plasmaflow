@@ -1,0 +1,94 @@
+namespace plasmaflow.checkedagent
+
+priv const SAMPLE_WORKER: u64 = 12
+priv const SAMPLE_RUN: u64 = 30
+priv const SAMPLE_PROGRAM: u64 = 9
+
+priv fn sample_selector() -> plasmaflow.catalog.Selector {
+    .{ project: .{ id: "batch", version: "1" } }
+}
+
+priv fn sample_operation() -> plasmaflow.catalog.Operation {
+    .{
+        contract: .{ name: "send", version: "1", recovery: .Reconcile, input: .Unsigned, output: .Boolean },
+        needs: [.{ demand: .Access(.Service("orders")) }],
+    }
+}
+
+priv fn sample_registry() -> plasmaflow.catalog.Registry fails { plasmaflow.catalog.Error } {
+    let registry = plasmaflow.catalog.Registry.new()
+    registry.publish(.{
+        release: sample_selector().project, default_workflow: "release",
+        placement: .{ environments: ["prod"], pool: .Some("default") },
+        operations: [sample_operation()],
+        workflows: [.{
+            id: "release", version: "1", program: SAMPLE_PROGRAM, operations: ["send"],
+            limits: .{ administrative_bytes: .Some(8192) },
+            invariants: [.{
+                name: "approved", when: .Before("deliver"),
+                rule: .Require(.{ step: "review", branch: .Some(true) }),
+            }],
+            entry: .Finite([
+                .Signal { name: "review", channel: "vote", branch: .{ yes: 1, no: 3 } },
+                .Call {
+                    name: "deliver", operation: "send", input: .Literal(.Unsigned(7)),
+                    resume: .Boolean(.{ yes: 2, no: 3 }),
+                },
+                .Return(true), .Return(false),
+            ]),
+        }],
+    })?
+    move registry
+}
+
+priv fn sample_authority() -> plasmaflow.catalog.Authority {
+    .{
+        binding: .{ program: SAMPLE_PROGRAM, workflow: "release", version: "1" },
+        environment: "prod", pool: "default",
+        operations: [sample_operation().contract], capabilities: [.Service("orders")],
+    }
+}
+
+priv fn sample_pending() -> plasmaflow.activation.Pending {
+    .{
+        identity: .{ run: SAMPLE_RUN, step: 1, attempt: 1, execution: 4 },
+        operation: .{ name: "send", input: "7", recovery: .Reconcile },
+        cancelling: false,
+    }
+}
+
+priv layer Confirmed: plasmaflow.worker.Operations {
+    fn execute(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Confirmed("true") }
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Confirmed("false") }
+}
+
+/// Compare repeated pin reconstruction with one immutable program per lease.
+/// Both paths check the current grant and both sides of the provider boundary.
+priv fn measure(mut b: std.perf.Bencher, reopen: bool) -> u64 {
+    let .Ok(registry) = try sample_registry() else { assert false; return 0 }
+    let .Ok(admission) = try registry.admit(sample_selector(), .{}, SAMPLE_RUN, .Checked) else {
+        assert false
+        return 0
+    }
+    let members: Vec<plasmaflow.placement.Member> = [.{ worker: SAMPLE_WORKER, authority: sample_authority() }]
+    let work = sample_pending()
+    let total: u64 = 0
+    provide { plasmaflow.placement.Fixed(members), Confirmed } {
+        while b.step() {
+            let result = if reopen {
+                let restored = try plasmaflow.placement.restore(registry, SAMPLE_WORKER, admission.start_request())
+                let .Ok(program) = move restored else { assert false; return 0 }
+                provide { Guard(SAMPLE_WORKER, program) } { plasmaflow.worker.Operations.reconcile(work) }
+            } else {
+                provide { Guard(SAMPLE_WORKER, admission) } { plasmaflow.worker.Operations.reconcile(work) }
+            }
+            let .Confirmed(value) = result else { assert false; return 0 }
+            assert value == "false"
+            total = total.wrapping_add(value.len().black_box())
+        }
+    }
+    total
+}
+
+pub fn bench_reopened_lookup(mut b: std.perf.Bencher) -> u64 { measure(mut b, true) }
+pub fn bench_leased_lookup(mut b: std.perf.Bencher) -> u64 { measure(mut b, false) }

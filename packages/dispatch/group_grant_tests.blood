@@ -1,0 +1,21 @@
+namespace plasmaflow.dispatch
+
+test "a narrower replay grant rejects any unlisted task in an admitted batch" {
+    let narrow = group_program()
+    let broad = group_program()
+    broad.operations.push(.{ name: "other", recovery: .Reconcile })
+    let limits = admission().limits
+    for target in 0..3 {
+        let items: Vec<plasmaflow.parallel.Item> = []
+        for id in 0..3 {
+            let descriptor = operation()
+            if id == target { descriptor.name = "other" }
+            items.push(.{ key: "key-$id", operation: move descriptor })
+        }
+        let body = std.json.encode(plasmaflow.parallel.Instruction.Each { width: 2, items })
+        permit_group(broad, limits, body)?
+        let instruction = decode_group(limits, body)?
+        let approval = try check_descriptors(instruction, { op => try permit_task(narrow, op) })
+        assert approval is .Err(.Denied)
+    }
+}

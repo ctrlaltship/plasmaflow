@@ -1,0 +1,13 @@
+namespace plasmaflow.agent
+
+/// The immutable request belongs to this lease. A live read never changes it.
+pub fn Session.start_request(session: Session) -> view plasmaflow.api.Start { session.start }
+
+/// Reconstruct the exact history for a leased read, including a recovered
+/// operation. The caller must drop this borrow before advancing the lease.
+pub fn Session.snapshot(mut session: Session) -> plasmaflow.activation.Snapshot from { session }
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if !session.usable { fail .Stale }
+    load_history(mut session)?
+    .{ base: session.state.view.fence, history: session.history }
+}

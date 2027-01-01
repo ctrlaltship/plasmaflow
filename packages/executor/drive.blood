@@ -1,6 +1,6 @@
 namespace plasmaflow.executor
 
-pub const MAX_WORKERS: u64 = 64
+pub const MAX_WORKERS: u64 = plasmaflow.callbacks.MAX_WORKERS
 
 /// A typed workflow selected by its pinned binding. All durable data comes from the input.
 pub trait Workflow<I, O> {
@@ -31,12 +31,14 @@ pub fn drive_with<I: std.Json, O: std.Json, W: Workflow<I, O>>(
     if progress.activations == available || std.tasks.scope_cancelled()
         || plasmaflow.runner.next_claim(session).is_none() { return progress }
     let limit = std.num.min(workers, session.start_request().limits.parallelism.to_u64())
-    let channels = open_channels(std.num.min(limit, available - progress.activations))
-    defer close_channels(move channels)
-    run_claims<I, O, W>(mut session, mut coordinator, slice, channels, mut progress)?
+    let channels = plasmaflow.callbacks.open(std.num.min(limit, available - progress.activations))?
+    defer channels.close()
+    provide { Forward } {
+        run_claims<I, O, W>(mut session, mut coordinator, slice, channels, mut progress)?
+    }
     // A cancelled wait can finish before its in-flight callbacks. Their reports
     // are still useful while this session retains its authority.
-    while move channels.replies.try_recv() is .Ok(report) {
+    while channels.pending()? is .Some(report) {
         publish(mut session, now_ms, mut progress, move report)?
     }
     progress.reason = plasmaflow.runner.stopped(session, progress.activations == available)
@@ -62,18 +64,18 @@ priv fn plan<I: std.Json, O: std.Json, W: Workflow<I, O>>(
 
 priv fn run_claims<I: std.Json, O: std.Json, W: Workflow<I, O>>(
     mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
-    slice: Slice, channels: Channels, mut progress: plasmaflow.runner.Progress,
-) needs { std.tasks.Tasks, plasmaflow.store.Journal, Provider } fails { plasmaflow.api.Error } {
-    let inbox = channels.inbox
-    let replies = channels.replies
+    slice: Slice, channels: plasmaflow.callbacks.Channels, mut progress: plasmaflow.runner.Progress,
+) needs { std.tasks.Tasks, plasmaflow.store.Journal, Provider, plasmaflow.callbacks.Provider }
+    fails { plasmaflow.api.Error } {
+    let ports = channels.ports()
     scope {
-        let jobs = open_jobs(channels.width)
+        let jobs = channels.jobs()
         let unsuccessful = true
-        defer close_jobs(move jobs, unsuccessful)
+        defer jobs.close(unsuccessful)
         let resume = false
         loop {
             let remaining = slice.budget - progress.activations
-            let next = select_action(session, jobs, replies, resume, remaining)?
+            let next = jobs.next(channels, resume, remaining, plasmaflow.runner.next_claim(session))?
             match move next {
                 .Stop => break,
                 .Resume => {
@@ -87,15 +89,14 @@ priv fn run_claims<I: std.Json, O: std.Json, W: Workflow<I, O>>(
                     let grant = plasmaflow.runner.claim_task(mut session, mut coordinator, slice.now_ms, id)?
                     progress.activations += 1
                     if std.tasks.scope_cancelled() {
-                        abandon(move grant)
+                        plasmaflow.callbacks.abandon(move grant)
                         break
                     }
-                    submit(inbox, move grant)?
-                    let work = fork { invoke(ticket, inbox, replies) }
-                    jobs.active.push(Job { ticket, work })
+                    channels.submit(move grant)?
+                    let work = fork { ports.invoke(ticket) }
+                    jobs.track(ticket, move work)
                 },
                 .Complete(report) => {
-                    retire(mut jobs, report.ticket)?
                     publish(mut session, slice.now_ms, mut progress, move report)?
                     // A blocked batch can refill without decoding the workflow input again.
                     resume = session.parked_id().is_none() || session.drive_ready()
@@ -107,40 +108,8 @@ priv fn run_claims<I: std.Json, O: std.Json, W: Workflow<I, O>>(
 }
 
 priv fn publish(mut session: plasmaflow.durable.Session, now_ms: u64,
-    mut progress: plasmaflow.runner.Progress, move report: Report)
+    mut progress: plasmaflow.runner.Progress, move report: plasmaflow.callbacks.Report)
     needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     plasmaflow.runner.report_task(mut session, now_ms, report.identity, move report.observation)?
     if report.sent { progress.dispatches += 1 }
-}
-
-priv enum Action { Resume, Claim(u64), Complete(Report), Stop }
-
-/// Prioritize completed evidence, then any resulting workflow decisions, then
-/// fresh claims. Once the budget is spent, only collect outstanding callbacks.
-priv fn select_action(session: plasmaflow.durable.Session, jobs: Jobs, replies: std.sync.Channel<Report>,
-    resume: bool, remaining: u64) -> Action fails { plasmaflow.api.Error } {
-    if std.tasks.scope_cancelled() { return .Stop }
-    let pending = pending_reply(replies)?
-    if move pending is .Some(report) { return .Complete(move report) }
-    if remaining > 0 {
-        if resume { return .Resume }
-        if jobs.active.len() < jobs.width && plasmaflow.runner.next_claim(session) is .Some(id) {
-            return .Claim(id)
-        }
-    }
-    if jobs.active.is_empty() { return .Stop }
-    let report = replies.recv() catch {
-        _ => {
-            if std.tasks.scope_cancelled() { return .Stop }
-            fail .Corrupt
-        },
-    }
-    .Complete(move report)
-}
-
-priv fn pending_reply(replies: std.sync.Channel<Report>) -> Option<Report> fails { plasmaflow.api.Error } {
-    let fetched = replies.try_recv()
-    if fetched is .Err(.Closed) { fail .Corrupt }
-    let .Ok(report) = move fetched else { return .None }
-    .Some(move report)
 }

@@ -1,0 +1,19 @@
+namespace plasmaflow.callbacks
+
+/// All captured provider state must be safe to share between simultaneous calls.
+/// Callbacks must terminate within a host-defined bound, including during shutdown.
+pub shareable service Provider {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome
+}
+
+/// The same provider handles serial work, newly claimed tasks and explicit lookups.
+pub layer Local: plasmaflow.worker.Operations needs { Provider } {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        Provider.execute(request)
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        Provider.reconcile(request)
+    }
+}

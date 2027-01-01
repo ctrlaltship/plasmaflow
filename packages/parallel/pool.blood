@@ -56,6 +56,9 @@ pub fn Pool.pending(pool: Pool, id: u64) -> Option<view Task> { pool.board.pendi
 
 pub fn Pool.execution(pool: Pool, id: u64) -> Option<u64> { pool.executions.lookup(id) }
 
+/// The execution index is bounded by the run width, independent of queue depth.
+pub fn Pool.claim_ids(pool: Pool) -> [u64] { pool.executions.keys_view() }
+
 pub fn Pool.outstanding(pool: Pool) -> Vec<u64> { pool.board.outstanding() }
 
 /// Queued tasks and claimed executions both belong to the run until settled.

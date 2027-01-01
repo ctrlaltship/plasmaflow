@@ -20,7 +20,9 @@ provide {
 
 The cache closes every retained linear session when the block exits, including on failure. Give a replaced journal or restored database a new host scope. The incremental reader relies on an append-only journal with an immutable prefix. It checks revision monotonicity and the resulting full fence. It cannot detect storage that silently rewrites old events while preserving the same head.
 
-The default limit is 16 slots and 64 MiB total. The maximum is 256 slots and 512 MiB total. Each slot receives the total divided by the slot count, rounded down. Zero slots, a budget smaller than the slot count and values above either maximum fail with `.Limit` at initialization. The charge is the sum of canonical journal event bytes, including reserved cleanup and recovery writes, and the canonical byte count of the completed history. Container overhead, allocator rounding and active calls contribute additional process memory.
+The default run budget is 16 slots and 64 MiB. The maximum is 256 slots and 512 MiB across all retained state. Each slot receives the total divided by the slot count, rounded down. Zero slots, a budget smaller than the slot count and values above either maximum fail with `.Limit` at initialization. The charge is the sum of canonical journal event bytes, including reserved cleanup and recovery writes, and the canonical byte count of the completed history. Container overhead, allocator rounding and active calls contribute additional process memory.
+
+For workloads with child runs or locks, `coordinator_bytes` reserves a separate allowance for [one coordinator projection](remote-coordination.md#bound-the-coordinator-cache). It defaults to zero. A 64 MiB run budget plus `coordinator_bytes: 1048576` permits at most 65 MiB of retained canonical data. The host checks for parent ownership even when a run began independently. A peer can register a child after the first lease. Every applicable work and confirmation check refreshes the projection from the journal head, and a busy or oversized projection falls back to fresh replay.
 
 ## Ownership and validation
 
@@ -28,7 +30,7 @@ The worker, run and program select one slot. A hit transfers a linear session ou
 
 1. Check program access. On a hit, refresh from the current journal head, folding only unseen records. A miss restores from the first record.
 2. Check the immutable workflow pin and any pending operation against the current access policy. Validate worker ownership and compare the caller's full fence where required.
-3. Apply a request through the regular journal compare-and-swap path. Only the acknowledgment of a freshly authorized dispatch can grant execution.
+3. Apply a request through the regular journal compare-and-swap path. Only the acknowledgment of a freshly authorized dispatch can grant execution. Before sending, the worker confirms its exact revision, current lease and authority with the host.
 4. After successful encoding, retain the session only under a live matching lease, within its byte allocation and outside a pause. A collision can evict an older prefix. A failed operation closes the checked-out session.
 
 The cache retains no authenticated credentials, access approvals, standalone permits or RPC responses. A later owner can recover a pending obligation without gaining the previous worker's dispatch authority. A read or page after release, expiry or completion fails with `.Stale`. The final mutation acknowledgment still carries the terminal status and any output.
@@ -45,7 +47,7 @@ The [timed batches](../integration/dispatchcache/batch.blood) use identically se
 
 The read workload returns the immutable start and current state. The page workload returns the last four completed entries. The append workload commits 16 successive decisions with increasing exact fences. Timing covers direct worker dispatch, decoding, policy evaluation, journal access, encoding and output collection. It excludes seeding, the warm-up read, sockets, authentication, provider execution and database I/O.
 
-The program prints JSON with medians and nearest-rank p95 values over 21 batches per variant, plus median allocation counts and allocated bytes. Times describe per-call averages within batches. These [measurements](results/dispatch-cache.json) came from a shared host running Blood 0.0.28. Scheduling noise affected the upper tail.
+The program prints JSON with medians and nearest-rank p95 values over 21 batches per variant, plus median allocation counts and allocated bytes. Times describe per-call averages within batches. These [original measurements](results/dispatch-cache.json) came from a shared host running Blood 0.0.28 before worker format 2. See [the paired comparison](performance.md#worker-dispatch) for current allocation costs. Scheduling noise affected the upper tail.
 
 | Initial steps | Call | Direct median / p95 (ns) | Cached median / p95 (ns) | Allocations per call, direct / cached |
 | ---: | --- | ---: | ---: | ---: |

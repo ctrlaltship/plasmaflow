@@ -40,6 +40,12 @@ erDiagram
 
 The current profile uses one isolated namespace per database or schema, opaque UTF-8 event text usable in both engines, and nonnegative numbers representable by signed SQL `BIGINT`. Use canonical JSON to encode application data and escape embedded zero bytes. Reject counters or deadlines that exceed the storage range. The profile does not store a live execution permission.
 
+### Parent binding
+
+Ordinary starts and mutations keep their `pf1:` encoding. The first remote mutation that observes an owning parent uses [`pf1p:`](../packages/durable/frames.blood) instead. Its checksum covers both the parent handle and the entire mutation. They commit in one row. An older reader refuses this prefix. Upgrade **all** journal readers and writers before enabling remote children. A worker also needs [request format 2](agent.md#upgrade-both-ends-of-a-worker-connection).
+
+The binding survives replay and belongs to the original command's identity. Changing or removing the parent on a duplicate returns `KeyReuse`. Repeating the binding in a later row is invalid. If discovery happens during ordinary work, the extra frame bytes also count against the administrative allowance. An administrative event already consumes its full size from that allowance. The [boundary tests](../packages/durable/adoption_tests.blood) cover exact budgets, damaged frames and conflicting receipts.
+
 ## Operations
 
 | Function | Contract |
@@ -88,6 +94,21 @@ The SQLite executable owns and deletes its temporary directory. For PostgreSQL, 
 ```
 
 Both executables use [one contract suite](../integration/conformance/contracts.blood). They exercise duplicate starts, duplicate writes, changed request identity, wrong program, stale revision, worker transfer, stale epoch, rollback, paged reads, receipt recovery and close/reopen. They also [measure committed writes](performance.md). Close/reopen tests do not establish power-loss safety, database failover behavior or arbitrary concurrent histories.
+
+### Process interruptions
+
+The [restart harness](../integration/crash) runs **26 separate interruptions on each backend**. Each test child exits without unwinding its database connections, host cache or worker session. A second process reopens the store. A separate provider table accepts duplicate writes so the final count can expose an accidental resend.
+
+The embedded path interrupts both sides of eight appends and the independent provider write. The leased path runs the [agent and dispatch host](../integration/crash/leased.blood) over the worker message codec in one process. Its replacement uses a different worker ID at the exact expiry of the old lease.
+
+| Last boundary in the leased process | Behavior on reopen | Total provider writes per run |
+| --- | --- | ---: |
+| Lease acknowledgment or immediately before claim | The task has no execution. A fresh claim can send once. | 1 |
+| Claim acknowledgment, task body or final confirmation | The execution exists. A lookup establishes fenced absence. A single-attempt task records the failure. | 0 |
+| Provider write | A lookup supplies the durable result. | 1 |
+| Observation, join or workflow completion | Replay the saved result and finish any remaining decisions. | 1 |
+
+A missing row is conclusive here only because the previous synchronous process has exited and no delayed writes can arrive. An external provider must independently enforce that guarantee. The [handoff proof](remote-recovery.md) explores delayed packets and the [distributed example](distributed-example.md) exercises the network and process roles separately.
 
 ## Connecting full workflow recovery
 

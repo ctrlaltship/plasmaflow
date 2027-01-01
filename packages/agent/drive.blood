@@ -1,7 +1,7 @@
 namespace plasmaflow.agent
 
 @derive(Copy, Eq)
-pub enum Stop { Blocked, NeedsEvidence, Terminal, Yielded, Halted }
+pub enum Stop { Blocked, NeedsEvidence, NeedsHandoff, Terminal, Yielded, Halted }
 
 @derive(Copy, Eq)
 pub struct Progress {
@@ -10,6 +10,9 @@ pub struct Progress {
     pub dispatches: u64,
 }
 
+@derive(Copy, Eq)
+priv enum TaskHandling { Inline, YieldBeforeClaim }
+
 /// Budget independently caps activations and provider calls. No idle polling,
 /// implicit reconciliation or retry after an uncertain transport response.
 pub fn drive<I: std.Json, O: std.Json>(
@@ -17,35 +20,97 @@ pub fn drive<I: std.Json, O: std.Json>(
     workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
 ) -> Progress needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, Halt }
     fails { plasmaflow.api.Error } {
+    drive_workflow<I, O>(mut session, budget, .Inline, { mut ctx, input => workflow(mut ctx, input) })?
+}
+
+priv fn drive_workflow<I: std.Json, O: std.Json>(
+    mut session: Session, budget: u64, handling: TaskHandling,
+    workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
+) -> Progress needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, Halt }
+    fails { plasmaflow.api.Error } {
     if !session.usable { fail .Stale }
+    if session.start.profile != .General { fail .Denied }
     let input = plasmaflow.codec.decode<I>(session.start.input, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
         _ => fail .Invalid,
     }
     let worker = plasmaflow.worker.Activator.new()
+    drive_loop(mut session, budget, handling, { snapshot =>
+        .Ok(worker.activate_result<O>(snapshot, { mut ctx => workflow(mut ctx, input) }))
+    })?
+}
+
+/// The owner supplies a deterministic proposal for each ready snapshot.
+/// The lease, paging, send permissions and budgets stay with this driver.
+pub fn drive_decisions(
+    mut session: Session, budget: u64,
+    decide: (plasmaflow.activation.Snapshot) -> Result<plasmaflow.activation.Proposal, plasmaflow.api.Error>,
+) -> Progress needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, Halt }
+    fails { plasmaflow.api.Error } {
+    if session.needs_replay && budget > 0 && !session.state.view.paused {
+        if Halt.requested() { return .{ reason: .Halted, activations: 0, dispatches: 0 } }
+        verify_recovery(mut session, { snapshot => decide(snapshot) })?
+    }
+    drive_loop(mut session, budget, .Inline, { snapshot => decide(snapshot) })?
+}
+
+priv fn drive_loop(
+    mut session: Session, budget: u64, handling: TaskHandling,
+    decide: (plasmaflow.activation.Snapshot) -> Result<plasmaflow.activation.Proposal, plasmaflow.api.Error>,
+) -> Progress needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, Halt }
+    fails { plasmaflow.api.Error } {
+    if !session.usable { fail .Stale }
     let activated: u64 = 0
     let dispatched: u64 = 0
     while activated < budget && dispatched < budget && !Halt.requested() {
         if terminal(session.state.view.status) || session.state.view.paused { break }
         live(mut session)?
+        if restricted(session) { break }
+        if coordinating(session.state) {
+            if !coordinate(mut session)? { break }
+            activated += 1
+            continue
+        }
         let action: plasmaflow.tasks.Action = if session.state.view.status == .Ready {
-            load_history(mut session)?
-            let snapshot = plasmaflow.activation.Snapshot {
-                base: session.state.view.fence, history: session.history,
+            let snapshot = session.snapshot() catch {
+                plasmaflow.api.Error.Denied => break,
+                error => fail error,
             }
-            let proposal = worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
+            let proposal = decide(snapshot)?
+            if proposal.base != snapshot.base { fail .Stale }
             .Propose(move proposal.decision)
         } else {
             let .Some(next) = due_action(session) else { break }
+            if handling == .YieldBeforeClaim && next is .ClaimTask(_) { break }
             move next
         }
         let permit = advance(mut session, move action)?
         activated += 1
         dispatched += dispatch(mut session, move permit, budget - dispatched)?
     }
-    Progress { reason: reason(session.state), activations: activated, dispatches: dispatched }
+    finish_turn(session, budget, activated, dispatched)
+}
+
+/// A coordinator wait which returned no change must park. When either budget
+/// ran out first, the owner still owes the next request, closure or due wake.
+priv fn finish_turn(session: Session, budget: u64, activations: u64, dispatches: u64) -> Progress needs { Halt } {
+    let stop = reason(session)
+    let exhausted = activations == budget || dispatches == budget
+    if !session.state.view.paused && stop is .Blocked | .NeedsEvidence {
+        if (exhausted && coordinating(session.state)) || due_action(session).is_some() { stop = .Yielded }
+    }
+    Progress { reason: stop, activations, dispatches }
+}
+
+priv fn restricted(session: Session) -> bool {
+    session.replay_denied || (session.state.group is .Some(group) && group.denied.is_some())
 }
 
 priv fn due_action(session: Session) -> Option<plasmaflow.tasks.Action> {
+    if restricted(session) { return .None }
+    if session.state.group is .Some(group) {
+        if group.drive { return .Some(.DriveGroup) }
+        if group.offer is .Some(offer) { return .Some(.ClaimTask(offer.id)) }
+    }
     let .Some(deadline) = session.state.view.deadline_ms else { return .None }
     if deadline > session.high_water_ms { return .None }
     if session.state.deferred && session.state.pending is .Some(work) { return .Some(.Resume(work.identity)) }
@@ -53,10 +118,21 @@ priv fn due_action(session: Session) -> Option<plasmaflow.tasks.Action> {
     .None
 }
 
-priv fn reason(state: plasmaflow.tasks.State) -> Stop needs { Halt } {
+priv fn reason(session: Session) -> Stop needs { Halt } {
+    let state = session.state
     if terminal(state.view.status) { return .Terminal }
     if Halt.requested() { return .Halted }
-    if state.view.paused || state.deferred { return .Blocked }
+    if state.view.paused { return .Blocked }
+    if restricted(session) {
+        if state.group is .Some(group) && !group.claims.is_empty() { return .NeedsEvidence }
+        if state.pending.is_some() && !state.deferred { return .NeedsEvidence }
+        return .NeedsHandoff
+    }
+    if state.group is .Some(group) {
+        if group.drive || group.offer.is_some() || state.view.status == .Ready { return .Yielded }
+        if !group.claims.is_empty() { return .NeedsEvidence }
+    }
+    if state.deferred { return .Blocked }
     match state.view.status {
         .Ready => .Yielded,
         .Executing | .Cancelling => if state.pending.is_some() { Stop.NeedsEvidence } else { Stop.Blocked },

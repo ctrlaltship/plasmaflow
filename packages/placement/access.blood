@@ -41,6 +41,9 @@ pub layer Checked(registry: view plasmaflow.catalog.Registry): plasmaflow.dispat
         if expected.decision != decision { fail .Denied }
     }
 
+    fn parallel(_worker: u64, _start: plasmaflow.api.Start, _task: Option<view plasmaflow.definition.Operation>)
+        fails { plasmaflow.api.Error } { fail .Denied }
+
     fn operation(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending)
         fails { plasmaflow.api.Error } {
         let grant = resolve(registry, worker, start)?

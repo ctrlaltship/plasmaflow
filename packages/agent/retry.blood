@@ -1,29 +1,10 @@
 namespace plasmaflow.agent
 
-priv fn attempt_limit(work: plasmaflow.activation.Pending, limits: plasmaflow.api.Limits) -> u32 {
-    if work.operation.retry is .Some(policy) { return std.num.min(limits.attempts, policy.attempts) }
-    limits.attempts
-}
-
-priv fn retryable(outcome: plasmaflow.activation.Outcome) -> bool {
-    if outcome is .Failed(cause) { return cause.disposition == .Retryable }
-    outcome is .FencedAbsent
-}
-
-@derive(Copy, Eq)
-priv enum Replacement { None, Immediate, Scheduled }
-
-priv fn replacement(session: Session, work: plasmaflow.activation.Pending) -> Replacement {
-    if work.cancelling || work.identity.attempt >= attempt_limit(work, session.start.limits) { return .None }
-    if session.state.view.paused || work.operation.retry.is_some() { return .Scheduled }
-    .Immediate
-}
-
 /// Delayed and exhausted observations must be committed even at the last
 /// provider slot. Only an immediate replacement would consume another send.
 priv fn immediate(session: Session, outcome: plasmaflow.activation.Outcome) -> bool {
     let .Some(work) = session.state.pending else { return false }
-    retryable(outcome) && replacement(session, work) == .Immediate
+    outcome.retryable() && work.replacement(session.start.limits.attempts, session.state.view.paused) == .Immediate
 }
 
 priv fn follows(work: plasmaflow.activation.Pending, prior: plasmaflow.activation.Pending) -> bool {
@@ -37,11 +18,11 @@ priv fn follows(work: plasmaflow.activation.Pending, prior: plasmaflow.activatio
 /// previous identity is retained across reads and ownership changes.
 priv fn validate_schedule(session: Session, expected: Expected, next: plasmaflow.tasks.State)
     fails { plasmaflow.api.Error } {
-    if expected is .Lease(_) { return }
+    if expected is .Lease(_) | .ClaimTask(_) | .ReportTask(_) | .DriveGroup { return }
     if expected is .Retry(identity) {
         let .Some(work) = session.state.pending else { fail .Corrupt }
         if work.identity != identity { fail .Corrupt }
-        match replacement(session, work) {
+        match work.replacement(session.start.limits.attempts, session.state.view.paused) {
             .Scheduled => {
                 let .Some(scheduled) = next.retry else { fail .Corrupt }
                 if scheduled != work { fail .Corrupt }

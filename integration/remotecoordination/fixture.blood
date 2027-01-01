@@ -1,0 +1,94 @@
+namespace remotecoordinationcheck
+
+priv const FIRST: u64 = 11
+priv const SECOND: u64 = 12
+priv const NOW: u64 = 10
+priv const TTL: u64 = 30000
+priv const CACHE_BYTES: u64 = 1048576
+
+@derive(Show)
+priv struct Failure { priv rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv fn parent() -> plasmaflow.api.Handle { .{ run: 1, program: 101 } }
+
+priv fn config(worker: u64 = FIRST) -> plasmaflow.agent.Config {
+    .{ worker, program: parent().program, workflow: "fulfil", version: "v1", page_size: 1 }
+}
+
+priv fn launch(plan: Plan) needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let _ = plasmaflow.api.Gateway.launch(.{
+        handle: parent(), workflow: "fulfil", version: "v1", input: std.json.encode(plan),
+    })?
+}
+
+priv fn program(worker: u64, enabled: bool = true) -> plasmaflow.dispatch.Program {
+    let registered = plasmaflow.dispatch.Program {
+        worker, program: parent().program, workflow: "fulfil", version: "v1",
+        operations: [.{ name: "packs", recovery: .Reconcile }],
+    }
+    if enabled {
+        registered.coordination.push(.{
+            parent: parent().run, children: [shipment()],
+            locks: [.{ name: INVENTORY, until_ms: EXTENDED_MS, values: ["42"] }],
+        })
+    }
+    move registered
+}
+
+priv fn child_program(worker: u64) -> plasmaflow.dispatch.Program {
+    let child = shipment()
+    .{ worker, program: child.handle.program, workflow: child.workflow, version: child.version,
+        operations: [.{ name: "packs", recovery: .Reconcile }] }
+}
+
+priv fn programs() -> Vec<plasmaflow.dispatch.Program> {
+    [program(FIRST), program(SECOND), child_program(FIRST), child_program(SECOND)]
+}
+
+priv fn claim(config: plasmaflow.agent.Config) -> plasmaflow.agent.Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt }
+    fails { plasmaflow.api.Error, Failure } {
+    let rows = plasmaflow.agent.poll(config, 1)?
+    require(rows.len() == 1, "expected exactly one candidate")?
+    plasmaflow.agent.claim(config, rows[0], TTL)?
+}
+
+priv fn coordinator() -> plasmaflow.coordination.Session
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    plasmaflow.coordination.open() catch { error => fail Failure { rule: "cannot restore coordinator ($error)" } }
+}
+
+priv fn deliver() -> Option<plasmaflow.coordination.Intent>
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Failure } {
+    let projection = coordinator()?
+    projection.dispatch(shipment().handle, NOW) catch { error => fail Failure { rule: "child delivery ($error)" } }
+}
+
+priv fn cancel() needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let expected = plasmaflow.api.Gateway.inspect(parent())?.fence
+    let _ = plasmaflow.api.Gateway.send(.{ key: 1, at_ms: NOW, request: .{ expected, command: .Cancel } })?
+}
+
+priv layer Time(now: u64): plasmaflow.api.Clock { fn now_ms() -> u64 { now } }
+
+@derive(Copy, Eq)
+priv struct Counts { priv sends: u64 = 0, priv lookups: u64 = 0 }
+
+priv fn totals(counts: std.sync.Mutex<Counts>) -> Counts { counts.with({ mut value => value }) }
+
+priv layer Packing(counts: view std.sync.Mutex<Counts>): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        counts.with({ mut value => { value.sends += 1 } })
+        if request.operation.name != "packs" || request.operation.input != "21" { return .Inconclusive }
+        .Confirmed("42")
+    }
+
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        counts.with({ mut value => { value.lookups += 1 } })
+        .FencedAbsent
+    }
+}

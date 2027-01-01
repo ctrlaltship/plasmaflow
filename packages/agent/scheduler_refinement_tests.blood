@@ -1,0 +1,172 @@
+namespace plasmaflow.agent
+
+/// The model counts consumed rows independently of page boundaries.
+/// Notifications, refusals and losses can occur throughout every pass.
+@derive(Copy, Eq, Hash)
+priv enum ScanGate { Active, Quiet, Failed, Stopped, UnexpectedTimer }
+
+@derive(Copy, Eq, Hash)
+priv struct PassState {
+    priv consumed: u64 = 0,
+    priv changed: bool = false,
+    priv checked: bool = false,
+    priv gate: ScanGate = .Active,
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum ScanSignal { Turn, Offer, LostClaim, DeniedClaim, Notify, Resume, Stop }
+
+@derive(Copy)
+priv struct FairPass {}
+
+impl verify.Named<ScanSignal> for FairPass {
+    fn action_name(_model: Self, signal: ScanSignal) -> str { "$signal" }
+}
+
+priv fn pass_after(prior: PassState, signal: ScanSignal) -> PassState {
+    if signal == .Stop { return .{ gate: .Stopped } }
+    if signal is .Notify | .Resume {
+        if prior.gate == .Stopped || (prior.gate == .Failed) != (signal == .Resume) { return prior }
+        return .{ consumed: prior.consumed, changed: prior.consumed > 0 }
+    }
+    if prior.gate != .Active { return prior }
+    if prior.consumed == 3 {
+        return .{ gate: if prior.changed { .Active } else { .Quiet }, checked: prior.checked }
+    }
+    let gate: ScanGate = if signal == .LostClaim { .Failed } else { .Active }
+    let recheck = signal == .Offer && prior.consumed != 1 && !prior.checked
+    .{ consumed: prior.consumed + 1, changed: prior.changed || recheck, checked: prior.checked || recheck, gate }
+}
+
+/// Three candidates and one empty seek per pass. Count the unfinished
+/// suffix, an already requested pass and the remaining optional recheck.
+priv fn remaining_turns(state: PassState) -> u64 {
+    if state.gate != .Active { return 0 }
+    let turns = 4u64 - state.consumed
+    if state.changed { turns += 4 }
+    if !state.checked { turns += 4 }
+    turns
+}
+
+impl verify.Model<PassState, ScanSignal> for FairPass {
+    fn init(_model: Self, mut out: Vec<PassState>) { out.push(.{}) }
+    fn actions(_model: Self, _prior: PassState, mut out: Vec<ScanSignal>) {
+        for signal in ScanSignal.values() { out.push(signal) }
+    }
+    fn step(_model: Self, prior: PassState, signal: ScanSignal) -> Option<PassState> {
+        .Some(pass_after(prior, signal))
+    }
+    fn check(_model: Self, state: PassState, mut broken: Vec<verify.FailureId>) {
+        if state.consumed > 3 || (state.gate == .Quiet && state.changed) {
+            broken.push(verify.FailureId.invariant("remote scan", .Custom("parked before the end")))
+            return
+        }
+        if state.gate == .Active {
+            for event in [ScanSignal.Turn, .Offer, .LostClaim, .DeniedClaim] {
+                if remaining_turns(pass_after(state, event)) >= remaining_turns(state) {
+                    broken.push(verify.FailureId.invariant("remote scan", .Custom("idle turn can spin")))
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum ScanObservation { None, Run(Activity), Failed(TurnError) }
+
+priv fn expected_turn(prior: PassState, signal: ScanSignal) -> ScanObservation {
+    if prior.gate != .Active || prior.consumed == 3 || !(signal is .Turn | .Offer | .LostClaim) { return .None }
+    let handle = plasmaflow.api.Handle { run: target().run + prior.consumed, program: target().program }
+    if signal == .LostClaim { return .Failed(.{ cause: .UnknownCommit, handle: .Some(handle) }) }
+    if prior.consumed == 1 { return .None }
+    .Run(.{ handle, progress: .{ reason: .NeedsEvidence, activations: 0, dispatches: 0 } })
+}
+
+@derive(Copy, Eq)
+priv enum ScanDefect { None, Restart, Retry, Spin }
+
+priv struct ScanProbe {
+    priv scheduler: Scheduler,
+    priv defect: ScanDefect,
+    priv observed: ScanObservation = .None,
+}
+
+impl verify.Snapshot<Scan> for ScanProbe {
+    fn save(sut: Self) -> Scan { sut.scheduler.scan.clone() }
+    fn restore(mut sut: Self, move saved: Scan) { sut.scheduler.scan = move saved; sut.observed = .None }
+}
+
+impl verify.Sut<PassState, ScanSignal> for ScanProbe {
+    fn reset(mut sut: Self) { sut.scheduler.scan = .{}; sut.observed = .None }
+    fn observe(sut: Self) -> PassState {
+        let gate: ScanGate = match sut.scheduler.next() {
+            .Now => .Active,
+            .Idle => .Quiet,
+            .At(_) => .UnexpectedTimer,
+            .Suspended => .Failed,
+            .Stopped => .Stopped,
+        }
+        let consumed = if sut.scheduler.scan.after is .Some(row) { row.fence.run - target().run + 1 } else { 0u64 }
+        PassState { gate, consumed, changed: sut.scheduler.scan.revisit, checked: sut.scheduler.scan.checked }
+    }
+    fn apply(mut sut: Self, signal: ScanSignal) fails { verify.Refused } {
+        sut.observed = .None
+        match signal {
+            .Stop => { sut.scheduler.stop() },
+            .Notify => {
+                sut.scheduler.notify()
+                if sut.defect == .Restart && sut.scheduler.next() == .Now { sut.scheduler.scan = .{} }
+            },
+            .Resume => { sut.scheduler.resume() },
+            .Turn | .Offer | .LostClaim | .DeniedClaim => {
+                let refusal: Option<plasmaflow.api.Error> = match signal {
+                    .LostClaim => .Some(.UnknownCommit),
+                    .DeniedClaim => .Some(.Denied),
+                    _ => .None,
+                }
+                let slot = Owner.new()
+                defer slot.close()
+                let result = provide { At(100), Running, Unknown, QueuePages(refusal, signal == .Offer), RunSlice } {
+                    if signal == .Offer {
+                        let stall = Progress { reason: .NeedsEvidence, activations: 0, dispatches: 0 }
+                        provide { Misreport(stall) } { try sut.scheduler.turn(mut slot) }
+                    } else { try sut.scheduler.turn(mut slot) }
+                }
+                if slot.handle().is_some() { fail verify.Refused {} }
+                sut.observed = match result {
+                    .Ok(turn) => if turn.run is .Some(activity) { .Run(activity) } else { .None },
+                    .Err(error) => .Failed(error),
+                }
+                if sut.defect == .Retry { sut.scheduler.resume() }
+                if sut.defect == .Spin && signal == .Offer && sut.observed is .Run(_) {
+                    sut.scheduler.scan.revisit = true
+                }
+            },
+        }
+    }
+}
+
+priv fn check_scan(defect: ScanDefect) -> verify.Proof<ScanSignal> needs { std.test.Asserts } {
+    let spec = verify.spec<FairPass, PassState, ScanSignal>(FairPass {})
+    let found = spec.try_explore(.{ name: "remote scheduler" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 27, edges: 189, .. } }
+    let scheduler = Scheduler { config: binding(), policy: .{ queue_page_size: 2, poll_ms: .None, evidence: .Poll } }
+    let probe = ScanProbe { scheduler, defect }
+    spec.try_refine_out(
+        found.space, mut probe, .{ name: "remote page fairness" },
+        { state => state },
+        { state, signal, sut => sut.observed == expected_turn(state, signal) },
+    )
+}
+
+test "every uninterrupted pass reaches the suffix after an unresolved operation and a stale claim" {
+    check_scan(.None).assert_proved()
+}
+
+test "forgetting the cursor, retrying a loss and rechecking an idle offer forever all violate scheduling" {
+    verify.breaks("forgot-position", check_scan(.Restart), kind: .Some(.ConformDrift)).assert_caught()
+    verify.breaks("resumed-loss", check_scan(.Retry), kind: .Some(.ConformDrift)).assert_caught()
+    verify.breaks("repeated-recheck", check_scan(.Spin), kind: .Some(.ConformDrift)).assert_caught()
+}

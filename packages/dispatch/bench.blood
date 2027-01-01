@@ -1,0 +1,21 @@
+namespace plasmaflow.dispatch
+
+/// A mixed authorized and rejected batch against eight distinct host grants.
+pub fn bench_registered_locks_256(mut b: std.perf.Bencher) -> u64 {
+    let policy = Coordination { parent: 1 }
+    let candidates: Vec<plasmaflow.interrun.Lock> = []
+    for id in 1..9 {
+        policy.locks.push(.{ name: "stock-$id", until_ms: 99 })
+        candidates.push(.{ name: "stock-$id", expires_ms: 99 })
+        candidates.push(.{ name: "stock-$id", expires_ms: 100 })
+    }
+    let accepted: u64 = 0
+    while b.step() {
+        for _ in 0..16 {
+            for lock in candidates {
+                if (try resource(policy, lock)).is_ok().black_box() { accepted = accepted.wrapping_add(1) }
+            }
+        }
+    }
+    accepted
+}

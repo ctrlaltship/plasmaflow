@@ -1,0 +1,163 @@
+namespace remoteparallel
+
+priv const ATTEMPTS: u32 = 3
+
+@derive(Copy, Eq, std.Json, std.Name, std.Variants)
+priv enum Mixed { Request, Closing, Retry, Exhaustion, Queued }
+
+priv fn child() -> plasmaflow.api.Start {
+    .{ handle: .{ run: 502, program: 9 }, workflow: "child", version: "1", input: "1" }
+}
+
+priv fn queued_child(mut ctx: plasmaflow.Context) -> u64 fails { plasmaflow.Exit } {
+    let task = ctx.start("queued", value(1))?
+    let spawned = ctx.start_child("launch", child(), .Owned)?
+    let items = ctx.join("settle", [task])?
+    if items.len() != 1 || !(items[0].outcome is .Value(1)) { fail plasmaflow.Exit {} }
+    let _ = ctx.join_child("join", spawned)?
+    1
+}
+
+priv fn mixed_workflow(mut ctx: plasmaflow.Context, mode: Mixed) -> u64 fails { plasmaflow.Exit } {
+    if mode == .Queued { return queued_child(mut ctx)? }
+    if mode == .Closing { let _ = ctx.start_child("launch", child(), .Owned)? }
+    if mode == .Retry {
+        let reply = ctx.step("retry", value(2))?
+        if reply != 2 { fail plasmaflow.Exit {} }
+    }
+    let items = ctx.each("batch", 1, [plasmaflow.item("only", value(1))])?
+    if items.len() != 1 || !(items[0].outcome is .Value(1)) { fail plasmaflow.Exit {} }
+    if mode != .Closing {
+        let spawned = ctx.start_child("launch", child(), .Owned)?
+        if mode == .Exhaustion { return ctx.step("exhaust", value(3))? }
+        let _ = ctx.join_child("join", spawned)?
+    }
+    1
+}
+
+@derive(Copy)
+priv struct MixedWorkflow {}
+
+impl plasmaflow.agent.Workflow<Mixed, u64> for MixedWorkflow {
+    fn activate(mut ctx: plasmaflow.Context, input: Mixed) -> Result<u64, plasmaflow.Exit> {
+        try mixed_workflow(mut ctx, input)
+    }
+}
+
+priv layer MixedProvider(mode: Mixed): plasmaflow.callbacks.Provider {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.identity.step < plasmaflow.activation.TASK_BASE
+            && (mode == .Exhaustion || request.identity.attempt < ATTEMPTS) { return .FencedAbsent }
+        .Confirmed(request.operation.input.clone())
+    }
+    fn reconcile(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .Inconclusive }
+}
+
+priv fn mixed_turn(mut session: plasmaflow.agent.Session, budget: u64) -> plasmaflow.agent.Progress
+    needs { std.tasks.Tasks, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.callbacks.Provider } fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive_concurrent<Mixed, u64, MixedWorkflow>(mut session, budget, 1)?
+}
+
+/// A pending child has no external dispatcher in this fixture. Fail immediately
+/// if the driver tries to poll it again in the same turn.
+priv layer OneWait(calls: std.sync.Atomic<u64>): plasmaflow.transport.Workers
+    needs { plasmaflow.transport.Workers } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        if !(request.method is .Coordinate(_)) || calls.fetch_add(1, .SeqCst) != 0 { fail .Corrupt }
+        plasmaflow.transport.Workers.dispatch(worker, payload)?
+    }
+}
+
+/// Starting a child temporarily hides an unclaimed task. The next coordinator
+/// receipt can expose a claim only after the parent leaves the request phase.
+priv fn queued_turn(mut session: plasmaflow.agent.Session)
+    needs { std.tasks.Tasks, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.callbacks.Provider } fails { Failure, plasmaflow.api.Error } {
+    let queued = mixed_turn(mut session, 2)?
+    require(queued == plasmaflow.agent.Progress { reason: .Yielded, activations: 2, dispatches: 0 }
+        && session.state().coordination == .Some(.Request)
+        && session.state().group is .Some(plasmaflow.tasks.Group { active: 1, offer: .None, drive: false, .. }),
+        "child launch did not suspend queued work")?
+    let launched = mixed_turn(mut session, 1)?
+    require(launched == plasmaflow.agent.Progress { reason: .Yielded, activations: 1, dispatches: 0 }
+        && session.state().coordination == .Some(.Active)
+        && session.state().group is .Some(plasmaflow.tasks.Group { active: 1, offer: .Some(_), drive: false, .. }),
+        "child launch did not uncover queued work")?
+    let joined = mixed_turn(mut session, 4)?
+    require(joined == plasmaflow.agent.Progress { reason: .Yielded, activations: 4, dispatches: 1 }
+        && session.state().coordination == .Some(.Request) && session.state().group.is_none(),
+        "task did not settle before the child join")?
+}
+
+priv fn check_turns(mode: Mixed, mut session: plasmaflow.agent.Session)
+    needs { std.tasks.Tasks, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.callbacks.Provider } fails { Failure, plasmaflow.api.Error } {
+    if mode == .Queued { return queued_turn(mut session)? }
+    let budget = if mode == .Request { 4u64 } else { 6u64 }
+    let first = mixed_turn(mut session, budget)?
+    require(first.reason == .Yielded, "a runnable coordination step was parked")?
+    require(first.activations == budget && first.dispatches == (if mode == .Retry { 4 } else { 1 }),
+        "worker stopped at an internal allowance")?
+    if mode != .Closing {
+        let remaining = if mode == .Request { 2u64 } else { 1u64 }
+        let join = mixed_turn(mut session, remaining)?
+        require(join.reason == .Yielded && join.activations == remaining && join.dispatches == 0,
+            "join proposal failed to yield")?
+    }
+    let stage: plasmaflow.tasks.Coordination = if mode == .Closing { .Closing } else { .Request }
+    require(session.state().coordination == .Some(stage), "unexpected coordination stage")?
+}
+
+priv fn wait_once(mut session: plasmaflow.agent.Session, calls: std.sync.Atomic<u64>)
+    needs { std.tasks.Tasks, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.callbacks.Provider } fails { Failure, plasmaflow.api.Error } {
+    let before = session.state().view.fence
+    let pending = provide { OneWait(calls) } { mixed_turn(mut session, SLICE)? }
+    require(pending == plasmaflow.agent.Progress { reason: .Blocked, activations: 0, dispatches: 0 }
+        && session.state().view.fence == before && calls.load(.SeqCst) == 1, "pending child polled repeatedly")?
+}
+
+/// Three immediate provider attempts use one activation. Closing the parent
+/// takes a later turn even though the activation limit was never reached.
+priv fn exhausted_turn(mut session: plasmaflow.agent.Session)
+    needs { std.tasks.Tasks, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.callbacks.Provider } fails { Failure, plasmaflow.api.Error } {
+    let group = mixed_turn(mut session, 5)?
+    require(group == plasmaflow.agent.Progress { reason: .Yielded, activations: 5, dispatches: 1 },
+        "failed to launch an owned child after the batch")?
+    let failed = mixed_turn(mut session, ATTEMPTS.to_u64())?
+    require(failed == plasmaflow.agent.Progress { reason: .Yielded, activations: 1, dispatches: 3 }
+        && session.state().coordination == .Some(.Closing), "provider budget hid a pending closure")?
+    let end = mixed_turn(mut session, SLICE)?
+    require(end.reason == .Terminal && end.dispatches == 0 && session.state().view.status == .Failed,
+        "exhaustion failed to settle the parent")?
+}
+
+priv fn mixed_case(mode: Mixed) needs { std.tasks.Tasks } fails { Failure } {
+    let grant = registration(WORKER)
+    grant.coordination = [.{ parent: handle().run, children: [child()] }]
+    provide { plasmaflow.memory.Journal, Clock, plasmaflow.durable.TimedGateway, plasmaflow.agent.Running,
+        plasmaflow.dispatch.Registered([grant]), MixedProvider(mode), plasmaflow.dispatch.CachedHost(.{}) } {
+        let _ = plasmaflow.api.Gateway.launch(.{
+            handle: handle(), workflow: "sum", version: "2", input: std.json.encode(mode),
+            limits: .{ attempts: ATTEMPTS, parallelism: 1 },
+        })?
+        let session = acquire(WORKER)?
+        defer session.close()
+        if mode == .Exhaustion { exhausted_turn(mut session)?; return }
+        check_turns(mode, mut session)?
+        wait_once(mut session, std.sync.Atomic.new(0u64))?
+        let expected = session.state().view.fence
+        let _ = plasmaflow.api.Gateway.send(.{ key: 1, at_ms: NOW, request: .{ expected, command: .Cancel } })?
+        let stopping = plasmaflow.agent.read(config(WORKER), handle())?
+        defer stopping.close()
+        let closed = mixed_turn(mut stopping, SLICE)?
+        require(closed.reason == .Terminal && closed.dispatches == 0 && stopping.state().view.status == .Cancelled,
+            "cancellation failed to withdraw the child")?
+    } catch {
+        Failure { rule } => fail Failure { rule: "${mode.name()} $rule" },
+        reason => fail Failure { rule: "${mode.name()} $reason" },
+    }
+}

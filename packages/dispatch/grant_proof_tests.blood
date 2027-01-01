@@ -1,0 +1,200 @@
+namespace plasmaflow.dispatch
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Prefix { Empty, Holder, Released, Replaced, Attached, Independent, OtherRun, Revoked }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Proposal {
+    Acquire, Name, Scope, Capacity, Deadline,
+    Release, Renew, Extend, Write, Value, Ticket, Epoch,
+    Start, Input, Handle, Limits, Detach, Join, Cancel, Address, Latest,
+}
+
+@derive(Copy, Eq)
+priv struct Check { priv prefix: Prefix, priv proposal: Proposal }
+
+priv fn allowed(check: Check) -> bool {
+    if check.prefix is .OtherRun | .Revoked { return false }
+    match check.proposal {
+        .Acquire | .Start => true,
+        .Release | .Renew | .Write => check.prefix == .Holder,
+        .Join | .Cancel => check.prefix == .Attached,
+        _ => false,
+    }
+}
+
+priv fn child_start() -> plasmaflow.api.Start {
+    .{ handle: .{ run: 6, program: 8 }, workflow: "ship", version: "v2", input: "42" }
+}
+
+priv fn issued() -> plasmaflow.interrun.Grant { .{ ticket: 17, epoch: 2 } }
+
+priv fn child() -> plasmaflow.interrun.Child { .{ handle: child_start().handle, address: "workflow/0" } }
+
+priv fn listed() -> Coordination {
+    .{
+        parent: admission().handle.run, locks: [.{ name: "stock", until_ms: 99, values: ["42"] }],
+        children: [child_start()],
+    }
+}
+
+priv fn payload(action: Proposal) -> plasmaflow.interrun.Request {
+    let grant = issued()
+    let start = child_start()
+    match action {
+        .Acquire => .Acquire(.{ name: "stock", expires_ms: 80 }),
+        .Name => .Acquire(.{ name: "credit", expires_ms: 80 }),
+        .Scope => .Acquire(.{ name: "stock", scope: .Run, expires_ms: 80 }),
+        .Capacity => .Acquire(.{ name: "stock", capacity: 2, expires_ms: 80 }),
+        .Deadline => .Acquire(.{ name: "stock", expires_ms: 100 }),
+        .Release => .Release(grant),
+        .Renew => .Renew { grant, expires_ms: 99 },
+        .Extend => .Renew { grant, expires_ms: 100 },
+        .Write => .Write { grant, value: "42" },
+        .Value => .Write { grant, value: "12" },
+        .Ticket => .Release(.{ ticket: 18, ..grant }),
+        .Epoch => .Release(.{ epoch: 3, ..grant }),
+        .Start => .Start { start, policy: .Owned },
+        .Input => .Start { start: .{ input: "12", ..start }, policy: .Owned },
+        .Handle => .Start { start: .{ handle: .{ run: 7, program: 8 }, ..start }, policy: .Owned },
+        .Limits => .Start { start: .{ limits: .{ steps: 1 }, ..start }, policy: .Owned },
+        .Detach => .Start { start, policy: .Detached },
+        .Join => .Join(child()),
+        .Cancel => .Cancel(child()),
+        .Address => .Join(.{ address: "workflow/1", ..child() }),
+        .Latest => .Latest { subject: "stock", start },
+    }
+}
+
+priv fn proposed(action: Proposal) -> plasmaflow.definition.Step {
+    .{ name: "check", action: .Coordinate(std.json.encode(payload(action))) }
+}
+
+priv fn record(mut history: plasmaflow.history.History, action: Proposal, answer: plasmaflow.interrun.Answer) {
+    history.append(.{ step: proposed(action), result: .Value(std.json.encode(answer)) })
+}
+
+priv fn reconstruct(prefix: Prefix) -> plasmaflow.history.History {
+    let history = plasmaflow.history.History.new()
+    if prefix is .Holder | .Released | .Replaced { record(mut history, .Acquire, .Held(issued())) }
+    if prefix == .Released { record(mut history, .Release, .Done) }
+    if prefix == .Attached { record(mut history, .Start, .Started(child())) }
+    if prefix == .Independent { record(mut history, .Detach, .Started(child())) }
+    move history
+}
+
+priv fn check_policy(check: Check) -> bool {
+    let history = reconstruct(check.prefix)
+    let start = admission()
+    let program = registration()
+    if check.prefix != .Revoked { program.coordination.push(listed()) }
+    if check.prefix == .OtherRun { start.handle.run += 1 }
+    let epoch = if check.prefix == .Replaced { 3u64 } else { 2u64 }
+    let base = plasmaflow.types.Fence { run: start.handle.run, program: start.handle.program, revision: 12, epoch }
+    let snapshot = plasmaflow.activation.Snapshot { base, history }
+    (try authorize_request(program, snapshot, std.json.encode(payload(check.proposal)))).is_ok()
+}
+
+@derive(Copy)
+priv struct GrantPolicy {}
+
+impl verify.Model<bool, Check> for GrantPolicy {
+    fn init(_spec: Self, mut out: Vec<bool>) { out.push(false) }
+    fn actions(_spec: Self, _prior: bool, mut out: Vec<Check>) {
+        for prefix in Prefix.values() {
+            for proposal in Proposal.values() { out.push(.{ prefix, proposal }) }
+        }
+    }
+    fn step(_spec: Self, prior: bool, _check: Check) -> Option<bool> { .Some(prior) }
+    fn check(_spec: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Check> for GrantPolicy {
+    fn action_name(_spec: Self, check: Check) -> str { "${check.prefix} ${check.proposal}" }
+}
+
+@derive(Copy, Eq)
+priv enum Mutation { None, Transfer, Resurrect, TrustInput, BypassRevocation }
+
+@derive(Copy)
+priv struct Registry { priv mutation: Mutation, priv admitted: bool = false }
+
+impl verify.Sut<bool, Check> for Registry {
+    fn reset(mut sut: Self) { sut.admitted = false }
+    fn apply(mut sut: Self, check: Check) fails { verify.Refused } {
+        let delivered = check
+        if sut.mutation == .Transfer && check.prefix == .Replaced { delivered.prefix = .Holder }
+        if sut.mutation == .Resurrect && check.prefix == .Released { delivered.prefix = .Holder }
+        if sut.mutation == .TrustInput && check.proposal == .Input { delivered.proposal = .Start }
+        if sut.mutation == .BypassRevocation && check.prefix == .Revoked { delivered.prefix = .Empty }
+        sut.admitted = check_policy(delivered)
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for Registry {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _state: bool) { sut.admitted = false }
+}
+
+priv fn refine_grants(mutation: Mutation) -> verify.Proof<Check> needs { std.test.Asserts } {
+    let spec = verify.spec<GrantPolicy, bool, Check>(GrantPolicy {})
+    let found = spec.try_explore(.{ name: "cross-run worker grants" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 168, depth: 1, .. } }
+    let implementation = Registry { mutation }
+    spec.try_refine_out(
+        found.space, mut implementation, .{ name: "registered policy" },
+        { state => state },
+        { _prior, check, sut => sut.admitted == allowed(check) },
+    )
+}
+
+test "registered grants require the exact resource, child start and live issuance" {
+    refine_grants(.None).assert_proved()
+}
+
+test "ticket transfer, resurrection, input substitution and revoked grants violate admission" {
+    for fault in [Mutation.Transfer, .Resurrect, .TrustInput, .BypassRevocation] {
+        verify.breaks("grant", refine_grants(fault), kind: .Some(.ConformOutput)).assert_caught()
+    }
+}
+
+test "ambiguous registries and noncanonical requests fail before creating obligations" {
+    let program = registration()
+    program.coordination = [listed(), listed()]
+    assert (try grants(program, 1)) is .Err(.Conflict)
+    let policy = listed()
+    policy.locks.push(.{ name: "stock", until_ms: 100 })
+    assert (try resource(policy, .{ name: "stock", expires_ms: 80 })) is .Err(.Conflict)
+    policy.children.push(child_start())
+    assert (try owned(policy, child_start())) is .Err(.Conflict)
+    program.coordination = [listed()]
+    let history = plasmaflow.history.History.new()
+    let snapshot = plasmaflow.activation.Snapshot {
+        base: .{ run: 1, program: 2, revision: 1, epoch: 1 }, history,
+    }
+    let encoded = std.json.encode(payload(.Acquire))
+    assert (try authorize_request(program, snapshot, " $encoded")) is .Err(.Invalid)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn accepted_resources(policy: Coordination, candidates: Vec<plasmaflow.interrun.Lock>) -> u64 {
+    let count: u64 = 0
+    for lock in candidates {
+        if (try resource(policy, lock)).is_ok() { count += 1 }
+    }
+    count
+}
+
+test "prepared lock grants match the exact resource without allocations or copies" {
+    let candidates: Vec<plasmaflow.interrun.Lock> = [
+        .{ name: "stock", expires_ms: 99 },
+        .{ name: "stock", expires_ms: 100 },
+        .{ name: "stock", scope: .Run, expires_ms: 99 },
+        .{ name: "stock", capacity: 2, expires_ms: 99 },
+        .{ name: "other", expires_ms: 99 },
+    ]
+    assert accepted_resources(listed(), candidates) == 1
+}

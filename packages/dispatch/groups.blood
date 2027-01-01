@@ -1,0 +1,68 @@
+namespace plasmaflow.dispatch
+
+priv fn offer_id(session: plasmaflow.durable.Session) -> Option<u64> {
+    let .Some(id) = session.next_claim() else { return .None }
+    if session.obligation().is_some() || session.closing().is_some() { return .None }
+    .Some(id)
+}
+
+priv fn has_group(session: plasmaflow.durable.Session) -> bool {
+    session.active_tasks() > 0 || session.drive_ready()
+}
+
+/// The current obligations determine who can service a leased run. A later
+/// queue entry must never block evidence for an already committed execution.
+priv fn admit_group(session: plasmaflow.durable.Session, worker: u64)
+    needs { Access } fails { plasmaflow.api.Error } {
+    if !has_group(session) { return }
+    let start = session.start_request()
+    if start.limits.parallelism.to_u64() > plasmaflow.tasks.MAX_CLAIMS { fail .Limit }
+    Access.parallel(worker, start, .None)?
+    for id in session.claim_ids() { let _ = authorized_task(session, worker, id)? }
+}
+
+priv fn authorized_task(session: plasmaflow.durable.Session, worker: u64, id: u64)
+    -> view plasmaflow.parallel.Task from { session } needs { Access } fails { plasmaflow.api.Error } {
+    let .Some(task) = session.task_info(id) else { fail .Corrupt }
+    Access.parallel(worker, session.start_request(), .Some(task.operation))?
+    task
+}
+
+/// Keep the queue preflight on new work. Only lease maintenance and
+/// recovery of a previously authorized execution can bypass a denied head.
+priv fn admit_action(session: plasmaflow.durable.Session, worker: u64, action: plasmaflow.tasks.Action)
+    needs { Access } fails { plasmaflow.api.Error } {
+    let head = offer_id(session)
+    if action is .ClaimTask(id) && head != .Some(id) { fail .Stale }
+    let .Some(id) = head else { return }
+    match action {
+        .Lease(.Claim(_)) => {
+            if !session.claim_ids().is_empty() || (session.pending().is_some() && session.deferral().is_none()) { return }
+        },
+        .Lease(.Renew(_)) | .Lease(.Release) | .Observe { .. } => return,
+        .ClaimTask(_) | .Propose(_) | .Wake | .DriveGroup | .Resume(_) => (),
+    }
+    let _ = authorized_task(session, worker, id)?
+}
+
+priv fn group_state(session: plasmaflow.durable.Session, worker: u64)
+    -> Option<plasmaflow.tasks.Group> needs { Access } fails { plasmaflow.api.Error } {
+    if !has_group(session) { return .None }
+    let offer: Option<plasmaflow.tasks.Offer> = .None
+    let denied: Option<u64> = .None
+    if offer_id(session) is .Some(id) {
+        match try authorized_task(session, worker, id) {
+            .Ok(task) => { offer = .Some(.{ id, operation: task.operation.clone() }) },
+            .Err(.Denied) => { denied = .Some(id) },
+            .Err(error) => fail error,
+        }
+    }
+    let claims = Vec.with_capacity<plasmaflow.tasks.Claim>(session.claim_ids().len())
+    for id in session.claim_ids() {
+        let .Some(identity) = session.task_identity(id) else { fail .Corrupt }
+        let .Some(task) = session.task_info(id) else { fail .Corrupt }
+        claims.push(.{ id, execution: identity.execution, cancelling: task.stopping })
+    }
+    claims.sort_by_key({ item => item.id })
+    .Some(.{ active: session.active_tasks(), offer, denied, claims, drive: session.drive_ready() })
+}

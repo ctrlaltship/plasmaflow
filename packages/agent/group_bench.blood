@@ -1,0 +1,40 @@
+namespace plasmaflow.agent
+
+/// One inserted claim interrupts a sorted list of live executions. All state
+/// construction stays outside the timed interval.
+priv fn claim_fixture(width: u64) -> (plasmaflow.tasks.State, plasmaflow.tasks.State, u64) {
+    let inserted = width / 2
+    let current = Vec.with_capacity<plasmaflow.tasks.Claim>(width)
+    let prior = Vec.with_capacity<plasmaflow.tasks.Claim>(width - 1)
+    for id in 1..=width {
+        let execution = if id == inserted { width + 1 } else { id }
+        let claim = plasmaflow.tasks.Claim { id, execution, cancelling: false }
+        current.push(claim)
+        if id != inserted { prior.push(claim) }
+    }
+    let before = plasmaflow.tasks.State {
+        view: .{
+            fence: .{ run: 1, program: 2, revision: width, epoch: 1 },
+            status: .Waiting, steps: 1, bytes: 42, deadline_ms: .None, output: .None,
+        },
+        lease: .Some(.{ worker: 3, expires_ms: 100 }), pending: .None, deferred: false, now_ms: 10,
+        group: .Some(.{
+            active: width, claims: prior, drive: false,
+            offer: .Some(.{ id: inserted, operation: .{ name: "value", input: "1", recovery: .Reconcile } }),
+        }),
+    }
+    let after = before.clone()
+    after.view.fence.revision += 1
+    after.group = .Some(.{ active: width, claims: current, drive: false, offer: .None })
+    (move before, move after, inserted)
+}
+
+pub fn bench_validate_task_256(mut b: std.perf.Bencher) -> u64 {
+    let (before, after, id) = claim_fixture(plasmaflow.tasks.MAX_CLAIMS)
+    let checked: u64 = 0
+    while b.step() {
+        let result = try validate_group_change(before, .ClaimTask(id), after)
+        if result.is_ok().black_box() { checked = checked.wrapping_add(1) }
+    }
+    checked
+}

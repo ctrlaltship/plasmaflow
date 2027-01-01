@@ -1,0 +1,38 @@
+namespace plasmaflow.agent
+
+test "polling validates ordering across pages even if the cursor fence has changed" {
+    let cursor = plasmaflow.store.Due { fence: fence(), at_ms: 90 }
+    let before = cursor
+    before.fence.run -= 1
+    let later = cursor
+    later.fence.run += 1
+    let moved = cursor
+    moved.at_ms += 1
+    moved.fence.revision += 1
+    provide { Running, Answer(.Queue) } {
+        assert poll_after(binding(), .Some(before), 2)? == [cursor, later]
+        assert (try poll_after(binding(), .Some(cursor), 2)) is .Err(.Corrupt)
+        assert (try poll_after(binding(), .Some(moved), 2)) is .Err(.Corrupt)
+        let revised = cursor
+        revised.fence.revision += 1
+        assert (try poll_after(binding(), .Some(revised), 2)) is .Err(.Corrupt)
+    }
+    validate_queue([moved], binding().program, 1, .Some(cursor))?
+}
+
+test "cursor and page bounds are checked before contacting the worker endpoint" {
+    let cursor = plasmaflow.store.Due { fence: fence(), at_ms: 90 }
+    provide { Running, Lost } {
+        assert (try poll_after(binding(), .Some(cursor), 0)) is .Err(.Limit)
+        assert (try poll_after(binding(), .Some(cursor), plasmaflow.store.MAX_DUE + 1)) is .Err(.Limit)
+        assert (try poll_after(binding(), .Some(cursor), plasmaflow.store.MAX_DUE)) is .Err(.UnknownCommit)
+        cursor.fence.program += 1
+        assert (try poll_after(binding(), .Some(cursor), 1)) is .Err(.Invalid)
+        cursor.fence = fence()
+        cursor.at_ms = std.i64.MAX.to_u64() + 1
+        assert (try poll_after(binding(), .Some(cursor), 1)) is .Err(.Invalid)
+        cursor.at_ms = 90
+        cursor.fence.revision = 0
+        assert (try poll_after(binding(), .Some(cursor), 1)) is .Err(.Invalid)
+    }
+}

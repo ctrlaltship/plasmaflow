@@ -1,0 +1,55 @@
+namespace plasmaflow.agent
+
+/// Resolve one already claimed execution by provider lookup. An inconclusive
+/// lookup leaves it available for a later explicit reconciliation.
+pub fn reconcile_task(mut session: Session, id: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, Halt }
+    fails { plasmaflow.api.Error } {
+    if !session.usable { fail .Stale }
+    if session.state.view.paused || task_execution(session.state, id).is_none() { fail .Invalid }
+    let pending = read_task(mut session, id, .Lookup)?
+    let result = plasmaflow.worker.Operations.reconcile(pending)
+    report_task(mut session, pending.identity, move result)?
+}
+
+priv fn report_task(mut session: Session, identity: plasmaflow.activation.Identity,
+    move outcome: plasmaflow.activation.Outcome)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if observe(mut session, identity, move outcome, false)? is .Some(unexpected) {
+        let _ = plasmaflow.activation.Permit.consume(move unexpected, .Inconclusive)
+        fail .Corrupt
+    }
+}
+
+/// The bounded lookup binds the exact body to a committed execution. Check
+/// the complete leased state again immediately before crossing the provider boundary.
+priv fn read_task(mut session: Session, id: u64, purpose: Purpose) -> plasmaflow.activation.Pending
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    check_running()?
+    live(mut session)?
+    session.usable = false
+    let expected = session.state.view.fence
+    let response = plasmaflow.tasks.call(session.config.worker, .Task { expected, id })?
+    let .Task(task) = move response else { fail .Corrupt }
+    if task.fence != expected { fail .Stale }
+    if task.now_ms > std.i64.MAX.to_u64() || task.pending.dispatch.is_some()
+        || !matching_task(session.state, id, task.pending) { fail .Corrupt }
+    validate_task_operation(task.pending.operation)?
+    session.high_water_ms = observed_time(session, task.now_ms)
+    validate_owner(session.state, session.config.worker, session.high_water_ms)?
+    session.usable = true
+    confirm(mut session, purpose)?
+    move task.pending
+}
+
+priv fn confirm_send(mut session: Session, work: plasmaflow.activation.Permit)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    let identity = work.identity
+    if identity.step < plasmaflow.activation.TASK_BASE { return confirm(mut session, .Send)? }
+    let pending = read_task(mut session, identity.step - plasmaflow.activation.TASK_BASE, .Send)?
+    if work.base != session.state.view.fence || identity != pending.identity
+        || work.operation != pending.operation || pending.cancelling {
+        session.usable = false
+        fail .Corrupt
+    }
+}

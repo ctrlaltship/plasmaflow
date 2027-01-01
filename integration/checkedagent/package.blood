@@ -1,0 +1,21 @@
+Package {
+    name: "checkedagentcheck"
+    entry: "checkedagentcheck.main"
+    caps: [.Clock, .Net, .Random, .Scheduler, .Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.agent" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.catalog" }
+        Dep { name: "plasmaflow.checkedagent" }
+        Dep { name: "plasmaflow.dispatch" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.loopback" }
+        Dep { name: "plasmaflow.memory" }
+        Dep { name: "plasmaflow.placement" }
+        Dep { name: "plasmaflow.tasks" }
+        Dep { name: "plasmaflow.transport" }
+        Dep { name: "plasmaflow.worker" }
+    ]
+}

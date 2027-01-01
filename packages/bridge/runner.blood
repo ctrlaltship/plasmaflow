@@ -1,4 +1,4 @@
-namespace plasmaflow.runner
+namespace plasmaflow.bridge
 
 priv fn coordination_error(error: plasmaflow.coordination.Error) -> plasmaflow.api.Error {
     match error {
@@ -22,36 +22,57 @@ priv fn reason_for(end: plasmaflow.engine.Closure) -> plasmaflow.coordination.Cl
     }
 }
 
-priv fn confirm_authority(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+/// Revoke epoch-specific reservations on a committed handoff. Children remain attached.
+pub fn follow(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     now_ms: u64) needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     coordinator.refresh() catch { error => fail coordination_error(error) }
+    follow_current(session, mut coordinator, now_ms)?
+}
+
+priv fn follow_current(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64) needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     coordinator.follow(session.fence(), now_ms) catch { error => fail coordination_error(error) }
-    plasmaflow.bridge.assert_active(coordinator, session.fence(), now_ms) catch {
+}
+
+/// Validate both journal heads immediately before issuing work.
+pub fn confirm_authority(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64) needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    coordinator.refresh() catch { error => fail coordination_error(error) }
+    confirm_current(session, mut coordinator, now_ms)?
+}
+
+priv fn confirm_current(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64) needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    follow_current(session, mut coordinator, now_ms)?
+    assert_active(coordinator, session.fence(), now_ms) catch {
         error => fail coordination_error(error),
     }
 }
 
-priv fn coordinate(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+/// Resolve only an immutable, committed parent obligation. A pending result
+/// leaves the parent revision unchanged, even if the coordinator advanced.
+pub fn coordinate(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     now_ms: u64) -> Option<plasmaflow.engine.Event> needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     coordinator.refresh() catch { error => fail coordination_error(error) }
+    let _ = readiness(session, coordinator)?
     let expected = session.fence()
     if session.closing() is .Some(end) {
-        let closed = plasmaflow.bridge.close(mut coordinator, expected, reason_for(end), now_ms) catch {
+        let closed = close(mut coordinator, expected, reason_for(end), now_ms) catch {
             error => fail coordination_error(error),
         }
         if closed { return .Some(.Closed) }
         return .None
     }
     let .Some(request) = session.obligation() else { fail .Corrupt }
-    let obligation = plasmaflow.bridge.Obligation { expected, step: session.completed_steps(), request: request.to_owned() }
-    let progress = plasmaflow.bridge.advance(mut coordinator, obligation, now_ms) catch {
+    let obligation = Obligation { expected, step: session.completed_steps(), request: request.to_owned() }
+    let progress = advance(mut coordinator, obligation, now_ms) catch {
         error => fail coordination_error(error),
     }
     if move progress is .Ready(result) { return .Some(.Coordinated(move result)) }
     .None
 }
 
-priv fn requires_authority(event: plasmaflow.engine.Event) -> bool {
+pub fn requires_authority(event: plasmaflow.engine.Event) -> bool {
     match event {
         .Propose(_) | .Wake | .Operation(_) | .Parallel(.Claim(_)) => true,
         _ => false,

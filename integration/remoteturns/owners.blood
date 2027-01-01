@@ -1,0 +1,94 @@
+namespace remoteturncheck
+
+priv const LEASE_MS: u64 = 10
+priv const HALF_LEASE: u64 = LEASE_MS / 2
+priv const WAKE_MS: u64 = START + LEASE_MS + 2
+priv const LOCK_UNTIL: u64 = START + 100
+priv const LOCK_NAME: str = "summary"
+
+priv fn policy() -> plasmaflow.agent.Policy { .{ ttl_ms: LEASE_MS, budget: 2, poll_ms: .None } }
+
+priv fn claim_owner(mut scheduler: plasmaflow.agent.Scheduler, run: u64, expected: plasmaflow.agent.Stop)
+    -> plasmaflow.agent.Owner
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure } {
+    let owner = plasmaflow.agent.Owner.new()
+    errdefer owner.close()
+    let turn = scheduler.turn(mut owner) catch { error => fail Failure { rule: "acquire failed ${error.cause}" } }
+    let .Some(activity) = turn.run else { fail Failure { rule: "no execution for coordinated run $run" } }
+    require(owner.handle() == .Some(handle(run)) && activity.handle == handle(run), "misplaced lease")?
+    require(activity.progress.reason == expected, "wrong initial stop for coordinated run $run")?
+    move owner
+}
+
+priv fn advance(mut owner: plasmaflow.agent.Owner) -> plasmaflow.agent.Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure } {
+    let turn = owner.turn() catch { error => fail Failure { rule: "owner failed ${error.cause}" } }
+    require(turn.next == owner.next(), "inconsistent owner deadline")?
+    turn
+}
+
+priv fn set_time(probe: std.sync.Mutex<Record>, at_ms: u64) {
+    probe.with({ mut record => { record.now_ms = at_ms } })
+}
+
+priv fn wait(mut owner: plasmaflow.agent.Owner, until: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure } {
+    let turn = advance(mut owner)?
+    require(turn.run.is_none() && turn.next == .At(until), "expected a quiet lease until $until")?
+}
+
+priv fn finish(mut owner: plasmaflow.agent.Owner, run: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.api.Gateway, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    // At most eight remaining activations in these fixtures, two per turn.
+    for _ in 0..4 {
+        let turn = advance(mut owner)?
+        if turn.run is .Some(activity) && activity.progress.reason == .Terminal { break }
+        require(turn.next == .Now, "coordinated continuation parked unexpectedly")?
+    }
+    require(owner.handle().is_none() && owner.next() == .Idle, "terminal owner retained")?
+    complete(run)?
+    let result = plasmaflow.api.Gateway.inspect(handle(run))?
+    require(result.fence.epoch == 1, "protected body crossed a lease transfer")?
+}
+
+priv fn waiters(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Locked)?
+    launch(2, .Locked)?
+    launch(3, .Return)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), policy())?
+    let first = claim_owner(mut scheduler, 1, .Yielded)?
+    defer first.close()
+    let busy = try scheduler.turn(mut first)
+    require(busy == .Err(plasmaflow.agent.TurnError { cause: .Conflict, handle: .Some(handle(1)) }),
+        "occupied slot accepted another run")?
+    let sleeping = advance(mut first)?
+    require(sleeping.run is .Some(activity) && activity.progress.reason == .Blocked, "lock timer did not park")?
+    let second = claim_owner(mut scheduler, 2, .Blocked)?
+    defer second.close()
+    let _ = expect(mut scheduler, 3, .Terminal)?
+    idle(mut scheduler, .Idle)?
+    let prior = snapshot(probe)
+    set_time(probe, START + HALF_LEASE - 1)
+    wait(mut first, START + HALF_LEASE)?
+    wait(mut second, START + HALF_LEASE)?
+    require(snapshot(probe).calls == prior.calls, "renewed or checked a parked owner early")?
+    set_time(probe, START + HALF_LEASE)
+    wait(mut first, START + LEASE_MS)?
+    wait(mut second, START + LEASE_MS)?
+    set_time(probe, START + LEASE_MS)
+    wait(mut first, WAKE_MS)?
+    wait(mut second, START + LEASE_MS + HALF_LEASE)?
+    require(snapshot(probe).renewals == 4, "lease heartbeat count changed")?
+    set_time(probe, WAKE_MS)
+    finish(mut first, 1)?
+    second.notify()
+    finish(mut second, 2)?
+    complete(3)?
+    require(snapshot(probe).releases == 0, "queue scheduling revoked a lock slot")?
+}

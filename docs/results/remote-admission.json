@@ -1,0 +1,183 @@
+{
+  "format": 1,
+  "compiler": "Blood 0.0.28",
+  "host": "Apple M4 Pro, macOS arm64",
+  "mode": "release",
+  "workload": "A four-instruction checked workflow, one approved signal prefix, one pending unsigned request, one Boolean return codec and one active worker.",
+  "benchmark_source": "packages/checkedagent/bench.blood",
+  "benchmark_blob": "8940d288c36a1f326659ae4e5b046412c0177fc9",
+  "timing": "Divide each batch duration by its iteration count to compare time per invocation. Timings include shared-host scheduling.",
+  "allocation": "Heap bytes are cumulative per invocation. Timed sections exclude setup, transport, journal and compilation.",
+  "runs": [
+    {
+      "command": "blood bench packages/checkedagent --samples 21 --warmup-ms 100 --min-ms 500 --frozen --json",
+      "benchmarks": [
+        {
+          "name": "plasmaflow.checkedagent.bench_leased_lookup",
+          "stats": {
+            "samples": 21,
+            "iters_per_sample": 131072,
+            "total_iters": 2752512,
+            "total_ns": 1293511875,
+            "min_ns_per_iter": 334.4246520996094,
+            "median_ns_per_iter": 390.3172836303711,
+            "mean_ns_per_iter": 469.9386869158064,
+            "p95_ns_per_iter": 848.9138336181641,
+            "max_ns_per_iter": 929.2306900024414,
+            "allocs_per_iter": 6,
+            "heap_bytes_per_iter": 784,
+            "buffer_copies_per_iter": 4
+          },
+          "bytes_per_iter": null,
+          "mb_per_sec": null,
+          "hw": null,
+          "rss_bytes": 2211840,
+          "peak_rss_bytes": 2211840,
+          "checksum": 15,
+          "batch_ns": [
+            51159667,
+            50333375,
+            50154542,
+            51170000,
+            57767542,
+            49166542,
+            58004000,
+            44458917,
+            44069042,
+            43917125,
+            43872750,
+            43833708,
+            64048625,
+            80638666,
+            111268834,
+            85932666,
+            121796125,
+            45175791,
+            50576167,
+            59282333,
+            86885458
+          ]
+        },
+        {
+          "name": "plasmaflow.checkedagent.bench_reopened_lookup",
+          "stats": {
+            "samples": 21,
+            "iters_per_sample": 1024,
+            "total_iters": 21504,
+            "total_ns": 1216825044,
+            "min_ns_per_iter": 28084.228515625,
+            "median_ns_per_iter": 29427.287109375,
+            "mean_ns_per_iter": 56585.986049107145,
+            "p95_ns_per_iter": 111132.365234375,
+            "max_ns_per_iter": 146354.044921875,
+            "allocs_per_iter": 71,
+            "heap_bytes_per_iter": 27482,
+            "buffer_copies_per_iter": 9
+          },
+          "bytes_per_iter": null,
+          "mb_per_sec": null,
+          "hw": null,
+          "rss_bytes": 2310144,
+          "peak_rss_bytes": 2310144,
+          "checksum": 15,
+          "batch_ns": [
+            29918750,
+            30254666,
+            29968375,
+            29789833,
+            29804167,
+            29784625,
+            30002833,
+            30133542,
+            29853209,
+            149866542,
+            102988875,
+            87037167,
+            28758250,
+            85084334,
+            91357666,
+            90329959,
+            113799542,
+            42738417,
+            29156958,
+            29139542,
+            97057792
+          ]
+        }
+      ]
+    },
+    {
+      "command": "blood bench packages/checkedagent --samples 9 --warmup-ms 100 --min-ms 100 --frozen --json",
+      "benchmarks": [
+        {
+          "name": "plasmaflow.checkedagent.bench_leased_lookup",
+          "stats": {
+            "samples": 9,
+            "iters_per_sample": 32768,
+            "total_iters": 294912,
+            "total_ns": 334646625,
+            "min_ns_per_iter": 312.3041687011719,
+            "median_ns_per_iter": 362.4255065917969,
+            "mean_ns_per_iter": 1134.7338358561199,
+            "p95_ns_per_iter": 6478.115081787109,
+            "max_ns_per_iter": 6478.115081787109,
+            "allocs_per_iter": 6,
+            "heap_bytes_per_iter": 784,
+            "buffer_copies_per_iter": 4
+          },
+          "bytes_per_iter": null,
+          "mb_per_sec": null,
+          "hw": null,
+          "rss_bytes": 2179072,
+          "peak_rss_bytes": 2179072,
+          "checksum": 15,
+          "batch_ns": [
+            10675666,
+            10690334,
+            212274875,
+            11875959,
+            43388750,
+            12080125,
+            13005958,
+            10233583,
+            10421375
+          ]
+        },
+        {
+          "name": "plasmaflow.checkedagent.bench_reopened_lookup",
+          "stats": {
+            "samples": 9,
+            "iters_per_sample": 512,
+            "total_iters": 4608,
+            "total_ns": 162683499,
+            "min_ns_per_iter": 28493.734375,
+            "median_ns_per_iter": 29194.009765625,
+            "mean_ns_per_iter": 35304.578776041664,
+            "p95_ns_per_iter": 79048.095703125,
+            "max_ns_per_iter": 79048.095703125,
+            "allocs_per_iter": 71,
+            "heap_bytes_per_iter": 27482,
+            "buffer_copies_per_iter": 9
+          },
+          "bytes_per_iter": null,
+          "mb_per_sec": null,
+          "hw": null,
+          "rss_bytes": 2293760,
+          "peak_rss_bytes": 2293760,
+          "checksum": 15,
+          "batch_ns": [
+            15095500,
+            14852791,
+            18109375,
+            14588792,
+            14945333,
+            14947333,
+            14676375,
+            40472625,
+            14995375
+          ]
+        }
+      ]
+    }
+  ]
+}

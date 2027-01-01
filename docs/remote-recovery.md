@@ -30,7 +30,7 @@ The [native refinement](../integration/handoffproof/refinement.blood) restores t
 | The provider cannot settle an execution | The obligation remains pending. A restart cannot execute it. |
 | A delayed packet arrives after definitive absence | The provider keeps the old execution fenced, including after closure. |
 
-The wire probe checks each send against the original grant and a later read by the same worker at that exact revision. When a committed reply disappears, the transport delivers the identical request bytes again. The host must refuse the stale request. After an interrupted mutation the same session must refuse both another drive and a renewal locally, without another RPC. The probe counts returned grants, lookups and sends separately. The model and fixture share the list of possible interruption points. The actual host decides whether to accept competing calls.
+The wire probe checks each send against the original grant and a later `Confirm` by the same worker at that exact revision. When a committed reply disappears, the transport delivers the identical request bytes again. The host must refuse the stale request. After an interrupted mutation the same session must refuse both another drive and a renewal locally, without another RPC. The probe counts returned grants, lookups and sends separately. The model and fixture share the list of possible interruption points. The actual host decides whether to accept competing calls.
 
 ## Evidence and limits
 

@@ -1,0 +1,24 @@
+namespace plasmaflow.activation
+
+pub fn Outcome.retryable(outcome: Outcome) -> bool {
+    if outcome is .Failed(cause) { return cause.disposition == .Retryable }
+    outcome is .FencedAbsent
+}
+
+pub fn Pending.attempt_limit(work: Pending, attempts: u32) -> u32 {
+    if work.operation.retry is .Some(policy) { return std.num.min(attempts, policy.attempts) }
+    attempts
+}
+
+@derive(Copy, Eq)
+pub enum Replacement { None, Immediate, Scheduled }
+
+/// Both ends of the worker protocol reserve authority only for observations
+/// that can issue a new serial provider attempt in the same commit.
+pub fn Pending.replacement(work: Pending, attempts: u32, paused: bool) -> Replacement {
+    if work.identity.step >= TASK_BASE || work.cancelling || work.identity.attempt >= work.attempt_limit(attempts) {
+        return .None
+    }
+    if paused || work.operation.retry.is_some() { return .Scheduled }
+    .Immediate
+}

@@ -1,0 +1,20 @@
+Package {
+    name: "remoteturncheck"
+    entry: "remoteturncheck.main"
+    caps: [.Clock, .Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.agent" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.coordination" }
+        Dep { name: "plasmaflow.dispatch" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.memory" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.tasks" }
+        Dep { name: "plasmaflow.transport" }
+        Dep { name: "plasmaflow.worker" }
+    ]
+}

@@ -121,6 +121,14 @@ jobs:
           blood run distribution.main --release --frozen -- check
           BLOOD_THREADS=2 blood run networkbench.main --release --frozen
           blood run agentcheck.main --release --frozen
+          blood run checkedagentcheck.main --release --frozen
+
+      - name: Check leased turns, parallel operations and coordination
+        if: matrix.suite == 'hosts'
+        run: |
+          blood run remoteparallel.main --release --frozen
+          blood run remotecoordinationcheck.main --release --frozen
+          blood run remoteturncheck.main --release --frozen
           blood run dispatchcachecheck.main --release --frozen
 
       - name: Exercise SQLite power loss, queue migration and recovery

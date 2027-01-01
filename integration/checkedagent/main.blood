@@ -1,0 +1,59 @@
+namespace checkedagentcheck
+
+@derive(Show)
+priv struct Failure { priv rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv layer Clock: plasmaflow.api.Clock {
+    fn now_ms() -> u64 { 100 }
+}
+
+priv fn check_results() needs { plasmaflow.api.Gateway } fails { Failure, plasmaflow.api.Error } {
+    for run in runs() {
+        let state = plasmaflow.api.Gateway.inspect(handle(run))?
+        if run == CANCELLED {
+            require(state.status == .Cancelled && state.output.is_none(), "late retry after cancellation")?
+            continue
+        }
+        let shipped = run == APPROVED || run == LOST_GRANT || run == LOST_RECEIPT
+        let expected = if shipped { "true" } else { "false" }
+        require(state.status == .Complete && state.output == .Some(expected), "wrong durable result")?
+        require(state.steps == (if shipped { 3u64 } else { 1u64 }), "wrong durable step count")?
+    }
+}
+
+pub fn main() fails { plasmaflow.api.Error, plasmaflow.catalog.Error, std.sys.IoError, Failure } {
+    provide { std.sys.Host, std.tasks.PoolTasks, plasmaflow.memory.Journal, Clock, plasmaflow.durable.TimedGateway } {
+        let programs = registry(ORDER)?
+        for run in runs() {
+            let admission = programs.admit(selector(), .{}, run, .Checked)?
+            let _ = plasmaflow.api.Gateway.launch(admission.start_request())?
+        }
+        let principals = plasmaflow.transport.Registry.new()
+        defer principals.close()
+        let channel = std.sync.Channel.new<Keys>(1)
+        defer channel.close_drain({ move item => close_keys(move item) })
+        transfer(channel, endpoints(mut principals)?)?
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let roster: Vec<plasmaflow.placement.Member> = [.{ worker: WORKER, authority: authority() }]
+        let stats = provide { plasmaflow.placement.Fixed(roster), plasmaflow.placement.Checked(programs),
+            plasmaflow.dispatch.CachedHost(.{}) } {
+            let listener = plasmaflow.loopback.listen(.{ backlog: 2, timeout_ms: 5000 })?
+            let port = listener.port()
+            scope {
+                let client = fork { worker(port, channel, stop)? }
+                let served = try listener.serve(principals, stop)
+                std.tasks.Task.join(move client) catch {
+                    Failure { rule } => { std.sys.Stdio.eprintln(rule); fail Failure { rule } },
+                }
+                served?
+            }
+        }
+        check_results()?
+        std.sys.Stdio.write_out("Checked worker passed · ${stats.replies} authenticated replies\n")?
+    }
+}

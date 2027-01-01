@@ -1,0 +1,91 @@
+namespace remoteturncheck
+
+priv fn replace_fence() needs { plasmaflow.transport.Workers, plasmaflow.agent.Halt, plasmaflow.api.Clock }
+    fails { Failure, plasmaflow.api.Error } {
+    let rows = plasmaflow.agent.poll(config(PEER), 2)?
+    require(rows.len() == 2 && rows[0].fence.run == 10 && rows[1].fence.run == 20, "wrong initial page")?
+    let other = plasmaflow.agent.claim(config(PEER), rows[1], 1000)?
+    other.release()?
+}
+
+priv fn complete(run: u64) needs { plasmaflow.api.Gateway } fails { Failure, plasmaflow.api.Error } {
+    let result = plasmaflow.api.Gateway.inspect(handle(run))?
+    require(result.status == .Complete && result.output == .Some("42"), "missing result for run $run")?
+}
+
+priv fn fairness(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure, plasmaflow.api.Error } {
+    launch(10, .Send)?
+    launch(20, .Return)?
+    launch(30, .Return)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), .{ queue_page_size: 2, poll_ms: .None, evidence: .Poll })?
+    let first = expect(mut scheduler, 10, .NeedsEvidence)?
+    require(first.dispatches == 1 && snapshot(probe).releases == 1, "pending lease retained")?
+    replace_fence()?
+    launch(5, .Return)?
+    scheduler.notify()
+    let before = snapshot(probe)
+    idle(mut scheduler, .Now)?
+    require(snapshot(probe).calls == before.calls + 1, "stale cached claim retried or fetched again")?
+    let _ = expect(mut scheduler, 30, .Terminal)?
+    idle(mut scheduler, .Now)?
+    let _ = expect(mut scheduler, 5, .Terminal)?
+    let waiting = expect(mut scheduler, 10, .NeedsEvidence)?
+    require(waiting.dispatches == 0 && snapshot(probe).sends == 1, "replayed a pending provider call")?
+    let _ = expect(mut scheduler, 20, .Terminal)?
+    idle(mut scheduler, .Idle)?
+    let parked = snapshot(probe)
+    // Each pass needs two nonempty pages and one empty seek. The peer polls once.
+    require(parked.polls == 7, "unexpected page fetch count")?
+    for _ in 0..10 { idle(mut scheduler, .Idle)? }
+    require(snapshot(probe) == parked, "parked worker performed an RPC")?
+    for run in [5u64, 20u64, 30u64] { complete(run)? }
+}
+
+priv fn timers(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Staged)?
+    launch(2, .Alarm)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), .{ budget: 1, queue_page_size: 1, poll_ms: .Some(DELAY) })?
+    let _ = expect(mut scheduler, 1, .Yielded)?
+    let _ = expect(mut scheduler, 2, .Blocked)?
+    idle(mut scheduler, .Now)?
+    let _ = expect(mut scheduler, 1, .Terminal)?
+    let deadline = START + DELAY
+    idle(mut scheduler, .At(deadline))?
+    let paused = snapshot(probe)
+    probe.with({ mut record => { record.now_ms = deadline - 1 } })
+    idle(mut scheduler, .At(deadline))?
+    require(snapshot(probe).calls == paused.calls, "worker polled early")?
+    probe.with({ mut record => { record.now_ms = deadline } })
+    let _ = expect(mut scheduler, 2, .Yielded)?
+    idle(mut scheduler, .Now)?
+    let _ = expect(mut scheduler, 2, .Terminal)?
+    idle(mut scheduler, .At(deadline + DELAY))?
+    complete(1)?
+    complete(2)?
+}
+
+priv fn limits() needs { plasmaflow.transport.Workers, plasmaflow.api.Gateway, plasmaflow.agent.Halt }
+    fails { Failure, plasmaflow.api.Error } {
+    let count = plasmaflow.store.MAX_DUE
+    let last = count.to_u64()
+    for run in 1..(last + 2) { launch(run, .Return)? }
+    let first = plasmaflow.agent.poll(config(), count)?
+    require(first.len() == last, "page limit changed")?
+    let cursor = first[last - 1]
+    let suffix = plasmaflow.agent.poll_after(config(), .Some(cursor), count)?
+    require(suffix.len() == 1 && suffix[0].fence.run == last + 1, "exclusive cursor skipped a row")?
+    for limit in [0u32, count + 1] {
+        let request = plasmaflow.tasks.Method.PollAfter { program: PROGRAM, cursor, limit }
+        require((try plasmaflow.tasks.call(WORKER, move request)) is .Err(.Limit), "invalid wire limit")?
+    }
+    cursor.fence.program += 1
+    let wrong = plasmaflow.tasks.Method.PollAfter { program: PROGRAM, cursor, limit: 1 }
+    require((try plasmaflow.tasks.call(WORKER, wrong.clone())) is .Err(.Invalid), "mixed program key")?
+    require((try plasmaflow.tasks.call(PEER + 1, move wrong)) is .Err(.Denied), "checked cursor before grant")?
+}

@@ -1,0 +1,119 @@
+namespace remotecoordinationcheck
+
+/// This child issues one ordinary provider call and never requests coordination.
+priv fn pack_child(mut session: plasmaflow.agent.Session) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, plasmaflow.agent.Halt }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<u64, u64>(mut session, 2, { mut ctx, input =>
+        try ctx.step("pack", plasmaflow.operation<u64, u64>("packs", .Reconcile, input / 2))
+    })?
+}
+
+priv fn launch_family() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    launch(.Join)?
+    let owner = claim(config())?
+    defer owner.close()
+    require(drive(mut owner)?.reason == .Blocked, "parent skipped the child wait")?
+}
+
+priv fn claim_child(due: plasmaflow.store.Due)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt } fails { plasmaflow.api.Error } {
+    let session = plasmaflow.agent.claim(child_config(), due, TTL)?
+    session.close()
+}
+
+priv fn expect_denied_claim() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    let child = shipment().handle
+    let before = plasmaflow.api.Gateway.inspect(child)?
+    let due = plasmaflow.agent.poll(child_config(), 1)?
+    require(due.len() == 1, "missing candidate for denied child")?
+    require((try claim_child(due[0])) is .Err(.Stale), "ineligible child won a lease")?
+    require(plasmaflow.api.Gateway.inspect(child)? == before, "refused child claim changed its journal")?
+}
+
+priv fn cancel_family() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.api.Gateway, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error, Failure } {
+    cancel()?
+    let owner = plasmaflow.agent.read(config(), parent())?
+    defer owner.close()
+    require(drive(mut owner)?.reason == .Blocked, "parent escaped before child cancellation")?
+    require(plasmaflow.api.Gateway.inspect(shipment().handle)?.status != .Cancelled,
+        "test skipped the interval before gateway delivery")?
+}
+
+priv fn finish_cancellation() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+    plasmaflow.api.Gateway, plasmaflow.worker.Operations, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    require(deliver()?.is_none() && plasmaflow.api.Gateway.inspect(shipment().handle)?.status == .Cancelled,
+        "child cancellation remained unobserved")?
+    let owner = plasmaflow.agent.read(config(), parent())?
+    defer owner.close()
+    require(drive(mut owner)?.reason == .Terminal && owner.state().view.status == .Cancelled,
+        "parent cancellation did not settle")?
+}
+
+priv fn interrupted_child() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+    plasmaflow.api.Gateway, plasmaflow.worker.Operations, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    launch_family()?
+    interrupt_launch()?
+    expect_denied_claim()?
+    let child = shipment().handle
+    require(deliver()? == .Some(.Observe(child)), "launch retry did not resolve")?
+    cancel_family()?
+    expect_denied_claim()?
+    require(deliver()? == .Some(.Observe(child)), "withdrawn claim lost its cancellation")?
+    finish_cancellation()?
+}
+
+@derive(Copy, Eq)
+priv enum Origin { Legacy, Independent }
+
+/// A lease can predate the first registration or have been issued by an
+/// older host after a successful launch with a lost acknowledgment.
+priv fn unmarked_lease(origin: Origin) -> plasmaflow.agent.Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.api.Gateway, plasmaflow.worker.Operations, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    if origin == .Independent {
+        let _ = plasmaflow.api.Gateway.launch(shipment())?
+        let claimed = claim(child_config())?
+        errdefer claimed.close()
+        launch_family()?
+        return move claimed
+    }
+    launch_family()?
+    interrupt_launch()?
+    let child = shipment().handle
+    let old = plasmaflow.durable.open(child) catch { error => fail plasmaflow.durable.public_error(error) }
+    defer old.close()
+    let lease = old.advance(NOW, .Lease(.Claim(TTL)), FIRST) catch { error => fail plasmaflow.durable.public_error(error) }
+    let _ = plasmaflow.durable.Applied.passive(move lease) catch { error => fail plasmaflow.durable.public_error(error) }
+    plasmaflow.agent.read(child_config(), child)?
+}
+
+priv fn recover_unmarked(origin: Origin) needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.api.Gateway, plasmaflow.worker.Operations, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    let child = shipment().handle
+    let premature = unmarked_lease(origin)?
+    defer premature.close()
+    let old = plasmaflow.durable.open(child) catch { error => fail plasmaflow.durable.public_error(error) }
+    defer old.close()
+    require(old.parent().is_none(), "unmarked fixture included a parent")?
+    require((try pack_child(mut premature)) is .Err(.Stale), "old lease bypassed launch acknowledgment")?
+    require(deliver()? == .Some(.Observe(child)), "legacy child did not reach running")?
+    let worker = plasmaflow.agent.read(child_config(), child)?
+    defer worker.close()
+    let progress = pack_child(mut worker)?
+    require(progress.reason == .Terminal && progress.dispatches == 1, "eligible legacy child could not run")?
+    old.refresh() catch { error => fail plasmaflow.durable.public_error(error) }
+    require(old.parent() == .Some(parent()), "known parent was not retained across recovery")?
+    require(deliver()?.is_none(), "legacy child completion was lost")?
+    let owner = plasmaflow.agent.read(config(), parent())?
+    defer owner.close()
+    require(drive(mut owner)?.reason == .Terminal, "legacy family did not drain")?
+}

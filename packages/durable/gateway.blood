@@ -57,8 +57,8 @@ priv fn original_control(control: plasmaflow.api.Control) -> plasmaflow.store.Co
     let base = control.request.expected
     let previous = plasmaflow.store.Journal.lookup(base.run, control.key) catch { reason => fail .Storage(reason) }
     let .Some(row) = previous else { fail .Corrupt }
-    let original = decode<Mutation>(row.event)?
-    if row.prior != base || original.expected != base || original.command != control.key
+    let (original, binding) = decode_mutation(row.event)?
+    if binding.is_some() || row.prior != base || original.expected != base || original.command != control.key
         || original.event != .Control(control.request.command.clone()) { return .KeyReuse }
     let .Some(receipt) = resolve(original)? else { fail .Corrupt }
     receipt

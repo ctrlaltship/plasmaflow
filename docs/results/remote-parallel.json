@@ -1,0 +1,79 @@
+{
+  "format": 1,
+  "compiler": "Blood 0.0.28",
+  "host": "Apple M4 Pro, macOS arm64",
+  "mode": "release",
+  "command": "blood bench packages/agent packages/dispatch -k task --samples 9 --warmup-ms 100 --min-ms 100 --frozen --json",
+  "timing": "Shared-host batches include scheduling noise. Divide each batch duration by its iteration count to compare nanoseconds per invocation.",
+  "ok": true,
+  "benchmarks": [
+    {
+      "name": "plasmaflow.agent.bench_validate_task_256",
+      "stats": {
+        "samples": 9,
+        "iters_per_sample": 32768,
+        "total_iters": 294912,
+        "total_ns": 1189241417,
+        "min_ns_per_iter": 690.9281616210938,
+        "median_ns_per_iter": 4487.826019287109,
+        "mean_ns_per_iter": 4032.529761420356,
+        "p95_ns_per_iter": 9108.838409423828,
+        "max_ns_per_iter": 9108.838409423828,
+        "allocs_per_iter": 0,
+        "heap_bytes_per_iter": 0,
+        "buffer_copies_per_iter": 0
+      },
+      "bytes_per_iter": null,
+      "mb_per_sec": null,
+      "hw": null,
+      "rss_bytes": 1343488,
+      "peak_rss_bytes": 1753088,
+      "checksum": 3,
+      "batch_ns": [
+        22640334,
+        147057083,
+        278555167,
+        81378583,
+        154881541,
+        22831292,
+        298478417,
+        22744375,
+        160674625
+      ]
+    },
+    {
+      "name": "plasmaflow.dispatch.bench_registered_tasks_64",
+      "stats": {
+        "samples": 9,
+        "iters_per_sample": 128,
+        "total_iters": 1152,
+        "total_ns": 46464916,
+        "min_ns_per_iter": 39234.703125,
+        "median_ns_per_iter": 41097.984375,
+        "mean_ns_per_iter": 40334.12847222222,
+        "p95_ns_per_iter": 41167.3125,
+        "max_ns_per_iter": 41167.3125,
+        "allocs_per_iter": 10,
+        "heap_bytes_per_iter": 42218,
+        "buffer_copies_per_iter": 0
+      },
+      "bytes_per_iter": null,
+      "mb_per_sec": null,
+      "hw": null,
+      "rss_bytes": 2048000,
+      "peak_rss_bytes": 2048000,
+      "checksum": 3,
+      "batch_ns": [
+        5034750,
+        5022042,
+        5027416,
+        5051750,
+        5267916,
+        5268000,
+        5263084,
+        5269416,
+        5260542
+      ]
+    }
+  ]
+}

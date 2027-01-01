@@ -1,0 +1,72 @@
+namespace plasmaflow.callbacks
+
+priv linear struct Job {
+    priv ticket: u64,
+    priv work: std.tasks.Task<(), std.tasks.NoError>,
+}
+
+pub linear struct Jobs {
+    priv active: Vec<Job>,
+    priv width: u64,
+}
+
+pub fn Channels.jobs(channels: Channels) -> Jobs {
+    Jobs { active: Vec.with_capacity<Job>(channels.width), width: channels.width }
+}
+
+pub fn Jobs.count(jobs: Jobs) -> u64 { jobs.active.len() }
+
+/// Only the owner tracks a fork or joins a ticket. Callback threads use the
+/// channels and never have access to the job list or the owner's session.
+pub fn Jobs.track(mut jobs: Jobs, ticket: u64, move work: std.tasks.Task<(), std.tasks.NoError>) {
+    jobs.active.push(Job { ticket, work })
+}
+
+/// Completion tickets identify their own forks even when workers take queued
+/// permits in a different order. Only the finishing callback is joined here.
+priv fn retire(mut jobs: Jobs, ticket: u64) needs { std.tasks.Tasks } fails { plasmaflow.api.Error } {
+    for index in 0..jobs.active.len() {
+        if jobs.active[index].ticket != ticket { continue }
+        let done = jobs.active.swap_remove(index) catch { _ => fail .Corrupt }
+        let Job { work, .. } = move done
+        std.tasks.Task.join_ok(move work)
+        return
+    }
+    fail .Corrupt
+}
+
+/// Cancellation requests stop. The enclosing scope still joins every fork.
+pub fn Jobs.close(move jobs: Jobs, cancel: bool) needs { std.tasks.Tasks } {
+    let Jobs { active, .. } = move jobs
+    for entry in move active {
+        let Job { work, .. } = move entry
+        if cancel { std.tasks.Task.cancel(move work) }
+        else { std.tasks.Task.join_ok(move work) }
+    }
+}
+
+pub enum Action { Resume, Claim(u64), Complete(Report), Stop }
+
+/// Give finished work priority over starting more callbacks. Once the budget
+/// is spent, only collect outstanding reports and join their forks.
+pub fn Jobs.next(mut jobs: Jobs, channels: Channels, resume: bool, remaining: u64, candidate: Option<u64>)
+    -> Action needs { std.tasks.Tasks } fails { plasmaflow.api.Error } {
+    if std.tasks.scope_cancelled() { return .Stop }
+    if channels.pending()? is .Some(report) {
+        retire(mut jobs, report.ticket)?
+        return .Complete(move report)
+    }
+    if remaining > 0 {
+        if resume { return .Resume }
+        if jobs.active.len() < jobs.width && candidate is .Some(id) { return .Claim(id) }
+    }
+    if jobs.active.is_empty() { return .Stop }
+    let report = channels.replies.recv() catch {
+        _ => {
+            if std.tasks.scope_cancelled() { return .Stop }
+            fail .Corrupt
+        },
+    }
+    retire(mut jobs, report.ticket)?
+    .Complete(move report)
+}

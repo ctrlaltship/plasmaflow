@@ -55,6 +55,25 @@ A full open reads every revision captured at the start. The SQL reader uses the 
 
 The PostgreSQL run used a disposable local database. SQLite used a temporary file. Host contention varied between samples. These measurements describe the recorded workload, including scheduler noise. Use the same command, machine and database settings to evaluate a change. See also [worker session caching](dispatch-cache.md) and [concurrent writer methodology](../integration/contention).
 
+## Worker dispatch
+
+```sh
+blood run dispatchcachecheck.main --release --frozen
+```
+
+The [dispatch workload](dispatch-cache.md#check-the-behavior-and-measure-it) used 10 alternating pairs of release processes on a shared Apple M4 Pro with Blood 0.0.28. Each executable compared read, page and append calls with and without a cached prefix, at four and 256 saved steps. All 80,640 timed calls checked response bytes and final state. The [measurements](results/dispatch-change.json) report per-process medians and p95 values, allocation counts and volumes.
+
+| 256 saved steps | Median µs, `d891d63` → format 2 | Allocations per call | Bytes saved per call |
+| --- | ---: | ---: | ---: |
+| Read, replay | 371.36 → 368.89 | 1,314 → 1,055 | 68,120 |
+| Page, replay | 372.27 → 369.42 | 1,315 → 1,056 | 68,184 |
+| Append, replay | 387.24 → 382.81 | 1,358 → 1,092 | 70,292 |
+| Read, cached | 2.04 → 2.02 | 3 → 2 | 72 |
+| Page, cached | 2.65 → 2.50 | 4 → 3 | 136 |
+| Append, cached | 3.77 → 3.73 | 8 → 7 | 264 |
+
+The table shows medians of batch medians. A [typed frame comparison](../packages/codec/json.blood) uses the canonical encoder in a 512-byte stack buffer for small inputs. Only the [first parent binding](storage.md#parent-binding) changes the journal envelope. Every pair used fewer allocations in all twelve cases. Timing ranges overlap. The journal was in memory with no registered parent, and the measurements exclude network and SQL latency.
+
 ## Finite workflow checks
 
 ```sh

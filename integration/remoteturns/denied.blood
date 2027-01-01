@@ -1,0 +1,73 @@
+namespace remoteturncheck
+
+/// The first owner queued a task and proposed the acquisition. Only the
+/// second owner has acquired the lock, so the first transfer is safe.
+priv fn protected_handoff(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Restricted)?
+    let broad = plasmaflow.agent.Scheduler.new(config(), policy())?
+    let first = claim_owner(mut broad, 1, .Yielded)?
+    first.release()?
+    let narrow = plasmaflow.agent.Scheduler.new(config(PEER), policy())?
+    let slot = claim_owner(mut narrow, 1, .NeedsHandoff)?
+    wait_suspended(mut slot, probe) catch { error => { slot.close(); fail error } }
+    let taken = slot.take()
+    let .Some(session) = move taken else { fail Failure { rule: "handoff dropped the lease" } }
+    let base = session.state().view.fence
+    let protected = base.epoch == 3 && session.state().coordination == .Some(.Active)
+    let held = session.state().lease is .Some(lease) && lease.worker == PEER
+    session.close()
+    require(protected && held, "handoff changed lock ownership")?
+    let _ = plasmaflow.api.Gateway.send(.{
+        key: 1, at_ms: START + HALF_LEASE, request: .{ expected: base, command: .Cancel },
+    })?
+    let cancelled = plasmaflow.agent.read(config(PEER), handle(1))?
+    defer cancelled.close()
+    let progress = plasmaflow.agent.TurnHandler.run(mut cancelled, 2)?
+    require(progress.reason == .Terminal && cancelled.state().view.status == .Cancelled, "handoff cleanup failed")?
+    require(cancelled.state().lease.is_none() && snapshot(probe).sends == 0, "unauthorized send during cleanup")?
+}
+
+priv fn wait_suspended(mut slot: plasmaflow.agent.Owner, probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.agent.TurnHandler } fails { Failure } {
+    let prior = snapshot(probe)
+    require(slot.next() == .Suspended, "unexpected wake")?
+    slot.notify()
+    set_time(probe, START + HALF_LEASE)
+    let held = advance(mut slot)?
+    require(held.next == .Suspended && snapshot(probe).calls == prior.calls, "suspended lease renewed automatically")?
+}
+
+/// Authorization to poll a program does not imply access to every pending
+/// operation. A refused claim must leave the following row reachable.
+priv fn denied_candidate()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(2, .Restricted)?
+    let prepare = plasmaflow.agent.Scheduler.new(config(), .{ budget: 1 })?
+    let _ = expect(mut prepare, 2, .Yielded)?
+    let before = plasmaflow.api.Gateway.inspect(handle(2))?
+    launch(3, .Return)?
+    let narrow = plasmaflow.agent.Scheduler.new(config(PEER), .{ queue_page_size: 1, poll_ms: .None })?
+    idle(mut narrow, .Now)?
+    let _ = expect(mut narrow, 3, .Terminal)?
+    idle(mut narrow, .Idle)?
+    require(plasmaflow.api.Gateway.inspect(handle(2))? == before, "denied claim changed the run")?
+    let permitted = plasmaflow.agent.Scheduler.new(config(), .{ budget: 16 })?
+    let _ = expect(mut permitted, 2, .Terminal)?
+    complete(2)?
+    complete(3)?
+}
+
+priv fn denied_poll()
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    let unknown = plasmaflow.agent.Scheduler.new(config(PEER + 1))?
+    let slot = plasmaflow.agent.Owner.new()
+    defer slot.close()
+    let failure = plasmaflow.agent.TurnError { cause: .Denied }
+    require((try unknown.turn(mut slot)) == .Err(failure), "program refusal treated as a stale candidate")?
+    require(unknown.next() == .Suspended, "refused polling did not suspend")?
+}

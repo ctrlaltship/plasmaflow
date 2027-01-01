@@ -1,0 +1,9 @@
+namespace plasmaflow.tasks
+
+/// A queue observation must fit the durable domain and leave space to claim.
+/// The cursor may outlive that fence, so validation never reopens its run.
+pub fn valid_candidate(row: plasmaflow.store.Due, program: u64) -> bool {
+    let max = std.i64.MAX.to_u64()
+    row.fence.program == program && row.fence.run != 0 && row.fence.run <= max
+        && row.fence.revision != 0 && row.fence.revision < max && row.fence.epoch < max && row.at_ms <= max
+}

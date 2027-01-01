@@ -1,0 +1,91 @@
+namespace checkedagentcheck
+
+@derive(Copy, Eq)
+priv struct Effects {
+    priv reviews: u64 = 0,
+    priv shipments: u64 = 0,
+    priv lookups: u64 = 0,
+    priv revoked: bool = false,
+    priv lookup_revoked: bool = false,
+    priv invalid: bool = false,
+}
+
+priv layer Inventory(effects: view std.sync.Mutex<Effects>): plasmaflow.placement.Inventory {
+    fn lookup(worker: u64, program: u64) -> plasmaflow.catalog.Authority fails { plasmaflow.api.Error } {
+        if worker != WORKER || program != PROGRAM || effects.with({ mut state => state.revoked }) { fail .Denied }
+        authority()
+    }
+}
+
+priv fn perform(mut effects: Effects, request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+    let id = request.identity
+    if request.dispatch.is_none() || request.cancelling || request.operation.input != "$ORDER" {
+        effects.invalid = true
+        return .Inconclusive
+    }
+    if request.operation.name == "review" && id.step == 0 && id.run == SCHEDULED {
+        effects.reviews += 1
+        if id.attempt == 1 { return .Inconclusive }
+        if id.attempt == 2 && effects.lookup_revoked && !effects.revoked { return .Confirmed("false") }
+        effects.invalid = true
+        return .Inconclusive
+    }
+    if request.operation.name == "review" && id.step == 0 && id.attempt == 1 {
+        effects.reviews += 1
+        if id.run == REVOKED { effects.revoked = true; return .FencedAbsent }
+        if id.run == MALFORMED { return .Confirmed("null") }
+        if id.run == CANCELLED { return .Inconclusive }
+        if id.run == REJECTED { return .Confirmed("false") }
+        return .Confirmed("true")
+    }
+    if request.operation.name == "ship" && id.step == 1 {
+        let expected = if id.run == LOST_GRANT { 2u32 } else { 1u32 }
+        if id.attempt == expected && (id.run == APPROVED || id.run == LOST_GRANT || id.run == LOST_RECEIPT) {
+            effects.shipments += 1
+            return .Confirmed("null")
+        }
+    }
+    effects.invalid = true
+    .Inconclusive
+}
+
+priv fn lookup(mut effects: Effects, request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+    let id = request.identity
+    effects.lookups += 1
+    if request.dispatch.is_none() && id.attempt == 1 && request.operation.input == "$ORDER" {
+        if id.run == LOST_GRANT && id.step == 1 && request.operation.name == "ship" { return .FencedAbsent }
+        if id.step == 0 && request.operation.name == "review" {
+            if id.run == CANCELLED && request.cancelling { return .FencedAbsent }
+            if id.run == SCHEDULED {
+                if !effects.lookup_revoked { effects.revoked = true; effects.lookup_revoked = true }
+                return .FencedAbsent
+            }
+            if id.run == MALFORMED || id.run == REVOKED { return .Confirmed("false") }
+        }
+    }
+    effects.invalid = true
+    .Inconclusive
+}
+
+priv layer Provider(effects: view std.sync.Mutex<Effects>): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        effects.with({ mut state => perform(mut state, request) })
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        effects.with({ mut state => lookup(mut state, request) })
+    }
+}
+
+/// Drop one authenticated success after the host has made the change.
+priv layer DropReply(observation: bool): plasmaflow.transport.Workers needs { plasmaflow.transport.Workers } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        let response = plasmaflow.transport.Workers.dispatch(worker, payload)?
+        if request.method is .Act { action, .. } {
+            if observation && action is .Observe { .. } { fail .UnknownCommit }
+            if !observation && action is .Propose(.Request(_)) { fail .UnknownCommit }
+        }
+        move response
+    }
+}

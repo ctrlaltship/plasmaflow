@@ -8,6 +8,8 @@ pub const MAX_CACHE_BYTES: u64 = 536870912
 pub struct CacheOptions {
     pub slots: u64 = 16,
     pub bytes: u64 = 67108864,
+    /// Optional independent canonical byte budget for one shared projection.
+    pub coordinator_bytes: u64 = 0,
 }
 
 /// Bind this layer to a single journal instance and namespace. Leaving the
@@ -31,6 +33,23 @@ priv layer Reuse(cache: view Cache): Prefixes {
     fn retain(worker: u64, now: u64, move session: plasmaflow.durable.Session) {
         cache.retain(worker, move session, now)
     }
+
+    fn coordinator() -> plasmaflow.coordination.Session {
+        if cache.coordinator_bytes != 0 {
+            let item = cache.projection.try_with({ mut entry => std.mem.replace(mut entry, .None) })
+            if move item is .Some(.Some(session)) { return move session }
+        }
+        plasmaflow.coordination.Session.new()
+    }
+
+    fn preserve(move projection: plasmaflow.coordination.Session) {
+        if cache.coordinator_bytes == 0 || projection.journal_bytes() > cache.coordinator_bytes { return }
+        let incoming = Option.Some(move projection)
+        let _ = cache.projection.try_with({ mut saved =>
+            if saved is .Some(prior) && incoming is .Some(next) && prior.revision() >= next.revision() { return }
+            std.mem.swap(mut saved, mut incoming)
+        })
+    }
 }
 
 /// A slot only protects the transfer of ownership. Journal reads, policy
@@ -38,20 +57,27 @@ priv layer Reuse(cache: view Cache): Prefixes {
 priv linear struct Cache {
     priv slots: Vec<std.sync.Mutex<Option<plasmaflow.durable.Session>>>,
     priv slot_bytes: u64,
+    priv projection: std.sync.Mutex<Option<plasmaflow.coordination.Session>>,
+    priv coordinator_bytes: u64,
 }
 
 priv fn Cache.new(options: CacheOptions) -> Cache fails { plasmaflow.api.Error } {
     if options.slots == 0 || options.slots > MAX_CACHE_SLOTS
-        || options.bytes < options.slots || options.bytes > MAX_CACHE_BYTES { fail .Limit }
+        || options.bytes < options.slots || options.bytes > MAX_CACHE_BYTES
+        || options.coordinator_bytes > MAX_CACHE_BYTES - options.bytes { fail .Limit }
     let slots = Vec.new_linear<std.sync.Mutex<Option<plasmaflow.durable.Session>>>()
     for _ in 0..options.slots {
         slots.push_linear(std.sync.Mutex.new<Option<plasmaflow.durable.Session>>(.None))
     }
-    Cache { slots, slot_bytes: options.bytes / options.slots }
+    Cache {
+        slots, slot_bytes: options.bytes / options.slots, coordinator_bytes: options.coordinator_bytes,
+        projection: std.sync.Mutex.new<Option<plasmaflow.coordination.Session>>(.None),
+    }
 }
 
 priv fn drain(move cache: Cache) {
-    let Cache { slots, .. } = move cache
+    let Cache { slots, projection, .. } = move cache
+    let _ = std.sync.Mutex.into_inner(move projection)
     for slot in move slots { dispose(std.sync.Mutex.into_inner(move slot)) }
 }
 

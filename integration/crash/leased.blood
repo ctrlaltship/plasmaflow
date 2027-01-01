@@ -1,0 +1,107 @@
+namespace crash
+
+priv const ORIGINAL: u64 = 10
+priv const REPLACEMENT: u64 = 11
+priv const LEASE_MS: u64 = 100
+priv const START_MS: u64 = 1000
+
+priv layer Clock(at: u64): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { at }
+}
+
+priv fn config(worker: u64, id: u64) -> plasmaflow.agent.Config {
+    .{ worker, program: id, workflow: "handover", version: "1", page_size: 1 }
+}
+
+priv fn program(agent: plasmaflow.agent.Config) -> plasmaflow.dispatch.Program {
+    .{
+        worker: agent.worker, program: agent.program, workflow: agent.workflow.clone(), version: agent.version.clone(),
+        parallel: true, operations: [.{ name: "publish", recovery: .Reconcile }],
+    }
+}
+
+priv fn upload(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let transfer = ctx.start("transfer", plasmaflow.operation<u64, u64>("publish", .Reconcile, input))?
+    let replies = ctx.join("receipt", [transfer])?
+    match replies[0].outcome {
+        .Value(value) => value,
+        .Failed { reason: "fenced absence", partial: .None } => 0,
+        _ => fail plasmaflow.Exit {},
+    }
+}
+
+priv fn drive(mut owner: plasmaflow.agent.Session) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<u64, u64>(mut owner, BUDGET, { mut ctx, input => try upload(mut ctx, input) })?
+}
+
+priv fn acquire(agent: plasmaflow.agent.Config, epoch: u64) -> plasmaflow.agent.Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt } fails { plasmaflow.api.Error } {
+    let rows = plasmaflow.agent.poll(agent, 1)?
+    if rows.len() != 1 || rows[0].fence.run != agent.program || rows[0].fence.epoch != epoch { fail .Corrupt }
+    let owner = plasmaflow.agent.claim(agent, rows[0], LEASE_MS)?
+    errdefer owner.close()
+    if owner.state().view.fence.epoch != epoch + 1 { fail .Corrupt }
+    move owner
+}
+
+priv fn takeover(agent: plasmaflow.agent.Config, expected: Recovery)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    if expected == .Complete { return }
+    let owner = acquire(agent, 1)?
+    defer owner.close()
+    let handle = plasmaflow.api.Handle { run: agent.program, program: agent.program }
+    if !((try plasmaflow.tasks.call(ORIGINAL, .Read(handle))) is .Err(.Stale)) { fail .Corrupt }
+    if expected is .Absent | .Recorded {
+        let blocked = drive(mut owner)?
+        if blocked.reason != .NeedsEvidence || blocked.dispatches != 0 { fail .Corrupt }
+        plasmaflow.agent.reconcile_task(mut owner, 1)?
+    }
+    let progress = drive(mut owner)?
+    let sends: u64 = if expected == .Dispatch { 1 } else { 0 }
+    if progress.reason != .Terminal || progress.dispatches != sends { fail .Corrupt }
+}
+
+priv fn start_transfer(agent: plasmaflow.agent.Config, handle: plasmaflow.api.Handle)
+    needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    let _ = plasmaflow.api.Gateway.launch(.{
+        handle, workflow: agent.workflow.clone(), version: agent.version.clone(), input: "42",
+        limits: .{ parallelism: 1 },
+    })?
+    let owner = acquire(agent, 0)?
+    defer owner.close()
+    let _ = drive(mut owner)?
+}
+
+priv fn check_recovery(agent: plasmaflow.agent.Config, handle: plasmaflow.api.Handle, expected: Recovery)
+    -> u64 needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    takeover(agent, expected)?
+    let final = plasmaflow.api.Gateway.inspect(handle)?
+    let answer = if expected == .Absent { "0" } else { "43" }
+    if final.status != .Complete || final.output != .Some(answer) || final.steps != 2
+        || !plasmaflow.agent.poll(agent, 1)?.is_empty() { fail .Corrupt }
+    if expected == .Absent { 0 } else { 1 }
+}
+
+/// Lose all volatile state, including the host's journal cache. Rebuild under
+/// a different principal at the original lease's exclusive expiration.
+priv fn leased(job: Job, stage: Stage) -> u64
+    needs { sql.Db, std.sys.Process, std.sys.Stdio, plasmaflow.store.Journal, plasmaflow.store.Queue }
+    fails { plasmaflow.api.Error } {
+    let first = config(ORIGINAL, job.run)
+    let second = config(REPLACEMENT, job.run)
+    let programs: Vec<plasmaflow.dispatch.Program> = [program(first), program(second)]
+    let now = if job.resume { START_MS + LEASE_MS } else { START_MS }
+    let handle = plasmaflow.api.Handle { run: job.run, program: job.run }
+    provide { Clock(now), plasmaflow.durable.TimedGateway, plasmaflow.dispatch.Registered(programs),
+        plasmaflow.dispatch.CachedHost(.{}), plasmaflow.agent.Running, Provider(!job.resume && stage == .Effect) } {
+        if job.resume { return check_recovery(second, handle, recovery(stage))? }
+        provide { Interrupt(stage) } { start_transfer(first, handle)? }
+        // Returning normally means the requested boundary was never reached.
+        0
+    }
+}

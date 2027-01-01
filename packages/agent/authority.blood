@@ -10,6 +10,9 @@ priv enum Expected {
     Wake,
     Resume(plasmaflow.activation.Identity),
     Fail,
+    ClaimTask(u64),
+    ReportTask(plasmaflow.activation.Identity),
+    DriveGroup,
 }
 
 priv fn expectation(action: plasmaflow.tasks.Action) -> Expected {
@@ -19,7 +22,12 @@ priv fn expectation(action: plasmaflow.tasks.Action) -> Expected {
             .None
         },
         .Propose(.Fail(_)) => .Fail,
-        .Observe { identity, outcome } => if retryable(outcome) { .Retry(identity) } else { .None },
+        .Observe { identity, outcome } => {
+            if identity.step >= plasmaflow.activation.TASK_BASE { return .ReportTask(identity) }
+            if outcome.retryable() { .Retry(identity) } else { .None }
+        },
+        .ClaimTask(id) => .ClaimTask(id),
+        .DriveGroup => .DriveGroup,
         .Wake => .Wake,
         .Resume(identity) => .Resume(identity),
         .Lease(change) => .Lease(change),
@@ -49,7 +57,7 @@ priv fn matches_attempt(expected: Expected, previous: plasmaflow.tasks.State, cu
             let .Some(prior) = previous.pending else { return false }
             previous.deferred && identity == reported && identity == prior.identity && work.operation == prior.operation
         },
-        .Lease(_) | .Fail | .None => false,
+        .Lease(_) | .Fail | .None | .ClaimTask(_) | .ReportTask(_) | .DriveGroup => false,
     }
 }
 
@@ -57,7 +65,8 @@ priv fn matches_attempt(expected: Expected, previous: plasmaflow.tasks.State, cu
 /// target. Bind the obligation to this action before accepting either value.
 priv fn validate_dispatch(expected: Expected, previous: plasmaflow.tasks.State, receipt: plasmaflow.tasks.Receipt)
     fails { plasmaflow.api.Error } {
-    if expected is .Lease(_) {
+    if expected is .ClaimTask(id) { return validate_claim(id, previous, receipt)? }
+    if expected is .ReportTask(_) | .DriveGroup | .Lease(_) {
         if receipt.fresh.is_some() { fail .Corrupt }
         return
     }

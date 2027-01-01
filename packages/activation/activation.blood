@@ -12,6 +12,10 @@ pub struct Proposal {
     pub decision: plasmaflow.definition.Decision,
 }
 
+/// Serial workflow ordinals fit in the low half. Group IDs start at one
+/// and use the high half so retries and task claims cannot alias a step.
+pub const TASK_BASE: u64 = 9223372036854775808
+
 /// The step key stays stable across retries. An attempt can have a replacement execution.
 @derive(Copy, Eq, std.Json)
 pub struct Identity {

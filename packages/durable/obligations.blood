@@ -6,6 +6,12 @@ pub fn Session.task_info(session: Session, id: u64) -> Option<view plasmaflow.pa
     session.run.task_info(id)
 }
 
+pub fn Session.claim_ids(session: Session) -> [u64] { session.run.claim_ids() }
+
+pub fn Session.task_identity(session: Session, id: u64) -> Option<plasmaflow.activation.Identity> {
+    session.run.task_identity(id)
+}
+
 pub fn Session.outstanding(session: Session) -> Vec<u64> { session.run.outstanding() }
 
 pub fn Session.next_claim(session: Session) -> Option<u64> { session.run.next_claim() }
@@ -20,6 +26,10 @@ pub fn Session.reservation(session: Session, race: u64, wait: u64)
 }
 
 pub fn Session.coordinated(session: Session) -> bool { session.run.coordinated() }
+
+pub fn Session.coordination_step(session: Session) -> Option<view plasmaflow.definition.Step> {
+    session.run.coordination_step()
+}
 
 pub fn Session.obligation(session: Session) -> Option<view str> { session.run.obligation() }
 

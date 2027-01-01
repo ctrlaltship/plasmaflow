@@ -8,12 +8,20 @@ priv fn writes(id: u64) -> u64 needs { sql.Db } fails { sql.Error } {
     row.total
 }
 
+priv fn matches_operation(request: plasmaflow.activation.Pending) -> bool {
+    request.operation.name == "publish" && request.operation.input == "42"
+        && request.operation.recovery == .Reconcile && !request.cancelling
+}
+
 /// This receipt table is independent of the workflow transaction and allows duplicate inserts.
 /// A missing receipt is definitive here only after the previous synchronous child has exited.
-priv layer Provider(point: Point): plasmaflow.worker.Operations needs { sql.Db, std.sys.Process, std.sys.Stdio } {
+priv layer Provider(stop_after_write: bool): plasmaflow.worker.Operations needs { sql.Db, std.sys.Process, std.sys.Stdio } {
     fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
         let id = request.identity.run
-        if request.operation.name != "publish" || request.operation.input != "42" { return .Inconclusive }
+        let .Some(fence) = request.dispatch else { return .Inconclusive }
+        if !matches_operation(request) || fence.run != id || fence.revision != request.identity.execution {
+            return .Inconclusive
+        }
         let rows = sql"INSERT INTO pf_probe_writes(run_id) VALUES ($id)".exec() catch {
             error => {
                 std.sys.Stdio.eprintln("Provider probe failed: $error")
@@ -21,11 +29,12 @@ priv layer Provider(point: Point): plasmaflow.worker.Operations needs { sql.Db, 
             },
         }
         if rows != 1 { return .Inconclusive }
-        if point == .Provider { std.sys.Process.exit(CUT_EXIT) }
+        if stop_after_write { std.sys.Process.exit(CUT_EXIT) }
         .Confirmed("43")
     }
 
     fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if !matches_operation(request) || request.dispatch.is_some() { return .Inconclusive }
         let count = writes(request.identity.run) catch {
             error => {
                 std.sys.Stdio.eprintln("Provider probe failed: $error")

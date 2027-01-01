@@ -1,0 +1,54 @@
+namespace plasmaflow.checkedagent
+
+/// Re-read authority. Only the exact admission lives for the whole lease.
+priv fn current_authority(worker: u64, admission: plasmaflow.catalog.Admission)
+    -> plasmaflow.catalog.Authority needs { plasmaflow.placement.Inventory } fails { plasmaflow.api.Error } {
+    plasmaflow.placement.Inventory.lookup(worker, admission.start_request().handle.program)?
+}
+
+priv fn authorize(worker: u64, admission: plasmaflow.catalog.Admission)
+    needs { plasmaflow.placement.Inventory } fails { plasmaflow.api.Error } {
+    if !admission.permits(current_authority(worker, admission)?) { fail .Denied }
+}
+
+priv fn request_allowed(worker: u64, admission: plasmaflow.catalog.Admission,
+    work: plasmaflow.activation.Pending) -> bool needs { plasmaflow.placement.Inventory } {
+    let .Ok(authority) = try current_authority(worker, admission) else { return false }
+    (try admission.validate_request(work, authority)).is_ok()
+}
+
+/// A malformed or no longer authorized receipt must never become negative
+/// evidence. The owner retains the original unresolved identity for lookup.
+priv fn receipt(worker: u64, admission: plasmaflow.catalog.Admission, work: plasmaflow.activation.Pending,
+    move result: plasmaflow.activation.Outcome) -> plasmaflow.activation.Outcome needs { plasmaflow.placement.Inventory } {
+    let .Ok(authority) = try current_authority(worker, admission) else { return .Inconclusive }
+    let .Ok(_) = try admission.validate_reply(work, authority, result) else { return .Inconclusive }
+    move result
+}
+
+@derive(Copy, Eq)
+priv enum Invocation { Execute, Lookup }
+
+priv fn invoke(worker: u64, admission: plasmaflow.catalog.Admission,
+    work: plasmaflow.activation.Pending, kind: Invocation) -> plasmaflow.activation.Outcome
+    needs { plasmaflow.worker.Operations, plasmaflow.placement.Inventory } {
+    if kind == .Execute && work.cancelling { return .Inconclusive }
+    if (kind == .Execute) != work.dispatch.is_some() { return .Inconclusive }
+    if !request_allowed(worker, admission, work) { return .Inconclusive }
+    let outcome = match kind {
+        .Execute => plasmaflow.worker.Operations.execute(work),
+        .Lookup => plasmaflow.worker.Operations.reconcile(work),
+    }
+    receipt(worker, admission, work, move outcome)
+}
+
+priv layer Guard(worker: u64, admission: view plasmaflow.catalog.Admission): plasmaflow.worker.Operations
+    needs { plasmaflow.worker.Operations, plasmaflow.placement.Inventory } {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        invoke(worker, admission, request, .Execute)
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        invoke(worker, admission, request, .Lookup)
+    }
+}

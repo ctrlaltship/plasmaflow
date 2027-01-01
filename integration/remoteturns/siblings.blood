@@ -1,0 +1,75 @@
+namespace remoteturncheck
+
+priv fn require_offer(session: plasmaflow.agent.Session) fails { plasmaflow.api.Error } {
+    let .Some(group) = session.state().group else { fail .Corrupt }
+    if group.claims.len() != 1 || group.offer.is_none() { fail .Corrupt }
+}
+
+/// A custom handler can notice missing evidence before checking the next
+/// offer. This signal must never hide an eligible sibling from the cursor.
+priv layer FirstClaim: plasmaflow.agent.TurnHandler
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+        plasmaflow.agent.Halt, plasmaflow.worker.Operations } {
+    fn run(mut session: plasmaflow.agent.Session, budget: u64) -> plasmaflow.agent.Progress
+        fails { plasmaflow.api.Error } {
+        let progress = provide { Reports } { plasmaflow.agent.TurnHandler.run(mut session, budget)? }
+        require_offer(session)?
+        progress.reason = .NeedsEvidence
+        progress
+    }
+}
+
+priv layer HoldOffer: plasmaflow.agent.TurnHandler {
+    fn run(mut session: plasmaflow.agent.Session, _budget: u64) -> plasmaflow.agent.Progress
+        fails { plasmaflow.api.Error } {
+        require_offer(session)?
+        .{ reason: .NeedsEvidence, activations: 0, dispatches: 0 }
+    }
+}
+
+priv fn stalled_callback(mut scheduler: plasmaflow.agent.Scheduler, probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt } fails { Failure } {
+    provide { HoldOffer } {
+        let _ = expect(mut scheduler, 1, .NeedsEvidence)?
+        idle(mut scheduler, .Now)?
+        let _ = expect(mut scheduler, 1, .NeedsEvidence)?
+        idle(mut scheduler, .Idle)?
+        let paused = snapshot(probe)
+        idle(mut scheduler, .Idle)?
+        require(snapshot(probe) == paused, "non-progressing callback spun on an offer")?
+    }
+}
+
+priv fn sibling(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Pair)?
+    launch(2, .Return)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), .{ budget: 4, poll_ms: .None })?
+    provide { FirstClaim } { let _ = expect(mut scheduler, 1, .NeedsEvidence)? }
+    require(!scheduler.notify_evidence(handle(1)), "parked a runnable sibling")?
+    let _ = expect(mut scheduler, 2, .Terminal)?
+    complete(2)?
+    idle(mut scheduler, .Now)?
+    stalled_callback(mut scheduler, probe)?
+    scheduler.notify()
+    let _ = expect(mut scheduler, 1, .NeedsEvidence)?
+    require(snapshot(probe).sends == 2, "missed a sibling or repeated a callback")?
+    require(scheduler.notify_evidence(handle(1)), "forgot evidence after processing the sibling")?
+    idle(mut scheduler, .Now)?
+    provide { Settle } { let _ = expect(mut scheduler, 1, .Terminal)? }
+    complete(1)?
+}
+
+priv fn locked_evidence(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Restricted)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), .{ ttl_ms: LEASE_MS, budget: 16 })?
+    let slot = claim_owner(mut scheduler, 1, .NeedsEvidence)?
+    wait_suspended(mut slot, probe) catch { error => { slot.close(); fail error } }
+    let .Some(session) = move slot.take() else { fail Failure { rule: "missing protected operation" } }
+    provide { Settle } { finish_session(move session)? }
+    let result = snapshot(probe)
+    require(result.sends == 1 && result.releases == 0 && result.renewals == 0, "lost protected evidence owner")?
+}

@@ -1,0 +1,117 @@
+namespace plasmaflow.agent
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn skip_unchanged(mut scheduler: Scheduler, expected: plasmaflow.types.Fence) -> bool
+    needs { plasmaflow.api.Clock } {
+    scheduler.notify()
+    let .Some(row) = take_candidate(mut scheduler.scan) else { return false }
+    row.fence == expected && waiting_for_evidence(mut scheduler, row.fence)
+}
+
+test "a full evidence table skips an unchanged prepared page without allocating or copying" {
+    let scheduler = Scheduler.new(binding())?
+    for index in 0..MAX_PARKED_EVIDENCE {
+        let saved = released_fence()
+        saved.run += index
+        scheduler.parked.insert(saved.run, .{ fence: saved, deadline_ms: .None })
+        scheduler.scan.page.push(.{ fence: saved, at_ms: 0 })
+    }
+    assert !evidence_capacity(scheduler)
+    provide { At(100) } {
+        for index in 0..MAX_PARKED_EVIDENCE {
+            let expected = scheduler.scan.page[index]
+            assert skip_unchanged(mut scheduler, expected.fence)
+            assert scheduler.scan.after == .Some(expected)
+        }
+    }
+    assert scheduler.parked.len() == MAX_PARKED_EVIDENCE
+}
+
+priv fn timer_and_task() -> plasmaflow.tasks.State {
+    let state = scheduled(150)
+    state.group = .Some(.{
+        active: 1, offer: .None, drive: false, claims: [.{ id: 1, execution: 4, cancelling: false }],
+    })
+    move state
+}
+
+test "an unchanged fence cannot hide a due retry alongside missing parallel evidence" {
+    let state = timer_and_task()
+    provide { At(149) } {
+        let session = owner(state.clone())?
+        defer session.close()
+        assert evidence_only(session)
+        provide { At(150) } { live(mut session)? }
+        assert !evidence_only(session)
+    }
+    let scheduler = Scheduler.new(binding())?
+    let saved = released_fence()
+    scheduler.parked.insert(saved.run, .{ fence: saved, deadline_ms: state.view.deadline_ms })
+    provide { At(149) } { assert waiting_for_evidence(mut scheduler, saved) }
+    provide { At(150) } { assert !waiting_for_evidence(mut scheduler, saved) }
+    assert scheduler.parked.is_empty()
+    state.coordination = .Some(.Active)
+    provide { At(100) } {
+        let session = owner(move state)?
+        defer session.close()
+        let progress = Progress { reason: .NeedsEvidence, activations: 1, dispatches: 1 }
+        assert completion(session, progress, .{ poll_ms: .None }, true, false) == .Retain(.At(150))
+    }
+}
+
+test "a ready group and coordinator cancellation cleanup outrank unresolved parallel evidence" {
+    let state = queued_task(.Drive)
+    state.group = .Some(.{
+        active: 1, offer: .None, drive: true, claims: [.{ id: 1, execution: 4, cancelling: false }],
+    })
+    let cleanup = waiting(.Cancel)
+    cleanup.group = .Some(.{
+        active: 1, offer: .None, drive: false, claims: [.{ id: 1, execution: 4, cancelling: true }],
+    })
+    provide { At(100) } {
+        for fixture in [move state, move cleanup, held_group()] {
+            let session = owner(fixture.clone())?
+            defer session.close()
+            assert !evidence_only(session)
+        }
+    }
+}
+
+priv layer OfferOnRelease: plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let rpc = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        let release = plasmaflow.tasks.Method.Act { expected: fence(), action: .Lease(.Release) }
+        if worker != WORKER || rpc.method != release { fail .Invalid }
+        let state = queued_task(.Claim)
+        state.view.fence = released_fence()
+        state.lease = .None
+        std.json.encode(plasmaflow.tasks.Response.Receipt(.{ state }))
+    }
+}
+
+test "the acknowledged release can restore a grant and expose an eligible sibling" {
+    let state = handoff_state(.{ point: .Waiting, claim: true, budget: 1 }, false)
+    let stalled = Progress { reason: .NeedsEvidence, activations: 0, dispatches: 0 }
+    provide { Running, At(100), OfferOnRelease, Misreport(stalled) } {
+        let slot = Owner.new()
+        defer slot.close()
+        let session = owner(move state)?
+        assert evidence_only(session)
+        let (progress, followup) = run_handler(mut slot, move session, true)?
+        assert progress == stalled && followup == .CheckOnce
+        assert slot.handle().is_none()
+    }
+}
+
+test "an inaccessible replay with a running task cannot keep spending claims on a ready view" {
+    let state = ready()
+    state.view.steps = 3
+    state.group = .Some(blocked_group(true, .None))
+    provide { At(100), Running, RefusedPage, Unknown } {
+        let session = owner(move state)?
+        defer session.close()
+        let progress = slice(mut session, 1)?
+        assert progress.reason == .NeedsEvidence && session.replay_denied
+        assert completion(session, progress, .{}, true, false) == .Park
+    }
+}

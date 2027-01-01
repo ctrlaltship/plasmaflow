@@ -12,6 +12,9 @@ Use [`plasmaflow`](../packages/sdk) in a workflow and [`plasmaflow.client`](../p
 | Check a rule or compare finite releases | [Author checks](checks.md) | [Review before publication](../examples/checks) |
 | Keep work moving across restarts | [Supervisor](supervision.md) and a [journal](storage.md) | [Reminder](../examples/supervision) |
 | Overlap operation callbacks within a run | [Concurrent executor](executor.md) | [Bounded worker pool](../integration/executor) |
+| Run a checked release on a separate worker | [Finite admission](remote-admission.md) | [Checked worker](../integration/checkedagent) |
+| Hold a lock or coordinate child runs remotely | [Lease scheduling](remote-scheduling.md) and [ownership](remote-coordination.md) | [Coordinated worker](../integration/remotecoordination) |
+| Overlap remote tasks | [Concurrent agent](remote-parallel.md) | [Joins and races](../integration/remoteparallel) |
 | Host a worker separately from the service | [Agent](agent.md), [authenticated transport](transport.md) and dispatcher | [Loopback host](../integration/agent) |
 | Inspect a retained history without execution authority | [Read-only audit](audit.md) | [Checkpoint and suffix](../integration/audit) |
 
@@ -65,16 +68,17 @@ The SQL adapter depends on the first-party `sql` package. Only a host that opens
 | [`plasmaflow.sql`](../adapters/sql/package.blood) | Transactional journal, paged reads, immutable receipts and due index | store, types, external `sql` |
 | [`audit`](../packages/audit/package.blood) | Pinned read-only checkpoints, suffix verification and lineage-aware inspection | api, codec, definition, durable, history, reports, store, types |
 
-## Embedded hosts
+## Shared execution and embedded hosts
 
 | Package | Owns | Direct dependencies |
 | :--- | :--- | :--- |
 | [`local`](../packages/local/package.blood) | One in-process activation and its immediate operation responses | plasmaflow, activation, engine, worker |
 | [`coordination`](../packages/coordination/package.blood) | Coordinator stream, FIFO locks, child ownership, subjects and launch intents | api, codec, durable, store, triggers, types |
-| [`bridge`](../packages/bridge/package.blood) | Idempotent handoff between a run and the coordinator stream | codec, coordination, interrun, store, types |
+| [`bridge`](../packages/bridge/package.blood) | Idempotent handoff between a run and the coordinator stream | api, codec, coordination, durable, engine, interrun, store, types |
 | [`operationhost`](../packages/operationhost/package.blood) | Binding operation context access to the authorized durable execution | activation, api, durable, operations, store |
 | [`runner`](../packages/runner/package.blood) | Bounded durable activations, dispatch, recovery, coordination and claim reporting | plasmaflow, activation, api, bridge, codec, coordination, durable, engine, operations, parallel, store, worker |
-| [`executor`](../packages/executor/package.blood) | Scoped native tasks with one journal writer and bounded callback concurrency | plasmaflow, activation, api, coordination, durable, runner, store, worker |
+| [`callbacks`](../packages/callbacks/package.blood) | Bounded native callbacks, linear permits, completion tickets and scoped shutdown | activation, api, worker |
+| [`executor`](../packages/executor/package.blood) | Scoped native tasks with one journal writer and bounded callback concurrency | plasmaflow, activation, api, callbacks, coordination, durable, runner, store, worker |
 | [`supervisor`](../packages/supervisor/package.blood) | Fair selection of due work, expired locks and outstanding coordinator intents | plasmaflow, api, catalog, codec, coordination, durable, placement, runner, store, worker |
 | [`resolution`](../packages/resolution/package.blood) | Authenticated resolution of an uncertain send using external evidence | activation, api, durable, engine, store, types |
 | [`lineage`](../packages/lineage/package.blood) | An independently authorized retry of a causally failed operation | api, durable, engine, store |
@@ -90,8 +94,9 @@ The SQL adapter depends on the first-party `sql` package. Only a host that opens
 | [`loopback`](../adapters/transport/package.blood) | Loopback-only TCP client, worker and listener | api, network, transport |
 | [`plasmaflow.tls`](../adapters/tls/package.blood) | Encrypted channels, trusted peer identity and TLS stream lifetime | api, network, transport, external `tls` and `tls.io` |
 | [`tasks`](../packages/tasks/package.blood) | Worker protocol, execution references, pages and lease requests | activation, api, codec, definition, history, leases, store, transport, types |
-| [`dispatch`](../packages/dispatch/package.blood) | Authorize worker messages, check operation policies and commit against the journal | activation, api, codec, definition, durable, engine, history, operations, store, tasks, transport, types |
-| [`agent`](../packages/agent/package.blood) | Lease, replay, submit decisions, execute fresh operations and reconcile after a lost reply | plasmaflow, activation, api, codec, definition, history, leases, store, tasks, transport, types, worker |
+| [`dispatch`](../packages/dispatch/package.blood) | Authorize worker messages, check operation policies and commit against the journal | activation, api, bridge, codec, coordination, definition, durable, engine, history, interrun, operations, parallel, store, tasks, transport, types |
+| [`agent`](../packages/agent/package.blood) | Lease, replay, submit decisions, execute fresh operations and reconcile after a lost reply | plasmaflow, activation, api, callbacks, codec, definition, history, leases, store, tasks, transport, types, worker |
+| [`checkedagent`](../packages/checkedagent/package.blood) | Restore a finite admission and check the allowed branch before remote dispatch or lookup | activation, agent, api, catalog, placement, store, tasks, transport, worker |
 
 ## Tools, checks and examples
 
@@ -139,6 +144,10 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`tlscheck`](../integration/tls/package.blood) | Check TLS admission, cancellation, certificate identity, worker roles and bounded shutdown | Clock, Fs, Net, Random, Scheduler, Stdio |
 | [`networkbench`](../integration/networkbench/package.blood) | Measure live authenticated worker calls on both adapters | Clock, Fs, Net, Random, Scheduler, Stdio |
 | [`agentcheck`](../integration/agent/package.blood) | Recover remote calls and retry wakes over authenticated connections | Clock, Net, Random, Scheduler, Stdio |
+| [`remotecoordinationcheck`](../integration/remotecoordination/package.blood) | Exercise lock and child authority across live worker replacement and cancellation | Clock, Stdio |
+| [`checkedagentcheck`](../integration/checkedagent/package.blood) | Check finite admission and recovery on authenticated connections | Clock, Net, Random, Scheduler, Stdio |
+| [`remoteturncheck`](../integration/remoteturns/package.blood) | Check [fair remote scheduling](remote-scheduling.md), recovery and queue page costs | Clock, Stdio |
+| [`remoteparallel`](../integration/remoteparallel/package.blood) | Check claimed callbacks, overlap, ordered joins, recovery and handoff | Scheduler, Stdio |
 | [`dispatchcachecheck`](../integration/dispatchcache/package.blood) | Check output equality and measure cached and cold dispatch | Clock, Stdio |
 
 ## Enforcement

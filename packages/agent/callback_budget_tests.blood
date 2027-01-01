@@ -1,0 +1,102 @@
+namespace plasmaflow.agent
+
+priv const TURN: u64 = 3
+
+@derive(Copy, Eq, std.Hash)
+priv struct Usage {
+    priv activations: u64 = 0,
+    priv sent: u64 = 0,
+    priv pending: u64 = 0,
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Charge { Replay, Serial, ImmediateRetry, Claim, Report, Abandon }
+
+/// Enumerate valid equal increments to the activation and send budgets.
+priv fn room(usage: Usage) -> u64 {
+    let extra: u64 = 0
+    for units in 1..=TURN {
+        if usage.activations + units <= TURN && usage.sent + usage.pending + units <= TURN {
+            extra = units
+        }
+    }
+    extra
+}
+
+priv fn charged(prior: Usage, event: Charge) -> Usage {
+    let next = prior
+    if event is .Report | .Abandon {
+        if prior.pending == 0 { return prior }
+        next.pending -= 1
+        if event == .Report { next.sent += 1 }
+        return next
+    }
+    if room(prior) == 0 { return prior }
+    if event == .Claim && prior.pending == 2 { return prior }
+    if event == .ImmediateRetry && room(prior) < 2 { return prior }
+    next.activations += 1
+    if event == .Serial { next.sent += 1 }
+    if event == .ImmediateRetry { next.sent += 2 }
+    if event == .Claim { next.pending += 1 }
+    next
+}
+
+@derive(Copy)
+priv struct Reservations {}
+
+impl verify.Model<Usage, Charge> for Reservations {
+    fn init(_spec: Self, mut out: Vec<Usage>) { out.push(.{}) }
+    fn actions(_spec: Self, _prior: Usage, mut out: Vec<Charge>) {
+        for event in Charge.values() { out.push(event) }
+    }
+    fn step(_spec: Self, prior: Usage, event: Charge) -> Option<Usage> { .Some(charged(prior, event)) }
+    fn check(_spec: Self, _state: Usage, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Charge> for Reservations {
+    fn action_name(_spec: Self, event: Charge) -> str { "$event" }
+}
+
+@derive(Copy)
+priv struct Meter {
+    priv ignore_pending: bool,
+    priv usage: Usage = .{},
+    priv reserved: u64 = 0,
+}
+
+impl verify.Snapshot<Usage> for Meter {
+    fn save(meter: Self) -> Usage { meter.usage }
+    fn restore(mut meter: Self, move saved: Usage) { meter.usage = saved; meter.reserved = 0 }
+}
+
+impl verify.Sut<Usage, Charge> for Meter {
+    fn reset(mut meter: Self) { meter.usage = .{}; meter.reserved = 0 }
+    fn observe(meter: Self) -> Usage { meter.usage }
+    fn apply(mut meter: Self, event: Charge) fails { verify.Refused } {
+        meter.usage = charged(meter.usage, event)
+        let progress = Progress {
+            reason: .Yielded, activations: meter.usage.activations, dispatches: meter.usage.sent,
+        }
+        let pending = if meter.ignore_pending { 0u64 } else { meter.usage.pending }
+        meter.reserved = allowance(progress, TURN, pending)
+    }
+}
+
+priv fn prove_allowance(ignore_pending: bool) -> verify.Proof<Charge> needs { std.test.Asserts } {
+    let spec = verify.spec<Reservations, Usage, Charge>(Reservations {})
+    let found = spec.try_explore(.{ name: "callback reservations" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 22, edges: 132, .. } }
+    let meter = Meter { ignore_pending }
+    spec.try_refine_out(
+        found.space, mut meter, .{ name: "agent remaining allowance" },
+        { state => state },
+        { prior, event, sut => sut.reserved == room(charged(prior, event)) },
+    )
+}
+
+test "callback admission reserves provider calls through immediate serial retries" {
+    prove_allowance(false).assert_proved()
+    verify.breaks("forgot running callbacks", prove_allowance(true), kind: .Some(.ConformOutput)).assert_caught()
+}

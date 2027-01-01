@@ -1,0 +1,162 @@
+namespace checkedagentcheck
+
+priv fn local_registry(order: u64) -> plasmaflow.catalog.Registry fails { Failure } {
+    registry(order) catch { error => fail Failure { rule: "worker registry $error" } }
+}
+
+priv fn scenarios(effects: std.sync.Mutex<Effects>)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.api.Error } {
+    let programs = local_registry(ORDER)?
+    let forged = plasmaflow.agent.Config { worker: WORKER + 1, ..config() }
+    require((try plasmaflow.agent.poll(forged, 1)) is .Err(.Denied), "caller changed authenticated worker")?
+    refuse_changed_release()?
+    halt_and_release(programs)?
+    decide(programs, APPROVED, true)?
+    decide(programs, REJECTED, false)?
+    recover_grant(programs)?
+    recover_receipt(programs)?
+    recover_review(programs, MALFORMED, effects)?
+    recover_review(programs, REVOKED, effects)?
+    cancel(programs)?
+    scheduled_review(programs, effects)?
+    require(plasmaflow.agent.poll(config(), 1)?.is_empty(), "terminal run remained scheduled")?
+}
+
+priv fn acquire(programs: plasmaflow.catalog.Registry, run: u64) -> plasmaflow.checkedagent.Session
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt, plasmaflow.api.Clock }
+    fails { Failure, plasmaflow.api.Error } {
+    let due = plasmaflow.agent.poll(config(), 1)?
+    require(due.len() == 1 && due[0].fence.run == run, "wrong or missing checked candidate $run")?
+    plasmaflow.checkedagent.claim(programs, config(), due[0], TTL_MS)?
+}
+
+priv fn refuse_changed_release()
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt, plasmaflow.api.Clock }
+    fails { Failure, plasmaflow.api.Error } {
+    let wrong = local_registry(ORDER + 1)?
+    let session = acquire(wrong, APPROVED) catch {
+        plasmaflow.api.Error.WrongVersion => return,
+        error => fail error,
+    }
+    session.close()
+    fail Failure { rule: "another release accepted the host pin" }
+}
+
+priv fn drive(mut session: plasmaflow.checkedagent.Session, budget: u64) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    plasmaflow.checkedagent.drive(mut session, budget)?
+}
+
+priv layer Halted: plasmaflow.agent.Halt {
+    fn requested() -> bool { true }
+}
+
+priv fn halt_and_release(programs: plasmaflow.catalog.Registry)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let owner = acquire(programs, APPROVED)?
+    provide { Halted } {
+        let stopped = try drive(mut owner, 1)
+        owner.release()?
+        let .Ok(result) = stopped else { fail Failure { rule: "halt refused a live lease" } }
+        require(result.reason == .Halted && result.activations == 0 && result.dispatches == 0,
+            "a stopped owner started work")?
+    }
+}
+
+priv fn decide(programs: plasmaflow.catalog.Registry, run: u64, approved: bool)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let owner = acquire(programs, run)?
+    defer owner.close()
+    owner.renew(TTL_MS * 2)?
+    let expected = owner.state().view.fence
+    let forged = try plasmaflow.tasks.call(WORKER, .Act { expected, action: .Propose(.Return("true")) })
+    require(forged is .Err(.Denied), "host accepted a decision without review")?
+    let result = drive(mut owner, 8)?
+    let calls = if approved { 2u64 } else { 1u64 }
+    require(result.reason == .Terminal && result.dispatches == calls, "wrong approval path")?
+    require(owner.state().lease.is_none(), "completion retained ownership")?
+}
+
+priv fn interrupt(mut owner: plasmaflow.checkedagent.Session, observation: bool)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure } {
+    let lost = provide { DropReply(observation) } { try drive(mut owner, 1) }
+    require(lost is .Err(.UnknownCommit), "lost acknowledgment became a known result")?
+    require((try drive(mut owner, 1)) is .Err(.Stale), "worker reused an uncertain session")?
+}
+
+priv fn recover_grant(programs: plasmaflow.catalog.Registry)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    {
+        let first = acquire(programs, LOST_GRANT)?
+        defer first.close()
+        require(drive(mut first, 1)?.dispatches == 1, "review did not execute")?
+        interrupt(mut first, false)?
+    }
+    let owner = plasmaflow.checkedagent.read(programs, config(), handle(LOST_GRANT))?
+    defer owner.close()
+    let blocked = drive(mut owner, 2)?
+    require(blocked.reason == .NeedsEvidence && blocked.dispatches == 0, "read replayed a shipment")?
+    let .Some(work) = owner.state().pending else { fail Failure { rule: "lost pending shipment" } }
+    let wrong = try plasmaflow.tasks.call(WORKER, .Act {
+        expected: owner.state().view.fence, action: .Observe { identity: work.identity, outcome: .Confirmed("true") },
+    })
+    require(wrong is .Err(.Invalid), "host accepted boolean evidence for a unit operation")?
+    require(plasmaflow.checkedagent.reconcile(mut owner, 1)? == 1, "proven absence lost a new attempt")?
+    require(drive(mut owner, 3)?.reason == .Terminal, "fenced retry did not settle")?
+}
+
+priv fn recover_receipt(programs: plasmaflow.catalog.Registry)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    {
+        let first = acquire(programs, LOST_RECEIPT)?
+        defer first.close()
+        interrupt(mut first, true)?
+    }
+    let owner = plasmaflow.checkedagent.read(programs, config(), handle(LOST_RECEIPT))?
+    defer owner.close()
+    require(owner.state().view.steps == 1 && owner.state().pending.is_none(), "lost durable approval")?
+    let result = drive(mut owner, 4)?
+    require(result.reason == .Terminal && result.dispatches == 1, "approval ran twice")?
+}
+
+priv fn recover_review(programs: plasmaflow.catalog.Registry, run: u64, effects: std.sync.Mutex<Effects>)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let owner = acquire(programs, run)?
+    defer owner.close()
+    let result = drive(mut owner, 3)?
+    require(result.reason == .NeedsEvidence && result.dispatches == 1, "unknown review authorized work")?
+    if run == REVOKED {
+        require((try drive(mut owner, 1)) is .Err(.Denied), "revoked owner drove the workflow")?
+        let denied = try plasmaflow.checkedagent.reconcile(mut owner, 1)
+        require(denied is .Err(.Denied), "revoked worker looked up evidence")?
+        effects.with({ mut state => { state.revoked = false } })
+    }
+    require(plasmaflow.checkedagent.reconcile(mut owner, 1)? == 0, "review lookup triggered another send")?
+    require(drive(mut owner, 1)?.reason == .Terminal, "rejected review did not finish")?
+}
+
+priv fn cancel(programs: plasmaflow.catalog.Registry)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.api.Error } {
+    let first = acquire(programs, CANCELLED)?
+    defer first.close()
+    require(drive(mut first, 2)?.reason == .NeedsEvidence, "missing uncertain review")?
+    let expected = first.state().view.fence
+    let _ = plasmaflow.api.Gateway.send(.{ key: 1, at_ms: 100, request: .{ expected, command: .Cancel } })?
+    require((try plasmaflow.checkedagent.reconcile(mut first, 1)) is .Err(.Stale), "stale cancellation owner")?
+    let owner = plasmaflow.checkedagent.read(programs, config(), handle(CANCELLED))?
+    let closing = owner.state().view.status
+    owner.release()?
+    require(closing == .Cancelling, "pending review bypassed cancellation")?
+    cancel_turn(programs)?
+}

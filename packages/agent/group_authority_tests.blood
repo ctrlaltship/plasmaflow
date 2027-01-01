@@ -1,0 +1,125 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum TaskIntent { Claim, DuringRetry, DuringCall, DifferentId, Drive, Renew }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum TaskFault {
+    Clean, Lost, Missing, WrongFence, Expired, ChangedOwner, ReplacedSibling, MissingSibling, WrongOffer,
+    WrongAttempt, WrongRun, WrongExecution, WrongPolicy, Cancelled, ChangedRead, ReadAuthority,
+    ChangedLookup, ChangedBody, LookupAuthority, LookupCancelled, LateLookup, StaleLookup,
+}
+
+@derive(Copy, Eq)
+priv struct TaskCase { priv intent: TaskIntent, priv fault: TaskFault }
+
+priv fn queued_task(intent: TaskIntent) -> plasmaflow.tasks.State {
+    let state = match intent {
+        .DuringRetry => scheduled(190),
+        .DuringCall => pending(),
+        _ => {
+            let waiting = ready()
+            waiting.view.status = .Waiting
+            move waiting
+        },
+    }
+    state.group = .Some(.{
+        active: 2, offer: .Some(.{ id: 2, operation: work().operation.clone() }), drive: intent == .Drive,
+        claims: [.{ id: 1, execution: 4, cancelling: false }],
+    })
+    move state
+}
+
+priv fn task_action(intent: TaskIntent) -> plasmaflow.tasks.Action {
+    match intent {
+        .DifferentId => .ClaimTask(3),
+        .Drive => .DriveGroup,
+        .Renew => .Lease(.Renew(200)),
+        _ => .ClaimTask(2),
+    }
+}
+
+priv fn task_work() -> plasmaflow.activation.Pending {
+    let pending = work()
+    pending.identity.step = plasmaflow.activation.TASK_BASE + 2
+    pending.identity.execution = fence().revision + 1
+    move pending
+}
+
+priv fn task_receipt(item: TaskCase) -> plasmaflow.tasks.Receipt {
+    let state = queued_task(item.intent)
+    state.view.fence.revision += 1
+    let grant = task_work()
+    grant.dispatch = .Some(state.view.fence)
+    let claims: Vec<plasmaflow.tasks.Claim> = []
+    if item.fault != .MissingSibling {
+        let execution: u64 = if item.fault == .ReplacedSibling { 3 } else { 4 }
+        claims.push(.{ id: 1, execution, cancelling: false })
+    }
+    claims.push(.{ id: 2, execution: grant.identity.execution, cancelling: false })
+    state.group = .Some(.{ active: 2, offer: .None, claims, drive: false })
+    match item.fault {
+        .WrongFence => { grant.dispatch = .Some(fence()) },
+        .Expired => { state.now_ms = EXPIRES },
+        .ChangedOwner => { state.lease = .Some(.{ worker: WORKER + 1, expires_ms: EXPIRES }) },
+        .WrongOffer => { grant.operation.input = "22" },
+        .WrongAttempt => { grant.identity.attempt = 2 },
+        .WrongRun => { grant.identity.run += 1 },
+        .WrongExecution => { grant.identity.execution -= 1 },
+        .WrongPolicy => { grant.operation.recovery = .Repeatable },
+        .Cancelled => { grant.cancelling = true },
+        _ => (),
+    }
+    let fresh: Option<plasmaflow.activation.Pending> = if item.fault == .Missing { .None } else { .Some(move grant) }
+    plasmaflow.tasks.Receipt { state, fresh }
+}
+
+priv fn lookup_reply(fault: TaskFault) -> plasmaflow.tasks.Task {
+    let task = plasmaflow.tasks.Task { fence: fence(), pending: task_work(), now_ms: 100 }
+    task.fence.revision += 1
+    match fault {
+        .ChangedLookup => { task.pending.identity.execution -= 1 },
+        .ChangedBody => { task.pending.operation.input = "22" },
+        .LookupAuthority => { task.pending.dispatch = .Some(task.fence) },
+        .LookupCancelled => { task.pending.cancelling = true },
+        .LateLookup => { task.now_ms = EXPIRES },
+        .StaleLookup => { task.fence.epoch += 1 },
+        _ => (),
+    }
+    move task
+}
+
+priv layer GroupHost(item: TaskCase): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let receipt = task_receipt(item)
+        match call.method {
+            .Act { expected, action: submitted } => {
+                if submitted != task_action(item.intent) || expected != fence() { fail .Invalid }
+                if item.fault == .Lost { fail .UnknownCommit }
+            },
+            .Confirm(expected) => {
+                if expected != receipt.state.view.fence { fail .Invalid }
+                if item.fault != .ReadAuthority { receipt.fresh = .None }
+                receipt.start = .Some(request())
+                if item.fault == .ChangedRead { receipt.state.view.fence.revision += 1 }
+            },
+            .Task { expected, id } => {
+                if expected != receipt.state.view.fence || id != 2 { fail .Invalid }
+                return std.json.encode(plasmaflow.tasks.Response.Task(lookup_reply(item.fault)))
+            },
+            _ => fail .Invalid,
+        }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(move receipt))
+    }
+}
+
+priv fn execute_task(item: TaskCase) -> bool fails { plasmaflow.api.Error } {
+    provide { GroupHost(item), ObserveOnly, Running, At(100) } {
+        let session = owner(queued_task(item.intent))?
+        defer session.close()
+        let permit = advance(mut session, task_action(item.intent))?
+        dispatch(mut session, move permit, 1)? == 1
+    }
+}

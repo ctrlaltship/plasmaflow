@@ -2,20 +2,32 @@ namespace plasmaflow.dispatch
 
 priv fn translate(session: plasmaflow.durable.Session, worker: u64, move action: plasmaflow.tasks.Action)
     -> plasmaflow.engine.Event needs { Access } fails { plasmaflow.api.Error } {
+    admit_action(session, worker, action)?
     match move action {
         .Lease(change) => .Lease(change),
         .Propose(decision) => {
+            if decision is .Request(step) && step.action is .Parallel(_) {
+                Access.parallel(worker, session.start_request(), .None)?
+            }
             let snapshot = session.snapshot() catch { error => fail plasmaflow.durable.public_error(error) }
             Access.propose(worker, session.start_request(), snapshot, decision)?
             .Propose(move decision)
         },
         .Wake => .Wake,
+        .ClaimTask(id) => .Parallel(.Claim(id)),
+        .DriveGroup => {
+            if !session.drive_ready() { fail .Stale }
+            .Parallel(.Drive)
+        },
         .Resume(identity) => {
             let request = plasmaflow.operations.Request { identity, command: .Resume }
             .Operation(move request)
         },
         .Observe { identity, outcome } => {
-            let .Some(work) = session.pending() else { fail .Stale }
+            let pending = if identity.step >= plasmaflow.activation.TASK_BASE {
+                session.task(identity.step - plasmaflow.activation.TASK_BASE)
+            } else { session.pending() }
+            let .Some(work) = move pending else { fail .Stale }
             if work.identity != identity { fail .Stale }
             Access.reply(worker, session.start_request(), work, outcome)?
             .Observe { identity, outcome }
@@ -24,44 +36,52 @@ priv fn translate(session: plasmaflow.durable.Session, worker: u64, move action:
 }
 
 priv fn act(mut session: plasmaflow.durable.Session, worker: u64, move action: plasmaflow.tasks.Action)
-    -> plasmaflow.tasks.Receipt needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Access }
+    -> plasmaflow.tasks.Receipt needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Access, Prefixes }
     fails { plasmaflow.api.Error } {
     let claim = action is .Lease(.Claim(_))
     if !claim { let _ = authorize(session, worker)? }
     let event = translate(session, worker, move action)?
+    let transfer = event.replaces()
+    let parent = discover_parent(session, event)?
     let at = plasmaflow.api.Clock.now_ms()
     if claim {
         let .Some(due) = session.wake_at() else { fail .Stale }
         if due > at { fail .Stale }
     }
-    let applied = session.advance(at, move event, worker) catch { reason => fail plasmaflow.durable.public_error(reason) }
+    let applied = session.advance(at, move event, worker, parent) catch {
+        reason => fail plasmaflow.durable.public_error(reason),
+    }
     let fresh: Option<plasmaflow.activation.Pending> = .None
     if plasmaflow.durable.Applied.take(move applied) is .Some(permit) {
         let request = plasmaflow.activation.Permit.into_request(move permit)
         // The commit may have outlived its lease or the service grant.
         // Leave the pending obligation for reconciliation in either case.
         let _ = authorize(session, worker)?
+        let _ = check_registry(session, .Work)?
         Access.operation(worker, session.start_request(), request)?
         fresh = .Some(move request)
     }
-    receipt(session, plasmaflow.api.Clock.now_ms(), claim, move fresh)
+    if transfer && session.coordinated() { follow(session, plasmaflow.api.Clock.now_ms())? }
+    receipt(session, worker, plasmaflow.api.Clock.now_ms(), claim, move fresh)?
 }
 
-priv fn receipt(session: plasmaflow.durable.Session, now_ms: u64, include_start: bool,
-    move fresh: Option<plasmaflow.activation.Pending>) -> plasmaflow.tasks.Receipt {
+priv fn receipt(session: plasmaflow.durable.Session, worker: u64, now_ms: u64, include_start: bool,
+    move fresh: Option<plasmaflow.activation.Pending>) -> plasmaflow.tasks.Receipt
+    needs { Access } fails { plasmaflow.api.Error } {
     let start: Option<plasmaflow.api.Start> = .None
     if include_start { start = .Some(session.start_request().to_owned()) }
     let state = plasmaflow.tasks.State {
         view: session.query(), lease: session.lease(), pending: session.pending(),
         deferred: session.deferral().is_some(), now_ms, retry: session.retry(),
+        coordination: coordination(session), group: group_state(session, worker)?,
     }
     plasmaflow.tasks.Receipt { state, start, fresh }
 }
 
 /// Measure the empty envelope once. Each retained entry already has a
 /// canonical byte count, so paging never encodes an entire history to size it.
-priv fn page(session: plasmaflow.durable.Session, offset: u64, limit: u32)
-    -> plasmaflow.tasks.Page fails { plasmaflow.api.Error } {
+priv fn page(session: plasmaflow.durable.Session, worker: u64, offset: u64, limit: u32)
+    -> plasmaflow.tasks.Page needs { Access } fails { plasmaflow.api.Error } {
     if limit == 0 || limit > plasmaflow.tasks.MAX_PAGE { fail .Limit }
     let history = session.history()
     if offset > history.len() { fail .Invalid }
@@ -75,6 +95,7 @@ priv fn page(session: plasmaflow.durable.Session, offset: u64, limit: u32)
         let size = history.bytes_through(offset + index + 1) - before + index
         if size > budget { break }
         let .Some(item) = history.at(offset + index) else { fail .Corrupt }
+        if item.step.action is .Parallel(body) { admit_replay(worker, session.start_request(), body)? }
         entries.push(item.to_owned())
     }
     if count > 0 && entries.is_empty() { fail .Limit }

@@ -12,8 +12,9 @@ The first target is a durable executor that can stop after **any** committed tra
 - The [local supervisor](supervision.md) selects due work, expires leases, resumes child and lock intents and can drive both checked and callback workflows. A [typed operation failure](operations.md#failure-handling) can be propagated, handled or retried with recorded backoff.
 - The [concurrent executor](executor.md) runs bounded native callbacks. Operators can [resolve an interrupted effect](resolution.md) or [retry an eligible failed step](lineage.md) under separate authority.
 - [Scenarios and extension ports](authoring.md) support rehearsal and injected services. [Read-only audit checkpoints](audit.md) verify a frozen journal and subsequent suffixes.
-- [Remote agents](agent.md) can claim serial work, renew leases and reconcile pending operations over the [authenticated transport](transport.md). The [process example](distributed-example.md) resumes a committed timer on a replacement worker after restarting an encrypted SQLite host.
-- The [handoff proof](remote-recovery.md) connects two competing workers and a delayed provider request to the real journal replay path.
+- [Remote agents](agent.md) can [schedule leased turns](remote-scheduling.md), reconcile pending work and run [checked workflows](remote-admission.md) over the [authenticated transport](transport.md). General workflows can [race concurrent tasks](remote-parallel.md) and [coordinate locks and children](remote-coordination.md).
+- The [process example](distributed-example.md) resumes a committed timer on a replacement worker after restarting an encrypted SQLite host.
+- The [handoff proof](remote-recovery.md) connects two competing workers and a delayed provider request to the real journal replay path. The [SQL recovery checks](storage.md#process-interruptions) interrupt both embedded and leased execution on SQLite and PostgreSQL.
 - [Protocol models](proofs/index.md), [package checks](packages.md#enforcement), [power-loss simulation](powercut.md) and [performance measurements](performance.md) cover distinct parts of the implementation.
 
 ## 1 · Persist and resume one run

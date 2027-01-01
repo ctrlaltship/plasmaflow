@@ -1,0 +1,125 @@
+namespace plasmaflow.agent
+
+pub const MAX_TURN_BUDGET: u64 = 256
+
+/// A renewal must be strictly later than acquisition and earlier than expiry.
+pub const MIN_TURN_TTL_MS: u64 = 2
+
+@derive(Copy, Eq)
+pub struct Policy {
+    pub queue_page_size: u32 = 16,
+    pub budget: u64 = 8,
+    pub ttl_ms: u64 = 30000,
+    pub poll_ms: Option<u64> = .Some(1000),
+    pub evidence: EvidencePolicy = .Park(MAX_PARKED_EVIDENCE),
+}
+
+/// Suspended requires explicit recovery. A notification alone cannot restart it.
+@derive(Copy, Eq, Show)
+pub enum Next { Now, At(u64), Idle, Suspended, Stopped }
+
+/// Keep the current position through notifications. Restarting at the head
+/// after each change would hide later work behind a parked operation.
+@derive(Eq)
+priv struct Scan {
+    priv page: Vec<plasmaflow.store.Due> = [],
+    priv index: u64 = 0,
+    priv after: Option<plasmaflow.store.Due> = .None,
+    priv revisit: bool = false,
+    priv checked: bool = false,
+    priv next: Next = .Now,
+}
+
+priv fn wake_scan(mut scan: Scan) {
+    scan.next = .Now
+    scan.revisit = scan.after.is_some()
+    scan.checked = false
+}
+
+/// A new offer can appear on release even after a quiet callback. Permit
+/// one follow-up pass until a notification, timed wake or real progress.
+priv fn recheck_scan(mut scan: Scan) {
+    if scan.checked { return }
+    scan.checked = true
+    scan.revisit = true
+}
+
+priv fn scan_ready(mut scan: Scan, now_ms: u64) -> bool {
+    if scan.next is .At(at) && now_ms >= at { wake_scan(mut scan) }
+    scan.next == .Now
+}
+
+/// Consume the observed position before attempting a claim. Even an expired
+/// or concurrently replaced candidate must let the following row through.
+priv fn take_candidate(mut scan: Scan) -> Option<plasmaflow.store.Due> {
+    if scan.index == scan.page.len() { return .None }
+    let row = scan.page[scan.index]
+    scan.index += 1
+    scan.after = .Some(row)
+    .Some(row)
+}
+
+priv fn finish_scan(mut scan: Scan, now_ms: u64, poll_ms: Option<u64>) {
+    scan.after = .None
+    if scan.revisit {
+        scan.revisit = false
+        return
+    }
+    scan.next = poll_at(now_ms, poll_ms)
+}
+
+priv fn poll_at(now_ms: u64, poll_ms: Option<u64>) -> Next {
+    let high = std.i64.MAX.to_u64()
+    if poll_ms is .Some(delay) && now_ms < high {
+        .At(std.num.min(high, now_ms + delay))
+    } else { .Idle }
+}
+
+/// One pinned program, one bounded queue page and no retained session.
+pub struct Scheduler {
+    priv config: Config,
+    priv policy: Policy,
+    priv scan: Scan = .{},
+    priv parked: Map<u64, EvidenceWait> = Map.new(),
+}
+
+pub fn Scheduler.new(move config: Config, policy: Policy = .{}) -> Scheduler fails { plasmaflow.api.Error } {
+    validate_config(config)?
+    validate_ttl(policy.ttl_ms)?
+    if policy.ttl_ms < MIN_TURN_TTL_MS { fail .Invalid }
+    validate_queue_limit(policy.queue_page_size)?
+    if policy.budget == 0 || policy.budget > MAX_TURN_BUDGET { fail .Limit }
+    if policy.poll_ms is .Some(ms) && (ms == 0 || ms > std.i64.MAX.to_u64()) { fail .Invalid }
+    if policy.evidence is .Park(limit) && (limit == 0 || limit > MAX_PARKED_EVIDENCE) { fail .Limit }
+    Scheduler { config, policy }
+}
+
+pub fn Scheduler.next(scheduler: Scheduler) -> Next { scheduler.scan.next }
+
+/// Wake after an external launch, signal, receipt or grant change.
+pub fn Scheduler.notify(mut scheduler: Scheduler) {
+    if !(scheduler.next() is .Stopped | .Suspended) { wake_scan(mut scheduler.scan) }
+}
+
+/// Continue only after the owner has handled the reported turn failure.
+pub fn Scheduler.resume(mut scheduler: Scheduler) {
+    if scheduler.next() == .Suspended { wake_scan(mut scheduler.scan) }
+}
+
+pub fn Scheduler.stop(mut scheduler: Scheduler) {
+    scheduler.scan = .{ next: .Stopped }
+    scheduler.parked = Map.new()
+}
+
+priv fn queue_candidate(mut scheduler: Scheduler) -> Option<plasmaflow.store.Due>
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if !scan_ready(mut scheduler.scan, plasmaflow.api.Clock.now_ms()) { return .None }
+    if take_candidate(mut scheduler.scan) is .Some(row) { return .Some(row) }
+    let page = poll_after(scheduler.config, scheduler.scan.after, scheduler.policy.queue_page_size)?
+    scheduler.scan.page = move page
+    scheduler.scan.index = 0
+    if scheduler.scan.page.is_empty() {
+        finish_scan(mut scheduler.scan, plasmaflow.api.Clock.now_ms(), scheduler.policy.poll_ms)
+    }
+    take_candidate(mut scheduler.scan)
+}

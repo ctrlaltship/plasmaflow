@@ -1,0 +1,56 @@
+namespace remotecoordinationcheck
+
+@derive(Copy)
+priv struct Reads { priv pages: u64 = 0, priv after: u64 = 0 }
+
+priv fn reads(count: std.sync.Mutex<Reads>) -> Reads { count.with({ mut value => value }) }
+
+/// Observe projection reads without charging instrumentation to the benchmark.
+priv layer Trace(count: view std.sync.Mutex<Reads>): plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if run == plasmaflow.coordination.STREAM {
+            count.with({ mut value => { value.pages += 1; value.after = after } })
+        }
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.append(change, create)?
+    }
+}
+
+priv fn check_retention(work: Workload, budget: u64)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock, plasmaflow.dispatch.Access }
+    fails { plasmaflow.api.Error, Failure } {
+    let count = std.sync.Mutex.new(Reads {})
+    defer { let _ = std.sync.Mutex.into_inner(move count) }
+    let external = coordinator()?
+    provide { Trace(count), plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: budget }) } {
+        require(plasmaflow.transport.Workers.dispatch(FIRST, work.request)? == work.expected, "cold response changed")?
+        let first = reads(count).pages
+        require(first > 0, "a new host reused another host's projection")?
+        require(plasmaflow.transport.Workers.dispatch(FIRST, work.request)? == work.expected, "warm response changed")?
+        if budget < work.charge {
+            require(reads(count).pages == first * 2, "oversize projection survived eviction")?
+            return
+        }
+        require(reads(count).pages == first, "exact-budget projection was replayed")?
+        let _ = external.submit(.{ key: BACKGROUND + 1, at_ms: NOW, action: .Advance }) catch {
+            error => fail Failure { rule: "independent append failed ($error)" },
+        }
+        require(plasmaflow.transport.Workers.dispatch(FIRST, work.request)? == work.expected, "suffix changed wait")?
+        require(reads(count).pages == first + 1 && reads(count).after == work.revision,
+            "a stale projection skipped the coordinator suffix")?
+        require(plasmaflow.transport.Workers.dispatch(FIRST, work.request)? == work.expected, "eviction lost wait")?
+        require(reads(count).pages > first + 1, "an expanded projection exceeded its budget")?
+    }
+}

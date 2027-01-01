@@ -21,14 +21,6 @@ priv fn seek(program: u64, after: Option<plasmaflow.store.Due>) -> Option<plasma
     .Some(row)
 }
 
-/// An uncertain launch may already have reached the run journal. Wait for
-/// the coordinator's durable acknowledgment before activating that child.
-priv fn ready(coordinator: plasmaflow.coordination.Session, session: plasmaflow.durable.Session) -> bool {
-    let .Some(state) = coordinator.state(session.start_request().handle) else { return true }
-    if !(state.phase is .Running | .External) { return false }
-    state.cancellation_ms.is_none() || session.status() == .Cancelling
-}
-
 priv fn attempt(mut host: Host, index: u64, row: plasmaflow.store.Due, placement: Option<Placement>)
     -> Option<Activity> needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { Error } {
     let handle = plasmaflow.api.Handle { run: row.fence.run, program: row.fence.program }
@@ -52,7 +44,7 @@ priv fn attempt(mut host: Host, index: u64, row: plasmaflow.store.Due, placement
         finish(mut host.schedule.programs[index])
         return .None
     }
-    if !ready(host.coordinator, session) { return .None }
+    if host.coordinator.readiness(session) == .Blocked { return .None }
     let progress = execute(entry, program.binding, mut session, mut host.coordinator,
         host.now_ms, host.policy.activations) catch {
         plasmaflow.api.Error.Stale | plasmaflow.api.Error.Denied => return .None,

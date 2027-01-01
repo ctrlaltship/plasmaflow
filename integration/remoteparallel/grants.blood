@@ -1,0 +1,157 @@
+namespace remoteparallel
+
+priv const RESTRICTED: str = "restricted-body"
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum GrantPoint { Claim, Observation, Resolution, Replay }
+
+/// Inspect the encoded response so a newly denied body cannot be hidden
+/// from the assertion by a later client-side decode or validation failure.
+priv layer Confidential: plasmaflow.transport.Workers needs { plasmaflow.transport.Workers } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let wire = plasmaflow.transport.Workers.dispatch(worker, payload)?
+        if worker == PEER && wire.contains(RESTRICTED) { fail .Corrupt }
+        move wire
+    }
+}
+
+priv fn mixed_grants(mut ctx: plasmaflow.Context, coordinated: bool) -> u64 fails { plasmaflow.Exit } {
+    let restricted: plasmaflow.Call<u64> = plasmaflow.operation(RESTRICTED, .Reconcile, 2u64)
+    if coordinated {
+        let task = ctx.start("second", move restricted)?
+        let grant = ctx.acquire("hold", .{ name: "stock", expires_ms: NOW + 1000 })?
+        let answers = ctx.join("held", [task])?
+        ctx.release("unlock", grant)?
+        let .Value(result) = answers[0].outcome else { fail plasmaflow.Exit {} }
+        return result
+    }
+    let left = ctx.start("first", value(1))?
+    let right = ctx.start("second", move restricted)?
+    let answers = ctx.join("pair", [left, right])?
+    let .Value(first) = answers[0].outcome else { fail plasmaflow.Exit {} }
+    let .Value(second) = answers[1].outcome else { fail plasmaflow.Exit {} }
+    first + second
+}
+
+priv fn run_mixed(mut session: plasmaflow.agent.Session, budget: u64 = SLICE) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<bool, u64>(mut session, budget, {
+        mut ctx, coordinated => try mixed_grants(mut ctx, coordinated)
+    })?
+}
+
+priv fn queue_tasks(width: u32, point: GrantPoint)
+    needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let _ = plasmaflow.api.Gateway.launch(.{
+        handle: handle(), workflow: "sum", version: "2", input: std.json.encode(point == .Resolution),
+        limits: .{ parallelism: width },
+    })?
+    let budget: u64 = if point is .Resolution | .Replay { 2 } else { 3 }
+    let owner = acquire(WORKER)?
+    let progress = run_mixed(mut owner, budget) catch { error => { owner.close(); fail error } }
+    owner.release()?
+    require(progress.activations == budget && progress.dispatches == 0, "queue setup sent a task")?
+}
+
+priv fn partial_ownership(width: u32) -> plasmaflow.agent.Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let peer = acquire(PEER)?
+    errdefer peer.close()
+    let progress = run_mixed(mut peer)?
+    require(progress.reason == .NeedsEvidence && progress.dispatches == 1, "permitted task did not run")?
+    let .Some(group) = peer.state().group else { fail Failure { rule: "missing running group" } }
+    require(group.claims.len() == 1 && group.claims[0].id == 1 && group.offer.is_none(), "permission escaped")?
+    require((group.denied == .Some(2)) == (width > 1), "wrong blocked queue projection")?
+    let expected = peer.state().view.fence
+    let visible = plasmaflow.tasks.call(PEER, .Page { expected, offset: 0, limit: 1 })?
+    require(visible is .Page(_), "authorized history was lost")?
+    let hidden = try plasmaflow.tasks.call(PEER, .Page { expected, offset: 0, limit: 2 })
+    require(hidden is .Err(.Denied), "history exposed a denied task")?
+    move peer
+}
+
+priv fn require_handoff(mut session: plasmaflow.agent.Session, id: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let progress = run_mixed(mut session)?
+    require(progress.reason == .NeedsHandoff && progress.dispatches == 0, "missing handoff signal")?
+    let .Some(group) = session.state().group else { fail Failure { rule: "queue lost" } }
+    require(group.denied == .Some(id) && group.offer.is_none() && group.claims.is_empty(), "wrong denied head")?
+    let expected = session.state().view.fence
+    let denied = try plasmaflow.tasks.call(PEER, .Act { expected, action: .ClaimTask(id) })
+    require(denied is .Err(.Denied), "denied task claimed by ID")?
+    if session.state().view.status == .Ready {
+        let bypass = try plasmaflow.tasks.call(PEER, .Act { expected, action: .Propose(.Return("2")) })
+        require(bypass is .Err(.Denied), "direct proposal bypassed handoff")?
+    }
+    session.renew(6000)?
+}
+
+priv fn restricted_owner(width: u32, point: GrantPoint) -> plasmaflow.agent.Session
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    if point is .Observation | .Claim {
+        let peer = partial_ownership(width)?
+        peer.release()?
+    }
+    let owner = acquire(PEER)?
+    errdefer owner.close()
+    match point {
+        .Observation | .Claim => {
+            require(run_mixed(mut owner)?.dispatches == 0, "second lease replayed a claimed sibling")?
+            plasmaflow.agent.reconcile_task(mut owner, 1)?
+            require_handoff(mut owner, 2)?
+        },
+        .Resolution => require_handoff(mut owner, 1)?,
+        .Replay => {
+            let progress = run_mixed(mut owner)?
+            require(progress.reason == .NeedsHandoff && progress.dispatches == 0 && progress.activations == 0,
+                "denied history did not yield a handoff")?
+            require(run_mixed(mut owner)?.reason == .NeedsHandoff, "repeated drive lost handoff")?
+        },
+    }
+    move owner
+}
+
+priv fn finish_granted(point: GrantPoint)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    if point != .Replay {
+        let rows = plasmaflow.agent.poll(config(PEER), 1)?
+        require(rows.len() == 1, "released task disappeared")?
+        let denied = try plasmaflow.tasks.call(PEER, .Act { expected: rows[0].fence, action: .Lease(.Claim(5000)) })
+        require(denied is .Err(.Denied), "denied queue was captured again")?
+    }
+    let owner = acquire(WORKER)?
+    defer owner.close()
+    let complete = run_mixed(mut owner)?
+    let count: u64 = if point == .Replay { 2 } else { 1 }
+    require(complete.reason == .Terminal && complete.dispatches == count
+        && owner.state().view.output == .Some("3"), "replacement failed to finish the remaining task")?
+}
+
+priv fn verify_grant_change(point: GrantPoint) fails { Failure } {
+    let width: u32 = if point == .Observation { 1 } else { 2 }
+    let provider = if point == .Replay { Scenario.Budget } else { Scenario.Handoff }
+    let original = registration(WORKER)
+    original.operations.push(.{ name: RESTRICTED, recovery: .Reconcile })
+    let grants: Vec<plasmaflow.dispatch.Program> = [move original, registration(PEER)]
+    provide { plasmaflow.memory.Journal, Clock, plasmaflow.durable.TimedGateway, plasmaflow.agent.Running,
+        plasmaflow.dispatch.Registered(grants), Provider(provider), plasmaflow.dispatch.CachedHost(.{}),
+        Confidential } {
+        queue_tasks(width, point)?
+        let owner = restricted_owner(width, point)?
+        owner.release()?
+        if point != .Resolution { finish_granted(point)? }
+    } catch {
+        Failure { rule } => fail Failure { rule: "grant change $point $rule" },
+        reason => fail Failure { rule: "grant change $point $reason" },
+    }
+}
+
+priv fn verify_grant_changes() fails { Failure } {
+    for point in GrantPoint.values() { verify_grant_change(point)? }
+}

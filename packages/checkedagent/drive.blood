@@ -1,0 +1,54 @@
+namespace plasmaflow.checkedagent
+
+priv fn propose(worker: u64, admission: plasmaflow.catalog.Admission, snapshot: plasmaflow.activation.Snapshot)
+    -> plasmaflow.activation.Proposal needs { plasmaflow.placement.Inventory } fails { plasmaflow.api.Error } {
+    admission.activate(snapshot, current_authority(worker, admission)?)?
+}
+
+/// A recovered descriptor can target a contract reachable only on another
+/// branch. Replay the prefix before accepting it for lookup or resumption.
+priv fn verify_recovery(mut remote: plasmaflow.agent.Session, admission: plasmaflow.catalog.Admission)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.placement.Inventory } fails { plasmaflow.api.Error } {
+    if remote.state().pending.is_none() && remote.state().retry.is_none() { return }
+    let worker = remote.worker()
+    plasmaflow.agent.verify_recovery(mut remote, { snapshot => try propose(worker, admission, snapshot) })?
+    let expected = if remote.state().pending is .Some(work) { work }
+        else if remote.state().retry is .Some(work) { work }
+        else { fail .Corrupt }
+    if !request_allowed(worker, admission, expected) { fail .Denied }
+}
+
+@derive(Copy)
+priv enum Action { Drive, Reconcile }
+
+/// Manual owners and scheduled turns share the same live policy boundary.
+priv fn guarded(mut remote: plasmaflow.agent.Session, admission: plasmaflow.catalog.Admission,
+    budget: u64, action: Action) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.placement.Inventory, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    let worker = remote.worker()
+    authorize(worker, admission)?
+    provide { Guard(worker, admission) } {
+        match action {
+            .Drive => plasmaflow.agent.drive_decisions(
+                mut remote, budget, { snapshot => try propose(worker, admission, snapshot) },
+            )?,
+            .Reconcile => plasmaflow.agent.reconcile_decisions(
+                mut remote, budget, { snapshot => try propose(worker, admission, snapshot) },
+            )?,
+        }
+    }
+}
+
+pub fn drive(mut session: Session, budget: u64) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.placement.Inventory, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    guarded(mut session.remote, session.admission, budget, .Drive)?
+}
+
+pub fn reconcile(mut session: Session, budget: u64) -> u64
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.placement.Inventory, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    guarded(mut session.remote, session.admission, budget, .Reconcile)?.dispatches
+}

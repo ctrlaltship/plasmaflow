@@ -1,0 +1,147 @@
+namespace plasmaflow.agent
+
+/// One row repeatedly appears in fresh candidate pages. The model records
+/// only whether the cursor knows an acknowledged, unchanged release.
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Wake { Release, Same, Older, Newer, Notify, Target, Other }
+
+@derive(Copy, Eq)
+priv enum WakeResult { Quiet, Released, Attempted, Removed, Invalid }
+
+@derive(Copy)
+priv struct WaitingModel {}
+
+impl verify.Named<Wake> for WaitingModel {
+    fn action_name(_model: Self, event: Wake) -> str { "$event" }
+}
+
+impl verify.Model<bool, Wake> for WaitingModel {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+    fn actions(_model: Self, _prior: bool, mut out: Vec<Wake>) {
+        for event in Wake.values() { out.push(event) }
+    }
+    fn step(_model: Self, prior: bool, event: Wake) -> Option<bool> {
+        .Some(match event {
+            .Release => true,
+            .Newer | .Target => false,
+            .Same | .Older | .Notify | .Other => prior,
+        })
+    }
+    fn check(_model: Self, _prior: bool, mut _broken: Vec<verify.FailureId>) {}
+}
+
+priv fn expected_wake(prior: bool, event: Wake) -> WakeResult {
+    match event {
+        .Release => if prior { .Quiet } else { .Released },
+        .Newer => .Attempted,
+        .Same | .Older => if prior { .Quiet } else { .Attempted },
+        .Target => if prior { .Removed } else { .Quiet },
+        .Other | .Notify => .Quiet,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum WakeDefect { None, ClearOnNotify, IgnoreReplacement }
+
+priv struct WaitingProbe {
+    priv scheduler: Scheduler,
+    priv defect: WakeDefect,
+    priv result: WakeResult = .Quiet,
+}
+
+priv fn released_fence() -> plasmaflow.types.Fence {
+    let acknowledged = fence()
+    acknowledged.epoch += 1
+    acknowledged.revision += 1
+    acknowledged
+}
+
+/// A deliberately lost claim reply exposes each attempted write. Advance
+/// the page independently of the wait and handle failures explicitly.
+priv fn seek_wait(mut scheduler: Scheduler, event: Wake) -> WakeResult {
+    let row = listed(0)
+    if event == .Same || event == .Newer { row.fence = released_fence() }
+    if event == .Newer { row.fence.revision += 1 }
+    scheduler.scan = .{ page: [row] }
+    let slot = Owner.new()
+    defer slot.close()
+    let result = provide { At(100), Running, Unknown } {
+        if event == .Release { provide { QueuePages(.None, false), RunSlice } { try scheduler.turn(mut slot) } }
+        else { provide { Lost, RunSlice } { try scheduler.turn(mut slot) } }
+    }
+    if slot.next() != .Idle || scheduler.scan.after != .Some(row) { return .Invalid }
+    match result {
+        .Ok(Turn { next: .Now, run: .None }) => .Quiet,
+        .Ok(Turn { next: .Now, run: .Some(run) }) => {
+            if run.handle != target() || run.progress.reason != .NeedsEvidence { return .Invalid }
+            .Released
+        },
+        .Err(error) => {
+            if error.cause != .UnknownCommit || scheduler.next() != .Suspended { return .Invalid }
+            scheduler.resume()
+            .Attempted
+        },
+        _ => .Invalid,
+    }
+}
+
+impl verify.Snapshot<Option<EvidenceWait>> for WaitingProbe {
+    fn save(sut: Self) -> Option<EvidenceWait> { sut.scheduler.parked.lookup(target().run) }
+    fn restore(mut sut: Self, move saved: Option<EvidenceWait>) {
+        sut.scheduler.parked = Map.new()
+        if saved is .Some(wait) { sut.scheduler.parked.insert(target().run, wait) }
+        sut.scheduler.scan = .{}
+        sut.result = .Quiet
+    }
+}
+
+impl verify.Sut<bool, Wake> for WaitingProbe {
+    fn reset(mut sut: Self) {
+        sut.scheduler.parked = Map.new()
+        sut.scheduler.scan = .{}
+        sut.result = .Quiet
+    }
+    fn observe(sut: Self) -> bool { !sut.scheduler.parked.is_empty() }
+    fn apply(mut sut: Self, event: Wake) fails { verify.Refused } {
+        sut.result = match event {
+            .Notify => {
+                sut.scheduler.notify()
+                if sut.defect == .ClearOnNotify { sut.scheduler.parked = Map.new() }
+                .Quiet
+            },
+            .Target | .Other => {
+                let handle = target()
+                if event == .Other { handle.program += 1 }
+                if sut.scheduler.notify_evidence(handle) { .Removed } else { .Quiet }
+            },
+            _ => {
+                let substitute = sut.defect == .IgnoreReplacement && event == .Newer
+                seek_wait(mut sut.scheduler, if substitute { .Same } else { event })
+            },
+        }
+        let expected = EvidenceWait { fence: released_fence(), deadline_ms: .None }
+        if sut.scheduler.parked.len() > 1 { fail verify.Refused {} }
+        if sut.scheduler.parked.lookup(target().run) is .Some(wait) && wait != expected { fail verify.Refused {} }
+    }
+}
+
+priv fn prove_waits(defect: WakeDefect) -> verify.Proof<Wake> needs { std.test.Asserts } {
+    let spec = verify.spec<WaitingModel, bool, Wake>(WaitingModel {})
+    let found = spec.try_explore(.{ name: "acknowledged evidence wait" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 2, edges: 14, .. } }
+    let scheduler = Scheduler { config: binding(), policy: .{ evidence: .Park(1) } }
+    let probe = WaitingProbe { scheduler, defect }
+    spec.try_refine_out(found.space, mut probe, .{ name: "release fence and targeted wake" },
+        { state => state }, { prior, event, sut => sut.result == expected_wake(prior, event) })
+}
+
+test "an unchanged released obligation survives ordinary notification and stale pages" {
+    prove_waits(.None).assert_proved()
+}
+
+test "clearing every wait and ignoring a newer revision both violate evidence scheduling" {
+    verify.breaks("clear-every-wait", prove_waits(.ClearOnNotify), kind: .Some(.ConformDrift)).assert_caught()
+    verify.breaks("ignore-newer", prove_waits(.IgnoreReplacement), kind: .Some(.ConformDrift)).assert_caught()
+}

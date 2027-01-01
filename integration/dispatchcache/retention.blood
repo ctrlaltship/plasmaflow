@@ -67,6 +67,7 @@ priv fn capacity(log: std.sync.Mutex<Trace>, charge: u64)
         plasmaflow.dispatch.CacheOptions { slots: plasmaflow.dispatch.MAX_CACHE_SLOTS + 1 },
         plasmaflow.dispatch.CacheOptions { bytes: plasmaflow.dispatch.MAX_CACHE_BYTES + 1 },
         plasmaflow.dispatch.CacheOptions { slots: 2, bytes: 1 },
+        plasmaflow.dispatch.CacheOptions { bytes: plasmaflow.dispatch.MAX_CACHE_BYTES, coordinator_bytes: 1 },
     ] {
         require((try count_pages(log, options)) is .Err(.Limit), "invalid retention settings")?
     }

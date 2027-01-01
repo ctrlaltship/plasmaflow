@@ -1,0 +1,131 @@
+namespace plasmaflow.agent
+
+priv layer Scoped: Halt needs { Halt } {
+    fn requested() -> bool { std.tasks.scope_cancelled() || Halt.requested() }
+}
+
+/// A deterministic workflow pinned by the session's immutable start.
+pub trait Workflow<I, O> {
+    fn activate(mut ctx: plasmaflow.Context, input: I) -> Result<O, plasmaflow.Exit> from {};
+}
+
+/// One session owner performs every RPC. Only freshly claimed tasks cross
+/// into concurrent provider callbacks. All callbacks join before return.
+pub fn drive_concurrent<I: std.Json, O: std.Json, W: Workflow<I, O>>(
+    mut session: Session, budget: u64,
+    workers: u64 = plasmaflow.callbacks.MAX_WORKERS,
+) -> Progress needs { std.tasks.Tasks, plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.callbacks.Provider, Halt } fails { plasmaflow.api.Error } {
+    if workers == 0 || workers > plasmaflow.callbacks.MAX_WORKERS { fail .Invalid }
+    provide { Scoped, plasmaflow.callbacks.Local } {
+        let progress = plan_callbacks<I, O, W>(mut session, budget)?
+        let remaining = allowance(progress, budget, 0)
+        if remaining > 0 && !Halt.requested() && next_claim(session).is_some() {
+            let width = std.num.min(workers, session.start.limits.parallelism.to_u64())
+            let channels = plasmaflow.callbacks.open(std.num.min(width, remaining))?
+            defer channels.close()
+            run_claims<I, O, W>(mut session, channels, mut progress, budget)?
+            return finish_turn(session, budget, progress.activations, progress.dispatches)
+        }
+        progress
+    }
+}
+
+priv fn plan_callbacks<I: std.Json, O: std.Json, W: Workflow<I, O>>(
+    mut session: Session, budget: u64,
+) -> Progress needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, Halt }
+    fails { plasmaflow.api.Error } {
+    drive_workflow<I, O>(mut session, budget, .YieldBeforeClaim, { mut ctx, input => Workflow.activate<W>(mut ctx, input) })?
+}
+
+/// A callback that has not reported yet still reserves one provider slot.
+/// Serial retries may consume more sends than workflow activations.
+priv fn allowance(progress: Progress, budget: u64, pending: u64) -> u64 {
+    if progress.activations >= budget || progress.dispatches >= budget { return 0 }
+    let sends = budget - progress.dispatches
+    if pending >= sends { return 0 }
+    std.num.min(budget - progress.activations, sends - pending)
+}
+
+priv fn next_claim(session: Session) -> Option<u64> {
+    if session.state.view.paused || session.state.view.status == .Ready { return .None }
+    let .Some(.ClaimTask(id)) = due_action(session) else { return .None }
+    .Some(id)
+}
+
+priv fn run_claims<I: std.Json, O: std.Json, W: Workflow<I, O>>(
+    mut session: Session, channels: plasmaflow.callbacks.Channels, mut progress: Progress, budget: u64,
+) needs { std.tasks.Tasks, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.callbacks.Provider,
+    plasmaflow.worker.Operations, Halt } fails { plasmaflow.api.Error } {
+    let ports = channels.ports()
+    scope {
+        let jobs = channels.jobs()
+        let cancel = true
+        defer jobs.close(cancel)
+        let resume = false
+        while !Halt.requested() {
+            let remaining = allowance(progress, budget, jobs.count())
+            let action = jobs.next(channels, resume, remaining, next_claim(session))?
+            match move action {
+                .Stop => break,
+                .Resume => {
+                    let more = plan_callbacks<I, O, W>(mut session, remaining)?
+                    progress.activations += more.activations
+                    progress.dispatches += more.dispatches
+                    // A retry can leave fewer sends than activations. Recompute
+                    // the turn allowance when the smaller planning slice yields.
+                    resume = more.activations > 0 && more.reason == .Yielded && next_claim(session).is_none()
+                },
+                .Claim(id) => {
+                    let ticket = progress.activations
+                    let grant = claim_task(mut session, id)?
+                    progress.activations += 1
+                    if Halt.requested() {
+                        plasmaflow.callbacks.abandon(move grant)
+                        break
+                    }
+                    channels.submit(move grant)?
+                    let work = fork { ports.invoke(ticket) }
+                    jobs.track(ticket, move work)
+                },
+                .Complete(report) => {
+                    publish(mut session, mut progress, move report)?
+                    resume = next_claim(session).is_none() && !terminal(session.state.view.status)
+                },
+            }
+        }
+        cancel = Halt.requested()
+    }
+    // A shutdown can interrupt the wait. Count joined calls even when the
+    // session can no longer publish evidence on this turn.
+    while channels.pending()? is .Some(report) {
+        publish(mut session, mut progress, move report)?
+    }
+}
+
+priv fn claim_task(mut session: Session, id: u64) -> plasmaflow.activation.Permit
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    let .Some(grant) = advance(mut session, .ClaimTask(id))? else { fail .Corrupt }
+    confirm_send(mut session, grant) catch {
+        error => { plasmaflow.callbacks.abandon(move grant); fail error },
+    }
+    move grant
+}
+
+priv fn publish(mut session: Session, mut progress: Progress, move report: plasmaflow.callbacks.Report)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if report.sent { progress.dispatches += 1 }
+    if Halt.requested() { return }
+    let base = report.observation.base
+    let current = session.state.view.fence
+    let identity = report.identity
+    if !session.start.handle.matches(base) || base.epoch != current.epoch || base.revision != identity.execution
+        || identity.step <= plasmaflow.activation.TASK_BASE || identity.run != base.run || identity.attempt != 1 {
+        fail .Stale
+    }
+    let .Some(claim) = task_execution(session.state, identity.step - plasmaflow.activation.TASK_BASE) else {
+        fail .Stale
+    }
+    if claim.execution != identity.execution { fail .Stale }
+    report_task(mut session, identity, move report.observation.outcome)?
+}

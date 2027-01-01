@@ -1,0 +1,103 @@
+namespace remoteturncheck
+
+priv fn finish_session(move session: plasmaflow.agent.Session)
+    needs { plasmaflow.agent.TurnHandler, plasmaflow.api.Gateway } fails { Failure, plasmaflow.api.Error } {
+    let owner = move session
+    defer owner.close()
+    let progress = plasmaflow.agent.TurnHandler.run(mut owner, 16)?
+    require(progress.reason == .Terminal && owner.state().view.fence.epoch == 1, "handoff changed lock owner")?
+    complete(1)?
+}
+
+priv fn handoff(move slot: plasmaflow.agent.Owner, probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    let held = slot.take()
+    let .Some(session) = move held else { fail Failure { rule: "missing handoff session" } }
+    set_time(probe, START + HALF_LEASE)
+    session.renew(LEASE_MS) catch { error => { session.close(); fail error } }
+    set_time(probe, WAKE_MS)
+    finish_session(move session)?
+}
+
+priv fn interrupt(mut owner: plasmaflow.agent.Owner, probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    let _ = advance(mut owner)?
+    let expired = snapshot(probe).trial == .Expired
+    let at = if expired { START + LEASE_MS } else { START + HALF_LEASE }
+    set_time(probe, at)
+    let cause: plasmaflow.api.Error = if expired { .Stale } else { .UnknownCommit }
+    let failure = plasmaflow.agent.TurnError { cause, handle: .Some(handle(1)) }
+    require((try owner.turn()) == .Err(failure), "missing interrupted renewal failure")?
+    let failed = snapshot(probe)
+    require(failed.releases == 0 && failed.fired != expired, "interrupted owner released or retried")?
+    set_time(probe, START)
+    owner.notify()
+    let stopped = advance(mut owner)?
+    require(stopped.next == .Suspended && owner.handle().is_none(), "invalid owner survived rollback")?
+    require(snapshot(probe).calls == failed.calls, "failed renewal repeated")?
+    if expired { return }
+    set_time(probe, WAKE_MS)
+    let session = plasmaflow.agent.read(config(), handle(1))?
+    finish_session(move session)?
+}
+
+priv fn externally_cancelled(mut owner: plasmaflow.agent.Owner)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    let first = plasmaflow.api.Gateway.inspect(handle(1))?
+    let pause = plasmaflow.api.Gateway.send(.{
+        key: 1, at_ms: START, request: .{ expected: first.fence, command: .Pause },
+    })?
+    owner.notify()
+    let parked = advance(mut owner)?
+    require(parked.run is .Some(work) && work.progress.activations == 0, "paused owner activated")?
+    let _ = plasmaflow.api.Gateway.send(.{
+        key: 2, at_ms: START, request: .{ expected: pause.fence, command: .Cancel },
+    })?
+    owner.notify()
+    let cancelled = advance(mut owner)?
+    require(cancelled.next == .Idle && owner.handle().is_none(), "cancelled owner remained active")?
+    let result = plasmaflow.api.Gateway.inspect(handle(1))?
+    require(result.status == .Cancelled, "owner missed external cancellation")?
+}
+
+priv fn lifecycle(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Locked)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), policy())?
+    let owner = claim_owner(mut scheduler, 1, .Yielded)?
+    let trial = snapshot(probe).trial
+    if trial == .Handoff { return handoff(move owner, probe)? }
+    if trial == .ExplicitRelease {
+        owner.release()?
+        return require(snapshot(probe).releases == 1, "explicit release count")?
+    }
+    defer owner.close()
+    if trial == .Control { return externally_cancelled(mut owner)? }
+    if trial == .OwnerHalt {
+        probe.with({ mut record => { record.halted = true } })
+        let stopped = advance(mut owner)?
+        require(stopped.next == .Stopped && owner.handle().is_none(), "retained lease after halt")?
+        let _ = advance(mut owner)?
+        return require(snapshot(probe).releases == 1, "graceful release count")?
+    }
+    interrupt(mut owner, probe)?
+}
+
+priv fn last_live(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Locked)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), .{ ttl_ms: 2, budget: 3, poll_ms: .None })?
+    let slot = claim_owner(mut scheduler, 1, .Blocked)?
+    defer slot.close()
+    require(slot.next() == .At(START + 1), "missed final live millisecond")?
+    wait(mut slot, START + 2)?
+    let renewed = snapshot(probe)
+    wait(mut slot, START + 2)?
+    require(renewed.renewals == 1 && snapshot(probe).calls == renewed.calls, "last-millisecond renewal repeated")?
+    externally_cancelled(mut slot)?
+}

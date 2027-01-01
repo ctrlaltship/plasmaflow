@@ -1,0 +1,63 @@
+namespace plasmaflow.dispatch
+
+priv fn group_program() -> Program {
+    let program = registration()
+    program.parallel = true
+    program.operations = [.{ name: "twice", recovery: .Reconcile }]
+    move program
+}
+
+priv fn operation() -> plasmaflow.definition.Operation {
+    .{ name: "twice", input: "21", recovery: .Reconcile }
+}
+
+priv fn start(operation: plasmaflow.definition.Operation) -> str {
+    std.json.encode(plasmaflow.parallel.Instruction.Start(operation.clone()))
+}
+
+test "parallel approval is opt in and rechecks every operation policy at handoff" {
+    let serial = group_program()
+    serial.parallel = false
+    let program = group_program()
+    let limits = admission().limits
+    let accepted = operation()
+    let body = start(accepted)
+    assert (try permit_group(serial, limits, body)) is .Err(.Denied)
+    permit_group(program, limits, body)?
+    let over = plasmaflow.api.Limits { parallelism: plasmaflow.tasks.MAX_CLAIMS.to_u32() + 1 }
+    assert (try permit_group(program, over, body)) is .Err(.Limit)
+    for wrong in [
+        plasmaflow.definition.Operation { name: "other", ..operation() },
+        plasmaflow.definition.Operation { recovery: .Repeatable, ..operation() },
+        plasmaflow.definition.Operation { retry: .Some(.{ attempts: 2 }), ..operation() },
+        plasmaflow.definition.Operation { settle: .Some(true), ..operation() },
+    ] {
+        assert (try permit_group(program, limits, start(wrong))) is .Err(.Denied)
+        let batch = plasmaflow.parallel.Instruction.Each { width: 2, items: [
+            .{ key: "left", operation: operation() }, .{ key: "right", operation: wrong.clone() },
+        ] }
+        assert (try permit_group(program, limits, std.json.encode(batch))) is .Err(.Denied)
+    }
+    let pending = plasmaflow.activation.Pending {
+        identity: .{ run: 1, step: plasmaflow.activation.TASK_BASE + 1, attempt: 1, execution: 4 },
+        operation: move accepted, cancelling: false,
+    }
+    permit_work(program, limits, pending)?
+    assert (try permit_work(serial, limits, pending)) is .Err(.Denied)
+}
+
+test "parallel policy checks instruction limits and refuses external race waits" {
+    let bounds = plasmaflow.api.Limits { parallelism: 2, items: 2 }
+    let program = group_program()
+    let race = plasmaflow.parallel.Instruction.Race([.{ key: "first", target: .Started(1) }])
+    permit_group(program, bounds, std.json.encode(race))?
+    let unsupported = plasmaflow.parallel.Instruction.Race([
+        .{ key: "first", target: .Started(1) }, .{ key: "second", target: .Wait(2) },
+    ])
+    assert (try permit_group(program, bounds, std.json.encode(unsupported))) is .Err(.Denied)
+    let wide = plasmaflow.parallel.Instruction.Each { width: 3, items: [] }
+    assert (try permit_group(program, bounds, std.json.encode(wide))) is .Err(.Limit)
+    let many = plasmaflow.parallel.Instruction.Join([1, 2, 3])
+    assert (try permit_group(program, bounds, std.json.encode(many))) is .Err(.Limit)
+    assert (try permit_group(program, bounds, "")) is .Err(.Invalid)
+}

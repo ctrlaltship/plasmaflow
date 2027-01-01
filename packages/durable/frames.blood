@@ -11,23 +11,48 @@ pub struct Mutation {
     pub event: plasmaflow.engine.Event,
 }
 
+/// Only the mutation that discovers an owning parent needs this envelope.
+/// An older reader must refuse that record rather than lose the binding.
+priv const ADOPTION_PREFIX: str = "pf1p:"
+
+@derive(std.Json)
+priv struct Adoption {
+    priv parent: plasmaflow.api.Handle,
+    priv request: Mutation,
+}
+
+priv fn encode_mutation(request: Mutation, parent: Option<plasmaflow.api.Handle>) -> str fails { Error } {
+    let .Some(owner) = parent else { return encode(request)? }
+    frame(ADOPTION_PREFIX, Adoption { parent: owner, request: request.clone() })?
+}
+
+priv fn decode_mutation(text: str) -> (Mutation, Option<plasmaflow.api.Handle>) fails { Error } {
+    if !text.starts_with(ADOPTION_PREFIX) { return (decode<Mutation>(text)?, .None) }
+    let Adoption { parent, request } = decode<Adoption>(text, ADOPTION_PREFIX)?
+    (move request, .Some(parent))
+}
+
 /// Checksums detect accidental corruption. The host still owns database integrity.
 pub fn encode<T: std.Json>(value: T) -> str fails { Error } {
+    frame(FRAME_PREFIX, value)?
+}
+
+priv fn frame<T: std.Json>(prefix: str, value: T) -> str fails { Error } {
     if plasmaflow.codec.encoded_size(value) > plasmaflow.store.MAX_EVENT_BYTES { fail .Limit }
     let body = std.json.encode(value)
     let sum = std.hash.crc32c(body)
-    let frame = "$FRAME_PREFIX$sum:$body"
+    let frame = "$prefix$sum:$body"
     if frame.len() > plasmaflow.store.MAX_EVENT_BYTES { fail .Limit }
     move frame
 }
 
-priv fn decode<T: std.Json>(frame: str) -> T fails { Error } {
+priv fn decode<T: std.Json>(frame: str, prefix: str = FRAME_PREFIX) -> T fails { Error } {
     if frame.len() > plasmaflow.store.MAX_EVENT_BYTES { fail .Corrupt }
-    if !frame.starts_with(FRAME_PREFIX) { fail .UnsupportedVersion }
-    let split = frame.find_from(":", FRAME_PREFIX.len()) catch { _ => fail .Corrupt }
+    if !frame.starts_with(prefix) { fail .UnsupportedVersion }
+    let split = frame.find_from(":", prefix.len()) catch { _ => fail .Corrupt }
     let body = frame[(split + 1)..frame.len()]
     let checksum = std.hash.crc32c(body)
-    if frame[FRAME_PREFIX.len()..split] != "$checksum" { fail .Corrupt }
+    if frame[prefix.len()..split] != "$checksum" { fail .Corrupt }
     plasmaflow.codec.decode<T>(body, plasmaflow.store.MAX_EVENT_BYTES) catch { _ => fail .Corrupt }
 }
 

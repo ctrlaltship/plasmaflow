@@ -1,0 +1,114 @@
+namespace remotecoordinationcheck
+
+priv fn parked(mut session: plasmaflow.agent.Session, expected: plasmaflow.tasks.Coordination)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    let before = session.state().view.fence
+    let revision = coordinator()?.revision()
+    let progress = drive(mut session)?
+    require(progress.reason == .Blocked && progress.activations == 0 && progress.dispatches == 0,
+        "an unresolved turn consumed work")?
+    require(session.state().view.fence == before && session.state().coordination == .Some(expected)
+        && coordinator()?.revision() == revision, "repeated turn moved a journal")?
+}
+
+priv fn check_count(epoch: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    let projection = coordinator()?
+    let owner = plasmaflow.coordination.Owner { handle: parent(), epoch }
+    require(projection.read(owner, .Shared, INVENTORY) == .Some("42"), "missing locked write")?
+    require(projection.deadline().is_none(), "released inventory retained a ticket")?
+}
+
+priv fn joined_order() -> plasmaflow.agent.Session needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    launch(.Fulfil)?
+    let first = claim(config())?
+    errdefer first.close()
+    let progress = drive(mut first)?
+    require(progress.reason == .Blocked && progress.dispatches == 1, "fulfilment failed to park at the join")?
+    let fence = first.state().view.fence
+    check_count(fence.epoch)?
+    parked(mut first, .Request)?
+    let child = shipment().handle
+    let projection = coordinator()?
+    require(projection.start_request(child) == .Some(shipment())
+        && projection.pending() == [.Launch(child)], "wrong launch intent")?
+    move first
+}
+
+priv fn fulfil_order() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    let first = joined_order()?
+    let fence = first.state().view.fence
+    let child = shipment().handle
+    first.release()?
+    let next = claim(config(SECOND))?
+    defer next.close()
+    require(next.state().view.fence.epoch > fence.epoch, "handoff retained old epoch")?
+    require((try plasmaflow.tasks.call(FIRST, .Coordinate(fence))) is .Err(.Stale), "old owner continued")?
+    let blocked = drive(mut next)?
+    require(blocked.reason == .Blocked && blocked.activations == 0, "handoff duplicated the child")?
+    require(deliver()? == .Some(.Observe(child)), "child launch did not require observation")?
+    ship()?
+    require(deliver()?.is_none(), "child remained outstanding")?
+    let complete = drive(mut next)?
+    require(complete.reason == .Terminal && complete.dispatches == 0 && next.state().view.output == .Some("43"),
+        "wrong joined result after handoff")?
+    require(coordinator()?.drained(parent()), "settled family retained work")?
+}
+
+priv fn complete_after_child() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.worker.Operations, plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { plasmaflow.api.Error, Failure } {
+    launch(.Return)?
+    let session = claim(config())?
+    defer session.close()
+    require(drive(mut session)?.reason == .Blocked && session.state().view.output.is_none(),
+        "parent exposed its result before child settlement")?
+    parked(mut session, .Closing)?
+    require(deliver()? == .Some(.Observe(shipment().handle)), "owner lost the child before launch")?
+    ship()?
+    require(deliver()?.is_none(), "child completion was not observed")?
+    require(drive(mut session)?.reason == .Terminal && session.state().view.output == .Some("1"),
+        "closing gate lost the parent result")?
+}
+
+priv fn withdraw() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    launch(.Withdraw)?
+    let session = claim(config())?
+    defer session.close()
+    require(drive(mut session)?.reason == .Terminal && session.state().view.output == .Some("2"),
+        "withdrawn child retained an active join")?
+    require(coordinator()?.outcome(shipment().handle) == .Some(.Withdrawn)
+        && (try plasmaflow.api.Gateway.inspect(shipment().handle)) is .Err(.Missing), "withdrawal launched a child")?
+}
+
+priv fn interrupt_launch() needs { plasmaflow.api.Clock, plasmaflow.store.Journal } fails { Failure } {
+    let child = shipment().handle
+    let projection = coordinator()?
+    provide { journalfaults.Interrupt(.Run(child.run), .After), plasmaflow.durable.TimedGateway } {
+        require((try projection.dispatch(child, NOW)) is .Err(.Gateway(.UnknownCommit)),
+            "lost launch acknowledgment was accepted")?
+    }
+}
+
+priv fn cancel_launch() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    launch_family()?
+    interrupt_launch()?
+    let child = shipment().handle
+    cancel()?
+    let parent_session = plasmaflow.agent.read(config(), parent())?
+    defer parent_session.close()
+    require(drive(mut parent_session)?.reason == .Blocked, "cancellation lost an authorized launch")?
+    parked(mut parent_session, .Closing)?
+    require(deliver()? == .Some(.Cancel(child)), "recovered launch missed cancellation")?
+    require(plasmaflow.api.Gateway.inspect(child)?.fence.revision == 1, "repeated launch duplicated the child")?
+    require(deliver()? == .Some(.Observe(child)), "cancellation skipped terminal observation")?
+    parked(mut parent_session, .Closing)?
+    require(deliver()?.is_none(), "cancelled child remained outstanding")?
+    require(drive(mut parent_session)?.reason == .Terminal && parent_session.state().view.status == .Cancelled
+        && plasmaflow.api.Gateway.inspect(child)?.status == .Cancelled, "cancellation did not drain the family")?
+}

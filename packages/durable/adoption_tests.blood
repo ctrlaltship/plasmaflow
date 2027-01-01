@@ -1,0 +1,124 @@
+namespace plasmaflow.durable
+
+priv fn with_parent(move row: plasmaflow.store.Record, parent: plasmaflow.api.Handle)
+    -> plasmaflow.store.Record fails { Error } {
+    let command = decode<Mutation>(row.event)?
+    row.event = encode_mutation(command, .Some(parent))?
+    move row
+}
+
+test "remote parent provenance survives lease changes and refuses substitution" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let handle = session.start_request().handle
+    let parent = plasmaflow.api.Handle { run: handle.run + 1, program: handle.program }
+    let lease = lease_entry(session, 10, 3, .Claim(20), .Some(30))?
+    assert !lease.event.contains("parent")
+    assert (try restore(mut session, with_parent(lease.clone(), handle)?)) is .Err(.InvalidPayload)
+    assert session.parent().is_none()
+    restore(mut session, with_parent(move lease, parent)?)?
+    assert session.parent() == .Some(parent)
+    let replacement = lease_entry(session, 30, 4, .Claim(10), .Some(40))?
+    assert (try restore(mut session, with_parent(replacement.clone(), parent)?)) is .Err(.InvalidPayload)
+    let changed = plasmaflow.api.Handle { run: parent.run + 1, ..parent }
+    assert (try restore(mut session, with_parent(replacement.clone(), changed)?)) is .Err(.InvalidPayload)
+    restore(mut session, replacement)?
+    assert session.parent() == .Some(parent)
+    restore(mut session, lease_entry(session, 31, 4, .Release, .Some(0))?)?
+    assert session.parent() == .Some(parent)
+}
+
+priv fn after_lease(allowance: u64) -> Session fails { Error } {
+    let request = initial()
+    request.profile = .Finite
+    request.limits.administrative_bytes = .Some(allowance)
+    let row = open_row()?
+    row.event = encode(request)?
+    let session = restore_start(request.handle, row)?
+    errdefer session.close()
+    restore(mut session, lease_entry(session, 10, 3, .Claim(20), .Some(30))?)?
+    move session
+}
+
+priv fn finish_row(session: Session) -> plasmaflow.store.Record fails { Error } {
+    let base = session.fence()
+    let request = Mutation {
+        expected: base, command: base.revision, worker: 3, at_ms: 11, event: .Propose(.Return("true")),
+    }
+    plasmaflow.store.Record {
+        prior: base, committed: .{ revision: base.revision + 1, ..base }, command: base.revision,
+        event: encode(request)?, wake_at: .None,
+    }
+}
+
+test "a late parent consumes exactly its incremental bytes from the finite administrative allowance" {
+    let first = after_lease(initial().limits.bytes)?
+    defer first.close()
+    let ordinary = finish_row(first)?
+    let parent = plasmaflow.api.Handle { run: 13, program: 8 }
+    let adopted = with_parent(ordinary.clone(), parent)?
+    assert adopted.event.len() > ordinary.event.len()
+    let admin = first.usage().administrative + adopted.event.len() - ordinary.event.len()
+    for allowance in [admin - 1, admin, admin + 1] {
+        let session = after_lease(allowance)?
+        defer session.close()
+        let prior = session.usage()
+        let result = try restore(mut session, adopted)
+        if allowance < admin {
+            assert result is .Err(.Limit)
+            assert session.usage() == prior && session.parent().is_none() && session.fence() == adopted.prior
+            restore(mut session, ordinary)?
+            assert session.usage().administrative == prior.administrative
+        } else {
+            assert result.is_ok()
+            assert session.parent() == .Some(parent) && session.usage().administrative == admin
+            assert session.usage().work == prior.work + adopted.event.len()
+        }
+        assert session.status() == .Complete && session.lease().is_none()
+    }
+}
+
+test "ordinary and parent-bearing frames cannot be substituted or reinterpreted" {
+    let session = after_lease(initial().limits.bytes)?
+    defer session.close()
+    let row = finish_row(session)?
+    let parent = plasmaflow.api.Handle { run: 14, program: 8 }
+    let adopted = with_parent(row.clone(), parent)?
+    let ordinary = decode<Mutation>(row.event)?
+    assert row.event == encode_mutation(ordinary, .None)?
+    assert (try decode<Mutation>(adopted.event)) is .Err(.UnsupportedVersion)
+    let (nested, binding) = decode_mutation(adopted.event)?
+    assert binding == .Some(parent) && nested == ordinary
+    let before = session.usage()
+    let malformed = [
+        row.event.replace(FRAME_PREFIX, ADOPTION_PREFIX),
+        adopted.event.replace(ADOPTION_PREFIX, FRAME_PREFIX),
+        adopted.event.replace(r#""run":14"#, r#""run":15"#),
+        adopted.event.replace(ADOPTION_PREFIX, "pf1p:0"),
+    ]
+    for event in move malformed {
+        let bad = plasmaflow.store.Record { event, ..adopted.clone() }
+        assert (try restore(mut session, bad)) is .Err(.Corrupt)
+        assert session.parent().is_none() && session.usage() == before && session.fence() == row.prior
+    }
+    restore(mut session, adopted)?
+    assert session.parent() == .Some(parent)
+}
+
+test "the first parent binding participates in duplicate command identity" {
+    let owner = plasmaflow.api.Handle { run: 13, program: 8 }
+    let different = plasmaflow.api.Handle { program: 7, ..owner }
+    let parents: Vec<Option<plasmaflow.api.Handle>> = [.None, .Some(owner), .Some(different)]
+    let session = after_lease(initial().limits.bytes)?
+    defer session.close()
+    let row = finish_row(session)?
+    let command = decode<Mutation>(row.event)?
+    for recorded in parents {
+        row.event = encode_mutation(command, recorded)?
+        for proposed in parents {
+            let reply = compare_command(row, command, proposed)?
+            if proposed == recorded { assert reply == .Duplicate(row.committed) }
+            else { assert reply == .KeyReuse }
+        }
+    }
+}

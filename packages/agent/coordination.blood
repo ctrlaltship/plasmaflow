@@ -1,0 +1,75 @@
+namespace plasmaflow.agent
+
+priv fn coordinating(state: plasmaflow.tasks.State) -> bool {
+    state.coordination is .Some(.Request) | .Some(.Closing)
+}
+
+priv fn validate_coordination(state: plasmaflow.tasks.State, profile: plasmaflow.api.Profile)
+    fails { plasmaflow.api.Error } {
+    let .Some(stage) = state.coordination else { return }
+    if profile != .General || terminal(state.view.status) { fail .Corrupt }
+    if stage == .Active { return }
+    if state.pending.is_some() || state.view.deadline_ms.is_some() { fail .Corrupt }
+    if state.group is .Some(group) && (group.drive || group.offer.is_some() || group.denied.is_some()) { fail .Corrupt }
+    if state.view.status == .Waiting || (stage == .Closing && state.view.status == .Cancelling) { return }
+    fail .Corrupt
+}
+
+/// An ordinary acknowledgment cannot clear an established ownership gate.
+priv fn validate_coordinator_transition(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State,
+    requesting: bool) fails { plasmaflow.api.Error } {
+    if requesting {
+        if next.coordination != .Some(.Request) || next.view.steps != previous.view.steps { fail .Corrupt }
+        return
+    }
+    if next.coordination.is_some() != previous.coordination.is_some() { fail .Corrupt }
+    if next.coordination == .Some(.Request) && previous.coordination != next.coordination { fail .Corrupt }
+}
+
+/// Resolving an intent may uncover a queued offer. It cannot change active
+/// executions or advance another parallel decision at the same revision.
+priv fn preserves_group(before: Option<plasmaflow.tasks.Group>, after: Option<plasmaflow.tasks.Group>) -> bool {
+    let .Some(group) = before else { return after.is_none() }
+    let .Some(resolved) = after else { return false }
+    group.active == resolved.active && group.claims == resolved.claims && group.drive == resolved.drive
+}
+
+priv fn validate_resolution(session: Session, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
+    let prior = session.state.view
+    if next.view.fence != successor(prior.fence, false)? { fail .Stale }
+    validate_state(next, session.start)?
+    if next.view.paused || next.view.lineage != prior.lineage { fail .Corrupt }
+    if !preserves_group(session.state.group, next.group) { fail .Corrupt }
+    if session.state.coordination == .Some(.Request) {
+        if next.view.status != .Ready || next.view.steps != prior.steps + 1
+            || next.coordination != .Some(.Active) || next.lease != session.state.lease { fail .Corrupt }
+        return
+    }
+    if !terminal(next.view.status) || next.view.steps != prior.steps { fail .Corrupt }
+    if (prior.status == .Waiting) != (next.view.status == .Complete) { fail .Corrupt }
+    if next.view.status == .Failed && session.history.unhandled() is .Some(failure)
+        && next.view.failure != .Some(failure.to_owned()) { fail .Corrupt }
+}
+
+/// A pending turn may advance the coordinator stream while the parent remains
+/// at exactly the same fence. The caller must yield instead of polling in place.
+priv fn coordinate(mut session: Session) -> bool
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    check_running()?
+    let base = session.state.view.fence
+    session.usable = false
+    let receipt = fetch(session.config.worker, .Coordinate(base))?
+    if receipt.start.is_some() || receipt.fresh.is_some() { fail .Corrupt }
+    if receipt.state.view.fence == base {
+        unchanged(mut session, move receipt.state)?
+        return false
+    }
+    validate_resolution(session, receipt.state)?
+    session.high_water_ms = observed_time(session, receipt.state.now_ms)
+    if !terminal(receipt.state.view.status) {
+        validate_owner(receipt.state, session.config.worker, session.high_water_ms)?
+    }
+    session.state = move receipt.state
+    session.usable = true
+    true
+}

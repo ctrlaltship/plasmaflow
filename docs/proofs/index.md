@@ -22,6 +22,13 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | :--- | :--- | ---: | ---: | ---: |
 | [Leased operation](../remote-recovery.md) | Two workers, one transfer, a delayed provider packet and up to two attempts | 134 | 978 | 8 |
 | [Worker handoff](../../integration/handoffproof) | Distinct committed prefixes replayed through the real worker and memory journal | 231 | 1,408 | 7 |
+| [Checked provider access](../remote-admission.md#verify-the-boundary) | Two calls, four authority sources, twelve request conditions and six provider replies | 1 | 576 | 1 |
+| [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
+| [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
+| [Worker budget](../../packages/agent/group_drive_tests.blood) | Twelve work conditions, four budget states and both shutdown states | 1 | 96 | 1 |
+| [Coordinator grants](../../packages/dispatch/grant_proof_tests.blood) | Eight history or registration contexts and 21 proposals | 1 | 168 | 1 |
+| [Coordinator replies](../../packages/agent/coordination_proof_tests.blood) | Three wait phases and eleven acknowledgment classes | 1 | 33 | 1 |
+| [Child result size](../../packages/bridge/join_refinement_tests.blood) | Exact payload boundary, wrong owner and unfinished child | 1 | 12 | 1 |
 | [Interrupted operation](../../verification/effect_tests.blood) | One logical effect, two attempts, sender, packet, provider, cancellation | 42 | 140 | 9 |
 | [Race](../../verification/races_tests.blood) | Two registered entries, each a wait or independent start, worker replacement | 52 | 92 | 4 |
 | [Commit authority](../../verification/authority_tests.blood) | One open revision, two workers and epochs, wrong program, repeated replies | 10 | 70 | 3 |
@@ -115,6 +122,16 @@ The [implementation refinement](../../verification/lineage_tests.blood) checks t
 The [production resolver](../../packages/effects/effects.blood) is called by a `verify.Sut` for every input in the domain. The specification runs in the opposite direction. Given an output, it states the necessary evidence, cancellation and budget predicates. `try_refine_out` checks those observations against every reachable edge. A mutant mapping uncertainty to retry must fail. This check covers the entire discrete input domain of the function, independent of how an adapter classified the raw evidence.
 
 [Additional executable checks](../../verification/core_tests.blood) cover all sixteen equality patterns of the four write preconditions, 256 equality patterns for original command receipts, counter boundaries, replay divergence and a swallowed yield. These are concrete and partition-based tests. They do not prove the implementation over every possible 64-bit input or arbitrary history.
+
+### Journal encoding
+
+The [typed decoder checks](../../packages/codec/canonical_tests.blood) compare 276 inputs to the full encoder, with escaped characters, multibyte values, whitespace, truncation and the exact stack-buffer boundary. The [parent binding checks](../../packages/durable/adoption_tests.blood) compare nine pairs of recorded and replayed parent identities, reject damaged or substituted envelopes, and check the administrative limit one byte below, exactly at and one byte above a late binding. These are finite input checks. The encoder, parser and storage integrity remain assumptions.
+
+### Remote execution
+
+The [scheduler](../remote-scheduling.md#check-and-measure) checks cursor advancement with tied deadlines, stale rows and refused claims. Its separate owner check exercises explicit retention, renewal, handoff and cleanup. The [callback budget](../remote-parallel.md#verify) checks 22 reachable states and 132 transitions with two slots and three available calls. The [turn decision](../remote-parallel.md#when-a-turn-runs-out-of-budget) distinguishes runnable work from an unchanged coordinator wait.
+
+The [host and agent](../remote-coordination.md#check-the-contract) check grants, receipts, owned launches and cancellation independently. The [checked worker](../remote-admission.md) has a distinct boundary for provider evidence. The [SQL interruption suite](../storage.md#process-interruptions) tests real process exits separately. Combining these results does not prove arbitrary concurrent database histories, network schedules or provider behavior.
 
 ### Authenticated network boundaries
 

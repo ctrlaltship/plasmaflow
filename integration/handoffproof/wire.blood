@@ -29,7 +29,7 @@ priv fn forward(worker: u64, payload: str, action: Action) -> str
     result?
 }
 
-/// Hold the grant response or the final read while a competing actor changes
+/// Hold the grant response or its confirmation while a competing actor changes
 /// the journal. The old worker's local clock deliberately stays behind.
 priv fn interleave(action: Action, target: plasmaflow.types.Fence)
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.agent.Halt,
@@ -46,12 +46,12 @@ priv fn drop_reply(action: Action, method: plasmaflow.tasks.Method) -> bool {
     action == .LoseClaim || action == .LoseReply
 }
 
-priv fn interrupt_receipt(worker: u64, read: bool, receipt: plasmaflow.tasks.Receipt,
+priv fn interrupt_receipt(worker: u64, method: plasmaflow.tasks.Method, receipt: plasmaflow.tasks.Receipt,
     action: Action, fault: Fault, log: std.sync.Mutex<Probe>)
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.agent.Halt,
         plasmaflow.api.Gateway, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     let checked = log.with({ mut probe =>
-        receive(mut probe, worker, read, receipt)
+        receive(mut probe, worker, method, receipt)
         probe.checked
     })
     let stop_before = receipt.fresh.is_some() && action is .CancelBeforeCheck | .TransferBeforeCheck
@@ -76,7 +76,7 @@ priv layer Wire(log: view std.sync.Mutex<Probe>, action: Action, fault: Fault): 
         let encoded = forward(worker, payload, action)?
         let response = std.json.decode<plasmaflow.tasks.Response>(encoded) catch { _ => fail .Corrupt }
         if response is .Receipt(receipt) {
-            interrupt_receipt(worker, request.method is .Read(_), receipt, action, fault, log)?
+            interrupt_receipt(worker, request.method, receipt, action, fault, log)?
         }
         if drop_reply(action, request.method) { lost_commit(worker, payload)? }
         move encoded

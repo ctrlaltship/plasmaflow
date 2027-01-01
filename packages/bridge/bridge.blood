@@ -35,11 +35,9 @@ pub fn advance(mut session: plasmaflow.coordination.Session, obligation: Obligat
     let action = translate(session, parent, obligation.step, request)?
     let ack = session.invoke(.{ owner: parent, step: obligation.step, action }, at_ms)?
     let result = resolve(session, parent, obligation.step, ack.revision, request)?
-    let .Some(answer) = result else { return .Pending }
-    if !request.accepts(answer) { fail .Corrupt }
-    let encoded = std.json.encode(answer)
-    if encoded.len() > plasmaflow.codec.MAX_PAYLOAD_BYTES { fail .Limit }
-    .Ready(move encoded)
+    let .Some(answer) = move result else { return .Pending }
+    let reply = bounded_answer(request, move answer)?
+    .Ready(std.json.encode(reply))
 }
 
 pub fn close(mut session: plasmaflow.coordination.Session, expected: plasmaflow.types.Fence,

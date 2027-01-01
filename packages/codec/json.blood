@@ -12,8 +12,18 @@ pub enum Error { TooLarge, Malformed, DuplicateField, NonCanonical }
 pub fn decode<T: std.Json>(text: str, limit: u64) -> T fails { Error } {
     let doc = parse(text, limit)?
     let value = doc.decode<T>() catch { _ => fail .Malformed }
-    if std.json.encode(value) != text { fail .NonCanonical }
+    if !canonical(text, value) { fail .NonCanonical }
     move value
+}
+
+/// Common journal frames fit in a stack buffer. Use the canonical encoder
+/// directly, including its length count when a noncanonical input is shorter.
+priv fn canonical<T: std.Json>(text: str, value: T) -> bool {
+    let bytes = [0u8; 512]
+    if text.len() > bytes.len { return std.json.encode(value) == text }
+    let length: u64 = 0
+    std.Json.to_json(value, mut bytes, mut length)
+    length == text.len() && std.slice.eq<u8>(text, bytes[0..length])
 }
 
 pub fn validate(text: str) fails { Error } {

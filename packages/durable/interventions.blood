@@ -29,9 +29,9 @@ priv fn recorded_decision(expected: plasmaflow.types.Fence) -> Option<DecisionRe
     let .Some(row) = saved else { return .None }
     if row.command != key || row.prior.run != expected.run { fail .Corrupt }
     if row.prior != expected { return .None }
-    let original = decode<Mutation>(row.event)?
+    let (original, binding) = decode_mutation(row.event)?
     if original.expected != expected || original.command != key { fail .Corrupt }
-    if !(original.event is .Resolve(_) | .Reattempt(_)) { return .None }
+    if binding.is_some() || !(original.event is .Resolve(_) | .Reattempt(_)) { return .None }
     let target = plasmaflow.store.advance(expected, expected) catch { _ => fail .Corrupt }
     if original.event.replaces() {
         if expected.epoch >= std.i64.MAX.to_u64() { fail .Corrupt }

@@ -13,11 +13,24 @@ priv fn publish(mut ctx: plasmaflow.Context, value: u64) -> u64 fails { plasmafl
 pub fn execute(job: Job) needs { sql.Db, std.sys.Process, std.sys.Stdio } fails { sql.Error, Failure } {
     plasmaflow.sql.initialize()?
     let _ = sql"CREATE TABLE IF NOT EXISTS pf_probe_writes (run_id BIGINT NOT NULL)".exec()?
-    provide { plasmaflow.sql.Journal, Cut(job.revision, job.point), plasmaflow.durable.Gateway, Provider(job.point) } {
-        scenario(job.run) catch { reason => fail Failure { rule: "workflow stopped: $reason" } }
+    let expected = provide { plasmaflow.sql.Journal } {
+        if job.probe is .Leased(stage) {
+            leased(job, stage) catch { reason => fail Failure { rule: "leased workflow stopped: $reason" } }
+        } else {
+            embedded(job) catch { reason => fail Failure { rule: "embedded workflow stopped: $reason" } }
+            1u64
+        }
     }
-    if job.point != .Resume { fail Failure { rule: "probe never reached the requested transition" } }
-    if writes(job.run)? != 1 { fail Failure { rule: "wrong provider write count after recovery" } }
+    if !job.resume { fail Failure { rule: "probe never reached the requested transition" } }
+    if writes(job.run)? != expected { fail Failure { rule: "wrong provider write count after recovery" } }
+}
+
+priv fn embedded(job: Job) needs { sql.Db, std.sys.Process, std.sys.Stdio, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error } {
+    let probe: Option<Probe> = if job.resume { .None } else { .Some(job.probe) }
+    provide { Cut(probe), plasmaflow.durable.Gateway, Provider(probe == .Some(.Provider)) } {
+        scenario(job.run)?
+    }
 }
 
 priv fn scenario(id: u64)

@@ -1,0 +1,34 @@
+namespace plasmaflow.bridge
+
+@derive(Copy, Eq)
+pub enum Admission { Lease, Work }
+
+/// The absence of a local workflow obligation says nothing about whether
+/// this run was launched by a different owner. Only a missing stream can
+/// skip projection recovery, and only until the next admission check.
+pub fn needs_registry(session: plasmaflow.durable.Session) -> bool
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    if session.coordinated() || session.parent().is_some() { return true }
+    plasmaflow.coordination.present() catch { error => fail coordination_error(error) }
+}
+
+priv fn readiness(session: plasmaflow.durable.Session, coordinator: plasmaflow.coordination.Session)
+    -> plasmaflow.coordination.Readiness fails { plasmaflow.api.Error } {
+    let gate = coordinator.readiness(session)
+    if gate == .Blocked { fail .Stale }
+    gate
+}
+
+/// A lease may recover cancellation evidence or a parked lock. Releasing
+/// new work additionally requires live reservations and both journal heads.
+pub fn admit(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session, kind: Admission)
+    -> Option<plasmaflow.api.Handle> needs { plasmaflow.store.Journal, plasmaflow.api.Clock }
+    fails { plasmaflow.api.Error } {
+    coordinator.refresh() catch { error => fail coordination_error(error) }
+    let gate = readiness(session, coordinator)?
+    if kind == .Work && (gate != .Absent || session.coordinated()) {
+        confirm_current(session, mut coordinator, plasmaflow.api.Clock.now_ms())?
+    }
+    if gate is .Managed(parent) { return parent }
+    .None
+}

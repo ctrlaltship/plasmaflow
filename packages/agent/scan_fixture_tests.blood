@@ -1,0 +1,61 @@
+namespace plasmaflow.agent
+
+/// The first and last runs require independent evidence. A peer wins the
+/// second claim. The first page always contains exactly two candidates.
+priv fn listed(index: u64) -> plasmaflow.store.Due {
+    let candidate = fence()
+    candidate.run += index
+    candidate.revision -= 1
+    candidate.epoch -= 1
+    .{ fence: candidate, at_ms: 0 }
+}
+
+priv fn obligation(run: u64) -> plasmaflow.tasks.State {
+    let state = pending()
+    state.view.fence.run = run
+    let task = work()
+    task.identity.run = run
+    state.pending = .Some(move task)
+    move state
+}
+
+priv fn lease_reply(expected: plasmaflow.types.Fence, action: plasmaflow.leases.Action,
+    refusal: Option<plasmaflow.api.Error>, offer: bool)
+    -> plasmaflow.tasks.Receipt fails { plasmaflow.api.Error } {
+    let state = obligation(expected.run)
+    if offer { state.group = queued_task(.DuringCall).group.clone() }
+    if action is .Claim(_) {
+        if successor(expected, true)? != state.view.fence { fail .Invalid }
+        if refusal is .Some(reason) { fail reason }
+        if expected.run == listed(1).fence.run { fail .Stale }
+        let start = request()
+        start.handle.run = expected.run
+        return .{ state, start: .Some(move start) }
+    }
+    if action != .Release || state.view.fence != expected { fail .Invalid }
+    state.lease = .None
+    state.view.fence = successor(expected, true)?
+    .{ state }
+}
+
+priv layer QueuePages(refusal: Option<plasmaflow.api.Error>, offer: bool): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let rpc = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        let response: plasmaflow.tasks.Response = match rpc.method {
+            .Poll { program, limit } => {
+                if program != target().program || limit != 2 { fail .Invalid }
+                .Queue([listed(0), listed(1)])
+            },
+            .PollAfter { program, cursor, limit } => {
+                if program != target().program || limit != 2 { fail .Invalid }
+                if cursor == listed(1) { .Queue([listed(2)]) }
+                else if cursor == listed(2) { .Queue([]) }
+                else { fail .Invalid }
+            },
+            .Act { expected, action: .Lease(action) } => .Receipt(lease_reply(expected, action, refusal, offer)?),
+            _ => fail .Invalid,
+        }
+        std.json.encode(response)
+    }
+}

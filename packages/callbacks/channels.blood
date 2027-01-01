@@ -1,0 +1,83 @@
+namespace plasmaflow.callbacks
+
+pub const MAX_WORKERS: u64 = 64
+
+pub struct Report {
+    pub ticket: u64,
+    pub identity: plasmaflow.activation.Identity,
+    pub observation: plasmaflow.activation.Observation,
+    pub sent: bool,
+}
+
+pub linear struct Channels {
+    priv width: u64,
+    priv inbox: std.sync.Channel<plasmaflow.activation.Permit>,
+    priv replies: std.sync.Channel<Report>,
+}
+
+pub fn open(width: u64) -> Channels fails { plasmaflow.api.Error } {
+    if width == 0 || width > MAX_WORKERS { fail .Invalid }
+    Channels {
+        width,
+        inbox: std.sync.Channel.new<plasmaflow.activation.Permit>(width),
+        replies: std.sync.Channel.new<Report>(width),
+    }
+}
+
+pub fn Channels.close(move channels: Channels) {
+    let Channels { inbox, replies, .. } = move channels
+    inbox.close_drain({ move item => abandon(move item) })
+    replies.release()
+}
+
+pub fn Channels.pending(channels: Channels) -> Option<Report> fails { plasmaflow.api.Error } {
+    let fetched = channels.replies.try_recv()
+    if fetched is .Err(.Closed) { fail .Corrupt }
+    let .Ok(report) = move fetched else { return .None }
+    .Some(move report)
+}
+
+pub fn abandon(move permit: plasmaflow.activation.Permit) {
+    let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+}
+
+pub fn Channels.submit(channels: Channels, move permit: plasmaflow.activation.Permit)
+    fails { plasmaflow.api.Error } {
+    match channels.inbox.try_send(move permit) {
+        .Ok(_) => (),
+        .Err(.Full(item)) | .Err(.Closed(item)) => {
+            abandon(move item)
+            fail .Corrupt
+        },
+    }
+}
+
+priv fn dispatch(ticket: u64, move permit: plasmaflow.activation.Permit) -> Report needs { Provider } {
+    let identity = permit.identity
+    let sent = !std.tasks.scope_cancelled()
+    let observation = if sent {
+        provide { Local } { plasmaflow.worker.dispatch(move permit) }
+    } else {
+        plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+    }
+    Report { ticket, identity, observation, sent }
+}
+
+/// Borrow just the two shareable channel endpoints for a scoped callback.
+@derive(Copy)
+pub struct Ports {
+    priv inbox: view std.sync.Channel<plasmaflow.activation.Permit>,
+    priv replies: view std.sync.Channel<Report>,
+}
+
+pub fn Channels.ports(channels: Channels) -> Ports {
+    Ports { inbox: channels.inbox, replies: channels.replies }
+}
+
+/// A permit is enqueued before its fork. One ticket reserves one result cell,
+/// so neither side of a callback needs to wait for the journal owner.
+pub fn Ports.invoke(channels: Ports, ticket: u64) needs { Provider } {
+    let .Ok(permit) = move channels.inbox.try_recv() else { channels.replies.close(); return }
+    let report = dispatch(ticket, move permit)
+    if channels.replies.try_send(move report) is .Err(_) { channels.replies.close() }
+}

@@ -1,0 +1,95 @@
+namespace remoteturncheck
+
+priv const RUNS: u64 = 32
+priv const SAMPLES: u64 = 21
+priv const PAGE: u32 = 16
+
+@derive(Copy)
+priv struct Sample {
+    priv nanos: u64,
+    priv allocations: u64,
+    priv bytes: u64,
+}
+
+priv struct Series {
+    priv nanos: Vec<u64> = [],
+    priv allocations: Vec<u64> = [],
+    priv bytes: Vec<u64> = [],
+}
+
+priv fn Series.add(mut series: Series, sample: Sample) {
+    series.nanos.push(sample.nanos / RUNS)
+    series.allocations.push(sample.allocations / RUNS)
+    series.bytes.push(sample.bytes / RUNS)
+}
+
+@derive(Copy, std.Json)
+priv struct PerRun {
+    priv queue_page_size: u32,
+    priv samples: u64 = SAMPLES,
+    priv runs_per_sample: u64 = RUNS,
+    priv median_ns: u64,
+    priv p95_ns: u64,
+    priv median_heap_allocs: u64,
+    priv median_heap_bytes: u64,
+}
+
+priv fn summarize(mut series: Series, queue_page_size: u32) -> PerRun {
+    series.nanos.sort()
+    series.allocations.sort()
+    series.bytes.sort()
+    let median = SAMPLES / 2
+    let p95 = (SAMPLES * 95 + 99) / 100 - 1
+    PerRun {
+        queue_page_size, median_ns: series.nanos[median], p95_ns: series.nanos[p95],
+        median_heap_allocs: series.allocations[median], median_heap_bytes: series.bytes[median],
+    }
+}
+
+/// Include RPC encoding, policy checks, claims, activation, commits and the
+/// final empty seek. Keep setup and result inspection outside the sample.
+priv fn measure(mut scheduler: plasmaflow.agent.Scheduler) -> Sample
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure } {
+    let heap = std.perf.heap_bytes()
+    let allocations = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    for run in 1..(RUNS + 1) {
+        let turn = step(mut scheduler)?
+        let .Some(activity) = turn.run else { fail Failure { rule: "missed a benchmark run" } }
+        if activity.handle != handle(run) || activity.progress.reason != .Terminal {
+            fail Failure { rule: "unexpected benchmark outcome" }
+        }
+    }
+    idle(mut scheduler, .Idle)?
+    let nanos = std.perf.now_ns() - start
+    Sample { nanos, allocations: std.perf.heap_allocs() - allocations, bytes: std.perf.heap_bytes() - heap }
+}
+
+priv fn sample(queue_page_size: u32) -> Sample fails { Failure, plasmaflow.api.Error } {
+    let probe = std.sync.Mutex.new(Record { trial: .Pages })
+    defer { let _ = std.sync.Mutex.into_inner(move probe) }
+    let grants: Vec<plasmaflow.dispatch.Program> = [grant(WORKER)]
+    provide { plasmaflow.memory.Journal, Clock(probe), Provider(probe), plasmaflow.agent.Running,
+        plasmaflow.durable.TimedGateway, plasmaflow.dispatch.Registered(grants), plasmaflow.dispatch.CachedHost(.{}),
+        Reports } {
+        for run in 1..(RUNS + 1) { launch(run, .Return)? }
+        let scheduler = plasmaflow.agent.Scheduler.new(config(), .{ queue_page_size, poll_ms: .None })?
+        let result = measure(mut scheduler)?
+        for run in 1..(RUNS + 1) { complete(run)? }
+        result
+    }
+}
+
+priv fn compare() -> Vec<PerRun> fails { Failure, plasmaflow.api.Error } {
+    let single = Series {}
+    let batched = Series {}
+    let _ = sample(1)?
+    let _ = sample(PAGE)?
+    for pair in 0..SAMPLES {
+        if pair % 2 == 0 { single.add(sample(1)?) }
+        batched.add(sample(PAGE)?)
+        if pair % 2 == 1 { single.add(sample(1)?) }
+    }
+    [summarize(mut single, 1), summarize(mut batched, PAGE)]
+}

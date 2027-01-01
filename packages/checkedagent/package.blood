@@ -1,0 +1,19 @@
+Package {
+    name: "plasmaflow.checkedagent"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.agent" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.catalog" }
+        Dep { name: "plasmaflow.placement" }
+        Dep { name: "plasmaflow.store" }
+        Dep { name: "plasmaflow.tasks" }
+        Dep { name: "plasmaflow.transport" }
+        Dep { name: "plasmaflow.worker" }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

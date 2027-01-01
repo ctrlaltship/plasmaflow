@@ -79,6 +79,7 @@ priv struct Deliveries {
 
 pub struct Session {
     priv revision: u64 = 0,
+    priv journal_bytes: u64 = 0,
     priv clock: u64 = 0,
     priv commands: Map<u64, u64>,
     priv calls: Map<Address, u64>,
@@ -98,6 +99,10 @@ priv fn empty() -> Session {
 }
 
 pub fn Session.revision(session: Session) -> u64 { session.revision }
+
+/// Size of the installed canonical frames, saturated at the unsigned limit.
+/// Hosts use this to bound projection retention independently of run caches.
+pub fn Session.journal_bytes(session: Session) -> u64 { session.journal_bytes }
 pub fn Session.now(session: Session) -> u64 { session.clock }
 pub fn Session.deadline(session: Session) -> Option<u64> { next_expiry(session.locks) }
 

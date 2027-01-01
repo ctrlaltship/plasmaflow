@@ -57,6 +57,7 @@ priv fn run_contract()
             operations: [.{ name: "twice", recovery: .Reconcile }],
         }
         let jobs = launch_jobs()?
+        let inventory = launch_reservation()?
         let registry = plasmaflow.transport.Registry.new()
         defer registry.close()
         let keys = std.sync.Channel.new<plasmaflow.transport.Credential>(1)
@@ -64,7 +65,8 @@ priv fn run_contract()
         register(mut registry, keys)?
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
-        let stats = provide { plasmaflow.dispatch.Registered([grant, jobs]), plasmaflow.dispatch.CachedHost(.{}) } {
+        let stats = provide { plasmaflow.dispatch.Registered([grant, jobs, inventory]),
+            plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: 1048576 }) } {
             let listener = plasmaflow.loopback.listen(.{ backlog: 2, timeout_ms: 5000 })?
             let port = listener.port()
             scope {
@@ -75,6 +77,7 @@ priv fn run_contract()
             }
         }
         verify_jobs()?
+        verify_reservation()?
         for run in [HANDOFF, UNCERTAIN] {
             let state = plasmaflow.api.Gateway.inspect(handle(run))?
             require(state.status == .Complete && state.output == .Some("42"), "missing committed result")?
@@ -98,11 +101,15 @@ priv fn exercise(port: u16, keys: std.sync.Channel<plasmaflow.transport.Credenti
             Failure { rule } => fail Failure { rule },
             error => fail Failure { rule: "worker RPC failed $error" },
         }
+        lost_grant(endpoint, key) catch {
+            Failure { rule } => fail Failure { rule },
+            error => fail Failure { rule: "coordination RPC failed $error" },
+        }
         typed_scenarios(endpoint, key, clock) catch {
             Failure { rule } => fail Failure { rule },
             error => fail Failure { rule: "typed worker RPC failed $error" },
         }
     }
     let actual = counts.with({ mut value => value })
-    require(actual == Counts { sends: 2, lookups: 2 }, "wrong provider effects")?
+    require(actual == Counts { sends: 3, lookups: 2 }, "wrong provider effects")?
 }

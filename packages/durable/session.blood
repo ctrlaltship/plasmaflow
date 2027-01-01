@@ -5,6 +5,7 @@ pub linear struct Session {
     priv run: plasmaflow.engine.Run,
     priv request: plasmaflow.api.Start,
     priv usage: Usage,
+    priv parent: Option<plasmaflow.api.Handle> = .None,
 }
 
 pub fn Session.close(move session: Session) {
@@ -13,6 +14,10 @@ pub fn Session.close(move session: Session) {
 }
 
 pub fn Session.fence(session: Session) -> plasmaflow.types.Fence { session.run.fence() }
+/// Once a remote lease has observed a parent, losing that registry row must
+/// stop new work even after the host has discarded its local projections.
+pub fn Session.parent(session: Session) -> Option<plasmaflow.api.Handle> { session.parent }
+
 pub fn Session.lineage(session: Session) -> u64 { session.run.lineage() }
 pub fn Session.start_request(session: Session) -> view plasmaflow.api.Start { session.request }
 pub fn Session.paused(session: Session) -> bool { session.run.paused() }

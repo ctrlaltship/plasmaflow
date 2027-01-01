@@ -1,0 +1,143 @@
+namespace plasmaflow.agent
+
+/// Bind a typed workflow or an explicit evidence policy. The handler borrows
+/// one live session and must respect both activation and provider budgets.
+pub service TurnHandler {
+    fn run(mut session: Session, budget: u64) -> Progress fails { plasmaflow.api.Error }
+}
+
+@derive(Copy, Eq)
+pub struct Activity {
+    pub handle: plasmaflow.api.Handle,
+    pub progress: Progress,
+}
+
+@derive(Copy, Eq)
+pub struct Turn {
+    pub next: Next,
+    pub run: Option<Activity> = .None,
+}
+
+@derive(Copy, Eq)
+pub struct TurnError {
+    pub cause: plasmaflow.api.Error,
+    pub handle: Option<plasmaflow.api.Handle> = .None,
+}
+
+priv fn invoke_handler(mut session: Session, budget: u64) -> (Progress, bool)
+    needs { TurnHandler, Halt } fails { plasmaflow.api.Error } {
+    if Halt.requested() { return (.{ reason: .Halted, activations: 0, dispatches: 0 }, false) }
+    let before = session.state.view.fence
+    let progress = TurnHandler.run(mut session, budget)?
+    if progress.activations > budget || progress.dispatches > budget { fail .Limit }
+    let advanced = progress.activations > 0 && session.state.view.fence != before
+    if progress.reason == .Yielded && !advanced { fail .Invalid }
+    (progress, advanced)
+}
+
+@derive(Copy, Eq)
+priv enum Completion { Release, Park, Retain(Next) }
+
+priv fn completion(session: Session, progress: Progress, policy: Policy, capacity: bool, stopping: bool)
+    -> Completion {
+    let coordinated = session.state.coordination.is_some()
+    if coordinated && progress.reason == .NeedsHandoff { return .Retain(.Suspended) }
+    if stopping { return .Release }
+    if policy.evidence is .Park(_) && progress.reason == .NeedsEvidence
+        && evidence_only(session) {
+        if !coordinated && capacity { return .Park }
+        if !coordinated || session.state.view.deadline_ms.is_none() || restricted(session) { return .Retain(.Suspended) }
+    }
+    if coordinated { return .Retain(next_work(session, progress, policy.poll_ms)) }
+    .Release
+}
+
+@derive(Copy, Eq)
+priv enum FollowUp { None, Remember(EvidenceWait), Revisit, CheckOnce }
+
+priv fn exposed(advanced: bool) -> FollowUp { if advanced { .Revisit } else { .CheckOnce } }
+
+priv fn run_handler(mut owner: Owner, move session: Session, capacity: bool = false)
+    -> (Progress, FollowUp)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { plasmaflow.api.Error } {
+    let held = move session
+    let (progress, advanced) = invoke_handler(mut held, owner.policy.budget) catch {
+        error => {
+            if !held.usable || error == .UnknownCommit || held.state.coordination.is_some() { held.close() }
+            else { held.release()? }
+            fail error
+        },
+    }
+    let stopping = Halt.requested() || progress.reason == .Halted
+    let ready = progress.reason == .NeedsEvidence && eligible_work(held)
+    match completion(held, progress, owner.policy, capacity, stopping) {
+        .Retain(next) => {
+            owner.work = if ready && advanced { .Now } else { next }
+            retain_owner(mut owner, move held)?
+        },
+        .Park => {
+            let wait = release_waiting(move held)?
+            if wait is .Some(entry) { return (progress, .Remember(entry)) }
+            return (progress, exposed(advanced))
+        },
+        .Release => {
+            owner.work = if stopping { .Stopped } else { .Idle }
+            held.release()?
+            if progress.reason == .Yielded { return (progress, .Revisit) }
+            if ready { return (progress, exposed(advanced)) }
+        },
+    }
+    (progress, .None)
+}
+
+priv fn attempt_claim(mut scheduler: Scheduler, mut owner: Owner, row: plasmaflow.store.Due) -> Option<Progress>
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { plasmaflow.api.Error } {
+    if waiting_for_evidence(mut scheduler, row.fence) { return .None }
+    // A worker can poll a registered program yet lack one run's current
+    // grant. Only a refused claim is skippable. Post-commit uncertainty
+    // and denials after acquisition still require an explicit decision.
+    let session = claim(scheduler.config, row, scheduler.policy.ttl_ms) catch {
+        plasmaflow.api.Error.Stale | plasmaflow.api.Error.Conflict
+        | plasmaflow.api.Error.Missing | plasmaflow.api.Error.Denied => return .None,
+        error => fail error,
+    }
+    owner.policy = scheduler.policy
+    let (progress, followup) = run_handler(mut owner, move session, evidence_capacity(scheduler))?
+    match followup {
+        .Remember(entry) => scheduler.parked.insert(entry.fence.run, entry),
+        .Revisit => wake_scan(mut scheduler.scan),
+        .CheckOnce => recheck_scan(mut scheduler.scan),
+        .None => (),
+    }
+    .Some(progress)
+}
+
+priv fn Scheduler.suspend(mut scheduler: Scheduler) needs { Halt } {
+    if Halt.requested() { scheduler.stop() }
+    else { scheduler.scan.next = .Suspended }
+}
+
+/// Borrow an empty slot for at most one page fetch, one claim and one handler.
+/// A coordinated session or excess evidence wait may remain in the slot.
+/// Its next wake belongs to the owner, independently of this queue cursor.
+pub fn Scheduler.turn(mut scheduler: Scheduler, mut owner: Owner) -> Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
+    if scheduler.next() == .Stopped { return .{ next: .Stopped } }
+    if owner.next() != .Idle { fail TurnError { cause: .Conflict, handle: owner.handle() } }
+    if Halt.requested() { scheduler.stop(); return .{ next: .Stopped } }
+    let selected = queue_candidate(mut scheduler) catch {
+        cause => { scheduler.suspend(); fail TurnError { cause } },
+    }
+    let .Some(row) = selected else { return .{ next: scheduler.next() } }
+    let handle = plasmaflow.api.Handle { run: row.fence.run, program: row.fence.program }
+    let result = attempt_claim(mut scheduler, mut owner, row) catch {
+        cause => {
+            owner.work = .Idle
+            scheduler.suspend()
+            fail TurnError { cause, handle: .Some(handle) }
+        },
+    }
+    if Halt.requested() || (result is .Some(progress) && progress.reason == .Halted) { scheduler.stop() }
+    let run: Option<Activity> = if result is .Some(progress) { .Some(.{ handle, progress }) } else { .None }
+    Turn { next: scheduler.next(), run }
+}

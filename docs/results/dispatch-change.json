@@ -1,0 +1,88 @@
+{
+  "compiler": "Blood 0.0.28",
+  "build": "release",
+  "host": "macOS arm64, Apple M4 Pro, shared",
+  "baseline": "d891d637ebf2f047df37276aeb364c505cbcf635",
+  "command": "blood run dispatchcachecheck.main --release --frozen",
+  "pairs": 10,
+  "samples_per_executable": 21,
+  "calls_per_batch": 16,
+  "total_timed_calls": 80640,
+  "candidate": "Worker format 2, parent binding on first discovery, 512-byte inline canonical comparison",
+  "order": "Baseline first in odd-numbered pairs. Candidate first in even-numbered pairs.",
+  "metrics": "Times are per-process medians and nearest-rank p95 of 21 per-call batch averages. Allocation statistics are per-process medians per call.",
+  "workloads": [
+    {
+      "steps": 4, "workload": "Read", "mode": "uncached",
+      "baseline": {"median_ns": [9041, 9674, 9669, 9601, 9674, 17612, 9773, 9552, 9684, 9739], "p95_ns": [24828, 9802, 9846, 27604, 18031, 32815, 23830, 9724, 9877, 22947], "median_allocations": 34, "median_allocated_bytes": 14973},
+      "candidate": {"median_ns": [9703, 9750, 9747, 9776, 9679, 9640, 9632, 9950, 9078, 9187], "p95_ns": [10088, 54252, 31171, 10908, 25237, 14966, 21966, 28955, 9143, 41148], "median_allocations": 27, "median_allocated_bytes": 13381},
+      "candidate_faster_pairs": 4
+    },
+    {
+      "steps": 4, "workload": "Read", "mode": "cached",
+      "baseline": {"median_ns": [1885, 1976, 1989, 1984, 2007, 1895, 2018, 1974, 2002, 2039], "p95_ns": [2117, 2026, 2046, 4914, 3765, 3716, 3770, 2028, 2054, 3625], "median_allocations": 3, "median_allocated_bytes": 1133},
+      "candidate": {"median_ns": [2007, 2000, 2007, 1924, 1987, 1960, 1955, 2023, 1851, 1885], "p95_ns": [2054, 3731, 2041, 2270, 3679, 2096, 2007, 11283, 1890, 3737], "median_allocations": 2, "median_allocated_bytes": 1061},
+      "candidate_faster_pairs": 5
+    },
+    {
+      "steps": 4, "workload": "Page", "mode": "uncached",
+      "baseline": {"median_ns": [9679, 10200, 10244, 10348, 10153, 9651, 10356, 10320, 10237, 10260], "p95_ns": [19822, 10473, 12893, 21307, 10190, 29963, 68432, 38625, 10283, 10640], "median_allocations": 35, "median_allocated_bytes": 16905},
+      "candidate": {"median_ns": [10182, 10044, 10278, 9690, 10322, 10138, 10041, 10166, 9513, 18411], "p95_ns": [15382, 26070, 42713, 10466, 21799, 27658, 10080, 10234, 9669, 585140], "median_allocations": 28, "median_allocated_bytes": 15249},
+      "candidate_faster_pairs": 5
+    },
+    {
+      "steps": 4, "workload": "Page", "mode": "cached",
+      "baseline": {"median_ns": [2479, 2585, 2630, 2606, 2562, 2476, 2643, 2638, 2598, 2614], "p95_ns": [11411, 2619, 2682, 5200, 2593, 5875, 2841, 24455, 2640, 2648], "median_allocations": 4, "median_allocated_bytes": 3065},
+      "candidate": {"median_ns": [2458, 2294, 2445, 2315, 2440, 2416, 2388, 2419, 2257, 2476], "p95_ns": [2492, 2450, 4638, 2497, 3005, 2708, 2419, 2440, 2286, 4638], "median_allocations": 3, "median_allocated_bytes": 2929},
+      "candidate_faster_pairs": 10
+    },
+    {
+      "steps": 4, "workload": "Append", "mode": "uncached",
+      "baseline": {"median_ns": [21104, 22575, 22658, 23398, 22414, 21276, 23932, 22669, 22677, 22468], "p95_ns": [23333, 23106, 42570, 49416, 22825, 21781, 67265, 43104, 23187, 22945], "median_allocations": 80, "median_allocated_bytes": 43978},
+      "candidate": {"median_ns": [22703, 21184, 22546, 21375, 22382, 22351, 22466, 22421, 21236, 22653], "p95_ns": [44411, 24869, 44388, 43151, 322091, 22984, 119588, 22536, 22914, 190250], "median_allocations": 66, "median_allocated_bytes": 40214},
+      "candidate_faster_pairs": 7
+    },
+    {
+      "steps": 4, "workload": "Append", "mode": "cached",
+      "baseline": {"median_ns": [3583, 3828, 3843, 3888, 3783, 3575, 3864, 3841, 3838, 3789], "p95_ns": [3690, 3869, 8479, 8013, 3825, 3611, 34809, 3885, 3903, 3815], "median_allocations": 8, "median_allocated_bytes": 4707},
+      "candidate": {"median_ns": [3817, 3528, 3744, 3541, 3755, 3718, 3747, 3692, 3489, 3757], "p95_ns": [7328, 4437, 7572, 3726, 4213, 3763, 42481, 3747, 3588, 4132], "median_allocations": 7, "median_allocated_bytes": 4443},
+      "candidate_faster_pairs": 8
+    },
+    {
+      "steps": 256, "workload": "Read", "mode": "uncached",
+      "baseline": {"median_ns": [347734, 371093, 371179, 449414, 370700, 372388, 371531, 376815, 373460, 370328], "p95_ns": [348679, 1240015, 407286, 581622, 371526, 573778, 3781322, 894294, 1730734, 4998067], "median_allocations": 1314, "median_allocated_bytes": 743234},
+      "candidate": {"median_ns": [369333, 368455, 370151, 363018, 418635, 368440, 367614, 369494, 349302, 372718], "p95_ns": [467044, 421195, 686276, 380182, 755414, 692307, 375338, 1222296, 5107729, 1269440], "median_allocations": 1055, "median_allocated_bytes": 675114},
+      "candidate_faster_pairs": 7
+    },
+    {
+      "steps": 256, "workload": "Read", "mode": "cached",
+      "baseline": {"median_ns": [1908, 2059, 2036, 2072, 2000, 2046, 2033, 2093, 2067, 2002], "p95_ns": [1940, 2223, 2223, 4273, 2052, 2851, 2390, 2278, 2187, 2226], "median_allocations": 3, "median_allocated_bytes": 1138},
+      "candidate": {"median_ns": [2078, 2002, 2013, 2002, 2093, 2015, 2015, 2023, 1934, 2067], "p95_ns": [3130, 2062, 2226, 2072, 3424, 2065, 2072, 2098, 1997, 2291], "median_allocations": 2, "median_allocated_bytes": 1066},
+      "candidate_faster_pairs": 7
+    },
+    {
+      "steps": 256, "workload": "Page", "mode": "uncached",
+      "baseline": {"median_ns": [371854, 370747, 370895, 374851, 374557, 371447, 372140, 373164, 373114, 372398], "p95_ns": [373835, 3917494, 414760, 547770, 1101406, 416377, 3878653, 3595015, 1544317, 373520], "median_allocations": 1315, "median_allocated_bytes": 745181},
+      "candidate": {"median_ns": [368971, 371229, 352145, 349158, 371072, 370174, 367976, 369877, 347179, 370223], "p95_ns": [387854, 583231, 380739, 382929, 534729, 5340250, 469674, 5990015, 5049580, 10837799], "median_allocations": 1056, "median_allocated_bytes": 676997},
+      "candidate_faster_pairs": 9
+    },
+    {
+      "steps": 256, "workload": "Page", "mode": "cached",
+      "baseline": {"median_ns": [2645, 2653, 2653, 2651, 2677, 2638, 2627, 2653, 2666, 2651], "p95_ns": [2716, 3049, 2763, 2776, 2799, 2778, 2955, 2731, 2755, 2744], "median_allocations": 4, "median_allocated_bytes": 3085},
+      "candidate": {"median_ns": [2523, 2500, 2395, 2390, 2531, 2502, 2492, 2505, 2393, 2510], "p95_ns": [2612, 2630, 2622, 2617, 2898, 2612, 2596, 2572, 2497, 2802], "median_allocations": 3, "median_allocated_bytes": 2949},
+      "candidate_faster_pairs": 10
+    },
+    {
+      "steps": 256, "workload": "Append", "mode": "uncached",
+      "baseline": {"median_ns": [426135, 388791, 385010, 413554, 394630, 387507, 386205, 386697, 386976, 385981], "p95_ns": [516250, 595179, 501960, 684492, 826187, 1279153, 445820, 760734, 708265, 5429830], "median_allocations": 1358, "median_allocated_bytes": 941774},
+      "candidate": {"median_ns": [381854, 384544, 361994, 387070, 381054, 380760, 384153, 383114, 385138, 382515], "p95_ns": [436328, 393270, 644877, 867218, 1865882, 1626854, 1401072, 386117, 8572979, 383377], "median_allocations": 1092, "median_allocated_bytes": 871482},
+      "candidate_faster_pairs": 10
+    },
+    {
+      "steps": 256, "workload": "Append", "mode": "cached",
+      "baseline": {"median_ns": [3875, 3778, 3747, 3770, 3872, 3763, 3757, 3768, 3752, 3773], "p95_ns": [7864, 4000, 4067, 4093, 7781, 4153, 3986, 4088, 3877, 3864], "median_allocations": 8, "median_allocated_bytes": 14283},
+      "candidate": {"median_ns": [3677, 3750, 3562, 3791, 3718, 3723, 3729, 3747, 3721, 3742], "p95_ns": [3799, 3880, 4015, 8208, 3835, 4075, 4408, 3828, 3877, 3843], "median_allocations": 7, "median_allocated_bytes": 14019},
+      "candidate_faster_pairs": 9
+    }
+  ]
+}

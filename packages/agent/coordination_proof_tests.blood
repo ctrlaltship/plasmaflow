@@ -1,0 +1,168 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Gate { Request, Complete, Cancel }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum ResultKind {
+    Pending, Resolved, Lost, Expired, ChangedPending, Ownership, Steps, Phase, Grant, Start, Skipped,
+}
+
+@derive(Copy, Eq)
+priv struct Exchange { priv gate: Gate, priv result: ResultKind }
+
+priv fn waiting(gate: Gate) -> plasmaflow.tasks.State {
+    let state = ready()
+    state.view.status = if gate == .Cancel { .Cancelling } else { .Waiting }
+    state.coordination = if gate == .Request { .Some(.Request) } else { .Some(.Closing) }
+    move state
+}
+
+priv fn resolve_gate(mut state: plasmaflow.tasks.State, gate: Gate) {
+    state.view.fence.revision += 1
+    if gate == .Request {
+        state.view.steps += 1
+        state.view.status = .Ready
+        state.coordination = .Some(.Active)
+        return
+    }
+    state.lease = .None
+    state.coordination = .None
+    if gate == .Cancel {
+        state.view.status = .Cancelled
+    } else {
+        state.view.status = .Complete
+        state.view.output = .Some("42")
+    }
+}
+
+priv fn response_for(exchange: Exchange) -> plasmaflow.tasks.Receipt fails { plasmaflow.api.Error } {
+    let receipt = plasmaflow.tasks.Receipt { state: waiting(exchange.gate) }
+    match exchange.result {
+        .Pending => return move receipt,
+        .Lost => fail .UnknownCommit,
+        .Expired => { receipt.state.now_ms = EXPIRES; return move receipt },
+        .ChangedPending => { receipt.state.view.bytes += 1; return move receipt },
+        _ => (),
+    }
+    resolve_gate(mut receipt.state, exchange.gate)
+    match exchange.result {
+        .Ownership => { receipt.state.view.fence.epoch += 1 },
+        .Steps => { receipt.state.view.steps += 1 },
+        .Phase => { receipt.state = waiting(exchange.gate); receipt.state.view.fence.revision += 1 },
+        .Grant => { receipt.fresh = .Some(work()) },
+        .Start => { receipt.start = .Some(request()) },
+        .Skipped => { receipt.state.view.fence.revision += 1 },
+        _ => (),
+    }
+    move receipt
+}
+
+priv layer Coordinator(exchange: Exchange): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let rpc = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        if worker != WORKER || rpc.method != .Coordinate(fence()) { fail .Invalid }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(response_for(exchange)?))
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Decision { Progress, Blocked, Discarded, Invalid }
+
+priv fn accept_gate(exchange: Exchange) -> Decision needs { plasmaflow.api.Clock } fails { verify.Refused } {
+    let session = owner(waiting(exchange.gate)) catch { _ => fail verify.Refused {} }
+    defer session.close()
+    provide { Coordinator(exchange), Running, Unknown } {
+        let result = try slice(mut session, 1)
+        if result is .Err(_) {
+            if session.usable || !((try slice(mut session, 1)) is .Err(.Stale)) { return .Invalid }
+            return .Discarded
+        }
+        let .Ok(progress) = result else { return .Invalid }
+        if !session.usable || progress.dispatches != 0 { return .Invalid }
+        if progress.activations == 0 && progress.reason == .Blocked { return .Blocked }
+        if progress.activations == 1 && progress.reason is .Yielded | .Terminal { return .Progress }
+        .Invalid
+    }
+}
+
+@derive(Copy)
+priv struct WaitProtocol {}
+
+impl verify.Model<bool, Exchange> for WaitProtocol {
+    fn init(_spec: Self, mut out: Vec<bool>) { out.push(false) }
+    fn actions(_spec: Self, _prior: bool, mut out: Vec<Exchange>) {
+        for gate in Gate.values() {
+            for result in ResultKind.values() { out.push(.{ gate, result }) }
+        }
+    }
+    fn step(_spec: Self, prior: bool, _input: Exchange) -> Option<bool> { .Some(prior) }
+    fn check(_spec: Self, _state: bool, mut _violations: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Exchange> for WaitProtocol {
+    fn action_name(_spec: Self, input: Exchange) -> str { "${input.gate} ${input.result}" }
+}
+
+priv fn expected_decision(input: Exchange) -> Decision {
+    match input.result {
+        .Pending => .Blocked,
+        .Resolved => .Progress,
+        _ => .Discarded,
+    }
+}
+
+@derive(Copy)
+priv struct GateClient { priv trust: Option<ResultKind>, priv decision: Decision = .Invalid }
+
+impl verify.Sut<bool, Exchange> for GateClient {
+    fn reset(mut sut: Self) { sut.decision = .Invalid }
+    fn apply(mut sut: Self, input: Exchange) fails { verify.Refused } {
+        let delivered = input
+        if sut.trust == .Some(input.result) { delivered.result = .Resolved }
+        sut.decision = provide { At(100) } { accept_gate(delivered)? }
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for GateClient {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _prior: bool) { sut.decision = .Invalid }
+}
+
+priv fn prove_wait(trust: Option<ResultKind>) -> verify.Proof<Exchange> needs { std.test.Asserts } {
+    let spec = verify.spec<WaitProtocol, bool, Exchange>(WaitProtocol {})
+    let found = spec.try_explore(.{ name: "remote coordination turns" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 33, depth: 1, .. } }
+    let client = GateClient { trust }
+    spec.try_refine_out(
+        found.space, mut client, .{ name: "worker wait" },
+        { state => state },
+        { _prior, input, sut => sut.decision == expected_decision(input) },
+    )
+}
+
+test "a pending coordinator yields, a passive successor advances and an uncertain reply invalidates" {
+    prove_wait(.None).assert_proved()
+}
+
+test "a task grant, a changed owner or a lost wait acknowledgment cannot resolve a gate" {
+    for fault in [ResultKind.Grant, .Ownership, .Lost] {
+        verify.breaks("wait", prove_wait(.Some(fault)), kind: .Some(.ConformOutput)).assert_caught()
+    }
+}
+
+test "ordinary state omits coordination and a lease renewal cannot change it" {
+    assert !std.json.encode(ready()).contains("coordination")
+    let state = waiting(.Request)
+    assert plasmaflow.codec.decode<plasmaflow.tasks.State>(std.json.encode(state), 2048)? == state
+    let changed = state.clone()
+    changed.coordination = .None
+    assert (try validate_lease(state, changed, .Renew(20))) is .Err(.Corrupt)
+    assert (try validate_coordinator_transition(state, changed, false)) is .Err(.Corrupt)
+    assert (try validate_coordination(state, .Finite)) is .Err(.Corrupt)
+    state.view.deadline_ms = .Some(0)
+    assert (try validate_state(state, request())) is .Err(.Corrupt)
+}

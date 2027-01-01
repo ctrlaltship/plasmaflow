@@ -60,18 +60,18 @@ priv fn valid_operation(request: plasmaflow.activation.Pending) -> bool {
         && request.operation.recovery == .Reconcile
 }
 
-priv fn receive(mut probe: Probe, worker: u64, read: bool, receipt: plasmaflow.tasks.Receipt) {
+priv fn receive(mut probe: Probe, worker: u64, method: plasmaflow.tasks.Method, receipt: plasmaflow.tasks.Receipt) {
     let target = receipt.state.view.fence
     if receipt.fresh is .Some(work) {
         probe.evidence.grants += 1
-        if read || !valid_operation(work) || work.dispatch != .Some(target) || work.cancelling
+        if !(method is .Act { .. }) || !valid_operation(work) || work.dispatch != .Some(target) || work.cancelling
             || work.identity.execution != target.revision || probe.grant.is_some() {
             probe.evidence.valid = false
         }
         probe.grant = .Some(.{ worker, target, identity: work.identity })
         probe.checked = false
-    } else if read && probe.grant is .Some(grant) {
-        probe.checked = worker == grant.worker && grant.target == target
+    } else if method is .Confirm(expected) && probe.grant is .Some(grant) {
+        probe.checked = worker == grant.worker && grant.target == expected && target == expected
             && receipt.state.pending is .Some(work) && !work.cancelling && work.identity == grant.identity
     }
 }

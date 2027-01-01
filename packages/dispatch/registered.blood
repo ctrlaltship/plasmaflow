@@ -17,6 +17,8 @@ pub struct Program {
     pub workflow: str,
     pub version: str,
     pub operations: Vec<Operation> = [],
+    pub coordination: Vec<Coordination> = [],
+    pub parallel: bool = false,
 }
 
 priv fn find(programs: Vec<Program>, worker: u64, program: u64)
@@ -64,19 +66,27 @@ pub layer Registered(programs: view Vec<Program>): Access {
         if !start.handle.matches(snapshot.base) { fail .WrongVersion }
         if decision is .Fail(claimed) && !snapshot.history.proves(claimed) { fail .Denied }
         if decision is .Request(step) {
-            if step.action is .Parallel(_) | .Coordinate(_) { fail .Denied }
+            if step.action is .Coordinate(request) { authorize_request(program, snapshot, request)? }
+            if step.action is .Parallel(body) { permit_group(program, start.limits, body)? }
             if step.action is .Call(operation) { permitted(program, operation)? }
         }
     }
 
+    fn parallel(worker: u64, start: plasmaflow.api.Start, task: Option<view plasmaflow.definition.Operation>)
+        fails { plasmaflow.api.Error } {
+        let program = registered(programs, worker, start)?
+        enable_group(program, start.limits)?
+        if task is .Some(operation) { permit_task(program, operation)? }
+    }
+
     fn operation(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending)
         fails { plasmaflow.api.Error } {
-        permitted(registered(programs, worker, start)?, pending.operation)?
+        permit_work(registered(programs, worker, start)?, start.limits, pending)?
     }
 
     fn reply(worker: u64, start: plasmaflow.api.Start, pending: plasmaflow.activation.Pending,
         outcome: plasmaflow.activation.Outcome) fails { plasmaflow.api.Error } {
-        permitted(registered(programs, worker, start)?, pending.operation)?
+        permit_work(registered(programs, worker, start)?, start.limits, pending)?
         if outcome is .Failed(cause) && !cause.reportable() { fail .Invalid }
         if outcome is .Confirmed(value) {
             plasmaflow.codec.validate(value) catch { _ => fail .Invalid }

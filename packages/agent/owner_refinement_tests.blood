@@ -1,0 +1,172 @@
+namespace plasmaflow.agent
+
+/// The lease runs from 100 through 199. A heartbeat at 150 extends it to 250.
+/// The workflow timer is later than either expiry.
+priv const OWNER_TTL: u64 = 100
+priv const HEARTBEAT: u64 = 150
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Moment { Early, Heartbeat, Expired, Halt }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Interruption { None, NewEpoch, Read, Renewal, Release }
+
+@derive(Copy, Eq)
+priv struct OwnerCase { priv moment: Moment, priv fault: Interruption, priv notified: bool }
+
+@derive(Eq)
+priv struct OwnerResult {
+    priv next: Next,
+    priv handle: Option<plasmaflow.api.Handle> = .None,
+    priv progress: Option<Progress> = .None,
+    priv failure: Option<TurnError> = .None,
+}
+
+@derive(Copy)
+priv struct OwnerModel {}
+
+impl verify.Named<OwnerCase> for OwnerModel {
+    fn action_name(_model: Self, item: OwnerCase) -> str {
+        "${item.moment} ${item.fault} notify=${item.notified}"
+    }
+}
+
+impl verify.Model<bool, OwnerCase> for OwnerModel {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+    fn actions(_model: Self, _prior: bool, mut out: Vec<OwnerCase>) {
+        for moment in Moment.values() {
+            for fault in Interruption.values() {
+                for notified in [true, false] { out.push(.{ moment, fault, notified }) }
+            }
+        }
+    }
+    fn step(_model: Self, prior: bool, _item: OwnerCase) -> Option<bool> { .Some(prior) }
+    fn check(_model: Self, _prior: bool, mut _broken: Vec<verify.FailureId>) {}
+}
+
+priv fn interruption(cause: plasmaflow.api.Error, next: Next = .Suspended) -> OwnerResult {
+    .{ next, failure: .Some(.{ cause, handle: .Some(target()) }) }
+}
+
+priv fn expected_owner(item: OwnerCase) -> OwnerResult {
+    if item.moment == .Halt {
+        if item.fault == .Release { return interruption(.UnknownCommit, .Stopped) }
+        return .{ next: .Stopped }
+    }
+    if item.moment == .Expired { return interruption(.Stale) }
+    if item.notified || item.moment == .Heartbeat {
+        if item.fault == .Read { return interruption(.UnknownCommit) }
+        if item.fault == .NewEpoch { return interruption(.Stale) }
+    }
+    if item.moment == .Heartbeat && item.fault == .Renewal { return interruption(.UnknownCommit) }
+    let at = if item.moment == .Heartbeat { EXPIRES } else { HEARTBEAT }
+    let result = OwnerResult { next: .At(at), handle: .Some(target()) }
+    if item.notified { result.progress = .Some(.{ reason: .Blocked, activations: 0, dispatches: 0 }) }
+    move result
+}
+
+priv fn owner_time(moment: Moment) -> u64 {
+    match moment { .Early => HEARTBEAT - 1, .Heartbeat => HEARTBEAT, .Expired => EXPIRES, .Halt => 100 }
+}
+
+priv fn parked() -> plasmaflow.tasks.State {
+    let state = ready()
+    state.coordination = .Some(.Active)
+    state.view.status = .Sleeping
+    state.view.deadline_ms = .Some(300)
+    move state
+}
+
+priv layer OwnerServer(fault: Interruption): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let rpc = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        let state = parked()
+        let receipt: plasmaflow.tasks.Receipt = match rpc.method {
+            .Read(handle) => {
+                if handle != target() { fail .Invalid }
+                if fault == .Read { fail .UnknownCommit }
+                if fault == .NewEpoch { state.view.fence.epoch += 1 }
+                restored(move state)
+            },
+            .Act { expected, action: .Lease(.Renew(ttl)) } => {
+                if expected != fence() || ttl != OWNER_TTL { fail .Invalid }
+                if fault == .Renewal { fail .UnknownCommit }
+                state.view.fence = successor(expected, false)?
+                state.now_ms = HEARTBEAT
+                state.lease = .Some(.{ worker, expires_ms: HEARTBEAT + ttl })
+                .{ state }
+            },
+            .Act { expected, action: .Lease(.Release) } => {
+                if expected != fence() { fail .Invalid }
+                if fault == .Release { fail .UnknownCommit }
+                state.view.fence = successor(expected, true)?
+                state.lease = .None
+                .{ state }
+            },
+            _ => fail .Invalid,
+        }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(move receipt))
+    }
+}
+
+@derive(Copy, Eq)
+priv enum OwnerDefect { None, DelayRenewal, Retry }
+
+priv struct OwnerProbe { priv defect: OwnerDefect, priv result: OwnerResult = .{ next: .Idle } }
+
+priv fn owner_result(item: OwnerCase, defect: OwnerDefect) -> OwnerResult fails { plasmaflow.api.Error } {
+    let slot = Owner.new()
+    defer slot.close()
+    slot.policy = .{ ttl_ms: OWNER_TTL, poll_ms: .None }
+    provide { At(100) } { retain_owner(mut slot, owner(parked())?)? }
+    if item.notified { slot.notify() }
+    if defect == .DelayRenewal { slot.renew_ms = EXPIRES }
+    let result = provide { At(owner_time(item.moment)), Running, OwnerServer(item.fault), Unknown, RunSlice } {
+        if item.moment == .Halt { provide { Stopped } { try slot.turn() } }
+        else { try slot.turn() }
+    }
+    if defect == .Retry && result is .Err(error) && error.cause == .UnknownCommit { slot.work = .Now }
+    let observed = OwnerResult { next: slot.next(), handle: slot.handle() }
+    match result {
+        .Err(error) => { observed.failure = .Some(error) },
+        .Ok(turn) => {
+            if turn.next != observed.next { fail .Corrupt }
+            if turn.run is .Some(activity) { observed.progress = .Some(activity.progress) }
+        },
+    }
+    move observed
+}
+
+impl verify.Snapshot<bool> for OwnerProbe {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.result = .{ next: .Idle } }
+}
+
+impl verify.Sut<bool, OwnerCase> for OwnerProbe {
+    fn reset(mut sut: Self) { sut.result = .{ next: .Idle } }
+    fn observe(_sut: Self) -> bool { false }
+    fn apply(mut sut: Self, item: OwnerCase) fails { verify.Refused } {
+        sut.result = owner_result(item, sut.defect) catch { _ => fail verify.Refused {} }
+    }
+}
+
+priv fn check_owner(defect: OwnerDefect) -> verify.Proof<OwnerCase> needs { std.test.Asserts } {
+    let spec = verify.spec<OwnerModel, bool, OwnerCase>(OwnerModel {})
+    let found = spec.try_explore(.{ name: "parked remote owner" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 40, depth: 1, .. } }
+    let probe = OwnerProbe { defect }
+    spec.try_refine_out(found.space, mut probe, .{ name: "heartbeat and recovery" },
+        { state => state }, { _state, item, sut => sut.result == expected_owner(item) })
+}
+
+test "a waiting lease renews without activating and drops authority on interruption" {
+    check_owner(.None).assert_proved()
+}
+
+test "postponing renewal and immediately retrying after reply loss violate owner scheduling" {
+    verify.breaks("no-heartbeat", check_owner(.DelayRenewal), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("retry", check_owner(.Retry), kind: .Some(.ConformOutput)).assert_caught()
+}

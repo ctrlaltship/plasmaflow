@@ -1,0 +1,120 @@
+namespace plasmaflow.agent
+
+priv fn validate_task_operation(operation: plasmaflow.definition.Operation) fails { plasmaflow.api.Error } {
+    if operation.retry.is_some() || operation.settle.is_some() { fail .Corrupt }
+    validate_operation(operation, .General)?
+}
+
+priv fn validate_group(group: plasmaflow.tasks.Group, view: plasmaflow.api.View, start: plasmaflow.api.Start)
+    fails { plasmaflow.api.Error } {
+    let width = start.limits.parallelism.to_u64()
+    let steps = start.limits.steps
+    if start.profile != .General || terminal(view.status) || width > plasmaflow.tasks.MAX_CLAIMS
+        || group.active > steps || group.claims.len() > width || group.claims.len() > group.active
+        || (group.active == 0 && !group.drive) { fail .Corrupt }
+    if group.drive && (view.paused || view.status != .Waiting) { fail .Corrupt }
+    let head = group.denied
+    if group.offer is .Some(offer) {
+        if head.is_some() { fail .Corrupt }
+        validate_task_operation(offer.operation)?
+        head = .Some(offer.id)
+    }
+    if head is .Some(id) && (view.paused || view.status == .Cancelling || id == 0 || id > steps
+        || group.claims.len() == width || group.active == group.claims.len()) { fail .Corrupt }
+    let previous: u64 = 0
+    for claim in group.claims {
+        if claim.id <= previous || claim.id > steps || claim.execution == 0 || claim.execution > view.fence.revision
+            || (view.status == .Cancelling && !claim.cancelling) { fail .Corrupt }
+        if head == .Some(claim.id) { fail .Corrupt }
+        previous = claim.id
+    }
+}
+
+priv fn task_execution(state: plasmaflow.tasks.State, id: u64) -> Option<plasmaflow.tasks.Claim> {
+    let .Some(group) = state.group else { return .None }
+    for claim in group.claims {
+        if claim.id == id { return .Some(claim) }
+    }
+    .None
+}
+
+priv fn matching_task(state: plasmaflow.tasks.State, id: u64, pending: plasmaflow.activation.Pending) -> bool {
+    let .Some(claim) = task_execution(state, id) else { return false }
+    let identity = pending.identity
+    identity.step == plasmaflow.activation.TASK_BASE + id && identity.run == state.view.fence.run
+        && identity.attempt == 1 && identity.execution == claim.execution && pending.cancelling == claim.cancelling
+}
+
+/// Only a successful claim can insert a running execution. Only its definitive
+/// observation can remove it. Compare ordered lists in one pass.
+priv fn preserves_claims(before: plasmaflow.tasks.State, after: plasmaflow.tasks.State,
+    inserted: u64, removed: u64) -> bool {
+    let prior = if before.group is .Some(old) { old.claims.len() } else { 0u64 }
+    let count = if after.group is .Some(next) { next.claims.len() } else { 0u64 }
+    let additions: u64 = if inserted != 0 { 1 } else { 0 }
+    let removals: u64 = if removed != 0 { 1 } else { 0 }
+    if prior + additions != count + removals { return false }
+    let .Some(old) = before.group else { return true }
+    let index: u64 = 0
+    for claim in old.claims {
+        if claim.id == removed { continue }
+        let .Some(next) = after.group else { return false }
+        if index < count && next.claims[index].id == inserted { index += 1 }
+        if index >= count { return false }
+        let current = next.claims[index]
+        if current.id != claim.id || current.execution != claim.execution
+            || (claim.cancelling && !current.cancelling) || (inserted != 0 && current != claim) { return false }
+        index += 1
+    }
+    true
+}
+
+priv fn validate_group_change(previous: plasmaflow.tasks.State, expected: Expected, next: plasmaflow.tasks.State)
+    fails { plasmaflow.api.Error } {
+    let inserted: u64 = 0
+    let removed: u64 = 0
+    if expected is .ClaimTask(id) { inserted = id }
+    if expected is .ReportTask(identity) {
+        removed = identity.step - plasmaflow.activation.TASK_BASE
+        let .Some(claim) = task_execution(previous, removed) else { fail .Corrupt }
+        if identity.run != previous.view.fence.run || identity.attempt != 1
+            || identity.execution != claim.execution { fail .Corrupt }
+    }
+    if !preserves_claims(previous, next, inserted, removed) { fail .Corrupt }
+    if !(expected is .ClaimTask(_) | .ReportTask(_) | .DriveGroup) { return }
+    if previous.view.paused || next.view.paused || next.pending != previous.pending
+        || next.retry != previous.retry || next.deferred != previous.deferred { fail .Corrupt }
+    if expected is .DriveGroup {
+        let .Some(group) = previous.group else { fail .Corrupt }
+        if !group.drive || next.view.status != .Ready || next.view.steps != previous.view.steps + 1 { fail .Corrupt }
+        return
+    }
+    if next.view.steps != previous.view.steps || next.view.deadline_ms != previous.view.deadline_ms { fail .Corrupt }
+    if next.view.status != previous.view.status && !(expected is .ReportTask(_) && terminal(next.view.status)) {
+        fail .Corrupt
+    }
+}
+
+priv fn validate_claim(id: u64, previous: plasmaflow.tasks.State, receipt: plasmaflow.tasks.Receipt)
+    fails { plasmaflow.api.Error } {
+    let .Some(group) = previous.group else { fail .Corrupt }
+    let .Some(offer) = group.offer else { fail .Corrupt }
+    let .Some(current) = receipt.state.group else { fail .Corrupt }
+    let .Some(work) = receipt.fresh else { fail .Corrupt }
+    let fence = receipt.state.view.fence
+    if offer.id != id || offer.operation != work.operation || group.active != current.active
+        || group.drive != current.drive || work.dispatch != .Some(fence) || work.cancelling
+        || work.identity.execution != fence.revision || !matching_task(receipt.state, id, work) { fail .Corrupt }
+}
+
+/// Changing a grant may redact or restore a body even on lease release.
+/// Neither the queue identity nor any execution may change with the grant.
+priv fn same_queue(before: Option<plasmaflow.tasks.Group>, after: Option<plasmaflow.tasks.Group>) -> bool {
+    if before == after { return true }
+    if !preserves_group(before, after) { return false }
+    let .Some(prior) = before else { return false }
+    let .Some(next) = after else { return false }
+    if prior.offer is .Some(offer) { return next.denied == .Some(offer.id) }
+    if next.offer is .Some(offer) { return prior.denied == .Some(offer.id) }
+    false
+}

@@ -1,0 +1,87 @@
+namespace checkedagentcheck
+
+/// A notification can land on the previous scan's empty suffix. Bound the
+/// next visit to that suffix and one fresh page, without resetting the cursor.
+priv fn next_turn(mut scheduler: plasmaflow.agent.Scheduler, programs: plasmaflow.catalog.Registry,
+    run: u64, pending: plasmaflow.checkedagent.PendingPolicy) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let owner = plasmaflow.agent.Owner.new()
+    defer owner.close()
+    scheduler.notify()
+    provide { plasmaflow.checkedagent.Turns(programs, pending) } {
+        for _ in 0..2 {
+            let turn = scheduler.turn(mut owner) catch { error => fail error.cause }
+            require(owner.handle().is_none(), "checked run kept an idle lease")?
+            if turn.run is .Some(activity) {
+                require(activity.handle == handle(run), "unexpected checked workflow")?
+                return activity.progress
+            }
+        }
+    }
+    fail Failure { rule: "checked turn made no progress" }
+}
+
+priv fn checked_scheduler() -> plasmaflow.agent.Scheduler fails { plasmaflow.api.Error } {
+    plasmaflow.agent.Scheduler.new(config(), .{ queue_page_size: 1, budget: 1, poll_ms: .None })?
+}
+
+priv fn cancel_turn(programs: plasmaflow.catalog.Registry)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let scheduler = checked_scheduler()?
+    let closed = next_turn(mut scheduler, programs, CANCELLED, .Reconcile)?
+    require(closed.reason == .Terminal && closed.dispatches == 0, "cancellation authorized another attempt")?
+}
+
+priv fn expect_denied(mut scheduler: plasmaflow.agent.Scheduler, programs: plasmaflow.catalog.Registry)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let _ = next_turn(mut scheduler, programs, SCHEDULED, .Reconcile) catch {
+        plasmaflow.api.Error.Denied => return,
+        error => fail error,
+    }
+    fail Failure { rule: "revoked owner resumed the workflow" }
+}
+
+priv fn refuse_generic_lookup()
+    needs { plasmaflow.transport.Workers, plasmaflow.agent.Halt, plasmaflow.api.Clock,
+        plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let queue = plasmaflow.agent.poll(config(), 1)?
+    require(queue.len() == 1 && queue[0].fence.run == SCHEDULED, "missing parked review")?
+    let session = plasmaflow.agent.claim(config(), queue[0], TTL_MS)?
+    let result = try plasmaflow.agent.reconcile(mut session, 1)
+    session.release()?
+    require(result is .Err(.Denied), "generic reconciliation bypassed checked admission")?
+}
+
+priv fn scheduled_review(programs: plasmaflow.catalog.Registry, effects: std.sync.Mutex<Effects>)
+    needs { plasmaflow.transport.Workers, plasmaflow.placement.Inventory, plasmaflow.agent.Halt,
+        plasmaflow.api.Clock, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let scheduler = checked_scheduler()?
+    let started = next_turn(mut scheduler, programs, SCHEDULED, .Park)?
+    require(started.reason == .NeedsEvidence && started.dispatches == 1, "review did not park")?
+    let before = effects.with({ mut state => state })
+    refuse_generic_lookup()?
+    let parked = next_turn(mut scheduler, programs, SCHEDULED, .Park)?
+    require(parked.reason == .NeedsEvidence && parked.dispatches == 0, "parked review dispatched")?
+    require(effects.with({ mut state => state }) == before, "park policy looked up a provider")?
+
+    require(scheduler.notify_evidence(handle(SCHEDULED)), "missing parked review fence")?
+    let lost = next_turn(mut scheduler, programs, SCHEDULED, .Reconcile)?
+    require(lost.reason == .NeedsEvidence && lost.dispatches == 0, "revoked receipt granted a retry")?
+    let revoked = effects.with({ mut state => state })
+    require(revoked.revoked && revoked.lookups == before.lookups + 1, "missing revoked lookup")?
+    require(scheduler.notify_evidence(handle(SCHEDULED)), "missing fence after inconclusive lookup")?
+    expect_denied(mut scheduler, programs)?
+    require(scheduler.next() == .Suspended, "missing suspension after revocation")?
+    require(effects.with({ mut state => state }) == revoked, "revocation did not isolate the provider")?
+
+    effects.with({ mut state => { state.revoked = false } })
+    scheduler.resume()
+    let retry = next_turn(mut scheduler, programs, SCHEDULED, .Reconcile)?
+    require(retry == plasmaflow.agent.Progress { reason: .Yielded, activations: 1, dispatches: 1 },
+        "restored grant failed to dispatch exactly one fresh retry")?
+    let done = next_turn(mut scheduler, programs, SCHEDULED, .Park)?
+    require(done.reason == .Terminal && done.dispatches == 0, "retry result was not replayed")?
+}

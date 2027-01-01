@@ -125,8 +125,8 @@ priv layer Delivery(item: Case): plasmaflow.transport.Workers {
                 if submitted != action(item.intent) || expected != fence() { fail .Invalid }
                 if item.fault == .Lost { fail .UnknownCommit }
             },
-            .Read(handle) => {
-                if handle != target() { fail .Invalid }
+            .Confirm(expected) => {
+                if expected != receipt.state.view.fence { fail .Invalid }
                 receipt.fresh = .None
                 receipt.start = .Some(request())
                 if item.fault == .ChangedRead { receipt.state.view.fence.revision += 1 }

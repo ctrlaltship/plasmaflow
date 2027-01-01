@@ -1,0 +1,90 @@
+namespace remotecoordinationcheck
+
+priv fn submit(key: u64, move action: plasmaflow.coordination.Action) -> plasmaflow.coordination.Ack
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let log = coordinator()?
+    log.submit(.{ key, at_ms: NOW, action }) catch { error => fail Failure { rule: "host action failed ($error)" } }
+}
+
+/// The same parked acquisition survives renewal. A different coordinator
+/// writer releases its ticket, so the next turn must read the new suffix.
+priv fn contend() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    let peer = plasmaflow.coordination.Owner { handle: .{ run: 8, program: 102 }, epoch: 0 }
+    let prior = submit(1, .Acquire(.{ owner: peer, scope: .Shared, name: INVENTORY, expires_ms: INITIAL_MS }))?
+    launch(.Fulfil)?
+    let session = claim(config())?
+    defer session.close()
+    let progress = drive(mut session)?
+    require(progress.reason == .Blocked && progress.dispatches == 0 && session.state().view.steps == 0,
+        "contender entered the lock body")?
+    parked(mut session, .Request)?
+    session.renew(TTL * 2)?
+    parked(mut session, .Request)?
+    let before = coordinator()?
+    let owner = plasmaflow.coordination.Owner { handle: parent(), epoch: session.state().view.fence.epoch }
+    let ticket = plasmaflow.coordination.Token { owner, ticket: before.revision() }
+    require(before.position(ticket) == .Some(.Waiting), "parked acquisition did not retain its position")?
+    let _ = submit(2, .Release(.{ owner: peer, ticket: prior.revision }))?
+    require(drive(mut session, 1)?.reason == .Yielded && coordinator()?.position(ticket) == .Some(.Held),
+        "promoted reservation acquired another ticket")?
+    cancel()?
+    let cancelled = plasmaflow.agent.read(config(), parent())?
+    defer cancelled.close()
+    require(drive(mut cancelled)?.reason == .Terminal && coordinator()?.drained(parent()),
+        "cancellation retained the promoted reservation")?
+}
+
+/// A failed append before the run moves is a refusal. A failed coordinator
+/// append after that exact transition requires inspecting the committed lease.
+priv fn interrupted_replacement()
+    -> plasmaflow.agent.Session needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+        plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access }
+    fails { plasmaflow.api.Error, Failure } {
+    let candidate = config(SECOND)
+    let rows = plasmaflow.agent.poll(candidate, 1)?
+    require(rows.len() == 1, "replacement was not eligible")?
+    for stream in [parent().run, 0u64] {
+        let result = provide { journalfaults.Interrupt(.Run(stream), .Before), plasmaflow.dispatch.Host } {
+            try plasmaflow.agent.claim(candidate, rows[0], TTL)
+        }
+        let expected: plasmaflow.api.Error = if stream == 0 { .UnknownCommit } else { .Unavailable }
+        match move result {
+            .Ok(owner) => {
+                owner.close()
+                fail Failure { rule: "unexpected claim acknowledgment" }
+            },
+            .Err(error) => require(error == expected, "interrupted lease classified as $error")?,
+        }
+    }
+    let recovered = plasmaflow.agent.read(candidate, parent())?
+    errdefer recovered.close()
+    require(recovered.state().view.fence.epoch == rows[0].fence.epoch + 1,
+        "inspection did not recover the one committed takeover")?
+    move recovered
+}
+
+priv fn replace_after_expiry(interrupted: bool) needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.worker.Operations, plasmaflow.agent.Halt, plasmaflow.store.Journal,
+    plasmaflow.store.Queue, plasmaflow.api.Gateway, plasmaflow.dispatch.Access }
+    fails { plasmaflow.api.Error, Failure } {
+    launch(.Fulfil)?
+    let due = plasmaflow.agent.poll(config(), 1)?
+    require(due.len() == 1, "missing short lease candidate")?
+    let holder = plasmaflow.agent.claim(config(), due[0], 1)?
+    defer holder.close()
+    require(drive(mut holder, 4)?.reason == .Yielded && coordinator()?.deadline() == .Some(EXTENDED_MS),
+        "short lease did not enter the protected body")?
+    provide { Time(NOW + 1), plasmaflow.durable.TimedGateway, plasmaflow.dispatch.Host } {
+        let successor = if interrupted { interrupted_replacement()? } else { claim(config(SECOND))? }
+        defer successor.close()
+        require((try drive(mut successor)) is .Err(.Stale), "replacement entered another worker's lock body")?
+        require(coordinator()?.deadline().is_none(), "replacement retained an expired worker's lock")?
+        require((try drive(mut holder)) is .Err(.Stale), "expired worker sent work")?
+        cancel()?
+        let cancelled = plasmaflow.agent.read(config(SECOND), parent())?
+        defer cancelled.close()
+        require(drive(mut cancelled)?.reason == .Terminal && coordinator()?.drained(parent()),
+            "expired lease prevented parent cleanup")?
+    }
+}

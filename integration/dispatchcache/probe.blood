@@ -86,6 +86,9 @@ priv layer Probe(data: view Prefixes, log: view std.sync.Mutex<Trace>):
     fn propose(_worker: u64, _start: plasmaflow.api.Start, _snapshot: plasmaflow.activation.Snapshot,
         _decision: plasmaflow.definition.Decision) fails { plasmaflow.api.Error } { fail .Denied }
 
+    fn parallel(_worker: u64, _start: plasmaflow.api.Start, _task: Option<view plasmaflow.definition.Operation>)
+        fails { plasmaflow.api.Error } { fail .Denied }
+
     fn operation(_worker: u64, _start: plasmaflow.api.Start, _pending: plasmaflow.activation.Pending)
         fails { plasmaflow.api.Error } { fail .Denied }
 

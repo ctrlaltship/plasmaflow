@@ -1,0 +1,33 @@
+namespace plasmaflow.agent
+
+test "a decision cannot substitute an old revision and refusal sends no RPC" {
+    provide { Running, Lost, Unknown, At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        assert session.start_request() == request()
+        let refused = try drive_decisions(mut session, 1, { _snapshot => .Err(.Denied) })
+        assert refused is .Err(.Denied)
+        let stale = try drive_decisions(mut session, 1, { snapshot =>
+            let base = snapshot.base
+            base.revision -= 1
+            .Ok(.{ base, decision: .Return("42") })
+        })
+        assert stale is .Err(.Stale)
+        assert session.snapshot()?.base == fence()
+        assert session.state() == ready()
+    }
+}
+
+test "a recovered snapshot cannot reuse an uncertain or expired session" {
+    provide { Running, Lost, At(100) } {
+        let state = ready()
+        state.view.steps = 1
+        let session = owner(move state)?
+        defer session.close()
+        assert (try session.snapshot()) is .Err(.UnknownCommit)
+        assert (try session.snapshot()) is .Err(.Stale)
+        let expired = owner(pending())?
+        defer expired.close()
+        provide { At(EXPIRES) } { assert (try expired.snapshot()) is .Err(.Stale) }
+    }
+}

@@ -1,0 +1,31 @@
+namespace plasmaflow.coordination
+
+@derive(Copy, Eq)
+pub enum Readiness { Absent, Managed(Option<plasmaflow.api.Handle>), Blocked }
+
+/// A launch may already exist in the run journal while its authorization is
+/// still unresolved. Cancellation permits cleanup only after gateway delivery.
+pub fn Session.readiness(coordinator: Session, session: plasmaflow.durable.Session) -> Readiness {
+    readiness_for(coordinator, session.start_request().handle, session.status(), session.parent())
+}
+
+priv fn readiness_for(coordinator: Session, handle: plasmaflow.api.Handle, status: plasmaflow.api.Status,
+    expected: Option<plasmaflow.api.Handle>) -> Readiness {
+    let .Some(run) = coordinator.runs.get_view(handle.run) else {
+        if expected.is_some() { return .Blocked }
+        return .Absent
+    }
+    let state = run.state
+    if state.owner.handle != handle || !(state.phase is .Running | .External) { return .Blocked }
+    if state.cancellation_ms.is_some() && status != .Cancelling { return .Blocked }
+    let parent: Option<plasmaflow.api.Handle> = .None
+    if state.parent is .Some(link) { parent = .Some(link.parent) }
+    if expected.is_some() && expected != parent { return .Blocked }
+    .Managed(parent)
+}
+
+/// A missing stream avoids constructing a projection. Never memoize this
+/// negative observation across requests, even for an existing lease.
+pub fn present() -> bool needs { plasmaflow.store.Journal } fails { Error } {
+    head()?.revision != 0
+}

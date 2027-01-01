@@ -1,0 +1,37 @@
+namespace plasmaflow.tasks
+
+/// A snapshot lists committed executions only. Queued work contributes a
+/// count and the first concrete offer, regardless of the size of the queue.
+pub const MAX_CLAIMS: u64 = 256
+
+@derive(Eq, std.Json)
+pub struct Group {
+    pub active: u64,
+    pub offer: Option<Offer>,
+    pub claims: Vec<Claim>,
+    pub drive: bool,
+    /// The queue head is visible by ID only when this worker lacks its operation grant.
+    @std.Json(omit_empty)
+    pub denied: Option<u64> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Offer {
+    pub id: u64,
+    pub operation: plasmaflow.definition.Operation,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Claim {
+    pub id: u64,
+    pub execution: u64,
+    pub cancelling: bool,
+}
+
+/// A lookup returns one full obligation at a leased fence and no send grant.
+@derive(Eq, std.Json)
+pub struct Task {
+    pub fence: plasmaflow.types.Fence,
+    pub now_ms: u64,
+    pub pending: plasmaflow.activation.Pending,
+}

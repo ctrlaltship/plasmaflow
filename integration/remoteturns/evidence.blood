@@ -1,0 +1,108 @@
+namespace remoteturncheck
+
+/// A provider receipt explicitly requested by the caller. The fixture
+/// confirms the existing operation and never authorizes another send.
+priv layer Settle: plasmaflow.agent.TurnHandler
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+        plasmaflow.agent.Halt, plasmaflow.worker.Operations } {
+    fn run(mut session: plasmaflow.agent.Session, budget: u64) -> plasmaflow.agent.Progress
+        fails { plasmaflow.api.Error } {
+        if session.state().pending.is_some() {
+            if plasmaflow.agent.reconcile(mut session, budget)? != 0 { fail .Corrupt }
+        } else {
+            plasmaflow.agent.reconcile_task(mut session, 1)?
+        }
+        provide { Reports } { plasmaflow.agent.TurnHandler.run(mut session, budget)? }
+    }
+}
+
+priv fn awaiting(run: u64) needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let request = start(run, .Send)
+    request.limits.administrative_bytes = .Some(1024)
+    let _ = plasmaflow.api.Gateway.launch(request)?
+}
+
+priv fn stable_passes(mut scheduler: plasmaflow.agent.Scheduler, probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    let first = plasmaflow.api.Gateway.inspect(handle(1))?
+    let second = plasmaflow.api.Gateway.inspect(handle(2))?
+    let before = snapshot(probe)
+    for pass in 1..33 {
+        set_time(probe, START + pass)
+        if pass % 2 == 0 { scheduler.notify() }
+        idle(mut scheduler, .Now)?
+        idle(mut scheduler, .Now)?
+        idle(mut scheduler, .At(START + pass + 1))?
+    }
+    let after = snapshot(probe)
+    require(before.sends == 2 && before.releases == 2, "wrong initial evidence obligations")?
+    require(after.calls - before.calls == after.polls - before.polls, "stable pass issued a mutation")?
+    require(plasmaflow.api.Gateway.inspect(handle(1))? == first, "first pending run spent its budget")?
+    require(plasmaflow.api.Gateway.inspect(handle(2))? == second, "second pending run spent its budget")?
+}
+
+priv fn cancel(run: u64) needs { plasmaflow.api.Gateway, plasmaflow.api.Clock } fails { plasmaflow.api.Error } {
+    let current = plasmaflow.api.Gateway.inspect(handle(run))?
+    let _ = plasmaflow.api.Gateway.send(.{
+        key: 1, at_ms: plasmaflow.api.Clock.now_ms(), request: .{ expected: current.fence, command: .Cancel },
+    })?
+}
+
+priv fn evidence_budget(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    awaiting(1)?
+    awaiting(2)?
+    launch(3, .Return)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), .{ queue_page_size: 1, poll_ms: .Some(1) })?
+    let _ = expect(mut scheduler, 1, .NeedsEvidence)?
+    let _ = expect(mut scheduler, 2, .NeedsEvidence)?
+    let _ = expect(mut scheduler, 3, .Terminal)?
+    idle(mut scheduler, .At(START + 1))?
+    stable_passes(mut scheduler, probe)?
+    require(!scheduler.notify_evidence(.{ run: 2, program: PROGRAM + 1 }), "woke another program")?
+    require(scheduler.notify_evidence(handle(2)), "lost targeted wake")?
+    require(!scheduler.notify_evidence(handle(2)), "repeated an evidence notice")?
+    idle(mut scheduler, .Now)?
+    provide { Settle } { let _ = expect(mut scheduler, 2, .Terminal)? }
+    complete(2)?
+    let later = snapshot(probe).now_ms + 1
+    idle(mut scheduler, .At(later))?
+    let rows = plasmaflow.agent.poll(config(PEER), 1)?
+    require(rows.len() == 1 && rows[0].fence.run == 1, "peer could not recover a parked run")?
+    let peer = plasmaflow.agent.claim(config(PEER), rows[0], LEASE_MS)?
+    peer.release()?
+    scheduler.notify()
+    let _ = expect(mut scheduler, 1, .NeedsEvidence)?
+    idle(mut scheduler, .At(later))?
+    cancel(1)?
+    scheduler.notify()
+    provide { Settle } { let _ = expect(mut scheduler, 1, .Terminal)? }
+    require(plasmaflow.api.Gateway.inspect(handle(1))?.status == .Cancelled, "blocked cancellation cleanup")?
+    require(snapshot(probe).sends == 2, "a notification retried a send")?
+    complete(3)?
+}
+
+priv fn evidence_capacity(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    awaiting(1)?
+    awaiting(2)?
+    launch(3, .Return)?
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), .{ evidence: .Park(1), ttl_ms: LEASE_MS })?
+    let _ = expect(mut scheduler, 1, .NeedsEvidence)?
+    let slot = claim_owner(mut scheduler, 2, .NeedsEvidence)?
+    while_full(mut scheduler, mut slot, probe) catch { error => { slot.close(); fail error } }
+    slot.release()?
+    require(snapshot(probe).releases == 2, "overflow lease was not explicitly released")?
+    complete(3)?
+}
+
+priv fn while_full(mut scheduler: plasmaflow.agent.Scheduler, mut slot: plasmaflow.agent.Owner,
+    probe: std.sync.Mutex<Record>) needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure } {
+    wait_suspended(mut slot, probe)?
+    let _ = expect(mut scheduler, 3, .Terminal)?
+    require(snapshot(probe).releases == 1 && scheduler.notify_evidence(handle(1)), "full cursor evicted a wait")?
+}
