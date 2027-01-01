@@ -143,3 +143,36 @@ test "timer admission, pause, handoff, cancellation and wake refine one portable
         }
     }
 }
+
+/// A pending background claim takes the immediate queue position. It
+/// must not let an invalid timer through, then strand the claim when the
+/// clock becomes the next source of work.
+test "a ready background task cannot hide an unrepresentable deadline" {
+    let run = plasmaflow.engine.Run.admitted(1, 1, .{})
+    defer run.close()
+    let instruction = plasmaflow.parallel.Instruction.Start(.{
+        name: "audit", input: "null", recovery: .Repeatable,
+    })
+    let start = run.prepare(run.fence(), 0, .Propose(.Request(.{
+        name: "background", action: .Parallel(std.json.encode(instruction)),
+    })))?
+    let initial = start.target()
+    run.restore(move start, initial)?
+    let .Some(id) = run.next_claim() else { assert false; return }
+
+    let invalid = request(.Absolute, .OutsideStorage)
+    assert (try run.prepare(initial, 0, move invalid)) is .Err(.DeadlineOverflow)
+    assert run.fence() == initial && run.next_claim() == .Some(id)
+
+    let valid = run.prepare(initial, 0, request(.Absolute, .Arm))?
+    assert valid.wake_at() == .Some(0)
+    let parked = valid.target()
+    run.restore(move valid, parked)?
+    assert run.deadline() == .Some(last()) && run.wake_at() == .Some(0)
+
+    let claimed = run.prepare(parked, 0, .Parallel(.Claim(id)))?
+    assert claimed.wake_at() == .Some(last())
+    let executing = claimed.target()
+    run.restore(move claimed, executing)?
+    assert run.wake_at() == .Some(last())
+}

@@ -63,24 +63,37 @@ priv fn run_due(run: Run) -> Option<u64> {
     wake_time(run.phase)
 }
 
-priv fn next_wake(run: Run, change: Change, distributed: bool, deferral: Option<plasmaflow.operations.Wait>)
-    -> Option<u64> {
+priv fn immediate_work(run: Run, change: Change, distributed: bool) -> bool {
     let ready = if change.parallel is .Some(next) {
         next.wake() || (distributed && next.active_count() > 0)
     } else {
         run.group.wake() || (distributed && run.group.active_count() > 0)
     }
-    if ready { return .Some(0) }
-    if run.coordinated && change.phase is .Finishing(_) {
-        let drained = if change.parallel is .Some(next) { next.drained() } else { run.group.drained() }
-        if drained { return .Some(0) }
-    }
+    if ready { return true }
+    if !run.coordinated || !(change.phase is .Finishing(_)) { return false }
+    if change.parallel is .Some(next) { next.drained() } else { run.group.drained() }
+}
+
+priv fn step_due(run: Run, change: Change, deferral: Option<plasmaflow.operations.Wait>) -> Option<u64> {
     if change.phase is .Waiting(_) {
         if change.inbox is .Some(delivery) { return delivery.deadline() }
         return run.inbox.deadline()
     }
     if deferral is .Some(wait) { return wait.wake_at() }
     wake_time(change.phase)
+}
+
+/// A pause or a runnable task can temporarily hide the step's deadline.
+/// Validate it before selecting the queue entry so a later claim, settlement
+/// or resume cannot uncover a wake that no journal can store.
+priv fn next_wake(run: Run, change: Change, owner: plasmaflow.leases.State, paused: bool, distributed: bool)
+    -> Option<u64> fails { Error } {
+    let deferral = next_deferral(run, change)
+    let due = step_due(run, change, deferral)
+    if due is .Some(at) && !plasmaflow.store.valid_time_ms(at) { fail .DeadlineOverflow }
+    if paused { return .None }
+    let queue: Option<u64> = if immediate_work(run, change, distributed) { .Some(0) } else { due }
+    availability(change.phase, owner, queue, distributed && deferral.is_none())
 }
 
 priv fn wake_time(phase: Phase) -> Option<u64> {
@@ -119,14 +132,7 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
     }
     finish_transition(run, target, mut change)?
     let distributed = run.distributed || owner.lease().is_some()
-    let wake: Option<u64> = if paused { .None } else {
-        let deferral = next_deferral(run, change)
-        let due = next_wake(run, change, distributed, deferral)
-        availability(change.phase, owner, due, distributed && deferral.is_none())
-    }
-    // Validate the actual journal field here so rehearsal and every
-    // persistent host refuse the same unrepresentable wake before commit.
-    if wake is .Some(due) && !plasmaflow.store.valid_time_ms(due) { fail .DeadlineOverflow }
+    let wake = next_wake(run, change, owner, paused, distributed)?
     Update { base, target, change, wake, authority: owner, paused, distributed }
 }
 
