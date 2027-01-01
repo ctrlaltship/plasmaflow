@@ -72,6 +72,8 @@ The [live check](../integration/ingress) holds one silent socket open with a 30-
 
 The [single-owner check](../integration/ingress/queued.blood) repeats the stalled-peer case using a task-local counter. In the [pressure test](../integration/ingress/pressure.blood), two authenticated clients compete for a queue of one before the owner can start. One must receive a signed refusal. Draining the queue must invoke the handler once. Closing it instead must refuse the remaining call.
 
+For the cost of serializing dispatch while keeping both lanes active, see the [paired single-owner results](queued-results.md).
+
 ## Two-client measurement
 
 The `concurrent` argument selects the paired run. The benchmark uses the `Env` grant for argument parsing and requires at least two task workers for this mode. With no arguments the [single-client workload](performance.md#authenticated-network-calls) stays unchanged.

@@ -122,6 +122,7 @@ jobs:
           blood run distribution.main --release --frozen -- check
           BLOOD_THREADS=2 blood run networkbench.main --release --frozen
           BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- concurrent
+          BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- queued
           blood run agentcheck.main --release --frozen
           blood run checkedagentcheck.main --release --frozen
 

@@ -90,6 +90,8 @@ The PostgreSQL commands require `PLASMAFLOW_TEST_POSTGRES` pointing to a dedicat
 ```sh
 blood bench benchmarks packages integration/transport --frozen --samples 21 --warmup-ms 100 --min-ms 200
 BLOOD_THREADS=2 blood run networkbench.main --release --frozen
+BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- concurrent
+BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- queued
 BLOOD_NO_VERDICT_CACHE=1 blood run measure.main --frozen
 ```
 

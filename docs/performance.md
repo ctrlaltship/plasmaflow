@@ -162,6 +162,8 @@ Twelve alternating pairs compared the original loopback implementation with the 
 
 The [two-client benchmark](concurrent-ingress.md#recorded-results) compares serial service and a two-lane listener on each adapter. It validates every reply, requires overlapping client intervals and measures from the first start through the last finish.
 
+The [single-owner measurements](queued-results.md) hold listener width at two and change only how calls reach the handler. All 26,400 replies matched. The median paired ratio of queued to direct throughput was 0.929 on loopback and 0.992 over TLS. The measured workload echoes 4 KiB without storage I/O. Wide ranges on a busy machine limit the comparison.
+
 ## Workloads across packages
 
 ```sh
