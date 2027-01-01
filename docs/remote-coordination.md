@@ -30,10 +30,12 @@ The example clock starts at 10 ms. Use absolute Unix milliseconds with a live cl
 | Parent | The worker, program, workflow and version must match. Coordination is disabled by default. Each enabled parent run must have one matching registration. |
 | Lock | Name, scope and capacity must match exactly. Defaults are shared scope and capacity one. Acquisition and renewal must stay within `until_ms`. The coordinator checks actual time, ordering, ownership and live capacity. |
 | Protected write | The host matches an issued ticket against immutable acquisition history and the current epoch. The value must match an allowed canonical JSON string. An empty list denies writes. Release retires the ticket. |
-| Child | A start must match the complete registered request, including input, limits, profile and run identity. Only `.Owned` is accepted. Join and cancellation require the exact child handle and address issued to this parent. |
+| Child | A new `.Owned` start requires the `.General` profile, no manual retry budget and an exact match on the registered request, including input, limits and run identity. Join and cancellation require the exact child handle and address issued to this parent. |
 | Excluded actions | The registered policy denies detached starts and subject admission. The worker cannot provide a coordinator command, result, closure reason or launch receipt. |
 
 The registered policy trusts general workflow code for its application logic. It checks coordination requests on proposal and again before resolving a committed wait. A ticket or child reference requires a backward scan of the completed steps to find the original issuance. Long gaps between issuance and use increase the cost of this check.
+
+The [host](../integration/remotecoordination/cuts.blood) returns `.Denied` for an unsupported child profile or retry budget before recording the request, even with an exact grant. The [original grant](../packages/dispatch/grant_proof_tests.blood) still permits joining or cancelling a previously issued handle.
 
 A custom `dispatch.Access` implementation owns the same checks in `propose`. It must reject unsupported actions and authorize the full request, including any nested start. The finite profile excludes these operations.
 

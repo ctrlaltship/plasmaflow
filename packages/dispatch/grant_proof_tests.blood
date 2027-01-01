@@ -155,6 +155,53 @@ test "registered grants require the exact resource, child start and live issuanc
     refine_grants(.None).assert_proved()
 }
 
+priv fn start_step(start: plasmaflow.api.Start) -> plasmaflow.definition.Step {
+    let request = plasmaflow.interrun.Request.Start { start: start.clone(), policy: .Owned }
+    .{ name: "ship", action: .Coordinate(std.json.encode(request)) }
+}
+
+priv fn propose_child(granted: plasmaflow.api.Start, history: plasmaflow.history.History,
+    move step: plasmaflow.definition.Step) fails { plasmaflow.api.Error } {
+    let parent = admission()
+    let program = registration()
+    program.coordination = [.{ parent: parent.handle.run, children: [granted.clone()] }]
+    let snapshot = plasmaflow.activation.Snapshot {
+        base: .{ run: parent.handle.run, program: parent.handle.program, revision: 12, epoch: 2 }, history,
+    }
+    let worker = program.worker
+    provide { Registered([program]) } {
+        Access.propose(worker, parent, snapshot, .Request(move step))?
+    }
+}
+
+test "exact child grants admit only starts supported by remote workers" (seed: u64, mut tape: std.Tape) {
+    let empty = plasmaflow.history.History.new()
+    let general = plasmaflow.api.Start { input: std.json.encode(seed % 1024), ..child_start() }
+    propose_child(general, empty, start_step(general))?
+    let finite = plasmaflow.api.Start { profile: .Finite, ..general.clone() }
+    let retries = 1 + tape.pick(32).to_u32()
+    let manual = plasmaflow.api.Start { limits: .{ manual_retries: .Some(retries) }, ..general }
+    for unsupported in [finite, manual] {
+        assert unsupported.valid()
+        assert (try propose_child(unsupported, empty, start_step(unsupported))) is .Err(.Denied)
+    }
+}
+
+test "an issued finite child can still be joined or cancelled under its original grant"
+    (seed: u64, mut tape: std.Tape) {
+    let changed = plasmaflow.api.Start {
+        input: std.json.encode(seed % 1024), limits: .{ steps: 1 + tape.pick(32) }, ..child_start()
+    }
+    let prior = plasmaflow.api.Start { profile: .Finite, ..changed.clone() }
+    let history = plasmaflow.history.History.new()
+    let issued = plasmaflow.interrun.Answer.Started(child())
+    history.append(.{ step: start_step(prior), result: .Value(std.json.encode(issued)) })
+    for action in [Proposal.Join, .Cancel] {
+        propose_child(prior, history, proposed(action))?
+        assert (try propose_child(changed, history, proposed(action))) is .Err(.Denied)
+    }
+}
+
 test "ticket transfer, resurrection, input substitution and revoked grants violate admission" {
     for fault in [Mutation.Transfer, .Resurrect, .TrustInput, .BypassRevocation] {
         verify.breaks("grant", refine_grants(fault), kind: .Some(.ConformOutput)).assert_caught()

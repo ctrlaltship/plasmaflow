@@ -108,7 +108,11 @@ priv fn authorize_request(program: Program, snapshot: plasmaflow.activation.Snap
             if !listed.values.contains(value) { fail .Denied }
             plasmaflow.codec.validate(value) catch { _ => fail .Invalid }
         },
-        .Start { start, policy: .Owned } => owned(policy, start)?,
+        .Start { start, policy: .Owned } => {
+            // Restrict new launches without stranding previously issued child handles.
+            require_general(start)?
+            owned(policy, start)?
+        },
         .Join(child) | .Cancel(child) => {
             let original = issuance(snapshot.history, .Started(child.clone()))?
             let .Start { start, policy: .Owned } = original else { fail .Denied }

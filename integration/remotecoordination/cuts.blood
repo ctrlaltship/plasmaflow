@@ -47,9 +47,31 @@ priv fn interrupt_request() needs { plasmaflow.transport.Workers, plasmaflow.api
         && coordinator()?.outcome(shipment().handle) == .Some(.Withdrawn), "interrupted request leaked a child")?
 }
 
-priv fn reject_unregistered() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
-    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
-    launch(.Join)?
+priv fn expect_denied(expected: plasmaflow.types.Fence, request: plasmaflow.interrun.Request)
+    needs { plasmaflow.transport.Workers } fails { Failure } {
+    let method = plasmaflow.tasks.Method.Act {
+        expected, action: .Propose(.Request(.{ name: "book", action: .Coordinate(std.json.encode(request)) })),
+    }
+    require((try plasmaflow.tasks.call(FIRST, move method)) is .Err(.Denied), "unauthorized coordination")?
+}
+
+priv fn reject_unsupported_starts(expected: plasmaflow.types.Fence)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Clock } fails { Failure } {
+    let finite = plasmaflow.api.Start { profile: .Finite, ..shipment() }
+    let manual = plasmaflow.api.Start { limits: .{ manual_retries: .Some(1) }, ..shipment() }
+    for start in [finite, manual] {
+        let source = program(FIRST)
+        source.coordination[0].children = [start.clone()]
+        provide { plasmaflow.dispatch.Registered([source, child_program(SECOND)]), plasmaflow.dispatch.Host } {
+            expect_denied(expected, .Start { start: start.clone(), policy: .Owned })?
+        }
+    }
+}
+
+priv fn reject_unregistered() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+    plasmaflow.agent.Halt, plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Gateway }
+    fails { plasmaflow.api.Error, Failure } {
+    launch(.Withdraw)?
     let session = claim(config())?
     defer session.close()
     let expected = session.state().view.fence
@@ -60,16 +82,14 @@ priv fn reject_unregistered() needs { plasmaflow.transport.Workers, plasmaflow.a
         .Write { grant: .{ ticket: 1, epoch: expected.epoch }, value: "42" },
         .Cancel(.{ handle: shipment().handle, address: "workflow/0" }),
     ]
-    for attempt in attempts {
-        let method = plasmaflow.tasks.Method.Act {
-            expected, action: .Propose(.Request(.{ name: "extra", action: .Coordinate(std.json.encode(attempt)) })),
-        }
-        require((try plasmaflow.tasks.call(FIRST, move method)) is .Err(.Denied), "unauthorized coordination")?
-    }
+    for attempt in attempts { expect_denied(expected, attempt)? }
+    reject_unsupported_starts(expected)?
     require((try plasmaflow.tasks.call(FIRST, .Coordinate(expected))) is .Err(.Stale),
         "worker manufactured an obligation")?
-    require(plasmaflow.api.Gateway.inspect(parent())?.fence == expected && coordinator()?.revision() == 0,
-        "rejected requests moved a journal")?
+    require(plasmaflow.api.Gateway.inspect(parent())?.fence == expected && coordinator()?.revision() == 0
+        && (try plasmaflow.api.Gateway.inspect(shipment().handle)) is .Err(.Missing), "rejected requests moved a journal")?
+    require(drive(mut session)?.reason == .Terminal && session.state().view.output == .Some("2")
+        && coordinator()?.outcome(shipment().handle) == .Some(.Withdrawn), "rejection blocked a supported start")?
 }
 
 priv fn reserve_stock() -> plasmaflow.agent.Session needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
