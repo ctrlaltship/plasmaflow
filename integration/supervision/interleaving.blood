@@ -3,7 +3,9 @@ namespace supervisioncheck
 priv const INDEPENDENT: u64 = 6717
 
 @derive(Copy, Eq)
-priv enum Cut { BeforeClaim, AfterClaim, BeforeObservation, Replacement }
+priv enum Cut {
+    BeforeClaim, AfterClaim, BeforeObservation, Replacement, TransferBeforeClaim, SettleBeforeClaim(u64),
+}
 
 /// Cancellation can win a claim or observation CAS. It can also arrive
 /// with a possible lease takeover before a successful claim returns.
@@ -24,8 +26,10 @@ priv layer InterruptClaim(target: u64, prior: u64, cut: Cut): plasmaflow.store.J
     fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
         fails { plasmaflow.store.Fault } {
         let selected = change.expected.run == target && change.expected.revision == prior
-        if selected && cut is .BeforeClaim | .BeforeObservation {
-            let _ = plasmaflow.durable.cancel_owned(change.expected, RECOVERY_MS) catch { _ => fail .InvalidData }
+        if selected && cut is .BeforeClaim | .BeforeObservation | .TransferBeforeClaim | .SettleBeforeClaim(_) {
+            let cancelled = plasmaflow.durable.cancel_owned(change.expected, RECOVERY_MS) catch { _ => fail .InvalidData }
+            if cut == .TransferBeforeClaim { replace_owner(cancelled.fence)? }
+            if cut is .SettleBeforeClaim(id) { settle_cancelled(cancelled.fence, id)? }
         }
         let reply = plasmaflow.store.Journal.append(change, create)?
         if selected && reply is .Fresh(grant) {
