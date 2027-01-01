@@ -1,12 +1,12 @@
 # Scheduling remote workers
 
-[Remote worker](agent.md) · [Scheduler](../packages/agent/scheduler.blood) · [Turn lifecycle](../packages/agent/turn.blood) · [Evidence waits](../packages/agent/scheduler_evidence.blood) · [Retained owner](../packages/agent/scheduler_owner.blood) · [Runnable contract](../integration/remoteturns)
+[Remote worker](agent.md) · [Worker group](../packages/agent/worker_group.blood) · [Scheduler](../packages/agent/scheduler.blood) · [Turn lifecycle](../packages/agent/turn.blood) · [Evidence waits](../packages/agent/scheduler_evidence.blood) · [Retained owner](../packages/agent/scheduler_owner.blood) · [Runnable contract](../integration/remoteturns)
 
 A worker that always polls the first row can keep reclaiming the same unresolved operation. `plasmaflow.agent.Scheduler` walks a bounded page in order and continues after the last candidate. Later runs get a turn even when the head still needs evidence. By default the cursor remembers which released runs need evidence so an unchanged queue cannot exhaust their administrative write allowance.
 
 ## Give the event loop one turn
 
-Create one scheduler per pinned worker and program. Keep its queue cursor and a bounded pool of `plasmaflow.agent.Owner.new()` slots across event loop iterations. Bind the usual worker transport, clock, operations and stop source. A `TurnHandler` borrows the current session for one synchronous call. The [example handler](../integration/remoteturns/workflow.blood) binds a typed workflow to `agent.drive`.
+Create one `plasmaflow.agent.WorkerGroup` per pinned worker and program. It owns the cursor and a fixed set of owner slots. Bind the usual worker transport, clock, operations and stop source. A `TurnHandler` borrows the current session for one synchronous call. The [example handler](../integration/remoteturns/workflow.blood) binds a typed workflow to `agent.drive`.
 
 ```blood
 priv layer Reports: plasmaflow.agent.TurnHandler
@@ -20,6 +20,49 @@ priv layer Reports: plasmaflow.agent.TurnHandler
     }
 }
 ```
+
+Construct the group with `plasmaflow.agent.WorkerGroup.new(config(), 3, policy)`. The width is between 1 and 64. Each call to `group.turn()` performs at most one queue turn or one retained owner turn. Keep the group across event loop iterations.
+
+```blood
+priv fn service_group(mut group: plasmaflow.agent.WorkerGroup)
+    -> plasmaflow.agent.Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+        plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.agent.TurnError } {
+    provide { Reports } { group.turn()? }
+}
+```
+
+Read `turn.next` or `group.next()` for the combined hint. Run again for `.Now` or a reached `.At(ms)`. Otherwise wait for the deadline, a notification or shutdown. A full group ignores the queue deadline until a slot is free. When no participant is due, the call returns without a worker RPC.
+
+[Rotation](../packages/agent/worker_rotation.blood) gives intake one position and each owner one position. The scheduler visits due positions in cyclic order. A participant that stays eligible receives a turn within `width + 1` calls, even if other deadlines change. Intake needs an empty slot throughout that wait. The group runs callbacks synchronously. Budget a full round of callback and transport time within the lease renewal margin. Each retained session has its own history limits. Reserve capacity for child workflows or arrange another child worker.
+
+### Locate and transfer a slot
+
+After each call, including an error, inspect `group.last()`. Its `Option<TurnSource>` identifies `.Some(.Intake(index))` for the queue or `.Some(.Retained(index))` for a retained owner. A call that selected no participant reports `.None`.
+
+Use `source.index()` for the zero-based slot index and `group.owner(index)?` to borrow that slot. Check its current handle before acting because the slot can be reused. Use `group.width()` to visit every slot.
+
+| Event | Action |
+| --- | --- |
+| New runnable work | Call `group.notify()` to wake intake. |
+| A signal, control change or settled child for a live owner | Call `group.notify_owner(index)?`. |
+| Provider evidence for a released run | Call `group.notify_evidence(handle)` to clear its matching wait. |
+| A failed intake turn | Handle the reported error before `group.resume()`. Check `group.queue()` for the cursor alone. Other due owners can still renew. |
+| A failed retained turn | Inspect `owner.failure()`. Its session has been discarded. Resolve uncertainty before taking the failed slot. Other owners and unrelated intake can continue. |
+| A suspended live owner | Take the slot for explicit recovery before lease expiry. No notification or shutdown automatically releases that lease. |
+
+`group.take(index)?` replaces the slot with a fresh empty owner. The caller receives the original linear owner, including its session or failure. Use `slot.take()` to transfer a session, `slot.release()?` to relinquish its epoch, or `slot.close()` to discard the local copy. Intake passes over handles still held by the group or awaiting a decision after an owner failure. Taking the slot ends that local protection. Notify the queue when previously skipped work is ready.
+
+### Shut down the group
+
+A lease release revokes lock tickets. Transfer any owner that must keep its epoch before shutdown. Call `group.stop()` or deliver a halt request and call `group.turn()`. Each further turn releases at most one active lease. Continue while the hint is `.Now`. A final `.Suspended` means a retained session or failed owner still needs attention. Check each `owner.failure()` even if the owner itself stopped during release. Resolve these slots explicitly. With no remaining owners the stopped group returns `.Stopped`. Consuming `group.into_owners()` returns the complete linear slot vector. The caller must consume every returned owner, including empty ones. No teardown operation silently disposes of a live lease.
+
+The [group scenarios](../integration/remoteturns/group.blood) exercise two lock contenders, four renewals and independent arrivals. The [lifecycle checks](../integration/remoteturns/group_lifecycle.blood) cover full capacity, shutdown, lost replies and transfer of suspended evidence.
+
+## Schedule individual slots
+
+For an application with its own rotation policy, keep a `Scheduler` and separate `Owner.new()` slots.
 
 Call `scheduler.turn(mut slot)` with an idle slot. Each call fetches at most one queue page, attempts one claim and invokes at most one handler. A successful claim creates a linear session. Ordinary turns release the lease. A terminal receipt already relinquishes ownership. Check the slot after each turn. Coordinated work and overflow from a full evidence table can retain a live session.
 
@@ -63,7 +106,7 @@ The cursor and each owner have independent deadlines. `turn.next` belongs to the
 | `.Now` | Schedule a short turn for this cursor or owner as capacity permits. |
 | `.At(ms)` | Arm a wake at this absolute worker clock time. Earlier turns issue no RPC. |
 | `.Idle` | A queue cursor waits for notification. An owner slot is free for another claim. |
-| `.Suspended` | Check for retained evidence, a handoff or a failure. Clock changes and notifications cannot resume either. |
+| `.Suspended` | Check for retained evidence, a handoff or a failure. Clock changes and notifications cannot resume suspended work. |
 | `.Stopped` | This cursor or owner has stopped accepting work. |
 
 Use `scheduler.notify()` after an external launch or a grant change affecting unparked runs. A notification during a scan preserves the current page and cursor. A released run that yields also requests a fresh pass. Both finish the suffix before checking the skipped prefix. A run waiting only for evidence never requests an immediate new pass.
@@ -126,6 +169,8 @@ BLOOD_NO_VERDICT_CACHE=1 blood test packages/agent packages/dispatch --engine na
 blood run remoteturncheck.main --release --frozen
 ```
 
+The [group refinement](../packages/agent/worker_rotation_refinement_tests.blood) explores four starting positions and 1,200 transitions. Two slots each range over five hints, the third is free or waiting, and intake has six states. Every layout can change at each step. A due participant either receives the turn or moves closer to the front of the rotation. The checks reject unconditional intake priority and offering intake while full. A [separate allocation budget](../packages/agent/worker_group_tests.blood) covers a full round with 64 slots prepared.
+
 The [finite refinement](../packages/agent/scheduler_refinement_tests.blood) exhausts 27 states and 189 transitions. It compares real scheduler turns in `.Poll` mode against a three-row model with a two-row page, unresolved operations, stale and denied claims, reply loss, notifications, recovery and stop. Without further notifications or progress, each turn strictly decreases the remaining bound. The bound counts the unvisited suffix and empty seek, any already scheduled pass and at most one extra check. Mutations that forget the cursor, automatically resume a lost claim or keep revisiting an idle offer must fail. A [separate budget](../packages/agent/scheduler_tests.blood) checks zero heap allocations and zero buffer copies for notification and selection from a prepared page. This evidence covers the stated finite profile.
 
 The [owner refinement](../packages/agent/owner_refinement_tests.blood) checks 40 cases from one parked-session state. It crosses four time or stop conditions with five reply classes and both notification choices. Delaying the heartbeat to expiry or waking an interrupted owner must violate the model. The same allocation budget applies to a prepared owner notification.
@@ -146,3 +191,18 @@ The [queue measurements](results/remote-scheduling.json) use worker format 2, on
 | ---: | ---: | ---: | ---: | ---: |
 | 1 | 14,093 | 14,167 | 37 | 13,728 |
 | 16 | 13,127 | 13,173 | 32 | 12,545 |
+
+### Compare group and manual rotation
+
+The [mixed workload](../integration/remoteturns/rotation_benchmark.blood) uses three slots and a queue page of 16. Two lock contenders stay parked while the third slot handles 32 independent arrivals. A manual loop follows a predetermined order. The group selects its own next participant from live hints. Both perform four renewals, serve the same arrivals and finish with an empty seek.
+
+The last two rows printed by `remoteturncheck.main` identify the `two_owner_driver`. Each result includes 21 alternating samples after warmup. Timing includes the four renewals and is divided by the 32 independent arrivals. Outside the timed interval, the test checks both lease epochs and revisions, reopens all results and finishes both protected workflows.
+
+Three consecutive runs after compilation on the same macOS arm64 host with Blood 0.0.28 gave the following ranges per arrival. Group selection added 225 to 297 ns to the paired medians with the same median allocation counts and bytes.
+
+| Driver | Median (ns) | p95 (ns) | Median heap allocations | Median allocated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed manual order | 23,147–23,386 | 23,285–30,630 | 157 | 67,172 |
+| Worker group | 23,444–23,648 | 23,597–24,444 | 157 | 67,172 |
+
+Tail latency on the shared host varied with load. A separate run during concurrent builds recorded a group p95 of 807,860 ns per arrival. Measure the full rotation with your own transport and callbacks before choosing a lease duration.
