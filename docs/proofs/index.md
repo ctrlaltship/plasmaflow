@@ -28,6 +28,8 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
 | [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
 | [Worker budget](../../packages/agent/group_drive_tests.blood) | Twelve work conditions, four budget states and both shutdown states | 1 | 96 | 1 |
+| [Store model](../store-refinement.md) | One run, four keys, both orders of two contenders, loss before or after a write and reopen | 6 | 37 | 4 |
+| [Memory journal](../../integration/profiles/store_refinement_tests.blood) | Rebuild each committed snapshot and compare every legal observation with the same model | 6 | 37 | 3 |
 | [Child driver](../../integration/remotecoordination/driver_proof.blood) | Two launch intents, grant withdrawal, notification, restart and stop | 14 | 70 | 7 |
 | [Coordinator grants](../../packages/dispatch/grant_proof_tests.blood) | Eight history or registration contexts and 21 proposals | 1 | 168 | 1 |
 | [Coordinator replies](../../packages/agent/coordination_proof_tests.blood) | Three wait phases and eleven acknowledgment classes | 1 | 33 | 1 |
@@ -125,6 +127,10 @@ The [implementation refinement](../../verification/lineage_tests.blood) checks t
 The [production resolver](../../packages/effects/effects.blood) is called by a `verify.Sut` for every input in the domain. The specification runs in the opposite direction. Given an output, it states the necessary evidence, cancellation and budget predicates. `try_refine_out` checks those observations against every reachable edge. A mutant mapping uncertainty to retry must fail. This check covers the entire discrete input domain of the function, independent of how an adapter classified the raw evidence.
 
 [Additional executable checks](../../verification/core_tests.blood) cover all sixteen equality patterns of the four write preconditions, 256 equality patterns for original command receipts, counter boundaries, replay divergence and a swallowed yield. These are concrete and partition-based tests. They do not prove the implementation over every possible 64-bit input or arbitrary history.
+
+### Store agreement
+
+The [finite histories](../store-refinement.md) span every modeled edge. Six negative controls change a receipt, fence, accepted key, committed prefix or wake row. All must fail. The [live checks](../../integration/profiles/store_histories.blood) compare each complete observation before and after reopening storage. They test fixed serial orders. Database isolation, physical durability and arbitrary races require separate evidence.
 
 ### Journal encoding
 

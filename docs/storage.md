@@ -118,6 +118,8 @@ The checks run on a single machine with controlled clocks and an in-process prov
 
 ### Process interruptions
 
+The [store refinement](store-refinement.md) runs 18 histories through the same memory, SQLite and PostgreSQL contract. Each schedule fixes the order of two contenders and interrupts a start, a winning update or a close. Across 198 observations per adapter, it checks the returned receipt, journal and due queue, including the first read after reopen. These schedules complement the [live contention checks](../integration/contention) with deterministic losing fences.
+
 The [restart harness](../integration/crash) runs **26 separate interruptions on each backend**. Each test child exits without unwinding its database connections, host cache or worker session. A second process reopens the store. A separate provider table accepts duplicate writes so the final count can expose an accidental resend.
 
 The embedded path interrupts both sides of eight appends and the independent provider write. The leased path runs the [agent and dispatch host](../integration/crash/leased.blood) over the worker message codec in one process. Its replacement uses a different worker ID at the exact expiry of the old lease.
