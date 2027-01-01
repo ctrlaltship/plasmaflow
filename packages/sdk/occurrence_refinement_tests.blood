@@ -1,0 +1,133 @@
+namespace plasmaflow
+
+// Three names, five uses and a reset at any of the six boundaries.
+// The empty name exercises the counter before replay refuses the step.
+priv const WORD_LENGTH: u64 = 5
+priv const ALPHABET: u64 = 3
+
+@derive(Copy, Eq, Show)
+priv struct CounterTrace {
+    priv names: [u64; 5],
+}
+
+@derive(Copy)
+priv struct Sequences {}
+
+impl verify.Named<CounterTrace> for Sequences {
+    fn action_name(_model: Self, trace: CounterTrace) -> str { "$trace" }
+}
+
+impl verify.Model<bool, CounterTrace> for Sequences {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_model: Self, _s: bool, mut out: Vec<CounterTrace>) {
+        let words = 1u64
+        for _ in 0..WORD_LENGTH { words *= ALPHABET }
+        for word in 0..words {
+            let code = word
+            let names = [0u64; 5]
+            for i in 0..WORD_LENGTH {
+                names[i] = code % ALPHABET
+                code /= ALPHABET
+            }
+            out.push(.{ names })
+        }
+    }
+
+    fn step(_model: Self, state: bool, _trace: CounterTrace) -> Option<bool> { .Some(state) }
+    fn check(_model: Self, _s: bool, mut _errors: Vec<verify.FailureId>) {}
+}
+
+/// Count earlier equal names in the same activation without a map.
+priv fn reference_ordinals(trace: CounterTrace, reset: u64) -> [u64; 5] {
+    let ordinals = [0u64; 5]
+    for i in 0..WORD_LENGTH {
+        let start = if i < reset { 0u64 } else { reset }
+        for earlier in start..i {
+            if trace.names[earlier] == trace.names[i] { ordinals[i] += 1 }
+        }
+    }
+    ordinals
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum CounterFault { None, MergeNames, KeepFirst, KeepOthers }
+
+priv struct CounterProbe {
+    priv fault: CounterFault,
+    priv ordinals: Vec<[u64; 5]> = [],
+    priv cleared: bool = false,
+}
+
+priv fn reset_probe(mut counts: Occurrences, fault: CounterFault) {
+    match fault {
+        .None | .MergeNames => clear_occurrences(mut counts),
+        .KeepFirst => counts.others.clear(),
+        .KeepOthers => {
+            counts.first = ""
+            counts.next = 0
+        },
+    }
+}
+
+impl verify.Snapshot<bool> for CounterProbe {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _saved: bool) { sut.ordinals = [] }
+}
+
+impl verify.Sut<bool, CounterTrace> for CounterProbe {
+    fn reset(mut sut: Self) { sut.ordinals = [] }
+
+    fn apply(mut sut: Self, trace: CounterTrace) fails { verify.Refused } {
+        let labels = ["", "通知", "通知/@1"]
+        sut.cleared = true
+        for reset in 0..=WORD_LENGTH {
+            let counts = new_occurrences()
+            let output = [0u64; 5]
+            for i in 0..=WORD_LENGTH {
+                if i == reset {
+                    reset_probe(mut counts, sut.fault)
+                    sut.cleared = sut.cleared && empty(counts)
+                }
+                if i == WORD_LENGTH { break }
+                let key = trace.names[i]
+                let index = if sut.fault == .MergeNames && key == 2 { 1u64 } else { key }
+                output[i] = next_occurrence(mut counts, labels[index])
+            }
+            sut.ordinals.push(output)
+        }
+    }
+
+    fn observe(_sut: Self) -> bool { false }
+}
+
+priv fn matches_counts(trace: CounterTrace, actual: CounterProbe) -> bool {
+    if !actual.cleared || actual.ordinals.len() != WORD_LENGTH + 1 { return false }
+    for reset in 0..=WORD_LENGTH {
+        if actual.ordinals[reset] != reference_ordinals(trace, reset) { return false }
+    }
+    true
+}
+
+test "all five-use traces preserve occurrence ordinals across a change of activation" {
+    let spec = verify.spec<Sequences, bool, CounterTrace>(Sequences {})
+    let found = spec.try_explore(.{ name: "name sequences and activation boundaries" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 243, depth: 1, .. } }
+    for fault in CounterFault.values() {
+        let probe = CounterProbe { fault }
+        let proof = spec.try_refine_out(
+            found.space, mut probe, .{ name: "ordinals and cleared storage" },
+            { state => state }, { _state, trace, actual =>
+                matches_counts(trace, actual)
+            },
+        )
+        if fault == .None {
+            proof.assert_proved()
+            assert proof is .Proved { stats: .Graph { states: 1, edges: 243, .. } }
+        } else {
+            verify.breaks("$fault", proof, kind: .Some(.ConformOutput)).assert_caught()
+        }
+    }
+}

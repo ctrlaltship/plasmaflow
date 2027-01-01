@@ -13,21 +13,20 @@ priv fn timers(count: u64) -> plasmaflow.history.History {
     move history
 }
 
-/// The history and counter capacity already exist. This still starts a fresh
-/// context, checks every occurrence, seals the cursor and returns a proposal.
-/// The VM charges one buffer copy for Map.clear after the loop, regardless
-/// of the number of occurrences. The loop itself has a separate zero cap.
-@budget(max_heap_allocs: 0, max_buffer_copies: 1)
+/// The history already exists. The first activation and all later
+/// activations compare each occurrence and seal a fresh cursor.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn replay_timers(mut worker: Activator, snapshot: plasmaflow.activation.Snapshot) -> bool {
     let count = snapshot.history.len()
     let result = worker.activate(snapshot, { mut ctx => try timer_series(mut ctx, count) })
     result.base == snapshot.base && result.decision == .Complete
 }
 
-test "a prepared worker handles a thousand timer occurrences without allocating" {
+test "a fresh and a reused worker handle a thousand timer occurrences without allocating" {
     let history = timers(1000)
     let worker = Activator.new()
     let snapshot = activation(history)
+    assert replay_timers(mut worker, snapshot)
     let first = worker.activate(snapshot, { mut ctx => try timer_series(mut ctx, 1001) })
     assert first.decision is .Request(step) && step.occurrence == 1000 && step.action == .SleepUntil(1000)
     assert replay_timers(mut worker, snapshot)
