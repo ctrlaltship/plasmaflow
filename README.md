@@ -34,7 +34,7 @@ pub fn onboard(mut ctx: plasmaflow.Context, signup: Signup) fails { plasmaflow.E
 
 The worker is free to take other jobs while the workflow sleeps. Restart on day six and there’s still just one day to go.
 
-**Run the [example](examples/onboarding)** with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28). The local run uses a virtual clock and an in-memory mailbox.
+**Run the [example](examples/onboarding)** with [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30). The local run uses a virtual clock and an in-memory mailbox.
 
 ```sh
 blood pkg fetch

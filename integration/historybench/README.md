@@ -1,6 +1,6 @@
 # Durable history measurements
 
-Run the native executable from the workspace root with Blood 0.0.28. The default CI profile executes 32 workflow steps in memory and again on a temporary SQLite database. Every SQL case must produce exactly the same ordered records and final view as the memory reference. One JSON object per backend and size goes to standard output. Check the process exit status before accepting any results.
+Run the native executable from the workspace root with Blood 0.0.30. The default CI profile executes 32 workflow steps in memory and again on a temporary SQLite database. Every SQL case must produce exactly the same ordered records and final view as the memory reference. One JSON object per backend and size goes to standard output. Check the process exit status before accepting any results.
 
 ```sh
 blood run historybench.main --release --frozen

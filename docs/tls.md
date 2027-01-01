@@ -4,7 +4,7 @@
 
 The `plasmaflow.tls` adapter carries one authenticated RPC over one TLS 1.3 connection. A client or worker needs a socket address, a certificate name, trusted roots and its own application credential. Only the host needs a journal. The [shipping example](distributed-example.md) restarts a SQLite host between two workers.
 
-**Use isolated test networks and synthetic data.** The pinned [Blood TLS library](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/tls/README.md) is early and unaudited. The example uses its `tls.Unaudited` layer. The engine's formal results assume the transport primitives behave as specified. They establish no production security guarantee.
+**Use isolated test networks and synthetic data.** The pinned [Blood TLS library](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/tls/README.md) is early and unaudited. The example uses its `tls.Unaudited` layer. The engine's formal results assume the transport primitives behave as specified. They establish no production security guarantee.
 
 ```mermaid
 flowchart LR

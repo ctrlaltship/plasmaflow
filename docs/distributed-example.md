@@ -60,4 +60,4 @@ Use an isolated test network and synchronized clocks. Bind the host to an explic
 
 Mount only the role's directory read-only. Keep the host database on writable persistent storage. For externally provisioned files use a leaf-first PEM certificate chain, its unencrypted PEM private key, the trusted CA in PEM and a distinct random 32-byte binary key per principal. Protect the keys outside the protocol. No key material belongs on the command line.
 
-The example uses server-authenticated TLS plus application credentials. The pinned [TLS implementation](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/tls/README.md) is unaudited. Keep this exercise off public networks and away from production data.
+The example uses server-authenticated TLS plus application credentials. The pinned [TLS implementation](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/tls/README.md) is unaudited. Keep this exercise off public networks and away from production data.

@@ -2,17 +2,17 @@
 
 [SQL adapter](../adapters/sql) · [Decision rules](../packages/store) · [Shared live suite](../integration/conformance) · [Recovery protocol](protocol.md)
 
-SQLite and PostgreSQL implement the same journal operations through Blood's [`sql.Db` interface](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/sql/README.md). Select a driver at the composition boundary. The runtime has no database dependency.
+SQLite and PostgreSQL implement the same journal operations through Blood's [`sql.Db` interface](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/README.md). Select a driver at the composition boundary. The runtime has no database dependency.
 
 | Property | SQLite | PostgreSQL |
 | :--- | :--- | :--- |
 | Typical deployment | Embedded host or single-host service | Multiple service instances sharing one store |
-| Driver | [`sql.sqlite`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/sql/sqlite/README.md) with [`bsqlite`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/bsqlite/README.md) | [`sql.pg`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/sql/pg/README.md) with [`pg`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/pg/README.md) |
+| Driver | [`sql.sqlite`](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/sqlite/README.md) with [`bsqlite`](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/bsqlite/README.md) | [`sql.pg`](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/pg/README.md) with [`pg`](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/pg/README.md) |
 | Write serialization | Acquire the writer before reading the head | Lock the run row with `SELECT … FOR UPDATE` |
 | Test setup | Temporary file, WAL, `synchronous = FULL` on both opens | Local test database with two successive connection pools |
 | Current unit of atomicity | One run | One run |
 
-The shared adapter, decision code and test programs are Blood. A PostgreSQL deployment requires an external PostgreSQL service. The [first-party PostgreSQL client](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/pg/README.md) documents limitations of the current crypto and TLS libraries. The integration executable uses the development crypto provider and disables TLS for a disposable local database. Keep it confined to that environment.
+The shared adapter, decision code and test programs are Blood. A PostgreSQL deployment requires an external PostgreSQL service. The [first-party PostgreSQL client](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/pg/README.md) documents limitations of the current crypto and TLS libraries. The integration executable uses the development crypto provider and disables TLS for a disposable local database. Keep it confined to that environment.
 
 ## Journal layout
 

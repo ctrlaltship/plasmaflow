@@ -1,6 +1,6 @@
 # SQL writer competition
 
-Run the native executable from the workspace root with Blood 0.0.28. The default uses a new local SQLite database. PostgreSQL uses only the existing `PLASMAFLOW_TEST_POSTGRES` environment variable. Use a disposable local PostgreSQL database with TLS disabled. The PostgreSQL run installs the journal schema and leaves test rows for inspection.
+Run the native executable from the workspace root with Blood 0.0.30. The default uses a new local SQLite database. PostgreSQL uses only the existing `PLASMAFLOW_TEST_POSTGRES` environment variable. Use a disposable local PostgreSQL database with TLS disabled. The PostgreSQL run installs the journal schema and leaves test rows for inspection.
 
 ```sh
 blood run contention.main --release --frozen

@@ -1,6 +1,6 @@
 # Testing and review
 
-Run commands from the workspace root with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28). The [CI workflow](../.github/workflows/ci.yml) verifies the pinned archive, fetches locked packages and rejects lockfile drift.
+Run commands from the workspace root with [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30). The [CI workflow](../.github/workflows/ci.yml) verifies the pinned archive, fetches locked packages and rejects lockfile drift.
 
 ## Fast development checks
 

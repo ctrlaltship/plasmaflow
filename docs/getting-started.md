@@ -4,7 +4,7 @@ Rehearse a week of customer onboarding with a virtual clock. The example uses a 
 
 ## Install
 
-Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and a native toolchain compatible with that release. The repository pins the compiler in [workspace.blood](../workspace.blood) and first-party packages in [package.lock](../package.lock). Run these commands in the repository root.
+Use [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) and a native toolchain compatible with that release. The repository pins the compiler in [workspace.blood](../workspace.blood) and first-party packages in [package.lock](../package.lock). On macOS or Linux ARM64, native builds require Apple Clang 17+ or upstream Clang 18+. Run these commands in the repository root.
 
 ```sh
 blood --version

@@ -173,7 +173,7 @@ BLOOD_NO_VERDICT_CACHE=1 blood test packages/agent packages/dispatch --engine na
 blood run remoteturncheck.main --release --frozen
 ```
 
-Blood 0.0.28 uses its replayable VM tests for the task-local stop flag. Declare tests that run a worker turn with `(seed: u64, mut tape: std.Tape)` when targeting the VM. The suite varies worker width, early clock reads, queue sizes, callback budgets and evidence capacity across the default eight seeds. Each model run still requires an exhausted graph.
+Blood 0.0.30 uses its replayable VM tests for the task-local stop flag. Declare tests that run a worker turn with `(seed: u64, mut tape: std.Tape)` when targeting the VM. The suite varies worker width, early clock reads, queue sizes, callback budgets and evidence capacity across the default eight seeds. Each model run still requires an exhausted graph.
 
 The [group refinement](../packages/agent/worker_rotation_refinement_tests.blood) explores four starting positions and 1,200 transitions. Two slots each range over five hints, the third is free or waiting, and intake has six states. Every layout can change at each step. A due participant either receives the turn or moves closer to the front of the rotation. The checks reject unconditional intake priority and offering intake while full. A [separate allocation budget](../packages/agent/worker_group_tests.blood) covers a full round with 64 slots prepared.
 

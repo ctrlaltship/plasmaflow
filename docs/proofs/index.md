@@ -1,6 +1,6 @@
 # Verification ledger
 
-The verification target is the observable behavior of every admitted workflow and every accepted, refused or interrupted transition of the engine. Proofs live in Blood and use [`verify` from the pinned toolchain](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/verify/README.md).
+The verification target is the observable behavior of every admitted workflow and every accepted, refused or interrupted transition of the engine. Proofs live in Blood and use [`verify` from the pinned toolchain](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/verify/README.md).
 
 **Current evidence** includes finite protocol models, resolver refinement and checked reconstruction of a bounded workflow with the real engine. No row implies a proof of an entire distributed service. A test of a database, benchmark or diagram adds no formal coverage.
 

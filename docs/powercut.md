@@ -2,7 +2,7 @@
 
 [Executable](../integration/powercut) · [Storage contract](storage.md) · [Proof ledger](proofs/index.md)
 
-Run from the workspace root with Blood 0.0.28. The default campaign uses seeds 0 through 15. Two optional unsigned arguments select the first seed and a positive count. The second command replays every cut with seed 37. The third runs 64 additional seeds.
+Run from the workspace root with Blood 0.0.30. The default campaign uses seeds 0 through 15. Two optional unsigned arguments select the first seed and a positive count. The second command replays every cut with seed 37. The third runs 64 additional seeds.
 
 ```sh
 blood run powercut.main --release --frozen
