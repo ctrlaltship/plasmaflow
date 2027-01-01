@@ -1,0 +1,48 @@
+namespace plasmaflow.agent
+
+/// Walk an explicit ring from every possible starting point. The index of
+/// each visit gives its rank independently of the scheduler's subtraction.
+priv fn checked_ranks(ring: Vec<TurnSource>, rank_width: u64, step_width: u64) -> u64 {
+    let count = ring.len()
+    let checked = 0u64
+    for first in 0..count {
+        let cursor = first
+        let head = RotationPlan { next: .Idle, distance: count }
+        for rank in 0..count {
+            let source = ring[cursor]
+            cursor = (cursor + 1) % count
+            let plan = RotationPlan { next: .Idle, distance: count }
+            consider_source(mut plan, source, .At(100), 100, first, rank_width)
+            if plan.distance != rank || plan.selected != .Some(source)
+                || successor_position(source, step_width) != cursor { return checked }
+            if rank == 0 { head = plan }
+            if rank + 1 == count {
+                // Both arrival orders of the tie across the rotation boundary.
+                consider_source(mut head, source, .At(100), 100, first, rank_width)
+                consider_source(mut plan, ring[first], .At(100), 100, first, rank_width)
+                if head.selected != .Some(ring[first]) || plan.selected != head.selected { return checked }
+            }
+            checked += 1
+        }
+    }
+    checked
+}
+
+test "all supported worker ring ranks and successors agree with cyclic enumeration" {
+    let checked = 0u64
+    for width in 1..=MAX_WORKER_SLOTS {
+        let ring = Vec.with_capacity<TurnSource>(width + 1)
+        ring.push(.Intake(width - 1))
+        for index in 0..width { ring.push(.Retained(index)) }
+        let expected = ring.len() * ring.len()
+        let visits = checked_ranks(ring, width, width)
+        assert visits == expected
+        checked += visits
+        if width == 3 {
+            // Omit intake from wrap distance or advance past the last slot.
+            assert checked_ranks(ring, width - 1, width) < expected
+            assert checked_ranks(ring, width, width + 1) < expected
+        }
+    }
+    assert checked == 93664
+}
