@@ -98,13 +98,13 @@ priv fn summarize(size: u64, values: Vec<Sample>) -> Summary fails { Failure } {
         client_p50_buffer_copies: copies[p50] }
 }
 
-priv fn samples() -> Vec<Summary> needs { plasmaflow.transport.Workers } fails { Failure } {
+priv fn samples(call: (str) -> Result<Sample, Failure>) -> Vec<Summary> fails { Failure } {
     let summaries: Vec<Summary> = []
     for size in SIZES {
         let values = Vec.with_capacity<Sample>(SAMPLES)
         for sequence in 0..(WARMUP + SAMPLES) {
             let body = payload(size, sequence)?
-            let sample = roundtrip(body)?
+            let sample = call(body)?
             if sequence >= WARMUP { values.push(sample) }
         }
         summaries.push(summarize(size, values)?)

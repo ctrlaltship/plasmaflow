@@ -1,0 +1,122 @@
+namespace ingresscheck
+
+priv fn lifecycle(registry: plasmaflow.transport.Registry, bundle: testidentity.Bundle)
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, tls.Tls }
+    fails { Failure, plasmaflow.api.Error, testidentity.Failure } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    provide { Host(stop.share()) } {
+        for width in [0u64, plasmaflow.network.MAX_LANES + 1] {
+            let local = plasmaflow.loopback.listen(.{})?
+            let result = try local.serve_concurrent(registry, stop, width)
+            let .Err(.Invalid) = result else { fail .Width }
+        }
+        let tls_listener = plasmaflow.tls.listen(std.sys.SocketAddr.localhost(0), bundle.identity()?, .{})?
+        let invalid = try tls_listener.serve_concurrent(registry, stop, 0)
+        let .Err(.Invalid) = invalid else { fail .Width }
+        let available = std.tasks.Tasks.width()
+        if available < plasmaflow.network.MAX_LANES {
+            let local = plasmaflow.loopback.listen(.{})?
+            let refused = try local.serve_concurrent(registry, stop, available + 1)
+            let .Err(.Unavailable) = refused else { fail .Width }
+        }
+        if stop.is_cancelled() { fail .Shutdown }
+        stop.cancel()
+        let cancelled = plasmaflow.tls.listen(std.sys.SocketAddr.localhost(0), bundle.identity()?, .{})?
+        if cancelled.serve_concurrent(registry, stop, WIDTH)? != (plasmaflow.network.Stats {}) { fail .Shutdown }
+    }
+}
+
+/// Both callbacks must have entered before either may reply. This also
+/// verifies that one peer closing cannot consume another lane's reply.
+priv fn overlap(registry: plasmaflow.transport.Registry, secret: Vec<u8>)
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random }
+    fails { Failure, plasmaflow.api.Error } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    provide { Host(stop.share()) } {
+        let local = plasmaflow.loopback.listen(.{ timeout_ms: SERVER_MS })?
+        let endpoint = plasmaflow.loopback.Endpoint { port: local.port(), timeout_ms: CLIENT_MS }
+        scope {
+            let a = fork { joined_lane(endpoint, secret, stop)? }
+            let b = fork { joined_lane(endpoint, secret, stop)? }
+            let result = try local.serve_concurrent(registry, stop, WIDTH)
+            let first = std.tasks.Task.join(move a)
+            let second = std.tasks.Task.join(move b)
+            if first? == second? || result? != (plasmaflow.loopback.Stats { replies: WIDTH }) { fail .Pair }
+        }
+    }
+}
+
+priv fn joined_lane(endpoint: plasmaflow.loopback.Endpoint, secret: Vec<u8>, stop: std.tasks.CancelSource)
+    -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+    defer stop.cancel()
+    let key = plasmaflow.transport.Credential.new(WORKER, secret.clone()) catch { reason => fail .Request(reason) }
+    defer key.close()
+    provide { plasmaflow.loopback.Workers(endpoint, key) } {
+        plasmaflow.transport.Workers.dispatch(WORKER, "join") catch { reason => fail .Request(reason) }
+    }
+}
+
+/// Racing the same lane index must stop its sibling even when that sibling
+/// owns listener readiness. The internal failure never cancels the caller.
+priv fn duplicate_lane() needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll }
+    fails { Failure, plasmaflow.api.Error } {
+    try {
+        with_timeout(std.time.seconds(WATCHDOG_SECONDS)) { race_claims()? }
+    } catch {
+        std.tasks.Timeout {} => fail .Shutdown,
+        _ => ?,
+    }
+}
+
+priv fn race_claims() needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll }
+    fails { Failure, plasmaflow.api.Error } {
+    let owner = std.tasks.CancelSource.new()
+    defer owner.close()
+    let listener = plasmaflow.network.listen(std.sys.SocketAddr.localhost(0), 1, SERVER_MS)?
+    let lanes = plasmaflow.network.Lanes.open(move listener, WIDTH)?
+    let results = std.tasks.for_n_bounded(WIDTH, WIDTH, { _index =>
+        try lanes.run(0, owner, { move peer, _limit =>
+            peer.close()
+            .Err(.Corrupt)
+        })
+    })
+    let outcome = try lanes.finish(results)
+    let .Err(.Conflict) = outcome else { fail .Width }
+    if owner.is_cancelled() { fail .Shutdown }
+}
+
+priv const CANCEL_AFTER_NS: i64 = 100000000
+priv const JOIN_LIMIT_NS: u64 = 5000000000
+
+/// Scope cancellation must join a lane waiting on the listener and a lane
+/// waiting for the first byte, without waiting out the 30 second peer limit.
+priv fn cancelled_scope()
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random }
+    fails { Failure, plasmaflow.api.Error, std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    let cancelled = try {
+        with_timeout(std.time.Duration { ns: CANCEL_AFTER_NS }) { idle_server()? }
+        false
+    } catch {
+        std.tasks.Timeout {} => true,
+        _ => ?,
+    }
+    if !cancelled || std.sys.Clock.now() - started >= JOIN_LIMIT_NS { fail .Shutdown }
+}
+
+priv fn idle_server() needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random }
+    fails { plasmaflow.api.Error, std.sys.IoError } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let registry = plasmaflow.transport.Registry.new()
+    defer registry.close()
+    let server = plasmaflow.loopback.listen(.{ timeout_ms: SERVER_MS })?
+    let address = std.sys.SocketAddr.localhost(server.port())
+    let idle = stall(address) catch { reason => { server.close()?; fail reason } }
+    defer std.sys.Net.close_quiet(move idle)
+    provide { Host(stop.share()) } {
+        let _ = server.serve_concurrent(registry, stop, WIDTH)?
+    }
+}

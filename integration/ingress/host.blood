@@ -1,0 +1,45 @@
+namespace ingresscheck
+
+priv const WATCHDOG_SECONDS: i64 = 3
+
+priv fn pair() -> std.sync.Latch { std.sync.Latch.new(WIDTH) }
+
+priv fn open_count() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
+
+priv fn close_count(move count: std.sync.Atomic<u64>) {
+    let _ = std.sync.Atomic.into_inner(move count)
+}
+
+/// A shared counter measures admission. Each dispatch binds request-local
+/// implementations of the ordinary gateway and worker services.
+priv layer Host(move stop: std.tasks.CancelSource): plasmaflow.network.Application {
+    defer std.tasks.CancelSource.close(move stop)
+    let barrier: std.sync.Latch = pair()
+    let count: std.sync.Atomic<u64> = open_count()
+    defer close_count(move count)
+
+    fn dispatch(lane: u64, move call: plasmaflow.transport.Call) -> plasmaflow.transport.Reply {
+        let ordinal = count.fetch_add(1, .Relaxed) + 1
+        provide { Closed, Echo(stop, lane, ordinal, barrier) } { call.dispatch() }
+    }
+}
+
+priv layer Closed: plasmaflow.api.Gateway {
+    fn launch(_request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } { fail .Invalid }
+    fn inspect(_handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } { fail .Invalid }
+    fn send(_control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } { fail .Invalid }
+}
+
+priv layer Echo(stop: view std.tasks.CancelSource, lane: u64, ordinal: u64, barrier: view std.sync.Latch):
+    plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER || lane >= WIDTH { fail .Denied }
+        if payload == "join" {
+            barrier.count_down()
+            if !barrier.wait_timeout(std.time.seconds(WATCHDOG_SECONDS)) { fail .Unavailable }
+            return "$lane"
+        }
+        if payload == "drain" { stop.cancel() }
+        "$ordinal/$payload"
+    }
+}

@@ -37,15 +37,38 @@ pub fn Listener.serve(move listener: Listener, registry: plasmaflow.transport.Re
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
         plasmaflow.api.Gateway, plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
     let Listener { inner } = move listener
-    let stats = inner.serve(stop, { move stream, limit => try handle(move stream, registry, limit) })?
+    let stats = inner.serve(stop, { move stream, limit =>
+        try handle(move stream, registry, limit, { move call => call.dispatch() })
+    })?
+    summarize(stats)
+}
+
+/// Keep one owner per connection. Only a shareable application can opt in.
+pub fn Listener.serve_concurrent(move listener: Listener, registry: plasmaflow.transport.Registry,
+    stop: std.tasks.CancelSource, width: u64) -> Stats
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, plasmaflow.network.Application }
+    fails { plasmaflow.api.Error } {
+    let Listener { inner } = move listener
+    let lanes = plasmaflow.network.Lanes.open(move inner, width)?
+    let results = std.tasks.for_n_bounded(width, width, { lane =>
+        try lanes.run(lane, stop, { move stream, limit =>
+            try handle(move stream, registry, limit,
+                { move call => plasmaflow.network.Application.dispatch(lane, move call) })
+        })
+    })
+    summarize(lanes.finish(results)?)
+}
+
+priv fn summarize(stats: plasmaflow.network.Stats) -> Stats {
     Stats { replies: stats.replies, interrupted: stats.interrupted, rejected: stats.rejected }
 }
 
-priv fn handle(move stream: plasmaflow.network.Connection, registry: plasmaflow.transport.Registry, limit: plasmaflow.network.Deadline)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
-        plasmaflow.api.Gateway, plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+priv fn handle(move stream: plasmaflow.network.Connection, registry: plasmaflow.transport.Registry,
+    limit: plasmaflow.network.Deadline, invoke: (move plasmaflow.transport.Call) -> plasmaflow.transport.Reply)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { plasmaflow.api.Error } {
     defer stream.close()
-    plasmaflow.network.answer(mut stream, limit, registry,
+    plasmaflow.network.answer_with(mut stream, limit, registry,
         { mut peer, bytes, budget => try send(mut peer, bytes, budget) },
-        { mut peer, packet, budget => try receive(mut peer, packet, budget) })?
+        { mut peer, packet, budget => try receive(mut peer, packet, budget) },
+        invoke)?
 }

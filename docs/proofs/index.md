@@ -137,6 +137,8 @@ The [host and agent](../remote-coordination.md#check-the-contract) check grants,
 
 The [transport refinements](../transport.md#verification-scope) cover authorization and message outcomes over finite inputs. The [shared exchange test](../../adapters/network/exchange_tests.blood) independently enumerates four methods, four interruption points and three transport errors. It counts I/O attempts and checks the exact uncertainty result at all 48 cuts. [Frame checks](../../adapters/network/packet_tests.blood) cover partial and coalesced input, capacity boundaries and allocation budgets. These are bounded implementation tests.
 
+The [concurrent listener](../concurrent-ingress.md#verification) checks 510 occupied-lane sets and 4,096 transitions at widths one through eight. The live contract exercises two simultaneous handlers, a silent peer and cancellation. Lane allocation and request correlation are separate from thread scheduling.
+
 The [TLS exercise](../../integration/tls) and [restart scenario](../distributed-example.md) run on native sockets. In a separate Linux arm64 replay, isolated containers used an internal network with no published ports. The first host was killed after the worker recorded a quote and a timer. The replacement preserved the original five event rows, moved from epoch 1 to 2, finished at revision 9 and removed the due row. SQLite integrity and foreign-key checks passed at both snapshots. This evidence covers a committed timer handoff on one kernel. The TLS provider, trust anchors, credential provisioning, nonce generation, clocks and operating system remain assumptions.
 
 ## Workflow verification for authors

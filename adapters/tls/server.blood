@@ -30,24 +30,49 @@ pub fn Listener.close(move listener: Listener) needs { std.sys.Net, std.sys.Poll
 
 /// Keep the prepared identity in the caller's TLS provider for the entire
 /// listener lifetime. Every accepted peer still gets a fresh handshake.
+priv fn prepare(move listener: Listener) -> (plasmaflow.network.Listener, tls.Server)
+    needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { plasmaflow.api.Error } {
+    let Listener { inner, identity } = move listener
+    let config = tls.ServerConfig { identities: [move identity], fallback: .Some(0), alpn: [PROTOCOL] }
+    let server = tls.Tls.open_server(move config) catch { _ => { inner.close()?; fail .Invalid } }
+    (inner, server)
+}
+
 pub fn Listener.serve(move listener: Listener, registry: plasmaflow.transport.Registry,
     stop: std.tasks.CancelSource) -> plasmaflow.network.Stats
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls,
         plasmaflow.api.Gateway, plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
-    let Listener { inner, identity } = move listener
-    let config = tls.ServerConfig { identities: [move identity], fallback: .Some(0), alpn: [PROTOCOL] }
-    let server = tls.Tls.open_server(move config) catch { _ => { inner.close()?; fail .Invalid } }
+    let (inner, server) = prepare(move listener)?
     defer tls.Tls.close_server(move server)
-    inner.serve(stop, { move link, limit => try handle(move link, server, registry, limit) })?
+    inner.serve(stop, { move link, limit =>
+        try handle(move link, server, registry, limit, { move call => call.dispatch() })
+    })?
+}
+
+/// The scoped tasks borrow the prepared identity until every peer drains.
+pub fn Listener.serve_concurrent(move listener: Listener, registry: plasmaflow.transport.Registry,
+    stop: std.tasks.CancelSource, width: u64) -> plasmaflow.network.Stats
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls,
+        plasmaflow.network.Application } fails { plasmaflow.api.Error } {
+    let (inner, server) = prepare(move listener)?
+    defer tls.Tls.close_server(move server)
+    let lanes = plasmaflow.network.Lanes.open(move inner, width)?
+    let results = std.tasks.for_n_bounded(width, width, { lane =>
+        try lanes.run(lane, stop, { move link, limit =>
+            try handle(move link, server, registry, limit,
+                { move call => plasmaflow.network.Application.dispatch(lane, move call) })
+        })
+    })
+    lanes.finish(results)?
 }
 
 priv fn handle(move link: plasmaflow.network.Connection, server: tls.Server, registry: plasmaflow.transport.Registry,
-    limit: plasmaflow.network.Deadline)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls,
-        plasmaflow.api.Gateway, plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    limit: plasmaflow.network.Deadline, invoke: (move plasmaflow.transport.Call) -> plasmaflow.transport.Reply)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { plasmaflow.api.Error } {
     let channel = establish(move link, .Accept(server), limit)?
     defer close_channel(move channel)
-    plasmaflow.network.answer(mut channel, limit, registry,
+    plasmaflow.network.answer_with(mut channel, limit, registry,
         { mut peer, bytes, budget => try send(mut peer, bytes, budget) },
-        { mut peer, packet, budget => try receive(mut peer, packet, budget) })?
+        { mut peer, packet, budget => try receive(mut peer, packet, budget) },
+        invoke)?
 }

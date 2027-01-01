@@ -143,7 +143,8 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`executorcheck`](../integration/executor/package.blood) | Exercise concurrent native callbacks, cancellation and ownership changes | Scheduler |
 | [`transportcheck`](../integration/transport/package.blood) | Exercise loopback authentication, framing, deadlines and shutdown | Clock, Net, Random, Scheduler, Stdio |
 | [`tlscheck`](../integration/tls/package.blood) | Check TLS admission, cancellation, certificate identity, worker roles and bounded shutdown | Clock, Fs, Net, Random, Scheduler, Stdio |
-| [`networkbench`](../integration/networkbench/package.blood) | Measure live authenticated worker calls on both adapters | Clock, Fs, Net, Random, Scheduler, Stdio |
+| [`ingresscheck`](../integration/ingress/package.blood) | Exercise simultaneous clients, stalled peers and shutdown on both listeners | Clock, Fs, Net, Random, Scheduler, Stdio |
+| [`networkbench`](../integration/networkbench/package.blood) | Measure single and paired authenticated worker calls on both adapters | Clock, Env, Fs, Net, Random, Scheduler, Stdio |
 | [`agentcheck`](../integration/agent/package.blood) | Recover remote calls and retry wakes over authenticated connections | Clock, Net, Random, Scheduler, Stdio |
 | [`remotecoordinationcheck`](../integration/remotecoordination/package.blood) | Exercise lock and child authority across live worker replacement and cancellation | Clock, Stdio |
 | [`checkedagentcheck`](../integration/checkedagent/package.blood) | Check finite admission and recovery on authenticated connections | Clock, Net, Random, Scheduler, Stdio |

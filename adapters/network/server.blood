@@ -7,6 +7,15 @@ pub fn answer<S: ?Discard + std.Storable>(mut stream: S, limit: Deadline, regist
     receive: (mut S, Packet, Deadline) -> Result<std.bytes.Bytes, plasmaflow.api.Error>)
     needs { std.sys.Clock, std.sys.Random, plasmaflow.api.Gateway, plasmaflow.transport.Workers }
     fails { plasmaflow.api.Error } {
+    answer_with(mut stream, limit, registry, send, receive, { move call => call.dispatch() })?
+}
+
+pub fn answer_with<S: ?Discard + std.Storable>(mut stream: S, limit: Deadline, registry: plasmaflow.transport.Registry,
+    send: (mut S, std.bytes.Bytes, Deadline) -> Result<(), plasmaflow.api.Error>,
+    receive: (mut S, Packet, Deadline) -> Result<std.bytes.Bytes, plasmaflow.api.Error>,
+    invoke: (move plasmaflow.transport.Call) -> plasmaflow.transport.Reply)
+    needs { std.sys.Clock, std.sys.Random }
+    fails { plasmaflow.api.Error } {
     let hello = receive(mut stream, .Greeting, limit)?
     let challenge = plasmaflow.transport.challenge(registry, hello, nonce()?)?
     if send(mut stream, challenge.bytes(), limit) is .Err(reason) {
@@ -20,6 +29,6 @@ pub fn answer<S: ?Discard + std.Storable>(mut stream: S, limit: Deadline, regist
     }
     let call = challenge.authenticate(request)?
     let _ = limit.remaining() catch { reason => { call.close(); fail reason } }
-    let reply = call.dispatch()
-    send(mut stream, reply, draining(limit))?
+    let body = call.dispatch_with(invoke)
+    send(mut stream, body, draining(limit))?
 }

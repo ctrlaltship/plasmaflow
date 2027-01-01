@@ -1,0 +1,267 @@
+{
+  "host": {
+    "os": "macOS 26.7.5",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "cores": 14,
+    "ram_gib": 48
+  },
+  "blood": "0.0.28 (43475fb3)",
+  "build": "release",
+  "pool_threads": 4,
+  "command": "BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- concurrent",
+  "processes": 3,
+  "pairs_per_process": 6,
+  "clients": 2,
+  "payload_bytes_each_way": 4096,
+  "warmups_per_client": 10,
+  "timed_calls_per_client": 100,
+  "verified_calls": 15840,
+  "timed_calls": 14400,
+  "load_average_1m": [
+    65.53,
+    69.8
+  ],
+  "order": "Each process alternates the first listener mode. Each pair runs loopback then TLS.",
+  "throughput": "Verified timed calls per second over the union of the overlapping client intervals. Matching list indexes are paired.",
+  "timing": "Min, median and max of 36 per-client nearest-rank percentiles. Shared host under contention.",
+  "allocation": "Per-client-thread medians verified for every trial and identical to the single-client run.",
+  "results": [
+    {
+      "channel": "loopback",
+      "serial": {
+        "calls_per_second": {
+          "min": 543,
+          "median": 2117.0,
+          "max": 10509
+        },
+        "paired_calls_per_second": [
+          2060,
+          960,
+          1258,
+          687,
+          1221,
+          983,
+          1188,
+          543,
+          3309,
+          8264,
+          2174,
+          2843,
+          1826,
+          10509,
+          7413,
+          2340,
+          4168,
+          4311
+        ],
+        "p50_ns": {
+          "min": 181500,
+          "median": 463458.5,
+          "max": 1840375
+        },
+        "p95_ns": {
+          "min": 285042,
+          "median": 2906562.5,
+          "max": 15417625
+        },
+        "client_p50_allocations": 14,
+        "client_p50_allocated_bytes": 17333,
+        "client_p50_buffer_copies": 0
+      },
+      "two_lanes": {
+        "calls_per_second": {
+          "min": 363,
+          "median": 2052.5,
+          "max": 10875
+        },
+        "paired_calls_per_second": [
+          363,
+          1274,
+          588,
+          2242,
+          1645,
+          854,
+          670,
+          714,
+          1146,
+          2833,
+          4664,
+          4036,
+          1863,
+          10875,
+          8676,
+          7567,
+          4578,
+          3370
+        ],
+        "p50_ns": {
+          "min": 145500,
+          "median": 566562.5,
+          "max": 2481125
+        },
+        "p95_ns": {
+          "min": 276583,
+          "median": 2652312.5,
+          "max": 20335375
+        },
+        "client_p50_allocations": 14,
+        "client_p50_allocated_bytes": 17333,
+        "client_p50_buffer_copies": 0
+      },
+      "two_lanes_higher_throughput_pairs": 11,
+      "paired_rate_ratio": {
+        "min": 0.176,
+        "median": 1.067,
+        "max": 3.263
+      }
+    },
+    {
+      "channel": "tls",
+      "serial": {
+        "calls_per_second": {
+          "min": 313,
+          "median": 980.0,
+          "max": 3656
+        },
+        "paired_calls_per_second": [
+          313,
+          740,
+          3656,
+          3284,
+          381,
+          447,
+          346,
+          315,
+          476,
+          1785,
+          1197,
+          943,
+          1017,
+          2518,
+          1261,
+          1635,
+          1896,
+          719
+        ],
+        "p50_ns": {
+          "min": 515083,
+          "median": 1320354.5,
+          "max": 3856167
+        },
+        "p95_ns": {
+          "min": 620334,
+          "median": 5494625.0,
+          "max": 26941417
+        },
+        "client_p50_allocations": 24,
+        "client_p50_allocated_bytes": 38414,
+        "client_p50_buffer_copies": 0
+      },
+      "two_lanes": {
+        "calls_per_second": {
+          "min": 397,
+          "median": 1255.5,
+          "max": 2316
+        },
+        "paired_calls_per_second": [
+          695,
+          1816,
+          1996,
+          509,
+          440,
+          627,
+          422,
+          397,
+          2316,
+          1821,
+          2007,
+          1436,
+          2208,
+          1146,
+          1248,
+          1621,
+          1263,
+          498
+        ],
+        "p50_ns": {
+          "min": 352458,
+          "median": 862479.0,
+          "max": 2708958
+        },
+        "p95_ns": {
+          "min": 1211084,
+          "median": 4680750.0,
+          "max": 17947458
+        },
+        "client_p50_allocations": 24,
+        "client_p50_allocated_bytes": 38414,
+        "client_p50_buffer_copies": 0
+      },
+      "two_lanes_higher_throughput_pairs": 11,
+      "paired_rate_ratio": {
+        "min": 0.155,
+        "median": 1.187,
+        "max": 4.866
+      }
+    }
+  ],
+  "serial_in_memory": {
+    "before": "d891d63",
+    "after": "Concurrent ingress with default serial dispatch",
+    "command": "BLOOD_THREADS=2 blood bench integration/transport --frozen --samples 9 --warmup-ms 100 --min-ms 100 --json",
+    "measurement": "Controlled in-memory authenticated worker request and echo with payload verification. Nine batches per size and build. Times in nanoseconds per iteration.",
+    "before_by_payload_bytes": {
+      "32": {
+        "checksum": 105,
+        "allocations": 7.0,
+        "allocated_bytes": 568.0,
+        "buffer_copies": 0.0,
+        "ns": {
+          "min": 935,
+          "median": 1026,
+          "p95": 1730,
+          "max": 1730
+        }
+      },
+      "4096": {
+        "checksum": 12297,
+        "allocations": 7.0,
+        "allocated_bytes": 28957.0,
+        "buffer_copies": 0.0,
+        "ns": {
+          "min": 9557,
+          "median": 11059,
+          "p95": 17576,
+          "max": 17576
+        }
+      }
+    },
+    "after_by_payload_bytes": {
+      "32": {
+        "checksum": 105,
+        "allocations": 7.0,
+        "allocated_bytes": 568.0,
+        "buffer_copies": 0.0,
+        "ns": {
+          "min": 938,
+          "median": 992,
+          "p95": 1024,
+          "max": 1024
+        }
+      },
+      "4096": {
+        "checksum": 12297,
+        "allocations": 7.0,
+        "allocated_bytes": 28957.0,
+        "buffer_copies": 0.0,
+        "ns": {
+          "min": 9199,
+          "median": 9753,
+          "p95": 41944,
+          "max": 41944
+        }
+      }
+    }
+  }
+}

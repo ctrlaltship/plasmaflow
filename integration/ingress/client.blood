@@ -1,0 +1,34 @@
+namespace ingresscheck
+
+priv fn plain(address: std.sys.SocketAddr, secret: Vec<u8>, stop: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+    defer stop.cancel()
+    let key = plasmaflow.transport.Credential.new(WORKER, secret.clone()) catch { reason => fail .Request(reason) }
+    defer key.close()
+    let endpoint = plasmaflow.loopback.Endpoint { port: address.port(), timeout_ms: CLIENT_MS }
+    provide { plasmaflow.loopback.Gateway(endpoint, key), plasmaflow.loopback.Workers(endpoint, key) } {
+        exercise()?
+    }
+}
+
+priv fn encrypted(address: std.sys.SocketAddr, ca: Vec<u8>, secret: Vec<u8>, stop: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
+    defer stop.cancel()
+    let key = plasmaflow.transport.Credential.new(WORKER, secret.clone()) catch { reason => fail .Request(reason) }
+    defer key.close()
+    let roots = tls.TrustStore.from_pem(ca) catch { _ => fail .Identity }
+    let endpoint = plasmaflow.tls.Endpoint.open(address, HOST, move roots, .{ timeout_ms: CLIENT_MS }) catch {
+        reason => fail .Request(reason)
+    }
+    defer endpoint.close()
+    provide { plasmaflow.tls.Gateway(endpoint, key), plasmaflow.tls.Workers(endpoint, key) } { exercise()? }
+}
+
+priv fn exercise() needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers } fails { Failure } {
+    let denial = try plasmaflow.api.Gateway.inspect(.{ run: 1, program: 2 })
+    let .Err(.Denied) = denial else { fail .Refusal }
+    let one = plasmaflow.transport.Workers.dispatch(WORKER, "ready") catch { reason => fail .Request(reason) }
+    if one != "1/ready" { fail .Replayed }
+    let two = plasmaflow.transport.Workers.dispatch(WORKER, "drain") catch { reason => fail .Request(reason) }
+    if two != "2/drain" { fail .Shutdown }
+}

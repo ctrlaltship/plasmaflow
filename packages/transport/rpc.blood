@@ -37,18 +37,18 @@ pub fn request(greeting: Greeting, challenge: [u8], method: Method, payload: str
 
 pub fn Pending.bytes(pending: Pending) -> view std.bytes.Bytes { pending.bytes }
 
-priv fn uncertain(method: Method) -> plasmaflow.api.Error {
-    if method == .Inspect { .Unavailable } else { .UnknownCommit }
+priv fn uncertain(read_only: bool) -> plasmaflow.api.Error {
+    if read_only { .Unavailable } else { .UnknownCommit }
 }
 
 pub fn Pending.lost(move pending: Pending) -> plasmaflow.api.Error {
     let Pending { method, .. } = move pending
-    uncertain(method)
+    uncertain(method == .Inspect)
 }
 
 pub fn Pending.complete(move pending: Pending, reply: [u8]) -> str fails { plasmaflow.api.Error } {
     let Pending { key, method, bytes } = move pending
-    let packet = verify_frame(key, REPLY_DOMAIN, last_tag(bytes), reply) catch { _ => fail uncertain(method) }
+    let packet = verify_frame(key, REPLY_DOMAIN, last_tag(bytes), reply) catch { _ => fail uncertain(method == .Inspect) }
     let payload = std.text.from_utf8_slice(packet.payload) catch { _ => fail .Corrupt }
     if packet.code == SUCCESS { return move payload }
     if packet.code != FAILURE { fail .Corrupt }
@@ -93,10 +93,44 @@ pub fn Challenge.authenticate(move challenge: Challenge, request: [u8])
 
 pub fn Authenticated.close(move call: Authenticated) { let Authenticated { .. } = move call }
 
+/// Fully authorized, owned application work. The transport retains the
+/// credential and authentication context while the handler spends this call.
+pub linear struct Call {
+    priv action: Invocation,
+    priv correlation: [u8; 32],
+}
+
+pub linear struct Reply {
+    priv outcome: Result<str, plasmaflow.api.Error>,
+    priv correlation: [u8; 32],
+}
+
+pub fn Call.dispatch(move call: Call) -> Reply needs { plasmaflow.api.Gateway, Workers } {
+    let Call { action, correlation } = move call
+    Reply { outcome: try invoke(action), correlation }
+}
+
 pub fn Authenticated.dispatch(move call: Authenticated) -> std.bytes.Bytes needs { plasmaflow.api.Gateway, Workers } {
+    call.dispatch_with({ move action => action.dispatch() })
+}
+
+/// A refusal never enters the application. Successful replies and errors
+/// are both framed and signed by the original owner of the challenge.
+pub fn Authenticated.dispatch_with(move call: Authenticated, handler: (move Call) -> Reply) -> std.bytes.Bytes {
     let Authenticated { key, context, invocation } = move call
-    let response = match invocation {
-        .Ok(action) => invoke(action) catch { reason => return refusal(key, context, reason) },
+    let action = match move invocation {
+        .Ok(action) => move action,
+        .Err(reason) => return refusal(key, context, reason),
+    }
+    // A handler may route work to another owner. Never sign a reply that
+    // came back from a different call, even on the same worker identity.
+    let correlation = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut correlation, context)
+    let read_only = action is .Inspect(_)
+    let Reply { outcome, correlation: returned } = handler(Call { action, correlation })
+    if !std.crypto.ct_eq_fixed(correlation, returned) { return refusal(key, context, uncertain(read_only)) }
+    let response = match move outcome {
+        .Ok(response) => move response,
         .Err(reason) => return refusal(key, context, reason),
     }
     if response.len() > MAX_PAYLOAD_BYTES { return refusal(key, context, .Limit) }

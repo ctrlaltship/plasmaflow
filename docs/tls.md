@@ -55,9 +55,9 @@ This profile authenticates the server with a certificate. It authenticates the c
 | Request write attempted, reply lost or invalid | `.UnknownCommit` for mutations and worker calls, `.Unavailable` for inspection. Reconcile under the original durable identities. |
 | Authenticated reply received | Its outcome stands even if the peer disconnects during shutdown. |
 
-A monotonic budget covers connection, handshake, challenge, reads and writes. Network readiness waits check for cancellation at intervals of at most 20 ms. A synchronous application call must enforce its own deadline. A stop request prevents new admissions and gives one admitted reply the remainder of its existing budget. Each side drains application ciphertext before returning success. It attempts TLS write shutdown once without extending the deadline.
+A monotonic budget covers connection, handshake, challenge, reads and writes. Network readiness waits check for cancellation at intervals of at most 20 ms. A synchronous application call must enforce its own deadline. A stop request prevents new admissions and gives each admitted reply the remainder of its existing budget. Each side drains application ciphertext before returning success. It attempts TLS write shutdown once without extending the deadline.
 
-A listener handles one connection at a time. The kernel backlog bounds waiting peers. A slow peer can delay other callers until the deadline. Size the worker's lease and its independent renewal policy for queueing and handshake costs. Payloads remain bounded by the [wire contract](transport.md#message-exchange). The receiver validates a complete prefix, grows incrementally and reserves the remaining body only after receiving at least 64 KiB.
+By default `serve` handles one connection at a time. The kernel backlog bounds waiting peers. A slow peer can delay other callers until its deadline. A host with shareable application state can use [bounded concurrent listeners](concurrent-ingress.md) to let other callers make progress. Size the worker's lease and its independent renewal policy for queueing and handshake costs. Payloads remain bounded by the [wire contract](transport.md#message-exchange). The receiver validates a complete prefix, grows incrementally and reserves the remaining body only after receiving at least 64 KiB.
 
 ## Run the checks
 

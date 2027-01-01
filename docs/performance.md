@@ -160,6 +160,8 @@ The [paired results](results/network.json) use Blood 0.0.28 in release mode on a
 
 Twelve alternating pairs compared the original loopback implementation with the shared network layer across 7,920 calls. Client allocation counts and volumes stayed identical. A separate nine-pair comparison toggled only the [receive reservation](../adapters/network/packet.blood) across 11,880 calls. A validated frame can reserve its remaining bytes after 64 KiB have arrived. At 256 KiB the change saved one allocation and 262,152 bytes per call in every pair, reducing allocation volume by 18.17% on loopback and 15.32% over TLS. Smaller messages stayed unchanged. Timing ranges overlap, so the evidence supports an allocation improvement only.
 
+The [two-client benchmark](concurrent-ingress.md#recorded-results) compares serial service and a two-lane listener on each adapter. It validates every reply, requires overlapping client intervals and measures from the first start through the last finish.
+
 ## Workloads across packages
 
 ```sh

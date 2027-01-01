@@ -53,17 +53,33 @@ priv struct Counts {
     priv rejected: u64,
 }
 
-priv fn serve(move listener: Listener, registry: plasmaflow.transport.Registry, stop: std.tasks.CancelSource)
+@derive(Copy)
+priv enum Ingress { Serial, TwoLanes }
+
+priv layer Concurrent: plasmaflow.network.Application {
+    fn dispatch(_lane: u64, move call: plasmaflow.transport.Call) -> plasmaflow.transport.Reply {
+        provide { Closed, Echo } { call.dispatch() }
+    }
+}
+
+priv fn serve(move listener: Listener, registry: plasmaflow.transport.Registry, stop: std.tasks.CancelSource,
+    ingress: Ingress)
     -> Counts needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, tls.Tls,
-        plasmaflow.api.Gateway, plasmaflow.transport.Workers }
+        std.tasks.Tasks, plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.network.Application }
     fails { plasmaflow.api.Error } {
     match move listener {
         .Loopback(local) => {
-            let stats = local.serve(registry, stop)?
+            let stats = match ingress {
+                .Serial => local.serve(registry, stop)?,
+                .TwoLanes => local.serve_concurrent(registry, stop, CLIENTS)?,
+            }
             Counts { replies: stats.replies, interrupted: stats.interrupted, rejected: stats.rejected }
         },
         .Tls(encrypted) => {
-            let stats = encrypted.serve(registry, stop)?
+            let stats = match ingress {
+                .Serial => encrypted.serve(registry, stop)?,
+                .TwoLanes => encrypted.serve_concurrent(registry, stop, CLIENTS)?,
+            }
             Counts { replies: stats.replies, interrupted: stats.interrupted, rejected: stats.rejected }
         },
     }

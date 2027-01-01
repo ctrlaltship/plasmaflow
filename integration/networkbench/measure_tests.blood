@@ -1,12 +1,11 @@
 namespace networkbench
 
-test "unique printable inputs cover every warmup and timed call" {
-    let bodies: Vec<str> = []
-    for sequence in 0..(WARMUP + SAMPLES) {
+test "unique printable inputs cover both clients including every warmup" {
+    let bodies: Set<str> = Set.new()
+    for sequence in 0..(CLIENTS * (WARMUP + SAMPLES)) {
         let body = payload(SIZES[0], sequence)?
         assert body.len() == SIZES[0]
-        for previous in bodies { assert previous != body }
-        bodies.push(move body)
+        assert bodies.insert(move body)
     }
 }
 

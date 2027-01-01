@@ -1,0 +1,87 @@
+namespace ingresscheck
+
+priv const WIDTH: u64 = 2
+priv const WORKER: u64 = 9
+priv const SERVER_MS: u64 = 30000
+priv const CLIENT_MS: u64 = 5000
+priv const HOST: str = "lanes.test"
+
+@derive(Copy, Show)
+priv enum Failure { Refusal, Replayed, Admission, Shutdown, Identity, Pair, Width, Request(plasmaflow.api.Error) }
+
+pub fn main() fails { Failure, plasmaflow.api.Error, std.sys.IoError, testidentity.Failure } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
+        let registry = plasmaflow.transport.Registry.new()
+        defer registry.close()
+        let secret = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch { _ => fail .Unavailable }
+        defer std.crypto.Wipe.wipe_in_place(mut secret)
+        registry.add(.Worker, plasmaflow.transport.Credential.new(WORKER, secret.clone())?)?
+        let bundle = testidentity.issue(HOST)?
+        defer bundle.close()
+        lifecycle(registry, bundle)?
+        duplicate_lane()?
+        cancelled_scope()?
+        plain_stall(registry, secret)?
+        tls_stall(registry, secret, bundle)?
+        overlap(registry, secret)?
+        std.sys.Stdio.write_out("Parallel ingress passed · two stalls, two disconnects and eight authenticated replies\n")?
+    }
+}
+
+priv fn plain_stall(registry: plasmaflow.transport.Registry, secret: Vec<u8>)
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random }
+    fails { Failure, plasmaflow.api.Error, std.sys.IoError } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    provide { Host(stop.share()) } {
+        let local = plasmaflow.loopback.listen(.{ timeout_ms: SERVER_MS })?
+        let address = std.sys.SocketAddr.localhost(local.port())
+        let idle = stall(address) catch { reason => { local.close()?; fail reason } }
+        defer std.sys.Net.close_quiet(move idle)
+        let stats = scope {
+            let client = fork { plain(address, secret, stop)? }
+            let result = try local.serve_concurrent(registry, stop, WIDTH)
+            std.tasks.Task.join(move client)?
+            result?
+        }
+        check_counts(stats.replies, stats.interrupted, stats.rejected)?
+    }
+}
+
+priv fn tls_stall(registry: plasmaflow.transport.Registry, secret: Vec<u8>, bundle: testidentity.Bundle)
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, tls.Tls }
+    fails { Failure, plasmaflow.api.Error, std.sys.IoError, testidentity.Failure } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    provide { Host(stop.share()) } {
+        let server = plasmaflow.tls.listen(std.sys.SocketAddr.localhost(0), bundle.identity()?,
+            .{ timeout_ms: SERVER_MS })?
+        let address = std.sys.SocketAddr.localhost(server.port())
+        let idle = stall(address) catch { reason => { server.close()?; fail reason } }
+        defer std.sys.Net.close_quiet(move idle)
+        let ca = bundle.ca.clone()
+        let stats = scope {
+            let client = fork { encrypted(address, ca, secret, stop)? }
+            let result = try server.serve_concurrent(registry, stop, WIDTH)
+            std.tasks.Task.join(move client)?
+            result?
+        }
+        check_counts(stats.replies, stats.interrupted, stats.rejected)?
+    }
+}
+
+/// Keep the first socket silent and close the next before sending a byte.
+/// One lane must recover from EOF and still serve all the live calls.
+priv fn stall(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let timeout = std.sys.poll_timespec(.Some(1000000000))
+    let idle = std.sys.Net.connect(address, timeout)?
+    errdefer std.sys.Net.close_quiet(move idle)
+    let short = std.sys.Net.connect(address, timeout)?
+    std.sys.Net.close_quiet(move short)
+    move idle
+}
+
+priv fn check_counts(replies: u64, interrupted: u64, rejected: u64) fails { Failure } {
+    if replies != 3 || rejected != 0 { fail .Admission }
+    if interrupted != 2 { fail .Shutdown }
+}

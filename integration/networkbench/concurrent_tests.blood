@@ -1,0 +1,36 @@
+namespace networkbench
+
+priv fn complete() -> Counts {
+    Counts { replies: CLIENTS * (WARMUP + SAMPLES), interrupted: 0, rejected: 0 }
+}
+
+test "paired throughput spans both clients and excludes warmups" {
+    let summary = summarize(BODY_BYTES, descending())?
+    let a = Interval { start: 10, finish: 1010, summary }
+    let b = Interval { start: 510, finish: 2010, summary }
+    let result = trial(.Loopback, .TwoLanes, 0, a, b, complete())?
+    assert result.elapsed_ns == 2000
+    assert result.clients == 2 && result.lanes == 2 && result.timed_calls == 200
+    assert result.calls_per_second == 100000000
+    let reversed = trial(.Tls, .Serial, 1, b, a, complete())?
+    assert reversed.elapsed_ns == result.elapsed_ns && reversed.lanes == 1
+}
+
+test "a partial or serialized client pair cannot produce throughput" {
+    let summary = summarize(BODY_BYTES, descending())?
+    let first = Interval { start: 1, finish: 3, summary }
+    let late = Interval { start: 3, finish: 5, summary }
+    let empty = Interval { start: 2, finish: 2, summary }
+    let counts = complete()
+    assert (try trial(.Tls, .TwoLanes, 0, first, late, counts)) is .Err(.NoOverlap)
+    assert (try trial(.Tls, .Serial, 0, late, first, counts)) is .Err(.NoOverlap)
+    assert (try trial(.Tls, .TwoLanes, 0, first, empty, counts)) is .Err(.EmptyInterval)
+    counts.replies -= 1
+    assert (try trial(.Tls, .TwoLanes, 0, first, first, counts)) is .Err(.WrongCounts)
+    counts.replies += 1
+    counts.rejected += 1
+    assert (try trial(.Tls, .TwoLanes, 0, first, first, counts)) is .Err(.WrongCounts)
+    counts.rejected = 0
+    counts.interrupted += 1
+    assert (try trial(.Tls, .TwoLanes, 0, first, first, counts)) is .Err(.WrongCounts)
+}

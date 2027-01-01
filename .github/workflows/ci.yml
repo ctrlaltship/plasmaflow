@@ -118,8 +118,10 @@ jobs:
         run: |
           blood run transportcheck.main --release --frozen
           blood run tlscheck.main --release --frozen
+          BLOOD_THREADS=4 blood run ingresscheck.main --release --frozen
           blood run distribution.main --release --frozen -- check
           BLOOD_THREADS=2 blood run networkbench.main --release --frozen
+          BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- concurrent
           blood run agentcheck.main --release --frozen
           blood run checkedagentcheck.main --release --frozen
 

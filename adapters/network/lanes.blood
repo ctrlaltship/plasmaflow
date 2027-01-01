@@ -1,0 +1,82 @@
+namespace plasmaflow.network
+
+/// One bounded task per lane. A lane owns at most one accepted socket and
+/// processes it through its reply before accepting another.
+pub const MAX_LANES: u64 = 64
+
+pub linear struct Lanes {
+    priv width: u64,
+    // Claiming a lane must never wait for socket readiness. The two
+    // short ownership transfers never hold one lock inside the other.
+    priv claims: std.sync.Mutex<u64>,
+    priv gate: std.sync.Mutex<Listener>,
+    priv failed: std.tasks.CancelSource,
+}
+
+priv fn check_width(width: u64, available: u64) fails { plasmaflow.api.Error } {
+    if width == 0 || width > MAX_LANES { fail .Invalid }
+    if width > available { fail .Unavailable }
+}
+
+/// The owner supplies a task runtime. A configuration that cannot give
+/// every requested lane a worker is refused before accepting any peers.
+pub fn Lanes.open(move listener: Listener, width: u64) -> Lanes
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
+    check_width(width, std.tasks.Tasks.width()) catch {
+        reason => { listener.close()?; fail reason }
+    }
+    let gate = std.sync.Mutex.new(move listener)
+    Lanes { width, gate, claims: std.sync.Mutex.new(0), failed: std.tasks.CancelSource.new() }
+}
+
+pub fn Lanes.close(move lanes: Lanes) needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
+    let Lanes { gate, claims, failed, .. } = move lanes
+    failed.close()
+    let _ = std.sync.Mutex.into_inner(move claims)
+    let listener = std.sync.Mutex.into_inner(move gate)
+    listener.close()?
+}
+
+priv fn claim(mut claimed: u64, index: u64, width: u64) fails { plasmaflow.api.Error } {
+    if index >= width || index >= MAX_LANES { fail .Invalid }
+    let bit = 1u64 << index
+    if claimed & bit != 0 { fail .Conflict }
+    claimed = claimed | bit
+}
+
+/// Run a single zero-based lane. Each index can be started only once.
+/// A listener failure interrupts waiting peers without cancelling the
+/// caller's unrelated work. Admitted calls retain their original deadline.
+pub fn Lanes.run(lanes: Lanes, index: u64, stop: std.tasks.CancelSource,
+    handle: (move Connection, Deadline) -> Result<(), plasmaflow.api.Error>)
+    -> Stats needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { plasmaflow.api.Error } {
+    errdefer lanes.failed.cancel()
+    lanes.claims.with({ mut mask => try claim(mut mask, index, lanes.width) })?
+    let stats = Stats {}
+    loop {
+        let next = lanes.gate.with({ mut listener => try accept(mut listener, stop, .Some(lanes.failed)) })
+        let .Some(accepted) = move next? else { break }
+        count(mut stats, process(move accepted, stop, .Some(lanes.failed), handle))
+    }
+    stats
+}
+
+/// The scoped task runtime joins all lanes before the adapter consumes
+/// the pool. Peer outcomes and an accept-loop failure stay distinct.
+pub fn Lanes.finish(move lanes: Lanes, results: Vec<Result<Stats, plasmaflow.api.Error>>) -> Stats
+    needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
+    defer lanes.close()?
+    aggregate(lanes.width, results)?
+}
+
+priv fn aggregate(width: u64, results: Vec<Result<Stats, plasmaflow.api.Error>>) -> Stats fails { plasmaflow.api.Error } {
+    if results.len() != width { fail .Unavailable }
+    let total = Stats {}
+    for result in results {
+        let stats = result?
+        total.replies = total.replies.saturating_add(stats.replies)
+        total.rejected = total.rejected.saturating_add(stats.rejected)
+        total.interrupted = total.interrupted.saturating_add(stats.interrupted)
+    }
+    total
+}

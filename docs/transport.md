@@ -84,7 +84,9 @@ The size limit is 4 MiB per application payload in either direction, plus 37 byt
 
 ## Lifecycle and pressure
 
-One listener processes one accepted connection at a time. The only waiting queue is the operating system's TCP backlog. The default requested backlog is 16, configurable from 1 to 128. The kernel determines exact queue behavior. There is no unbounded task creation or in-process request queue. A slow peer can delay all callers until its deadline.
+The default `serve` method handles one accepted connection at a time. The only waiting queue is the operating system's TCP backlog. The default requested backlog is 16, configurable from 1 to 128. The kernel determines exact queue behavior. There is no unbounded task creation or in-process request queue. A slow peer on a serial listener can delay all callers until its deadline.
+
+Use [`serve_concurrent`](concurrent-ingress.md) with an explicitly shareable application to process up to 64 calls at a time. Keep a database connection with its owner. A lane can open a fresh connection, lease from a compatible pool or route a sealed request to its owner. The listener checks the reply against the original request before signing it.
 
 The default I/O budget is five seconds, configurable from 1 to 60,000 milliseconds. Connect, negotiation, partial reads and partial writes share one monotonic budget. A stalled peer cannot refresh it with partial frames. Both clients and listeners poll for cancellation at intervals of at most 20 ms while waiting for socket readiness, including connection establishment. A `std.tasks.CancelSource` requests graceful stop. The owner checks it after authentication and before entering a service. An admitted synchronous call may finish and send its reply within the remaining budget. The listener, accepted descriptors and poll queues are released on structured exits. A disconnected caller never cancels a workflow.
 

@@ -48,27 +48,44 @@ pub fn Listener.serve(move listener: Listener, stop: std.tasks.CancelSource,
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { plasmaflow.api.Error } {
     defer listener.close()?
     let stats = Stats {}
-    while !stopped(stop) {
-        if !ready(mut listener.watch, listener.fd.borrow(), std.sys.Interest.of(.Readable), STOP_CHECK_NS)? { continue }
-        if stopped(stop) { break }
-        let fd = std.sys.Net.accept_nonblocking(listener.fd) catch {
-            std.sys.IoError { kind: .WouldBlock, .. } => continue,
-            _ => fail .Unavailable,
-        }
-        let limit = deadline(listener.timeout_ms, .Some(stop)) catch {
-            reason => { std.sys.Net.close_quiet(move fd); fail reason }
-        }
-        let outcome: Result<(), plasmaflow.api.Error> = match try connection(move fd, .Readable) {
-            .Ok(peer) => handle(move peer, limit),
-            .Err(reason) => .Err(reason),
-        }
-        count(mut stats, outcome)
+    loop {
+        let .Some(accepted) = accept(mut listener, stop, .None)? else { break }
+        count(mut stats, process(move accepted, stop, .None, handle))
     }
     stats
 }
 
-priv fn stopped(stop: std.tasks.CancelSource) -> bool {
-    stop.is_cancelled() || std.tasks.scope_cancelled()
+priv linear struct Accepted {
+    priv fd: std.os.Fd,
+    priv start: u64,
+    priv timeout_ms: u64,
+}
+
+/// Only readiness and nonblocking accept need the listener. Peer poller
+/// registration, TLS and application handling occur after releasing the gate.
+priv fn accept(mut listener: Listener, stop: std.tasks.CancelSource, failed: Option<view std.tasks.CancelSource>)
+    -> Option<Accepted> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { plasmaflow.api.Error } {
+    while !cancelled(.Some(stop), failed) {
+        if !ready(mut listener.watch, listener.fd.borrow(), std.sys.Interest.of(.Readable), STOP_CHECK_NS)? { continue }
+        if cancelled(.Some(stop), failed) { break }
+        let fd = std.sys.Net.accept_nonblocking(listener.fd) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            _ => fail .Unavailable,
+        }
+        return .Some(Accepted { fd, start: std.sys.Clock.now(), timeout_ms: listener.timeout_ms })
+    }
+    .None
+}
+
+priv fn process(move accepted: Accepted, stop: std.tasks.CancelSource, failed: Option<view std.tasks.CancelSource>,
+    handle: (move Connection, Deadline) -> Result<(), plasmaflow.api.Error>)
+    -> Result<(), plasmaflow.api.Error> needs { std.sys.Net, std.sys.Poll } {
+    let Accepted { fd, start, timeout_ms } = move accepted
+    let limit = deadline_at(start, timeout_ms, .Some(stop), failed)
+    match move try connection(move fd, .Readable) {
+        .Ok(peer) => handle(move peer, limit),
+        .Err(reason) => .Err(reason),
+    }
 }
 
 priv fn count(mut stats: Stats, result: Result<(), plasmaflow.api.Error>) {

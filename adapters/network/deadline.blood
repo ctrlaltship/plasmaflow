@@ -12,6 +12,7 @@ pub struct Deadline {
     priv start: u64,
     priv budget: u64,
     priv stop: Option<view std.tasks.CancelSource>,
+    priv failed: Option<view std.tasks.CancelSource> = .None,
 }
 
 pub fn validate_timeout(ms: u64) fails { plasmaflow.api.Error } {
@@ -21,17 +22,27 @@ pub fn validate_timeout(ms: u64) fails { plasmaflow.api.Error } {
 pub fn deadline(ms: u64, stop: Option<view std.tasks.CancelSource>) -> Deadline
     needs { std.sys.Clock } fails { plasmaflow.api.Error } {
     validate_timeout(ms)?
-    Deadline { start: std.sys.Clock.now(), budget: ms * NS_PER_MS, stop }
+    deadline_at(std.sys.Clock.now(), ms, stop, .None)
+}
+
+priv fn deadline_at(start: u64, ms: u64, stop: Option<view std.tasks.CancelSource>,
+    failed: Option<view std.tasks.CancelSource>) -> Deadline {
+    Deadline { start, budget: ms * NS_PER_MS, stop, failed }
 }
 
 pub fn Deadline.remaining(limit: Deadline) -> u64 needs { std.sys.Clock } fails { plasmaflow.api.Error } {
-    if std.tasks.scope_cancelled() { fail .Unavailable }
-    if limit.stop is .Some(stop) && stop.is_cancelled() { fail .Unavailable }
+    if cancelled(limit.stop, limit.failed) { fail .Unavailable }
     time_left(limit, std.sys.Clock.now())?
 }
 
+priv fn cancelled(stop: Option<view std.tasks.CancelSource>, failed: Option<view std.tasks.CancelSource>) -> bool {
+    if std.tasks.scope_cancelled() { return true }
+    if stop is .Some(owner) && owner.is_cancelled() { return true }
+    failed is .Some(signal) && signal.is_cancelled()
+}
+
 /// Only an authenticated call which has crossed the dispatch boundary drains.
-priv fn draining(limit: Deadline) -> Deadline { Deadline { stop: .None, ..limit } }
+priv fn draining(limit: Deadline) -> Deadline { Deadline { stop: .None, failed: .None, ..limit } }
 
 priv fn time_left(limit: Deadline, now: u64) -> u64 fails { plasmaflow.api.Error } {
     if now < limit.start || now - limit.start >= limit.budget { fail .Unavailable }

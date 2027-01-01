@@ -1,11 +1,12 @@
 Package {
     name: "networkbench"
     entry: "networkbench.main"
-    caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.loopback" }
+        Dep { name: "plasmaflow.network" }
         Dep { name: "plasmaflow.tls", caps: [.Fs, .Net] }
         Dep { name: "plasmaflow.transport" }
         Dep { name: "testidentity", caps: [.Fs] }

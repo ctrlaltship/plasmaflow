@@ -1,0 +1,110 @@
+namespace networkbench
+
+priv const CLIENTS: u64 = 2
+priv const PAIRS: u64 = 6
+priv const BODY_BYTES: u64 = 4096
+priv const WATCHDOG_SECONDS: i64 = 10
+priv const NS_PER_SECOND: u64 = 1000000000
+
+@derive(Copy)
+priv struct Interval {
+    priv start: u64,
+    priv finish: u64,
+    priv summary: Summary,
+}
+
+priv fn sample_client(slot: u64, ready: std.sync.Latch, call: (str) -> Result<Sample, Failure>)
+    -> Interval fails { Failure } {
+    let inputs = Vec.with_capacity<str>(WARMUP + SAMPLES)
+    let first = slot * (WARMUP + SAMPLES)
+    for i in 0..(WARMUP + SAMPLES) { inputs.push(payload(BODY_BYTES, first + i)?) }
+    for i in 0..WARMUP { let _ = call(inputs[i])? }
+    let values = Vec.with_capacity<Sample>(SAMPLES)
+    ready.count_down()
+    if !ready.wait_timeout(std.time.seconds(WATCHDOG_SECONDS)) { fail .NoOverlap }
+    let start = std.perf.now_ns()
+    for i in WARMUP..(WARMUP + SAMPLES) { values.push(call(inputs[i])?) }
+    let finish = std.perf.now_ns()
+    Interval { start, finish, summary: summarize(BODY_BYTES, values)? }
+}
+
+@derive(std.Json)
+priv struct Trial {
+    priv channel: str,
+    priv pair: u64,
+    priv lanes: u64,
+    priv clients: u64,
+    priv warmups_per_client: u64,
+    priv timed_calls: u64,
+    priv elapsed_ns: u64,
+    priv calls_per_second: u64,
+    priv first: Summary,
+    priv second: Summary,
+}
+
+/// Count only fully verified calls in overlapping client intervals. End-to-end
+/// throughput includes reply checks. Per-RPC times use the single-client timer.
+priv fn trial(profile: Profile, ingress: Ingress, pair: u64, a: Interval, b: Interval, counts: Counts)
+    -> Trial fails { Failure } {
+    if counts.replies != CLIENTS * (WARMUP + SAMPLES) || counts.rejected != 0 || counts.interrupted != 0 {
+        fail .WrongCounts
+    }
+    if a.finish <= a.start || b.finish <= b.start { fail .EmptyInterval }
+    if a.finish <= b.start || b.finish <= a.start { fail .NoOverlap }
+    let elapsed_ns = std.num.max(a.finish, b.finish) - std.num.min(a.start, b.start)
+    let timed_calls = CLIENTS * SAMPLES
+    Trial {
+        channel: profile_name(profile), pair, lanes: match ingress { .Serial => 1, .TwoLanes => CLIENTS },
+        clients: CLIENTS, warmups_per_client: WARMUP, timed_calls, elapsed_ns,
+        calls_per_second: timed_calls * NS_PER_SECOND / elapsed_ns, first: a.summary, second: b.summary,
+    }
+}
+
+priv fn finish(remaining: std.sync.Atomic<u64>, stop: std.tasks.CancelSource) {
+    if remaining.fetch_sub(1, .SeqCst) == 1 { stop.cancel() }
+}
+
+priv fn measure_pair(profile: Profile, ingress: Ingress, pair: u64) -> Trial
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls }
+    fails { Failure, plasmaflow.api.Error, testidentity.Failure } {
+    let registry = plasmaflow.transport.Registry.new()
+    defer registry.close()
+    let keys = std.sync.Channel.new<plasmaflow.transport.Credential>(CLIENTS)
+    defer keys.close_drain({ move item => item.close() })
+    enroll(mut registry, keys, CLIENTS)?
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let ready = std.sync.Latch.new(CLIENTS)
+    let remaining = std.sync.Atomic.new(CLIENTS)
+    let (listener, destination) = bind(profile)?
+    scope {
+        let left = fork {
+            defer finish(remaining, stop)
+            client<Interval>(destination, keys, { call => try sample_client(0, ready, call) })?
+        }
+        let right = fork {
+            defer finish(remaining, stop)
+            client<Interval>(destination, keys, { call => try sample_client(1, ready, call) })?
+        }
+        let counts = provide { Closed, Echo, Concurrent } { try serve(move listener, registry, stop, ingress) }
+        let a = std.tasks.Task.join(move left)
+        let b = std.tasks.Task.join(move right)
+        trial(profile, ingress, pair, a?, b?, counts?)?
+    }
+}
+
+/// Compare one listener and two lanes using exactly two simultaneous clients.
+/// Alternate the first server mode in each paired repetition.
+priv fn concurrent() -> Vec<Trial>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls }
+    fails { Failure, plasmaflow.api.Error, testidentity.Failure } {
+    if std.tasks.Tasks.width() < CLIENTS { fail .Unavailable }
+    let results: Vec<Trial> = []
+    for pair in 0..PAIRS {
+        let order: [Ingress; 2] = if pair % 2 == 0 { [.Serial, .TwoLanes] } else { [.TwoLanes, .Serial] }
+        for profile in [Profile.Loopback, .Tls] {
+            for ingress in order { results.push(measure_pair(profile, ingress, pair)?) }
+        }
+    }
+    move results
+}

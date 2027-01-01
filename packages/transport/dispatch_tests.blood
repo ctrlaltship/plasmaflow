@@ -1,0 +1,29 @@
+namespace plasmaflow.transport
+
+priv fn misroute(method: Method, role: Role, payload: str) -> str fails { plasmaflow.api.Error } {
+    let registry = Registry.new()
+    defer registry.close()
+    registry.add(role, credential(ALICE, KEY_A)?)?
+    let client = credential(ALICE, KEY_A)?
+    defer client.close()
+    let greeting = greet(client, .{}, [1u8; 32])?
+    let server = challenge(registry, greeting.bytes().view_of(), [2u8; 32])?
+    let pending = request(greeting, server.bytes().view_of(), method, payload) catch {
+        error => { server.close(); fail error }
+    }
+    let call = server.authenticate(pending.bytes().view_of()) catch { _ => fail pending.lost() }
+    let response = provide { Fixture, Echo } {
+        call.dispatch_with({ move original =>
+            let Reply { .. } = original.dispatch()
+            let other = Call { action: .Worker { worker: ALICE, payload: "other" }, correlation: [3u8; 32] }
+            other.dispatch()
+        })
+    }
+    pending.complete(response)?
+}
+
+test "a reply returned to a different authenticated call never crosses the connection boundary" {
+    assert (try misroute(.Worker, .Worker, "run")) is .Err(.UnknownCommit)
+    assert (try misroute(.Inspect, .Reader(.Run(handle())), std.json.encode(handle()))) is .Err(.Unavailable)
+    assert (try misroute(.Launch, .Worker, "run")) is .Err(.Denied)
+}
