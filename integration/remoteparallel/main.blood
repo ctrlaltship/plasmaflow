@@ -55,6 +55,7 @@ priv fn run_contract() needs { std.tasks.Tasks } fails { Failure } {
     for mode in ParallelCase.values() { parallel_case(mode, new_gates())? }
     for mode in Mixed.values() { mixed_case(mode)? }
     verify_grant_changes()?
+    for mode in Recovery.values() { recovery_case(mode, std.sync.Atomic.new(NOW))? }
 }
 
 priv fn acquire(worker: u64) -> plasmaflow.agent.Session

@@ -17,21 +17,14 @@ priv fn check_registry(session: plasmaflow.durable.Session, kind: plasmaflow.bri
     parent
 }
 
-priv fn immediate_retry(session: plasmaflow.durable.Session, event: plasmaflow.engine.Event) -> bool {
-    let .Observe { identity, outcome } = event else { return false }
-    if identity.step >= plasmaflow.activation.TASK_BASE || !outcome.retryable() { return false }
-    let .Some(work) = session.pending() else { return false }
-    work.replacement(session.start_request().limits.attempts, session.paused()) == .Immediate
-}
-
 /// Bind the first positive observation to the run journal. A plain start or
 /// a legacy lease remains subject to a new registry lookup on every turn.
-priv fn discover_parent(session: plasmaflow.durable.Session, event: plasmaflow.engine.Event)
+priv fn discover_parent(session: plasmaflow.durable.Session, event: plasmaflow.engine.Event, retry: bool)
     -> Option<plasmaflow.api.Handle> needs { plasmaflow.store.Journal, plasmaflow.api.Clock, Prefixes }
     fails { plasmaflow.api.Error } {
     let parent = if event is .Lease(.Claim(_)) | .Lease(.Renew(_)) {
         check_registry(session, .Lease)?
-    } else if plasmaflow.bridge.requires_authority(event) || immediate_retry(session, event)
+    } else if plasmaflow.bridge.requires_authority(event) || retry
         || (event is .Parallel(.Drive) && session.status() != .Cancelling) {
         check_registry(session, .Work)?
     } else { return .None }

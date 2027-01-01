@@ -1,0 +1,157 @@
+namespace remoteparallel
+
+@derive(Copy, Eq, Show, std.Json, std.Variants)
+priv enum Recovery { Absent, Retryable, Confirmed, Delayed, Exhausted, Cancelled, Unknown }
+
+priv const BACKOFF: u64 = 10
+
+priv fn recover_workflow(mut ctx: plasmaflow.Context, mode: Recovery) -> u64 fails { plasmaflow.Exit } {
+    let task = ctx.start("queued", plasmaflow.operation<u64, u64>(RESTRICTED, .Reconcile, 2))?
+    let answer = if mode == .Delayed {
+        ctx.step("serial", value(1), .Some(.{ attempts: 2, initial_ms: BACKOFF }))?
+    } else { ctx.step("serial", value(1))? }
+    let items = ctx.join("settle", [task])?
+    let .Value(result) = items[0].outcome else { fail plasmaflow.Exit {} }
+    answer + result
+}
+
+priv fn recover_turn(mut session: plasmaflow.agent.Session, budget: u64 = SLICE) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<Recovery, u64>(mut session, budget, {
+        mut ctx, mode => try recover_workflow(mut ctx, mode)
+    })?
+}
+
+priv fn recovery_result(mode: Recovery) -> plasmaflow.activation.Outcome {
+    match mode {
+        .Retryable => .Failed(.{ disposition: .Retryable, reason: "busy" }),
+        .Confirmed => .Confirmed("1"),
+        .Unknown => .Inconclusive,
+        .Absent | .Delayed | .Exhausted | .Cancelled => .FencedAbsent,
+    }
+}
+
+priv layer Recovering(mode: Recovery): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_none() || request.cancelling { return .FencedAbsent }
+        if request.identity.step < plasmaflow.activation.TASK_BASE && request.identity.attempt == 1 {
+            return .Inconclusive
+        }
+        .Confirmed(request.operation.input.clone())
+    }
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_some() || request.identity.attempt != 1 || request.operation.input != "1"
+            || request.cancelling != (mode == .Cancelled) { return .Inconclusive }
+        recovery_result(mode)
+    }
+}
+
+priv fn leave_pending(mode: Recovery)
+    needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    let attempts: u32 = if mode == .Exhausted { 1 } else { 2 }
+    let _ = plasmaflow.api.Gateway.launch(.{
+        handle: handle(), workflow: "sum", version: "2", input: std.json.encode(mode),
+        limits: .{ attempts, parallelism: 1 },
+    })?
+    let owner = acquire(WORKER)?
+    let progress = recover_turn(mut owner, 2) catch { error => { owner.close(); fail error } }
+    owner.release()?
+    require(progress.activations == 2 && progress.dispatches == 1, "serial attempt missing")?
+}
+
+priv fn restricted_recovery(mode: Recovery) -> plasmaflow.agent.Session
+    needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt }
+    fails { Failure, plasmaflow.api.Error } {
+    let owner = acquire(PEER)?
+    if mode != .Cancelled { return move owner }
+    let expected = owner.state().view.fence
+    owner.close()
+    let _ = plasmaflow.api.Gateway.send(.{ key: 1, at_ms: NOW, request: .{ expected, command: .Cancel } })?
+    plasmaflow.agent.read(config(PEER), handle())?
+}
+
+priv fn retry_blocked(mut owner: plasmaflow.agent.Session, mode: Recovery)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let expected = owner.state().view.fence
+    let .Some(pending) = owner.state().pending else { fail Failure { rule: "missing original obligation" } }
+    let identity = pending.identity
+    let outcome = recovery_result(mode)
+    let bypass = try plasmaflow.tasks.call(PEER, .Act { expected, action: .Observe { identity, outcome } })
+    require(bypass is .Err(.Denied), "direct observation authorized a new serial attempt")?
+    require(plasmaflow.agent.reconcile(mut owner, 1)? == 0, "peer dispatched a retry")?
+    require(owner.state().view.fence == expected && owner.state().pending is .Some(work)
+        && work.identity == identity, "handoff changed the pending execution")?
+    require(recover_turn(mut owner)?.reason == .NeedsHandoff, "immediate retry did not yield to another worker")?
+}
+
+priv fn resolve_serial(mut owner: plasmaflow.agent.Session, mode: Recovery)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    if mode != .Cancelled {
+        require(owner.state().group is .Some(group) && group.denied == .Some(1), "missing restricted queue head")?
+    }
+    require(recover_turn(mut owner)?.reason == .NeedsEvidence, "missing initial evidence request")?
+    if mode is .Absent | .Retryable { return retry_blocked(mut owner, mode)? }
+    let before = owner.state().view.fence
+    require(plasmaflow.agent.reconcile(mut owner, 1)? == 0, "passive observation sent a callback")?
+    let state = owner.state()
+    match mode {
+        .Unknown => require(state.view.fence == before && state.pending.is_some(), "uncertain lookup mutated work")?,
+        .Delayed => require(state.view.status == .Sleeping && state.view.deadline_ms == .Some(NOW + BACKOFF)
+            && state.retry.is_some(), "scheduled retry was suppressed")?,
+        .Confirmed => require(state.view.status == .Ready && state.pending.is_none(), "confirmation was suppressed")?,
+        .Exhausted => require(state.view.status == .Failed, "exhaustion failed to settle")?,
+        .Cancelled => require(state.view.status == .Cancelled, "cancellation failed to settle")?,
+        .Absent | .Retryable => fail Failure { rule: "immediate retry reached passive path" },
+    }
+    if mode is .Delayed | .Confirmed {
+        require(recover_turn(mut owner)?.reason == .NeedsHandoff, "settled evidence did not release the queue")?
+    }
+}
+
+priv layer RecoveryClock(now: std.sync.Atomic<u64>): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { now.load(.SeqCst) }
+}
+
+priv fn complete_recovery(mode: Recovery)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let owner = acquire(WORKER)?
+    defer owner.close()
+    if mode is .Absent | .Retryable {
+        require(owner.state().pending is .Some(prior) && prior.identity.attempt == 1, "first attempt was lost")?
+        require(plasmaflow.agent.reconcile(mut owner, 1)? == 1, "eligible owner could not retry")?
+    }
+    let progress = recover_turn(mut owner)?
+    let expected: u64 = if mode == .Delayed { 2 } else { 1 }
+    require(progress.reason == .Terminal && progress.dispatches == expected
+        && owner.state().view.output == .Some("3"), "eligible owner failed to finish")?
+}
+
+priv fn recovery_case(mode: Recovery, now: std.sync.Atomic<u64>) fails { Failure } {
+    let original = registration(WORKER)
+    let peer = registration(PEER)
+    if mode == .Delayed {
+        original.operations[0].retry = .Some(.{ attempts: 2, initial_ms: BACKOFF })
+        peer.operations[0].retry = original.operations[0].retry
+    }
+    original.operations.push(.{ name: RESTRICTED, recovery: .Reconcile })
+    provide { plasmaflow.memory.Journal, RecoveryClock(now), plasmaflow.durable.TimedGateway, plasmaflow.agent.Running,
+        plasmaflow.dispatch.Registered([original, peer]), Recovering(mode), plasmaflow.dispatch.CachedHost(.{}),
+        Confidential } {
+        leave_pending(mode)?
+        let owner = restricted_recovery(mode)?
+        resolve_serial(mut owner, mode) catch { error => { owner.close(); fail error } }
+        owner.release()?
+        if mode is .Absent | .Retryable | .Confirmed | .Delayed {
+            if mode == .Delayed { now.store(NOW + BACKOFF, .SeqCst) }
+            complete_recovery(mode)?
+        }
+    } catch {
+        Failure { rule } => fail Failure { rule: "serial recovery $mode $rule" },
+        reason => fail Failure { rule: "serial recovery $mode $reason" },
+    }
+}

@@ -30,7 +30,7 @@ priv fn authorized_task(session: plasmaflow.durable.Session, worker: u64, id: u6
 
 /// Keep the queue preflight on new work. Only lease maintenance and
 /// recovery of a previously authorized execution can bypass a denied head.
-priv fn admit_action(session: plasmaflow.durable.Session, worker: u64, action: plasmaflow.tasks.Action)
+priv fn admit_action(session: plasmaflow.durable.Session, worker: u64, action: plasmaflow.tasks.Action, retry: bool)
     needs { Access } fails { plasmaflow.api.Error } {
     let head = offer_id(session)
     if action is .ClaimTask(id) && head != .Some(id) { fail .Stale }
@@ -39,7 +39,8 @@ priv fn admit_action(session: plasmaflow.durable.Session, worker: u64, action: p
         .Lease(.Claim(_)) => {
             if !session.claim_ids().is_empty() || (session.pending().is_some() && session.deferral().is_none()) { return }
         },
-        .Lease(.Renew(_)) | .Lease(.Release) | .Observe { .. } => return,
+        .Lease(.Renew(_)) | .Lease(.Release) => return,
+        .Observe { .. } => { if !retry { return } },
         .ClaimTask(_) | .Propose(_) | .Wake | .DriveGroup | .Resume(_) => (),
     }
     let _ = authorized_task(session, worker, id)?

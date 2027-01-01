@@ -43,6 +43,12 @@ priv fn dispatch(mut session: Session, move permit: Option<plasmaflow.activation
             },
         }
         let identity = work.identity
+        // A grant can change between the retry commit and the final read.
+        // Leave the committed replacement pending for an eligible owner.
+        if identity.attempt > 1 && restricted(session) {
+            let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+            break
+        }
         let observation = plasmaflow.worker.dispatch(move work)
         count += 1
         permit = observe(mut session, identity, move observation.outcome, count < budget)?
@@ -60,6 +66,12 @@ priv fn observe(mut session: Session, identity: plasmaflow.activation.Identity,
     if outcome is .Failed(cause) {
         if session.start.profile == .Finite || !cause.reportable() { fail .Invalid }
     }
-    if identity.step < plasmaflow.activation.TASK_BASE && !can_dispatch && immediate(session, outcome) { return .None }
+    if identity.step < plasmaflow.activation.TASK_BASE && immediate(session, outcome) {
+        if restricted(session) {
+            session.retry_handoff = .Some(identity)
+            return .None
+        }
+        if !can_dispatch { return .None }
+    }
     advance(mut session, .Observe { identity, outcome })?
 }

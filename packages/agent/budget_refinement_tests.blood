@@ -10,7 +10,7 @@ priv enum Evidence { Confirmed, Absent, Retryable, Final, Refused, Reserved, Unk
 priv struct BudgetCase { priv attempts: Attempts, priv evidence: Evidence, priv room: bool }
 
 @derive(Copy, Eq)
-priv enum Report { Submit, Hold, Reject, Unexpected }
+priv enum Report { Submit, Hold, Handoff, Reject, Unexpected }
 
 @derive(Copy)
 priv struct BudgetModel {}
@@ -35,10 +35,13 @@ impl verify.Named<BudgetCase> for BudgetModel {
     fn action_name(_spec: Self, item: BudgetCase) -> str { "${item.attempts} ${item.evidence} ${item.room}" }
 }
 
-priv fn expected_report(item: BudgetCase) -> Report {
+priv fn expected_report(item: BudgetCase, denied: bool) -> Report {
     if item.evidence == .Reserved { return .Reject }
     if item.evidence == .Unknown { return .Hold }
-    if item.attempts == .Immediate && !item.room && item.evidence is .Absent | .Retryable { return .Hold }
+    if item.attempts == .Immediate && item.evidence is .Absent | .Retryable {
+        if denied { return .Handoff }
+        if !item.room { return .Hold }
+    }
     .Submit
 }
 
@@ -66,9 +69,10 @@ priv fn outcome(evidence: Evidence) -> plasmaflow.activation.Outcome {
 
 /// A deliberately lost response makes every transmitted mutation observable
 /// through the one-way invalidation of the real agent session.
-priv fn report(item: BudgetCase) -> Report fails { plasmaflow.api.Error } {
+priv fn report(item: BudgetCase, denied: bool) -> Report fails { plasmaflow.api.Error } {
     provide { Running, At(100), Lost } {
         let state = pending()
+        if denied { state.group = .Some(blocked_group(false, .Some(1))) }
         let request = outstanding(item.attempts)
         let identity = request.identity
         state.pending = .Some(move request)
@@ -79,7 +83,14 @@ priv fn report(item: BudgetCase) -> Report fails { plasmaflow.api.Error } {
         match move response {
             .Err(.UnknownCommit) => if session.usable { Report.Unexpected } else { Report.Submit },
             .Err(.Invalid) => if session.usable { Report.Reject } else { Report.Unexpected },
-            .Ok(.None) => if session.usable { Report.Hold } else { Report.Unexpected },
+            .Ok(.None) => {
+                if !session.usable || session.state.view.fence != fence() { return .Unexpected }
+                match reason(session) {
+                    .NeedsHandoff => .Handoff,
+                    .NeedsEvidence => .Hold,
+                    _ => .Unexpected,
+                }
+            },
             .Ok(.Some(permit)) => {
                 let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
                 .Unexpected
@@ -89,16 +100,19 @@ priv fn report(item: BudgetCase) -> Report fails { plasmaflow.api.Error } {
     }
 }
 
+@derive(Copy, Eq)
+priv enum ReportPolicy { Open, Restricted, Overspend, Bypass }
+
 @derive(Copy)
-priv struct Reporter { priv overspend: bool, priv result: Report = .Unexpected }
+priv struct Reporter { priv policy: ReportPolicy, priv result: Report = .Unexpected }
 
 impl verify.Sut<bool, BudgetCase> for Reporter {
     fn reset(mut sut: Self) { sut.result = .Unexpected }
     fn observe(_sut: Self) -> bool { false }
     fn apply(mut sut: Self, item: BudgetCase) fails { verify.Refused } {
         let actual = item
-        if sut.overspend { actual.room = true }
-        sut.result = report(actual) catch { _ => fail verify.Refused {} }
+        if sut.policy == .Overspend { actual.room = true }
+        sut.result = report(actual, sut.policy == .Restricted) catch { _ => fail verify.Refused {} }
     }
 }
 
@@ -107,24 +121,30 @@ impl verify.Snapshot<bool> for Reporter {
     fn restore(mut sut: Self, move _saved: bool) { sut.result = .Unexpected }
 }
 
-priv fn prove_budget(overspend: bool) -> verify.Proof<BudgetCase> needs { std.test.Asserts } {
+priv fn prove_budget(policy: ReportPolicy) -> verify.Proof<BudgetCase> needs { std.test.Asserts } {
     let spec = verify.spec<BudgetModel, bool, BudgetCase>(BudgetModel {})
     let found = spec.try_explore(.{ name: "bounded retry admission" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
     assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 70, depth: 1, .. } }
-    let reporter = Reporter { overspend }
+    let reporter = Reporter { policy }
+    let denied = policy is .Restricted | .Bypass
     spec.try_refine_out(
         found.space, mut reporter, .{ name: "reporting provider evidence" },
         { state => state },
-        { _prior, item, sut => sut.result == expected_report(item) },
+        { _prior, item, sut => sut.result == expected_report(item, denied) },
     )
 }
 
 test "only immediate replacements are withheld when a send budget is full" {
-    prove_budget(false).assert_proved()
+    prove_budget(.Open).assert_proved()
 }
 
 test "ignoring the final provider slot violates the retry contract" {
-    assert prove_budget(true) is .Violated { .. }
+    verify.breaks("provider budget", prove_budget(.Overspend), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "a denied queue holds immediate retries and admits passive evidence regardless of budget" {
+    prove_budget(.Restricted).assert_proved()
+    verify.breaks("queue preflight", prove_budget(.Bypass), kind: .Some(.ConformOutput)).assert_caught()
 }

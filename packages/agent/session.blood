@@ -9,6 +9,9 @@ pub linear struct Session {
     priv history: plasmaflow.history.History,
     priv high_water_ms: u64,
     priv replay_denied: bool = false,
+    // This execution needs a worker eligible to commit its immediate retry.
+    // The marker is local to the lease and never substitutes for evidence.
+    priv retry_handoff: Option<plasmaflow.activation.Identity> = .None,
     priv usable: bool = true,
     // A read carries no prior interpreter decision. A fresh call already
     // matched the proposal or a validated successor of that exact call.

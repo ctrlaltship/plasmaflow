@@ -24,6 +24,10 @@ The host checks a queue's next operation before transferring a lease. An owner a
 
 A worker can still confirm a permitted execution, look up evidence, record an observation and release its lease. `.NeedsEvidence` takes priority while a committed call needs an observation. `.NeedsHandoff` asks the caller to release the lease and route the run to a worker with the required grants. The [handoff refinement](../packages/agent/group_handoff_tests.blood) checks 24 combinations of workflow state, outstanding claim and turn budget. Its negative control removes the restriction marker.
 
+A serial lookup can return a fenced absence or retryable failure that would immediately start another attempt. While the queue is restricted, `agent.reconcile` returns zero sends and leaves the original execution pending. The next drive reports `.NeedsHandoff` once other claims have evidence. An eligible owner must look up that same execution before it can commit a replacement. The host checks this rule even for direct observations. If permission changes between that commit and the final provider check, the replacement remains pending for lookup.
+
+Confirmations, exhausted attempts, cancellation and scheduled retries can still commit their observations. A delayed retry waits for its deadline and an eligible owner. The [reporting refinement](../packages/agent/budget_refinement_tests.blood) checks 70 restricted cases across five attempt configurations, seven evidence classes and both budget states. A negative control ignores the grant restriction. The [native recovery cases](../integration/remoteparallel/retry_handoff.blood) exercise lease transfer and provider recovery on a live journal.
+
 ## Follow one claim
 
 1. A recorded start returns a task handle. The optional `state.group` contains an active count, the next offer, claimed IDs with their executions and cancellation flags, and a flag for an answer ready to commit. Queued work has no execution. Unchanged serial messages omit this field.

@@ -118,15 +118,20 @@ priv fn due_action(session: Session) -> Option<plasmaflow.tasks.Action> {
     .None
 }
 
+priv fn needs_evidence(session: Session) -> bool {
+    if session.state.group is .Some(group) && !group.claims.is_empty() { return true }
+    let .Some(work) = session.state.pending else { return false }
+    if session.state.deferred { return false }
+    !restricted(session) || session.retry_handoff != .Some(work.identity)
+}
+
 priv fn reason(session: Session) -> Stop needs { Halt } {
     let state = session.state
     if terminal(state.view.status) { return .Terminal }
     if Halt.requested() { return .Halted }
     if state.view.paused { return .Blocked }
     if restricted(session) {
-        if state.group is .Some(group) && !group.claims.is_empty() { return .NeedsEvidence }
-        if state.pending.is_some() && !state.deferred { return .NeedsEvidence }
-        return .NeedsHandoff
+        return if needs_evidence(session) { Stop.NeedsEvidence } else { Stop.NeedsHandoff }
     }
     if state.group is .Some(group) {
         if group.drive || group.offer.is_some() || state.view.status == .Ready { return .Yielded }

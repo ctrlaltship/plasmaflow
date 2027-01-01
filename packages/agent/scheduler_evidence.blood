@@ -23,8 +23,7 @@ priv fn eligible_work(session: Session) -> bool {
 priv fn evidence_only(session: Session) -> bool {
     let state = session.state
     if state.view.paused || terminal(state.view.status) || eligible_work(session) { return false }
-    if state.group is .Some(group) && !group.claims.is_empty() { return true }
-    state.pending.is_some() && !state.deferred
+    needs_evidence(session)
 }
 
 /// Only a validated release response can identify the exact fence to park.

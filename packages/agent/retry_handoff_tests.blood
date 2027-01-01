@@ -1,0 +1,61 @@
+namespace plasmaflow.agent
+
+/// The caller was eligible at commit time, then lost the queue-head grant
+/// before the final confirmation. No observation can recreate a lost permit.
+priv layer GrantChanged: plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let receipt = candidate(.{ intent: .Absent, fault: .Clean })
+        let group = blocked_group(false, .None)
+        match call.method {
+            .Act { expected, action: submitted } => {
+                if submitted != action(.Absent) || expected != fence() { fail .Invalid }
+                group.offer = .Some(.{ id: 1, operation: work().operation.clone() })
+            },
+            .Confirm(expected) => {
+                if expected != receipt.state.view.fence { fail .Invalid }
+                group.denied = .Some(1)
+                receipt.fresh = .None
+                receipt.start = .Some(request())
+            },
+            _ => fail .Invalid,
+        }
+        receipt.state.group = .Some(move group)
+        std.json.encode(plasmaflow.tasks.Response.Receipt(move receipt))
+    }
+}
+
+test "a retry loses send authority when confirmation reveals a restricted head" {
+    provide { GrantChanged, Running, ObserveOnly, At(100) } {
+        let state = pending()
+        let group = blocked_group(false, .None)
+        group.offer = .Some(.{ id: 1, operation: work().operation.clone() })
+        state.group = .Some(move group)
+        let session = owner(move state)?
+        defer session.close()
+        let permit = observe(mut session, work().identity, .FencedAbsent, true)?
+        assert dispatch(mut session, move permit, 1)? == 0
+        assert session.usable && session.state.pending is .Some(work) && work.identity.attempt == 2
+        assert reason(session) == .NeedsEvidence && evidence_only(session)
+    }
+}
+
+test "a serial retry handoff cannot mask another execution or a sibling's evidence" {
+    provide { At(100), Running, Lost } {
+        let state = handoff_state(.{ point: .Serial, claim: true, budget: 1 }, false)
+        let session = owner(move state)?
+        defer session.close()
+        if observe(mut session, work().identity, .FencedAbsent, true)? is .Some(unexpected) {
+            let _ = plasmaflow.activation.Permit.consume(move unexpected, .Inconclusive)
+            fail plasmaflow.api.Error.Corrupt
+        }
+        assert reason(session) == .NeedsEvidence && evidence_only(session)
+        session.state.group = .Some(blocked_group(false, .Some(2)))
+        assert reason(session) == .NeedsHandoff && !evidence_only(session)
+        let different = work()
+        different.identity.execution -= 1
+        session.state.pending = .Some(move different)
+        assert reason(session) == .NeedsEvidence && evidence_only(session)
+    }
+}
