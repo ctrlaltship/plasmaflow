@@ -1,0 +1,46 @@
+namespace boundaries
+
+priv fn test_owners() -> Map<str, str> {
+    let paths: Map<str, str> = Map.new()
+    paths.insert("app", "sample")
+    paths.insert("app/codec", "parser")
+    paths.insert(".blood/pkgs/locked", "library")
+    move paths
+}
+
+test "nested module ownership matches the nearest whole directory of an approved package" {
+    let paths = test_owners()
+    assert module_owner("app", paths)? == "sample"
+    assert module_owner("app/codec/json", paths)? == "parser"
+    assert module_owner("app/codec2/json", paths)? == "sample"
+    assert module_owner(".blood/pkgs/locked/a/b", paths)? == "library"
+    for path in ["apple", "other/sub", ".blood/pkgs/locked2/a", "app//x", "app/../sibling", "app/./file"] {
+        assert (try module_owner(path, paths)).is_err()
+    }
+}
+
+test "edges from subdirectories count once and internal modules cannot obscure a missing dependency" {
+    let paths = test_owners()
+    let rules: Vec<Rule> = [.{ name: "parser", path: "app/codec" }, .{ name: "sample", path: "app" }]
+    let graph = Graph { deps_total: 6, deps: [
+        .{ r#from: "app/io", to: "app/codec/json" },
+        .{ r#from: "app/io", to: "app/internal" },
+        .{ r#from: "app", to: ".blood/pkgs/locked" },
+        .{ r#from: "app", to: ".blood/pkgs/locked/a" },
+        .{ r#from: "app/codec/number", to: "std/math" },
+        .{ r#from: ".blood/pkgs/locked/a", to: ".blood/pkgs/other" },
+    ] }
+    let direct = direct_dependencies(rules, graph, paths)?
+    assert direct[0].is_empty()
+    check_set("sample", "compiled", ["parser", "library"], direct[1])?
+    assert (try check_set("sample", "compiled", ["library"], direct[1])).is_err()
+}
+
+test "an unknown source or destination never disappears from the compiler graph" {
+    let paths = test_owners()
+    let rules: Vec<Rule> = [.{ name: "sample", path: "app" }]
+    for edge in [Edge { r#from: "unlisted/sub", to: "app" }, .{ r#from: "app", to: ".blood/pkgs/unknown" }] {
+        let graph = Graph { deps_total: 1, deps: [edge.clone()] }
+        assert (try direct_dependencies(rules, graph, paths)).is_err()
+    }
+}

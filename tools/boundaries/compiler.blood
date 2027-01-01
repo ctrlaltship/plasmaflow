@@ -70,15 +70,44 @@ priv fn owners(rules: Vec<Rule>) -> Map<str, str> needs { std.sys.Process } fail
     move paths
 }
 
-priv fn direct_dependencies(rule: Rule, graph: Graph, paths: Map<str, str>)
-    -> Vec<str> fails { Violation } {
-    let actual: Vec<str> = []
+/// Blood reports module directories, including subdirectories within a
+/// locked dependency. Resolve only complete path segments, nearest owner first.
+priv fn module_owner(module: str, paths: Map<str, str>) -> view str from { paths } fails { Violation } {
+    let end = module.len()
+    while end > 0 {
+        let path = module[0..end]
+        if paths.get_view(path) is .Some(name) { return name }
+        let boundary = std.text.rfind(path, "/") catch { std.NotFound {} => break }
+        let part = path[boundary + 1..end]
+        if part.is_empty() || part == "." || part == ".." { break }
+        end = boundary
+    }
+    fail Violation { message: "Unclassified module $module" }
+}
+
+priv fn standard(module: str) -> bool { module == "std" || module.starts_with("std/") }
+
+/// Collapse internal module edges before comparing compiler evidence with
+/// the exact direct dependencies of each workspace package.
+priv fn direct_dependencies(rules: Vec<Rule>, graph: Graph, paths: Map<str, str>)
+    -> Vec<Vec<str>> fails { Violation } {
+    let positions: Map<str, u64> = Map.new()
+    let actual: Vec<Vec<str>> = []
+    for rule in rules {
+        positions.insert(rule.name.clone(), actual.len())
+        actual.push([])
+    }
     for edge in graph.deps {
-        if edge.r#from != rule.path || edge.to.starts_with("std/") || edge.to == "std" { continue }
-        let .Some(name) = paths.get_view(edge.to) else {
-            fail Violation { message: "${rule.name} references an unclassified module ${edge.to}" }
+        if standard(edge.r#from) || edge.r#from.starts_with(".blood/pkgs/") { continue }
+        let source = module_owner(edge.r#from, paths)?
+        let index = positions.get(source) catch {
+            _ => fail Violation { message: "Missing policy for $source" }
         }
-        if !actual.contains(name) { actual.push(name.to_owned()) }
+        if standard(edge.to) { continue }
+        let target = module_owner(edge.to, paths)?
+        if target != source && !actual[index].contains(target) {
+            actual[index].push(target.to_owned())
+        }
     }
     move actual
 }
@@ -89,8 +118,9 @@ priv fn check_sources(rules: Vec<Rule>) needs { std.sys.Process } fails { Violat
     if graph.deps_total != graph.deps.len() {
         fail Violation { message: "Compiler dependency graph was truncated" }
     }
-    for rule in rules {
-        let direct = direct_dependencies(rule, graph, paths)?
-        check_set(rule.name, "compiled dependencies", rule.deps, direct)?
+    let actual = direct_dependencies(rules, graph, paths)?
+    for index in 0..rules.len() {
+        let rule = rules[index]
+        check_set(rule.name, "compiled dependencies", rule.deps, actual[index])?
     }
 }
