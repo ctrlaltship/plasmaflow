@@ -1,0 +1,59 @@
+namespace plasmaflow.wire
+
+@derive(Copy, Eq)
+priv enum Encoding { Count, Bounded }
+
+/// The reference measures the entire value, then encodes it a second time.
+priv fn emit(envelope: Envelope, method: Encoding) -> str fails { plasmaflow.codec.Error } {
+    if method == .Bounded { return plasmaflow.codec.encode(envelope, frame_limit(envelope.request.command))? }
+    if plasmaflow.codec.encoded_size(envelope) > MAX_FRAME_BYTES { fail .TooLarge }
+    std.json.encode(envelope)
+}
+
+priv fn signal(move payload: str) -> Envelope {
+    .{ version: VERSION, request: .{
+        expected: .{ run: 7, program: 11, revision: 1 },
+        command: .Signal { channel: "vote", payload },
+    } }
+}
+
+priv fn fixture(width: u64) -> Envelope {
+    if width == 100 {
+        return .{ version: VERSION, request: .{
+            expected: .{ run: 7, program: 11, revision: 1 }, command: .Pause,
+        } }
+    }
+    if width == FIXED_MAX_BYTES {
+        let max = std.u64.MAX
+        return .{ version: VERSION, request: .{
+            expected: .{ run: max, program: max, revision: max, epoch: max }, command: .Cancel,
+        } }
+    }
+    let overhead = std.json.encode(signal("")).len()
+    signal(std.text.repeat("x", width - overhead))
+}
+
+/// Borrow the same prepared value. Every sample checks the exact frame.
+priv fn compare(mut b: std.perf.Bencher, method: Encoding, width: u64) -> u64 {
+    let envelope = fixture(width)
+    let expected = std.json.encode(envelope)
+    assert expected.len() == width
+    let bytes: u64 = 0
+    while b.step() {
+        let .Ok(frame) = try emit(envelope, method) else { assert false; return 0 }
+        assert frame == expected
+        bytes = bytes.wrapping_add(frame.len().black_box())
+    }
+    bytes
+}
+
+pub fn bench_encode_100_count(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Count, 100) }
+pub fn bench_encode_100_bounded(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Bounded, 100) }
+pub fn bench_encode_176_count(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Count, FIXED_MAX_BYTES) }
+pub fn bench_encode_176_bounded(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Bounded, FIXED_MAX_BYTES) }
+pub fn bench_encode_512_count(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Count, 512) }
+pub fn bench_encode_512_bounded(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Bounded, 512) }
+pub fn bench_encode_513_count(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Count, 513) }
+pub fn bench_encode_513_bounded(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Bounded, 513) }
+pub fn bench_encode_4096_count(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Count, 4096) }
+pub fn bench_encode_4096_bounded(mut b: std.perf.Bencher) -> u64 { compare(mut b, .Bounded, 4096) }

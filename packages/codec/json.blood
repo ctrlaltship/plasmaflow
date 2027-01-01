@@ -16,10 +16,13 @@ pub fn decode<T: std.Json>(text: str, limit: u64) -> T fails { Error } {
     move value
 }
 
+/// Both encoding and canonical comparison use the same fixed capacity.
+priv fn frame_buffer() -> [u8; 512] { [0u8; 512] }
+
 /// Common journal frames fit in a stack buffer. Use the canonical encoder
 /// directly, including its length count when a noncanonical input is shorter.
 priv fn canonical<T: std.Json>(text: str, value: T) -> bool {
-    let bytes = [0u8; 512]
+    let bytes = frame_buffer()
     if text.len() > bytes.len { return std.json.encode(value) == text }
     let length: u64 = 0
     std.Json.to_json(value, mut bytes, mut length)

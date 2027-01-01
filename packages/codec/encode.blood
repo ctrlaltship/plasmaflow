@@ -1,0 +1,15 @@
+namespace plasmaflow.codec
+
+/// A tight bound lets the encoder keep the complete value on the stack.
+/// A larger bound counts bytes first so rejecting a large value is allocation-free.
+pub fn encode<T: std.Json>(value: T, limit: u64) -> str fails { Error } {
+    let bytes = frame_buffer()
+    if limit > bytes.len {
+        if encoded_size(value) > limit { fail .TooLarge }
+        return std.json.encode(value)
+    }
+    let length: u64 = 0
+    std.Json.to_json(value, mut bytes, mut length)
+    if length > limit { fail .TooLarge }
+    std.text.from_utf8_slice(bytes[0..length]) catch { _ => fail .Malformed }
+}

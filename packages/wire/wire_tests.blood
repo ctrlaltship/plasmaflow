@@ -45,3 +45,16 @@ test "known fields require their original order and canonical string spelling" {
         assert (try decode(frame.replace("vote", changed))) is .Err(.Malformed)
     }
 }
+
+test "the largest fixed controls fit their derived envelope bound at every fence field maximum" {
+    let max = std.u64.MAX
+    for command in [plasmaflow.api.Command.Pause, .Resume, .Cancel] {
+        let request = plasmaflow.api.Request {
+            expected: .{ run: max, program: max, revision: max, epoch: max }, command: command.clone(),
+        }
+        let expected = std.json.encode(Envelope { version: VERSION, request: request.clone() })
+        assert expected.len() == (if request.command is .Pause { 175u64 } else { FIXED_MAX_BYTES })
+        assert decode(expected)? == request
+        assert encode(move request)? == expected
+    }
+}

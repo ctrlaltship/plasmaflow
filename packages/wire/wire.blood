@@ -12,11 +12,24 @@ priv struct Envelope {
 @derive(Copy, Eq)
 pub enum Error { TooLarge, Malformed, UnsupportedVersion }
 
+/// The v1 envelope around a six-letter command uses 96 fixed bytes
+/// plus the decimal digits of four u64 fields. No field depends on user text.
+priv const FIXED_MAX_BYTES: u64 = 176
+
+priv fn frame_limit(command: plasmaflow.api.Command) -> u64 {
+    match command {
+        .Pause | .Resume | .Cancel => FIXED_MAX_BYTES,
+        .Signal { .. } | .Inbox(_) => MAX_FRAME_BYTES,
+    }
+}
+
 /// Count the complete escaped frame before allocating the output string.
 pub fn encode(move request: plasmaflow.api.Request) -> str fails { Error } {
     let envelope = Envelope { version: VERSION, request }
-    if plasmaflow.codec.encoded_size(envelope) > MAX_FRAME_BYTES { fail .TooLarge }
-    std.json.encode(envelope)
+    plasmaflow.codec.encode(envelope, frame_limit(envelope.request.command)) catch {
+        plasmaflow.codec.Error.TooLarge => fail .TooLarge,
+        _ => fail .Malformed,
+    }
 }
 
 /// Check shape and canonical bytes before interpreting the version.

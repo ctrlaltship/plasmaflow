@@ -1,0 +1,30 @@
+namespace plasmaflow.codec
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn rejected(text: str, limit: u64) -> bool {
+    (try encode(text, limit)) is .Err(.TooLarge)
+}
+
+test "bounded encoding applies the escaped byte limit on both sides of the short buffer" {
+    let cases: u64 = 0
+    for target in [2u64, 3, 16, 255, 511, 512, 513, 514, 515, 1024] {
+        for suffix in ["", "\n", "λ", "\\\"", "🐝", "\tλ\\\"🐝"] {
+            let width = std.json.encode(suffix).len()
+            if width > target { continue }
+            let prefix = std.text.repeat("x", target - width)
+            let value = "$prefix$suffix"
+            let expected = std.json.encode(value)
+            assert expected.len() == target
+            assert rejected(value, target - 1)
+            assert encode(value, target)? == expected
+            assert encode(value, target + 1)? == expected
+            cases += 1
+        }
+    }
+    assert cases == 50
+}
+
+test "the zero byte limit rejects even the shortest scalar" {
+    assert (try encode(0u64, 0)) is .Err(.TooLarge)
+    assert encode(0u64, 1)? == "0"
+}
