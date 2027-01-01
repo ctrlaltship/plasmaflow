@@ -60,7 +60,6 @@
   "How much work does a queue add? This experiment isolates the handoff from two clients to one task, with database work excluded.": "キューを挟むとどれだけ負荷が増えるでしょうか。データベース処理を除き、2 つのクライアントから 1 つのタスクへの受け渡しだけを測ります。",
   "See what you can run today and what evidence each planned feature still needs before release.": "今すぐ使える機能と、予定している各機能のリリースまでに必要な検証結果を確認できます。",
   "Plasmaflow — Durable workflows in pure Blood": "Plasmaflow — Blood だけで実現する永続ワークフロー",
-  "Write durable workflows as Blood functions. Explore timers, approvals and parallel operations, then learn how workers resume from a durable journal.": "Blood の関数として永続ワークフローを書きます。タイマー、承認、並列処理の例を通じて、ワーカーが永続ジャーナルから実行を再開する仕組みを学べます。",
   "Skip to content": "本文へ移動",
   "Plasmaflow home": "Plasmaflow ホーム",
   "Main": "メイン",
@@ -3822,5 +3821,8 @@
   "An embedded runner checks the run revision again before handing a fresh permit to a handler. If cancellation has already changed that revision, the runner returns {0}.": "組み込みランナーは新しい実行許可をハンドラーに渡す直前に実行のリビジョンを再確認します。キャンセルによってそのリビジョンがすでに変わっていれば、ランナーは {0} を返します。",
   "Reopen the session and reconcile the pending attempt. A later cancellation can still race a provider call, so the provider must enforce its own fencing contract.": "セッションを開き直し、保留中の試行を照合してください。その後のキャンセルがプロバイダー呼び出しと競合する可能性は残るため、プロバイダーは独自のフェンシング契約を適用する必要があります。",
   "A replacement supervisor can recover the receipt for an authorized launch even after the destination registration disappears. It compares the original admission without sending a second request. An unsent child stays parked until a parent turn withdraws it or a permitted host can launch it.": "交代したスーパーバイザーは、宛先の登録が消えた後でも認可済みの起動の受領記録を復元できます。要求を再送せず、元の実行許可と照合します。未送信の子は親の処理サイクルで取り下げられるか、権限のあるホストが起動できるまで待機します。",
-  "[0]Both modes use the same journal interface.[/0] SQLite and PostgreSQL keep history across restarts. Use memory for a rehearsal.": "[0]どちらの構成も同じジャーナルインターフェースを使います。[/0]SQLite と PostgreSQL は再起動後も履歴を保持します。リハーサルではメモリを利用できます。"
+  "[0]Both modes use the same journal interface.[/0] SQLite and PostgreSQL keep history across restarts. Use memory for a rehearsal.": "[0]どちらの構成も同じジャーナルインターフェースを使います。[/0]SQLite と PostgreSQL は再起動後も履歴を保持します。リハーサルではメモリを利用できます。",
+  "Learn how to build, test and deploy durable Blood workflows with Plasmaflow, from the first step to a multi-worker service.": "最初のステップから複数のワーカーを使うサービスまで、Plasmaflow で Blood の永続ワークフローを作成、テスト、デプロイする方法を学びます。",
+  "Use the Plasmaflow SDK to name steps, wait until a deadline, retry failed operations and coordinate child workflows in Blood.": "Plasmaflow SDK を使って、Blood でステップに名前を付け、指定時刻まで待機し、失敗した操作を再試行し、子ワークフローを調整します。",
+  "Plasmaflow is a durable workflow engine for Blood. Run it in your app or on a server with SQLite or PostgreSQL. Workers resume from recorded steps after a crash.": "Plasmaflow は Blood 向けの永続ワークフローエンジンです。SQLite または PostgreSQL と組み合わせて、アプリ内でもサーバー上でも実行できます。障害時には記録済みのステップからワーカーが処理を再開します。"
 }

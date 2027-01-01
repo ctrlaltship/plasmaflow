@@ -21,4 +21,10 @@ Open [the local site](http://127.0.0.1:4173/). Rebuild after editing a source fi
 - Edit the runnable workflows in `examples/` at the repository root. Update the replay snapshots in `build/replays.mjs` when the steps or outcomes change. The build checks that each highlighted line still exists.
 - Add each translated phrase to all catalogs in `locales/`. English uses the unprefixed route. Other languages use a lowercase language prefix. Phrases without a translation use the English wording. Preserve the numbered markers for inline elements and code.
 
+## Search, sharing and Markdown
+
+The build creates the favicon, touch icon and sharing card from `icon.svg`, `logo.svg` and `flow.svg`. Each page supplies its own translated title and description. The build reuses them in the page metadata, social previews and structured data.
+
+Each English guide and walkthrough has a Markdown version at the same path with `index.md` appended. Every translation links to that English copy. The build publishes a short [reading list](https://plasmaflow.dev/llms.txt) and the [complete Markdown reference](https://plasmaflow.dev/llms-full.txt) from the same material.
+
 The [website workflow](../.github/workflows/pages.yml) builds and tests pull requests. Only the main branch can publish the generated files to GitHub Pages.

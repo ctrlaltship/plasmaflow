@@ -1,8 +1,8 @@
-import { escape, files, read } from './io.mjs'
+import { bloodVersion, escape, files, read } from './io.mjs'
 import { page } from './layout.mjs'
 import { codeBlock, lead, link, next } from './components.mjs'
 
-const examples = {
+export const examples = {
   onboarding: {
     title: 'Customer onboarding',
     heading: 'Give a trial <em>seven days.</em>',
@@ -52,11 +52,14 @@ function sourceFiles(name) {
   }).join('')
 }
 
-function walkthrough(name, item) {
-  const workflow = read(`examples/${name}/workflow.blood`).trimEnd()
-  const commands = `blood pkg fetch
+export function exampleCommands(name) {
+  return `blood pkg fetch
 blood run ${name}.main --frozen
 blood test examples/${name} --engine vm --frozen`
+}
+
+function walkthrough(name, item) {
+  const workflow = read(`examples/${name}/workflow.blood`).trimEnd()
   const related = Object.entries(examples).filter(([id]) => id !== name)
   const points = item.points.map(([time, title, detail]) =>
     `<li><span>${escape(time)}</span><h2>${escape(title)}</h2><p>${escape(detail)}</p></li>`)
@@ -74,10 +77,10 @@ blood test examples/${name} --engine vm --frozen`
     <section class="walkthrough-run" id="run">
       <div class="explanation">
         <h2>Try it locally.</h2>
-        <p>Run these commands from the repository root with <a href="../docs/getting-started.html#install">Blood 0.0.30</a>. All services in this example are simulated.</p>
+        <p>Run these commands from the repository root with <a href="../docs/getting-started.html#install">Blood ${bloodVersion}</a>. All services in this example are simulated.</p>
         <p>${escape(item.lesson)}</p>
       </div>
-      ${codeBlock('commands', 'Terminal', commands, 'sh')}
+      ${codeBlock('commands', 'Terminal', exampleCommands(name), 'sh')}
     </section>
     <section class="files">
       <h2>Explore the source.</h2>

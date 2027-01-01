@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { parse } from 'parse5'
-import { output, read } from '../build/io.mjs'
+import { output, read, repository } from '../build/io.mjs'
 import { languages } from '../build/locales.mjs'
 import { translatedHTML } from '../build/messages.mjs'
 
@@ -21,24 +21,35 @@ function inspect(file) {
   const path = '/' + file.replace(/index\.html$/, '')
   const ids = new Set()
   const headScripts = []
+  const meta = {}
+  const discovery = []
   const links = []
   const alternatives = {}
   const switches = {}
   let headings = 0
-  let locale, canonical
+  let locale, canonical, title
   for (const node of elements(html(file))) {
     const attrs = Object.fromEntries(node.attrs.map(attr => [attr.name, attr.value]))
     if (node.tagName === 'html') locale = attrs.lang
     if (node.tagName === 'h1') headings++
-    if (node.tagName === 'script' && node.parentNode.tagName === 'head') {
-      headScripts.push({ src: attrs.src, async: 'async' in attrs, code: text(node) })
+    if (node.parentNode.tagName === 'head') {
+      if (node.tagName === 'title') title = text(node)
+      if (node.tagName === 'script') {
+        headScripts.push({ src: attrs.src, async: 'async' in attrs, type: attrs.type, code: text(node) })
+      }
+      if (node.tagName === 'link') discovery.push(attrs)
+      if (node.tagName === 'meta' && attrs.content) {
+        const name = attrs.name ?? attrs.property
+        assert(!Object.hasOwn(meta, name), `Duplicate ${name} in ${path}`)
+        meta[name] = attrs.content
+      }
     }
     if (attrs.id) {
       assert(!ids.has(attrs.id), `Duplicate id ${attrs.id} in ${path}`)
       ids.add(attrs.id)
     }
     if (attrs.rel === 'canonical') canonical = attrs.href
-    if (attrs.rel === 'alternate') alternatives[attrs.hreflang] = attrs.href
+    if (attrs.rel === 'alternate' && !attrs.type) alternatives[attrs.hreflang] = attrs.href
     if (attrs['data-lang']) switches[attrs['data-lang']] = new URL(attrs.href, origin + path).href
     for (const key of ['href', 'src']) {
       if (key in attrs) links.push(attrs[key])
@@ -49,7 +60,7 @@ function inspect(file) {
   }
   assert.equal(headings, 1, path)
   assert.equal(canonical, origin + path, file)
-  return [path, { locale, links, ids, alternatives, switches, headScripts }]
+  return [path, { locale, links, ids, alternatives, switches, headScripts, meta, title, discovery }]
 }
 
 const pages = new Map([...files].filter(name => name.endsWith('index.html')).map(inspect))
@@ -69,6 +80,66 @@ test('every page has the same routes in every language', () => {
       assert.deepEqual(current.switches, urls, url)
       assert.deepEqual(current.alternatives, { ...urls, 'x-default': urls.en }, url)
     }
+  }
+})
+
+test('search and sharing metadata describe each localized page once', () => {
+  const titles = new Set()
+  const summaries = new Set()
+  for (const [path, page] of pages) {
+    const { locale, title, meta } = page
+    assert(title && meta.description, path)
+    assert(!titles.has(locale + title), path)
+    assert(!summaries.has(locale + meta.description), path)
+    titles.add(locale + title)
+    summaries.add(locale + meta.description)
+    assert.equal(meta['og:url'], origin + path)
+    assert.equal(meta['og:locale'].split('_')[0], locale.split('-')[0])
+    assert.equal(meta['twitter:card'], 'summary_large_image')
+    for (const type of ['og', 'twitter']) {
+      assert.equal(meta[type + ':title'], title)
+      assert.equal(meta[type + ':description'], meta.description)
+      assert.equal(meta[type + ':image'], origin + '/social.png')
+    }
+  }
+})
+
+test('every page links to the tab icons and agent references', () => {
+  for (const [path, { discovery, alternatives }] of pages) {
+    const linked = new Set(discovery.map(link => new URL(link.href, origin + path).pathname))
+    for (const file of ['favicon.ico', 'favicon-96x96.png', 'icon.svg', 'apple-touch-icon.png', 'site.webmanifest', 'llms.txt']) {
+      assert(linked.has('/' + file), path + ' → ' + file)
+    }
+    const logical = new URL(alternatives.en).pathname
+    const hasSource = /^\/(docs|examples)\/.+\/$/.test(logical)
+    const alternate = discovery.filter(link => link.type === 'text/markdown')
+    assert.equal(alternate.length, hasSource ? 1 : 0, path)
+    if (hasSource) assert.equal(alternate[0].href, origin + logical + 'index.md')
+    if (hasSource) assert.equal(alternate[0].hreflang, 'en')
+  }
+})
+
+test('structured data identifies the project and the path through the localized site', () => {
+  for (const [path, page] of pages) {
+    const { locale, headScripts, meta } = page
+    const schemas = headScripts.filter(script => script.type === 'application/ld+json')
+    assert.equal(schemas.length, 1, path)
+    const schema = JSON.parse(schemas[0].code)
+    assert.equal(schema.url, origin + path)
+    assert.equal(schema.inLanguage, locale)
+    assert.equal(schema.description, meta.description)
+    const logical = new URL(page.alternatives.en).pathname
+    if (logical === '/') {
+      assert.equal(schema.about.codeRepository, repository)
+      assert.equal(schema.about.programmingLanguage, 'Blood')
+      assert.equal(schema.isPartOf['@type'], 'WebSite')
+      continue
+    }
+    const items = schema.breadcrumb.itemListElement
+    assert.equal(items[0].item, pages.get('/').alternatives[locale])
+    assert.equal(items.at(-1).item, schema.url)
+    for (const item of items) assert.equal(pages.get(new URL(item.item).pathname)?.locale, locale)
+    if (logical.startsWith('/docs/') && logical !== '/docs/') assert.equal(schema.mainEntity['@type'], 'TechArticle')
   }
 })
 

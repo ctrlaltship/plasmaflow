@@ -1,4 +1,5 @@
 import { architecturePage } from './build/architecture.mjs'
+import { brandAssets } from './build/brand.mjs'
 import { catalog } from './build/catalog.mjs'
 import { examplePages } from './build/examples.mjs'
 import { guides } from './build/guides.mjs'
@@ -28,6 +29,7 @@ function build() {
   const examples = replays(name => read(`examples/${name}/workflow.blood`))
   cleanOutput()
   staticAssets()
+  brandAssets()
   home(examples, packages.length)
   examplePages()
   sdkPage()

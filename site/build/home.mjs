@@ -1,6 +1,6 @@
 import { page } from './layout.mjs'
 import { link } from './components.mjs'
-import { escape, icon, read } from './io.mjs'
+import { bloodVersion, escape, icon, read } from './io.mjs'
 
 function anatomy() {
   const steps = [
@@ -60,11 +60,12 @@ function resources() {
 
 export function home(examples, count) {
   const content = read('site/index.html')
+    .replaceAll('{{bloodVersion}}', bloodVersion)
     .replace('<!-- examples -->', () => examples)
     .replace('<!-- inside -->', () => anatomy() + toolkit(count) + resources())
   page('index.html', {
     title: 'Plasmaflow — Durable workflows in pure Blood',
-    description: 'Write durable workflows as Blood functions. Explore timers, approvals and parallel operations, then learn how workers resume from a durable journal.',
+    description: 'Plasmaflow is a durable workflow engine for Blood. Run it in your app or on a server with SQLite or PostgreSQL. Workers resume from recorded steps after a crash.',
     content,
     styles: ['examples', 'home'],
     scripts: ['replay'],

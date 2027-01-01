@@ -29,6 +29,9 @@ export function escape(text) {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 }
 
+export const bloodVersion = read('workspace.blood').match(/\btoolchain:\s*"([^"]+)"/)?.[1]
+if (!bloodVersion) throw new Error('Missing Blood version in workspace.blood')
+
 export const rootAt = file => '../'.repeat(file.split('/').length - 1)
 export const icon = (id, size = 18) => `<svg width="${size}" height="${size}" aria-hidden="true"><use href="#${id}"/></svg>`
 export const repository = 'https://github.com/ctrlaltship/plasmaflow'

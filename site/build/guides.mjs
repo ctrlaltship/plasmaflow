@@ -1,4 +1,5 @@
 import { synopses } from './synopses.mjs'
+import { publishReferences } from './agents.mjs'
 import { catalog } from './catalog.mjs'
 import { emit, escape, files, icon, read, rootAt } from './io.mjs'
 import { lead, link } from './components.mjs'
@@ -94,7 +95,7 @@ function adjacent(guide, direction, root) {
 function article(current, index, packageIds) {
   const { file, topic, name } = current
   const root = rootAt(file)
-  const { html, title } = renderGuide(name, packageIds, synopses[name])
+  const { html, title, tokens } = renderGuide(name, packageIds, synopses[name])
   const overview = {
     sdk: 'SDK overview',
     architecture: 'Architecture overview',
@@ -118,9 +119,11 @@ function article(current, index, packageIds) {
       </main>
     </div>`,
   })
+  return { file, topic, title, tokens }
 }
 
 function directory() {
+  const description = 'Learn how to build, test and deploy durable Blood workflows with Plasmaflow, from the first step to a multi-worker service.'
   const categories = topics.map(([topic, entries], index) => {
     const links = entries.map(([name, label]) => `<li><a href="${name}.html">
       <span>${escape(label)}</span><p>${escape(synopses[name])}</p>
@@ -130,10 +133,10 @@ function directory() {
   })
   page('docs/index.html', {
     title: 'Docs',
-    description: synopses['getting-started'],
+    description,
     styles: ['reference', 'finder'],
     content: `<main class="wrap finder" id="main">
-      ${lead('Plasmaflow', 'Docs', synopses['getting-started'])}
+      ${lead('Plasmaflow', 'Docs', description)}
       ${link('Get started', 'getting-started.html')}
       <section class="directory" aria-label="All guides">${categories.join('')}</section>
     </main>`,
@@ -156,5 +159,6 @@ export function guides(packages = catalog()) {
     }
   }
   const packageIds = new Map(packages.map(item => [item.path, item.name]))
-  collection.forEach((current, index) => article(current, index, packageIds))
+  const articles = collection.map((current, index) => article(current, index, packageIds))
+  publishReferences(articles, packageIds)
 }

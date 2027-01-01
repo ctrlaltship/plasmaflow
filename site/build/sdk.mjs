@@ -72,7 +72,7 @@ function lesson(id, label, title, copy, code, target, file) {
 }
 
 export function sdkPage() {
-  const description = 'Write a Blood function that can pause for a week, ask for approval or run several operations at once.'
+  const description = 'Use the Plasmaflow SDK to name steps, wait until a deadline, retry failed operations and coordinate child workflows in Blood.'
   const author = lesson('steps', '01  /  Named steps', 'Write the happy path.',
     `<p>Use <code>plasmaflow.operation</code> for a value and <code>plasmaflow.command</code> for a write that returns nothing. Constructing a request performs no I/O.</p>
     <p>Pass each request to <code>ctx.step</code>. The <code>?</code> gives control back to the worker if a result is missing. On replay, the same step returns the saved value.</p>`,
@@ -90,7 +90,7 @@ export function sdkPage() {
     <p>Use <code>ctx.join_child</code> to wait for the outcome. The coordinator keeps the relationship across worker restarts.</p>`,
     snippet('docs/coordination.md', 'ctx.start_child'), ['Explore locks and children', 'docs/coordination.html'], 'Owned child')
   page('sdk.html', {
-    title: 'Workflow SDK',
+    title: 'SDK overview',
     description,
     styles: ['reference', 'sdk'],
     scripts: ['sdk'],

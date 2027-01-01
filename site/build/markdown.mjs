@@ -1,5 +1,6 @@
 import { guideContent, paragraphs } from './reading.mjs'
 import { relations } from './relations.mjs'
+import { synopses } from './synopses.mjs'
 import { topology } from './topology.mjs'
 import { basename, dirname, relative } from 'node:path/posix'
 import { renderMermaidSVG } from 'beautiful-mermaid'
@@ -13,6 +14,14 @@ const syntax = { sh: 'Shell', text: 'Output', blood: 'Blood', json: 'JSON' }
 const palette = {
   font: 'Arial', padding: 24, bg: '#ffffff', fg: '#23232e', muted: '#50515f',
   line: '#898992', accent: '#c42f4a', surface: '#fcfbfa', border: '#cdcbd0',
+}
+
+export function markdownPath(file) {
+  const guide = file.match(/^docs\/(.+)\.html$/)
+  const example = file.match(/^examples\/([^/]+)\.html$/)
+  if (guide && Object.hasOwn(synopses, guide[1]) || example && examples.has(example[1])) {
+    return file.replace(/(?:\/index)?\.html$/, '/index.md')
+  }
 }
 
 function localTarget(path, hash, packageIds) {
@@ -33,7 +42,7 @@ function localTarget(path, hash, packageIds) {
 }
 
 // Resolve in the repository first. A link from the proofs ledger is one level deeper.
-function destination(source, href, packageIds) {
+export function destination(source, href, packageIds) {
   if (href.startsWith('#') || /^https?:\/\//.test(href)) return href
   const url = new URL(href, `file:///${source}`)
   if (url.protocol !== 'file:' || url.host) throw new Error(`Unexpected link in ${source}: ${href}`)
@@ -141,5 +150,5 @@ export function renderGuide(name, packageIds, synopsis) {
   const html = guideContent({ tokens, render, name, synopsis })
   const title = renderer.headings[0]?.title
   if (!title || !synopsis) throw new Error(`Missing heading or introduction in ${source}`)
-  return { html, title }
+  return { html, title, tokens }
 }

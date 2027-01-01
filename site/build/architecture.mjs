@@ -19,7 +19,7 @@ function handoffs() {
 export function architecturePage() {
   const description = 'Runners execute your workflow code. The server keeps the history so another runner can pick up where the first one stopped.'
   page('architecture.html', {
-    title: 'Architecture', description,
+    title: 'Architecture overview', description,
     styles: ['reference', 'topology'],
     content: `<main class="wrap" id="main">
       ${lead('Architecture', 'One server, <em>many runners.</em>', description)}
