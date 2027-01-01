@@ -1,0 +1,70 @@
+namespace handoffproof
+
+priv fn restored_phase(view: plasmaflow.api.View) -> Phase fails { verify.Refused } {
+    match view.status {
+        .Ready => if view.steps == 0 { .Ready } else { .Recorded },
+        .Executing => .Pending,
+        .Cancelling => .Cancelling,
+        .Complete => .Complete,
+        .Cancelled => .Cancelled,
+        .Failed => {
+            if !(view.failure is .Some(reason) && reason.ordinal == 0 && reason.cause.disposition == .Exhausted) {
+                fail verify.Refused {}
+            }
+            .Exhausted
+        },
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn check_history(session: plasmaflow.durable.Session, state: State, view: plasmaflow.api.View)
+    fails { verify.Refused } {
+    let recorded = state.phase == .Recorded || state.phase == .Complete || (state.phase == .Cancelled && applied(state))
+    let count = if recorded { 1u64 } else { 0u64 }
+    if view.steps != count || session.history().len() != count { fail verify.Refused {} }
+    if recorded {
+        let .Some(entry) = session.history().at(0) else { fail verify.Refused {} }
+        if entry.result != .Value("42") { fail verify.Refused {} }
+    }
+    let output: Option<str> = if state.phase == .Complete { .Some("42") } else { .None }
+    if view.output != output { fail verify.Refused {} }
+}
+
+priv fn check_owner(session: plasmaflow.durable.Session, state: State, stored: Option<u64>) fails { verify.Refused } {
+    if session.wake_at() != stored { fail verify.Refused {} }
+    if terminal(state.phase) || state.epoch == 0 {
+        if session.lease().is_some() || stored != (if terminal(state.phase) { .None } else { .Some(0) }) {
+            fail verify.Refused {}
+        }
+        return
+    }
+    let .Some(lease) = session.lease() else { fail verify.Refused {} }
+    let due = if state.epoch == 1 { EXPIRY } else { EXPIRY + TTL }
+    if lease.worker != owner(state.epoch) || lease.expires_ms != due || stored != .Some(due) {
+        fail verify.Refused {}
+    }
+}
+
+/// Derive the projection from a new durable session and external ledger. No
+/// permission, leased session or transient worker history survives this read.
+priv fn inspect(ledger: Ledger, tail: plasmaflow.store.Record) -> State
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error, verify.Refused } {
+    let session = plasmaflow.durable.open(handle())?
+    defer session.close()
+    let view = session.query()
+    if view.fence != tail.committed { fail verify.Refused {} }
+    let state = State {
+        phase: restored_phase(view)?, provider: provider_state(ledger),
+        revision: view.fence.revision, epoch: view.fence.epoch,
+    }
+    if session.pending() is .Some(work) {
+        if !valid_operation(work) || work.dispatch.is_some() || work.cancelling != (state.phase == .Cancelling) {
+            fail verify.Refused {}
+        }
+        state.attempt = work.identity.attempt
+        state.execution = work.identity.execution
+    }
+    check_history(session, state, view)?
+    check_owner(session, state, tail.wake_at)?
+    state
+}

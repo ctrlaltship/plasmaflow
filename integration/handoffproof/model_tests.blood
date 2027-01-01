@@ -1,0 +1,37 @@
+namespace handoffproof
+
+test "leased recovery exhausts the graph and needs both worker and evidence fairness" {
+    assert (try prove_graph()).is_ok()
+}
+
+priv fn follow(schedule: Vec<Action>) -> State needs { std.test.Asserts } {
+    let state = State {}
+    for action in schedule {
+        let assert .Some(next) = verify.Model.step(Contract {}, state, action)
+        state = next
+    }
+    state
+}
+
+test "a transfer can precede or follow the final successful read of the same fence" {
+    let early = follow([.Start, .Claim, .TransferBeforeCheck])
+    let late = follow([.Start, .Claim, .TransferAfterCheck])
+    assert early.epoch == 2 && early.execution == 3 && early.revision == 4 && early.phase == .Pending
+    assert late == State { provider: .{ first: .Applied }, ..early }
+    assert !applied(early) && !grants(late)
+    assert follow([.Start, .Claim, .TransferAfterCheck, .Resolve, .Drive]).phase == .Complete
+}
+
+test "a failed append does not undo the provider fence that made retry safe" {
+    let state = follow([.Start, .LoseClaim, .Drive, .BeforeAppend, .Claim, .DeliverFirst, .Resolve])
+    assert state.attempt == 2 && state.execution == 5 && state.epoch == 2
+    assert state.provider == ProviderState { first: .Quarantined, second: .Delayed }
+}
+
+test "cancellation after a dispatch must retain its evidence and cannot authorize a retry" {
+    let pending = follow([.Start, .Claim, .CancelAfterCheck, .Inconclusive])
+    assert pending.phase == .Cancelling && applied(pending) && !grants(pending)
+    let assert .Some(closed) = verify.Model.step(Contract {}, pending, Action.Resolve)
+    assert closed.phase == .Cancelled && closed.provider.first == .Applied
+    assert verify.Model.step(Contract {}, closed, Action.Resolve).is_none()
+}

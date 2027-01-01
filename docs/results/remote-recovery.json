@@ -1,0 +1,96 @@
+{
+  "format": 1,
+  "compiler": "Blood 0.0.28 (43475fb3)",
+  "host": "Apple M4 Pro, macOS 26.7.5 arm64",
+  "mode": "release",
+  "command": "blood bench integration/handoffproof --frozen --warmup-ms 100 --min-ms 100 --samples 9 --json",
+  "timing": "Each shared-host batch is measured in nanoseconds. Divide by the iteration count for time per invocation.",
+  "allocation": "Heap bytes count cumulative allocation during a full invocation.",
+  "sources": {
+    "handoffproof_tree": "14eaee1dd9704d2dbef90fa18d25fa953dde5e0c",
+    "clone_rows_blob": "6b6ee0954001e8345418cd005791d575bef45ae0",
+    "transfer_page_blob": "470f09737457993333086c1c2995115d9cd8c74b"
+  },
+  "runs": {
+    "clone_rows": [
+      {
+        "benchmark": "handoffproof.bench_handoff_model",
+        "iterations_per_sample": 64,
+        "batch_ns": [
+          30568541,
+          6620542,
+          6608041,
+          6618208,
+          17265667,
+          6553125,
+          6556750,
+          6559250,
+          9042000
+        ],
+        "checksum": 2934,
+        "heap_allocations_per_iteration": 781.0,
+        "heap_bytes_per_iteration": 257534.0,
+        "buffer_copies_per_iteration": 0.0
+      },
+      {
+        "benchmark": "handoffproof.bench_handoff_recovery",
+        "iterations_per_sample": 1,
+        "batch_ns": [
+          96589917,
+          92149041,
+          117365833,
+          91606750,
+          82063916,
+          98490625,
+          105562500,
+          78544375,
+          78417208
+        ],
+        "checksum": 4224,
+        "heap_allocations_per_iteration": 331754.0,
+        "heap_bytes_per_iteration": 131095890.0,
+        "buffer_copies_per_iteration": 14919.0
+      }
+    ],
+    "transfer_page": [
+      {
+        "benchmark": "handoffproof.bench_handoff_model",
+        "iterations_per_sample": 128,
+        "batch_ns": [
+          48369208,
+          38336084,
+          13742167,
+          30674584,
+          56638417,
+          42472959,
+          34870125,
+          34120542,
+          34588042
+        ],
+        "checksum": 2934,
+        "heap_allocations_per_iteration": 781.0,
+        "heap_bytes_per_iteration": 257534.0,
+        "buffer_copies_per_iteration": 0.0
+      },
+      {
+        "benchmark": "handoffproof.bench_handoff_recovery",
+        "iterations_per_sample": 1,
+        "batch_ns": [
+          77072500,
+          147938042,
+          74134375,
+          164657167,
+          96724792,
+          115341125,
+          86507459,
+          77672208,
+          107594833
+        ],
+        "checksum": 4224,
+        "heap_allocations_per_iteration": 319831.0,
+        "heap_bytes_per_iteration": 126327802.0,
+        "buffer_copies_per_iteration": 14919.0
+      }
+    ]
+  }
+}

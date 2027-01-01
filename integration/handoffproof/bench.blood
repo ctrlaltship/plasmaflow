@@ -1,0 +1,21 @@
+namespace handoffproof
+
+/// Includes the safety walk, liveness analysis and both missing-fairness controls.
+pub fn bench_handoff_model(mut b: std.perf.Bencher) -> u64 {
+    let count: u64 = 0
+    while b.step() {
+        let .Ok(graph) = try prove_graph() else { assert false; return 0 }
+        count = count.wrapping_add(graph.generated_edges().black_box())
+    }
+    count
+}
+
+/// Rebuild the graph and check each concrete prefix, including all mutation gates.
+pub fn bench_handoff_recovery(mut b: std.perf.Bencher) -> u64 {
+    let count: u64 = 0
+    while b.step() {
+        let .Ok(edges) = try verify_recovery() else { assert false; return 0 }
+        count = count.wrapping_add(edges.black_box())
+    }
+    count
+}

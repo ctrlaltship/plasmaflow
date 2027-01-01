@@ -1,0 +1,131 @@
+namespace handoffproof
+
+/// The provider has its own durable facts. A delayed packet can be delivered
+/// independently of a claim, a cancellation or a restart of either worker.
+@derive(Copy, Eq)
+priv struct Slot {
+    priv sent: bool = false,
+    priv blocked: bool = false,
+    priv effected: bool = false,
+}
+
+priv fn delivery(slot: Slot) -> Delivery {
+    if slot.effected { return .Applied }
+    if slot.blocked { return if slot.sent { .Quarantined } else { .Fenced } }
+    if slot.sent { .Delayed } else { .Unsent }
+}
+
+priv fn deliver(mut slot: Slot, fault: Fault) {
+    if slot.sent && (!slot.blocked || fault == .IgnoreFence) { slot.effected = true }
+}
+
+@derive(Copy, Eq)
+priv struct Ledger {
+    priv first: Slot = .{},
+    priv second: Slot = .{},
+}
+
+priv fn provider_state(ledger: Ledger) -> ProviderState {
+    .{ first: delivery(ledger.first), second: delivery(ledger.second) }
+}
+
+@derive(Copy, Eq)
+priv struct Evidence {
+    priv grants: u64 = 0,
+    priv sends: u64 = 0,
+    priv lookups: u64 = 0,
+    priv valid: bool = true,
+}
+
+priv struct Grant {
+    priv worker: u64,
+    priv target: plasmaflow.types.Fence,
+    priv identity: plasmaflow.activation.Identity,
+}
+
+/// The volatile probe never survives a snapshot. Each send must match a new
+/// grant and a later leased read by the same worker at that exact fence.
+priv struct Probe {
+    priv ledger: Ledger,
+    priv evidence: Evidence = .{},
+    priv grant: Option<Grant> = .None,
+    priv checked: bool = false,
+    priv calls: u64 = 0,
+}
+
+priv fn valid_operation(request: plasmaflow.activation.Pending) -> bool {
+    let identity = request.identity
+    identity.run == RUN && identity.step == 0 && (identity.attempt == 1 || identity.attempt == 2)
+        && request.operation.name == OPERATION && request.operation.input == "21"
+        && request.operation.recovery == .Reconcile
+}
+
+priv fn receive(mut probe: Probe, worker: u64, read: bool, receipt: plasmaflow.tasks.Receipt) {
+    let target = receipt.state.view.fence
+    if receipt.fresh is .Some(work) {
+        probe.evidence.grants += 1
+        if read || !valid_operation(work) || work.dispatch != .Some(target) || work.cancelling
+            || work.identity.execution != target.revision || probe.grant.is_some() {
+            probe.evidence.valid = false
+        }
+        probe.grant = .Some(.{ worker, target, identity: work.identity })
+        probe.checked = false
+    } else if read && probe.grant is .Some(grant) {
+        probe.checked = worker == grant.worker && grant.target == target
+            && receipt.state.pending is .Some(work) && !work.cancelling && work.identity == grant.identity
+    }
+}
+
+priv fn send(mut slot: Slot, action: Action) -> plasmaflow.activation.Outcome {
+    slot.sent = true
+    if action is .LoseObservation | .CancelAfterCheck | .TransferAfterCheck {
+        deliver(mut slot, .None)
+        return .Confirmed("42")
+    }
+    .Inconclusive
+}
+
+priv fn invoke(mut probe: Probe, request: plasmaflow.activation.Pending, action: Action)
+    -> plasmaflow.activation.Outcome {
+    probe.evidence.sends += 1
+    let matches = probe.grant is .Some(grant) && request.dispatch == .Some(grant.target)
+        && request.identity == grant.identity
+    if !matches || !probe.checked || !valid_operation(request) || request.cancelling {
+        probe.evidence.valid = false
+    }
+    probe.grant = .None
+    probe.checked = false
+    if request.identity.attempt == 1 { return send(mut probe.ledger.first, action) }
+    send(mut probe.ledger.second, action)
+}
+
+priv fn lookup(mut slot: Slot, action: Action, fault: Fault) -> plasmaflow.activation.Outcome {
+    if action == .Inconclusive { return if fault == .GuessAbsent { .FencedAbsent } else { .Inconclusive } }
+    if slot.effected { return .Confirmed("42") }
+    slot.blocked = true
+    .FencedAbsent
+}
+
+priv layer Provider(log: view std.sync.Mutex<Probe>, before: State, action: Action, fault: Fault):
+    plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        log.with({ mut probe =>
+            let result = invoke(mut probe, request, action)
+            if fault == .DuplicateSend { let _ = invoke(mut probe, request, action) }
+            move result
+        })
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        log.with({ mut probe =>
+            probe.evidence.lookups += 1
+            if !valid_operation(request) || request.dispatch.is_some()
+                || request.identity.attempt != before.attempt || request.identity.execution != before.execution
+                || request.cancelling != (before.phase == .Cancelling) {
+                probe.evidence.valid = false
+            }
+            if request.identity.attempt == 1 { return lookup(mut probe.ledger.first, action, fault) }
+            lookup(mut probe.ledger.second, action, fault)
+        })
+    }
+}

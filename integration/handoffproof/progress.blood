@@ -1,0 +1,44 @@
+namespace handoffproof
+
+@derive(Copy)
+priv enum Goal { Closed }
+
+@derive(Copy, Eq)
+priv enum Fair { Worker, Evidence }
+
+impl verify.Temporal<State, Action, Goal, Fair> for Contract {
+    fn holds(_model: Self, _goal: Goal, state: State) -> bool { terminal(state.phase) }
+
+    fn law(_model: Self, action: Action) -> Option<Fair> {
+        match action {
+            .Start | .Claim | .Drive => .Some(.Worker),
+            .Resolve => .Some(.Evidence),
+            _ => .None,
+        }
+    }
+
+    fn law_bit(_model: Self, law: Fair) -> u8 {
+        match law { .Worker => 0, .Evidence => 1 }
+    }
+}
+
+/// Weak fairness here includes a successful append. Permanent reply loss or
+/// a provider permanently unable to furnish evidence can prevent closure.
+priv fn prove_graph() -> verify.Space<State, Action, verify.Exact<Contract, State>> fails { Failure } {
+    let model = verify.spec<Contract, State, Action>(Contract {})
+    let found = model.try_explore(.{ name: "leased handoff" })
+    if !found.space.is_exhausted()
+        || !(found.verdict is .Proved { stats: .Graph { states: 134, edges: 978, depth: 8, .. } }) {
+        fail .IncompleteGraph
+    }
+    let goal: Vec<verify.Property<Goal>> = [.Eventually { pred: .Closed }]
+    let fair: Vec<verify.Fairness<Fair>> = [.Weak { law: .Worker }, .Weak { law: .Evidence }]
+    let result = model.try_liveness_of(found.space, goal, fair, .{ name: "eventual recovery" })
+    if !(result is .Proved { .. }) { fail .NoProgress }
+    for assumption in fair {
+        let control = model.try_liveness_of(found.space, goal, [assumption], .{ name: "stalled recovery" })
+        let .Violated { id, witness: .Lasso { cycle, .. }, .. } = control else { fail .MissedStall }
+        if id.kind != .Liveness || cycle.is_empty() { fail .MissedStall }
+    }
+    move found.space
+}

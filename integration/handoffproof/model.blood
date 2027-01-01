@@ -1,0 +1,175 @@
+namespace handoffproof
+
+/// One step, two attempts, two successive lease holders. A packet may arrive
+/// even after its sender disappears. Fencing a delayed packet must quarantine it.
+@derive(Copy, Eq, Hash)
+priv enum Delivery { Unsent, Delayed, Applied, Fenced, Quarantined }
+
+@derive(Copy, Eq, Hash)
+priv struct ProviderState {
+    priv first: Delivery = .Unsent,
+    priv second: Delivery = .Unsent,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Phase { Empty, Ready, Pending, Cancelling, Recorded, Complete, Cancelled, Exhausted }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv phase: Phase = .Empty,
+    priv revision: u64 = 0,
+    priv epoch: u64 = 0,
+    priv attempt: u32 = 0,
+    priv execution: u64 = 0,
+    priv provider: ProviderState = .{},
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Action {
+    Start, Claim, LoseClaim, Compete, Restart, Cancel,
+    Drive, Resolve, BeforeAppend, AfterAppend, LoseReply,
+    CancelBeforeCheck, TransferBeforeCheck, CancelAfterCheck, TransferAfterCheck, LoseObservation,
+    Inconclusive, DeliverFirst, DeliverSecond,
+}
+
+priv fn pending(phase: Phase) -> bool { phase == .Pending || phase == .Cancelling }
+priv fn terminal(phase: Phase) -> bool { phase is .Complete | .Cancelled | .Exhausted }
+priv fn delayed(packet: Delivery) -> bool { packet is .Delayed | .Quarantined }
+priv fn fenced(packet: Delivery) -> bool { packet is .Fenced | .Quarantined }
+
+priv fn applied(state: State) -> bool {
+    state.provider.first == .Applied || state.provider.second == .Applied
+}
+
+priv fn grants(state: State) -> bool {
+    state.phase == .Ready || (state.phase == .Pending && state.attempt == 1 && !applied(state))
+}
+
+/// These are schedules for the fixture, including where an interruption
+/// can physically occur. Competing RPCs run on every leased or closed prefix.
+priv fn scheduled(state: State, action: Action) -> bool {
+    if state.phase == .Empty { return action == .Start }
+    let live = !terminal(state.phase)
+    let held = live && state.epoch > 0
+    match action {
+        .Start => false,
+        .Claim | .LoseClaim => live && state.epoch < 2,
+        .Compete => state.epoch > 0,
+        .Restart | .BeforeAppend | .AfterAppend | .LoseReply => held,
+        .Drive => held && !pending(state.phase),
+        .Resolve | .Inconclusive => held && pending(state.phase),
+        .Cancel => held && state.phase != .Cancelling,
+        .CancelBeforeCheck | .CancelAfterCheck | .LoseObservation => held && grants(state),
+        .TransferBeforeCheck | .TransferAfterCheck => held && state.epoch == 1 && grants(state),
+        .DeliverFirst => delayed(state.provider.first),
+        .DeliverSecond => delayed(state.provider.second),
+    }
+}
+
+priv fn settle(mut next: State, phase: Phase) {
+    next.attempt = 0
+    next.execution = 0
+    next.phase = phase
+}
+
+priv fn settled_phase(state: State) -> Phase {
+    match state.phase {
+        .Recorded => .Complete,
+        .Cancelling => .Cancelled,
+        _ => if applied(state) { .Recorded } else { .Exhausted },
+    }
+}
+
+/// Negative evidence fences the exact earlier execution, even if its report
+/// subsequently fails to reach the journal.
+priv fn exclude(packet: Delivery) -> Delivery {
+    if delayed(packet) { .Quarantined } else { .Fenced }
+}
+
+priv fn issue(mut next: State, action: Action) {
+    next.phase = .Pending
+    next.execution = next.revision
+    next.attempt += 1
+    if action is .TransferBeforeCheck | .TransferAfterCheck { next.epoch += 1; next.revision += 1 }
+    if action is .CancelBeforeCheck | .CancelAfterCheck { next.phase = .Cancelling; next.revision += 1 }
+    if action is .Drive | .Resolve | .LoseObservation | .TransferAfterCheck | .CancelAfterCheck {
+        let packet = if action is .Drive | .Resolve { Delivery.Delayed } else { Delivery.Applied }
+        if next.attempt == 1 { next.provider.first = packet } else { next.provider.second = packet }
+    }
+    if action == .LoseObservation {
+        next.revision += 1
+        settle(mut next, .Recorded)
+    }
+}
+
+priv fn progress(state: State, action: Action) -> State {
+    let next = state
+    if pending(state.phase) && !applied(state) {
+        if state.attempt == 1 { next.provider.first = exclude(state.provider.first) }
+        else { next.provider.second = exclude(state.provider.second) }
+    }
+    if action == .BeforeAppend { return next }
+    next.revision += 1
+    if grants(state) { issue(mut next, action) }
+    else { settle(mut next, settled_phase(state)) }
+    next
+}
+
+priv fn successor(state: State, action: Action) -> State {
+    let next = state
+    match action {
+        .Start => return .{ phase: .Ready, revision: 1 },
+        .Claim | .LoseClaim => { next.revision += 1; next.epoch += 1 },
+        .Cancel => {
+            next.revision += 1
+            next.phase = if pending(state.phase) { .Cancelling } else { .Cancelled }
+        },
+        .DeliverFirst => if state.provider.first == .Delayed { next.provider.first = .Applied },
+        .DeliverSecond => if state.provider.second == .Delayed { next.provider.second = .Applied },
+        .Compete | .Restart | .Inconclusive => (),
+        _ => return progress(state, action),
+    }
+    next
+}
+
+@derive(Copy)
+priv struct Contract {}
+
+impl verify.Named<Action> for Contract {
+    fn action_name(_model: Self, action: Action) -> str { action.name().clone() }
+}
+
+impl verify.Model<State, Action> for Contract {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(.{}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Action>) {
+        for action in Action.values() {
+            if scheduled(state, action) { out.push(action) }
+        }
+    }
+
+    fn step(_model: Self, state: State, action: Action) -> Option<State> {
+        if !scheduled(state, action) { return .None }
+        .Some(successor(state, action))
+    }
+
+    fn check(_model: Self, state: State, mut violations: Vec<verify.FailureId>) {
+        let first = state.provider.first
+        let second = state.provider.second
+        if !fenced(first) && (state.attempt == 2 || second != .Unsent) {
+            violations.push(verify.FailureId.invariant("handoff", .Custom("retry before exclusion")))
+        }
+        if state.phase == .Exhausted && (!fenced(first) || !fenced(second)) {
+            violations.push(verify.FailureId.invariant("handoff", .Custom("premature exhaustion")))
+        }
+        if first == .Applied && second == .Applied {
+            violations.push(verify.FailureId.invariant("handoff", .Custom("two effects")))
+        }
+        if terminal(state.phase) && (first == .Delayed || second == .Delayed || state.attempt != 0) {
+            violations.push(verify.FailureId.invariant("handoff", .Custom("closed with unresolved work")))
+        }
+        if (state.phase == .Complete || state.phase == .Recorded) && !applied(state) {
+            violations.push(verify.FailureId.invariant("handoff", .Custom("missing effect")))
+        }
+    }
+}

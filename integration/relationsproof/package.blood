@@ -4,6 +4,7 @@ Package {
     caps: []
     test_caps: []
     deps: [
+        Dep { name: "journalfaults" }
         Dep { name: "plasmaflow" }
         Dep { name: "plasmaflow.activation" }
         Dep { name: "plasmaflow.api" }

@@ -1,0 +1,32 @@
+namespace journalfaults
+
+/// Capture complete streams that fit in a single page each. Volatile sessions
+/// and permissions never cross a restart boundary.
+pub fn freeze(streams: Vec<u64>) -> Vec<plasmaflow.store.Record>
+    needs { plasmaflow.store.Journal } fails { plasmaflow.store.Fault } {
+    let rows: Vec<plasmaflow.store.Record> = []
+    for id in streams {
+        let .Some(head) = plasmaflow.store.Journal.head(id)? else { continue }
+        let page = plasmaflow.store.Journal.page(id, 0)?
+        if head.revision != page.len() { fail .InvalidData }
+        if rows.is_empty() {
+            rows = move page
+            continue
+        }
+        for row in move page { rows.push(move row) }
+    }
+    move rows
+}
+
+/// Restore the rows, fences and queue registrations in an empty journal.
+pub fn thaw(rows: Vec<plasmaflow.store.Record>) needs { plasmaflow.store.Journal }
+    fails { plasmaflow.store.Fault } {
+    for row in rows {
+        let change = plasmaflow.store.Change {
+            expected: row.prior, command: row.command, event: row.event.clone(), wake_at: row.wake_at,
+            replace_worker: row.prior.epoch != row.committed.epoch,
+        }
+        let commit = plasmaflow.store.Journal.append(change, row.prior.revision == 0)?
+        if commit != .Fresh(row.committed) { fail .InvalidData }
+    }
+}

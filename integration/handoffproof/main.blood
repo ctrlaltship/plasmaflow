@@ -1,0 +1,45 @@
+namespace handoffproof
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Fault { None, DuplicateSend, ReplayRead, StaleSend, GuessAbsent, IgnoreFence }
+
+@derive(Show)
+pub enum Failure { IncompleteGraph, NoProgress, MissedStall, Refinement(str), IncompleteRefinement, Missed(str) }
+
+priv fn check_control(fault: Fault, proof: verify.Proof<Action>) fails { Failure } {
+    let (action, kind) = match fault {
+        .DuplicateSend => (Action.Drive, verify.FailureKind.ConformOutput),
+        .ReplayRead => (Action.Restart, verify.FailureKind.ConformOutput),
+        .StaleSend => (Action.TransferBeforeCheck, verify.FailureKind.ConformDrift),
+        .GuessAbsent => (Action.Inconclusive, verify.FailureKind.ConformDrift),
+        .IgnoreFence => (Action.DeliverFirst, verify.FailureKind.ConformDrift),
+        .None => fail .IncompleteRefinement,
+    }
+    let verdict = verify.breaks(fault.name(), proof, op: .Some(action.name().clone()), kind: .Some(kind))
+    if !(verdict is .Caught { .. }) { fail .Missed(fault.name().clone()) }
+}
+
+priv fn verify_recovery() -> u64 fails { Failure } {
+    let graph = prove_graph()?
+    let model = verify.spec<Contract, State, Action>(Contract {})
+    let checked: u64 = 0
+    for fault in Fault.values() {
+        let machine = Machine { fault }
+        let proof = model.try_refine_out(
+            graph, mut machine, .{ name: "competing worker identities" },
+            { state => state },
+            { before, action, sut => justified(before, action, sut.last) },
+        )
+        if fault != .None {
+            check_control(fault, proof)?
+            continue
+        }
+        if proof is .Violated { detail, .. } { fail .Refinement(detail.clone()) }
+        let .Proved { stats: .Graph { states: 231, edges, depth: 7, .. } } = proof else { fail .IncompleteRefinement }
+        if edges != 1408 { fail .IncompleteRefinement }
+        checked = edges
+    }
+    checked
+}
+
+pub fn main() fails { Failure } { let _ = verify_recovery()? }

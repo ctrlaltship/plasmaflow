@@ -22,10 +22,11 @@ impl verify.Sut<State, Action> for Machine {
 
     fn apply(mut sut: Self, action: Action) fails { verify.Refused } {
         provide { plasmaflow.memory.Journal } {
-            thaw(sut.prefix.rows) catch { _ => fail verify.Refused {} }
+            journalfaults.thaw(sut.prefix.rows) catch { _ => fail verify.Refused {} }
             let sends = execute(action, sut.fault) catch { _ => fail verify.Refused {} }
             let evidence = inspect(sends) catch { _ => fail verify.Refused {} }
-            let rows = freeze([plasmaflow.coordination.STREAM, PARENT, CHILD]) catch { _ => fail verify.Refused {} }
+            let streams: Vec<u64> = [plasmaflow.coordination.STREAM, PARENT, CHILD]
+            let rows = journalfaults.freeze(streams) catch { _ => fail verify.Refused {} }
             if action == .Poll && rows != sut.prefix.rows { fail verify.Refused {} }
             sut.prefix = Prefix { rows, state: evidence.state }
             sut.last = .Some(move evidence)

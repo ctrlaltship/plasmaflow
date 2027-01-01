@@ -20,6 +20,8 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 
 | Subject | Exact domain | States | Edges | Maximum search depth |
 | :--- | :--- | ---: | ---: | ---: |
+| [Leased operation](../remote-recovery.md) | Two workers, one transfer, a delayed provider packet and up to two attempts | 134 | 978 | 8 |
+| [Worker handoff](../../integration/handoffproof) | Distinct committed prefixes replayed through the real worker and memory journal | 231 | 1,408 | 7 |
 | [Interrupted operation](../../verification/effect_tests.blood) | One logical effect, two attempts, sender, packet, provider, cancellation | 42 | 140 | 9 |
 | [Race](../../verification/races_tests.blood) | Two registered entries, each a wait or independent start, worker replacement | 52 | 92 | 4 |
 | [Commit authority](../../verification/authority_tests.blood) | One open revision, two workers and epochs, wrong program, repeated replies | 10 | 70 | 3 |
@@ -53,6 +55,12 @@ authorize → send → expire → lookup miss → authorize again
 ```
 
 Two packets can both land. The broken rules for immediate cancellation and retry on an ordinary miss must each produce their own expected invariant failure.
+
+### Remote handoff
+
+The [recovery model and refinement](../remote-recovery.md) separate a fresh dispatch grant, its final confirmation and the external write. A change of owner before confirmation must prevent a send. A transfer afterward can leave a delayed request in flight. A replacement needs provider evidence, including a fence against later arrival before retrying on absence.
+
+The refinement reopens real journal prefixes with an independent provider model. Five negative controls require the intended failure class on the intended action. The progress check assumes eventual successful turns and conclusive evidence when continuously enabled. Dropping either assumption exposes a nonterminal cycle. The proof covers one serial operation with one possible handoff. It assumes truthful provider evidence and excludes network and database failures outside the listed cuts.
 
 ### Race
 

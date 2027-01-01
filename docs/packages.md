@@ -132,6 +132,7 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`contention`](../integration/contention/package.blood) | Compete across writer processes and page the resulting queue | Clock, Env, Fs, Net, Process, Random, Stdio |
 | [`historybench`](../integration/historybench/package.blood) | Measure replay, storage growth, reopen and indexed scans | Clock, Env, Fs, Net, Random, Stdio |
 | [`authorproof`](../integration/authorproof/package.blood) | Compare author diagnostics and worker replay with an independent breadth-first search | None |
+| [`handoffproof`](../integration/handoffproof/package.blood) | Compare handoff, restart and delayed provider effects with the leased worker model | None |
 | [`relationsproof`](../integration/relationsproof/package.blood) | Check child ownership against a live memory journal | None |
 | [`executorcheck`](../integration/executor/package.blood) | Exercise concurrent native callbacks, cancellation and ownership changes | Scheduler |
 | [`transportcheck`](../integration/transport/package.blood) | Exercise loopback authentication, framing, deadlines and shutdown | Clock, Net, Random, Scheduler, Stdio |

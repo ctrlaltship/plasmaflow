@@ -1,0 +1,86 @@
+namespace handoffproof
+
+@derive(Eq)
+priv struct Prefix {
+    priv rows: Vec<plasmaflow.store.Record> = [],
+    priv ledger: Ledger = .{},
+    priv state: State = .{},
+}
+
+priv struct Machine {
+    priv fault: Fault,
+    priv prefix: Prefix = .{},
+    priv last: Option<Evidence> = .None,
+}
+
+priv fn execute(before: State, action: Action, fault: Fault, log: std.sync.Mutex<Probe>) -> u64
+    needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock,
+        plasmaflow.agent.Halt, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    match action {
+        .Start => {
+            let _ = plasmaflow.api.Gateway.launch(.{
+                handle: handle(), workflow: WORKFLOW, version: VERSION, input: "21",
+            })?
+        },
+        .Claim | .LoseClaim => claim(before, action == .LoseClaim)?,
+        .Compete => compete(before)?,
+        .Cancel => cancel(fence(before))?,
+        .DeliverFirst => log.with({ mut probe => deliver(mut probe.ledger.first, fault) }),
+        .DeliverSecond => log.with({ mut probe => deliver(mut probe.ledger.second, fault) }),
+        _ => return work(before, action, log)?,
+    }
+    0
+}
+
+priv fn run(before: State, ledger: Ledger, action: Action, fault: Fault) -> (Ledger, Evidence)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { verify.Refused } {
+    let log = std.sync.Mutex.new(Probe { ledger })
+    defer { let _ = std.sync.Mutex.into_inner(move log) }
+    let transfer = before.epoch == 1 && (action == .Claim || action == .LoseClaim)
+    let now = if before.epoch == 2 || transfer { EXPIRY } else { START }
+    let count = provide { Time(now), plasmaflow.durable.TimedGateway, plasmaflow.agent.Running,
+        plasmaflow.dispatch.Registered([registration(FIRST), registration(SECOND)]),
+        Provider(log, before, action, fault), Wire(log, action, fault) } {
+        execute(before, action, fault, log) catch { _ => fail verify.Refused {} }
+    }
+    let (observed, evidence) = log.with({ mut probe => (probe.ledger, probe.evidence) })
+    if expected_failure(action).is_none() && count != evidence.sends { evidence.valid = false }
+    (observed, evidence)
+}
+
+impl verify.Snapshot<Prefix> for Machine {
+    fn save(sut: Self) -> Prefix { sut.prefix.clone() }
+    fn restore(mut sut: Self, move saved: Prefix) { sut.prefix = move saved; sut.last = .None }
+}
+
+impl verify.Sut<State, Action> for Machine {
+    fn reset(mut sut: Self) { sut.prefix = Prefix {}; sut.last = .None }
+
+    fn apply(mut sut: Self, action: Action) fails { verify.Refused } {
+        if !scheduled(sut.prefix.state, action) { fail verify.Refused {} }
+        provide { plasmaflow.memory.Journal } {
+            journalfaults.thaw(sut.prefix.rows) catch { _ => fail verify.Refused {} }
+            let (ledger, observed) = run(sut.prefix.state, sut.prefix.ledger, action, sut.fault)?
+            let rows = journalfaults.freeze([RUN]) catch { _ => fail verify.Refused {} }
+            if rows.is_empty() { fail verify.Refused {} }
+            let state = inspect(ledger, rows[rows.len() - 1]) catch { _ => fail verify.Refused {} }
+            sut.prefix = Prefix { rows, ledger, state }
+            sut.last = .Some(observed)
+        }
+    }
+
+    fn observe(sut: Self) -> State { sut.prefix.state }
+}
+
+priv fn justified(before: State, action: Action, evidence: Option<Evidence>) -> bool {
+    let .Some(actual) = evidence else { return false }
+    let completed = action is .Drive | .Resolve | .LoseObservation | .CancelAfterCheck | .TransferAfterCheck
+    let advancing = completed || action is .CancelBeforeCheck | .TransferBeforeCheck | .LoseReply
+    let grant = advancing && grants(before)
+    let send = grant && completed
+    let consulted = advancing || action is .BeforeAppend | .AfterAppend | .Inconclusive
+    let lookup = consulted && pending(before.phase)
+    actual == Evidence {
+        grants: if grant { 1 } else { 0 }, sends: if send { 1 } else { 0 }, lookups: if lookup { 1 } else { 0 },
+    }
+}
