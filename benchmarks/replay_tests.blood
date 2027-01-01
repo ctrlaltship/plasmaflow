@@ -3,6 +3,7 @@ namespace performance
 test "replay workloads consume the complete prefix" {
     assert replay_all(run_history(10)) == 10
     assert replay_all(run_history(1000)) == 1000
+    assert replay_growing() == HISTORY_STEPS * (HISTORY_STEPS + 1) / 2
 }
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)

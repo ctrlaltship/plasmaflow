@@ -4,11 +4,13 @@ priv fn timer() -> plasmaflow.definition.Step {
     plasmaflow.definition.Step { name: "pause", action: .Sleep(.Seconds(1)) }
 }
 
+priv fn append_timer(mut history: plasmaflow.history.History) {
+    history.append(.{ step: timer(), result: .Elapsed })
+}
+
 priv fn run_history(size: u64) -> plasmaflow.history.History {
     let history = plasmaflow.history.History.new()
-    for _ in 0..size {
-        history.append(.{ step: timer(), result: .Elapsed })
-    }
+    for _ in 0..size { append_timer(mut history) }
     move history
 }
 
@@ -66,4 +68,34 @@ pub fn bench_replay_4k_result(mut b: std.perf.Bencher) -> u64 {
     let bytes: u64 = 0
     while b.step() { bytes = bytes.wrapping_add(read_saved_value(history).black_box()) }
     bytes
+}
+
+priv const HISTORY_STEPS: u64 = 64
+
+/// Measure the cost paid once as a history is built, independently
+/// of the number of times a worker will consume its entries.
+pub fn bench_history_append_64(mut b: std.perf.Bencher) -> u64 {
+    let bytes = 0u64
+    while b.step() {
+        let history = run_history(HISTORY_STEPS)
+        bytes = bytes.wrapping_add(history.bytes_through(history.len()).black_box())
+    }
+    bytes
+}
+
+/// One activation after each append consumes 1 + 2 + ... + 64 entries.
+priv fn replay_growing() -> u64 {
+    let history = plasmaflow.history.History.new()
+    let steps = 0u64
+    for _ in 0..HISTORY_STEPS {
+        append_timer(mut history)
+        steps += replay_all(history)
+    }
+    steps
+}
+
+pub fn bench_replay_growing_64(mut b: std.perf.Bencher) -> u64 {
+    let steps = 0u64
+    while b.step() { steps = steps.wrapping_add(replay_growing().black_box()) }
+    steps
 }
