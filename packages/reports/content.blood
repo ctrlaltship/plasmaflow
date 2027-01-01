@@ -57,6 +57,9 @@ priv fn label(value: str, limit: u64) -> bool {
     value.len() <= limit && !value.trim_view().is_empty() && !value.contains("\0")
 }
 
+/// The same identifier can cross a step, a report and a retained artifact.
+pub fn valid_id(value: str) -> bool { label(value, MAX_ID_BYTES) }
+
 priv fn valid_scope(scope: str) -> bool {
     scope.is_empty() || label(scope, MAX_ADDRESS_BYTES)
 }
@@ -67,7 +70,7 @@ pub fn Reference.valid(reference: Reference) -> bool {
 
 pub fn Content.valid(content: Content) -> bool {
     match content {
-        .Report(note) => valid_scope(note.scope) && label(note.id, MAX_ID_BYTES)
+        .Report(note) => valid_scope(note.scope) && valid_id(note.id)
             && label(note.text, MAX_TEXT_BYTES) && note.sources.len() <= MAX_SOURCES
             && note.sources.all({ source => source.valid() }),
         .Explain { scope, text } => valid_scope(scope) && label(text, MAX_TEXT_BYTES),

@@ -1,0 +1,54 @@
+namespace plasmaflow.definition
+
+priv fn publication(name: str, occurrence: u64) -> Step {
+    .{ name: name.clone(), occurrence, action: .Publish(.Explain { scope: "order", text: "ready" }) }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn validate_publication(step: Step) -> bool { step.valid() }
+
+/// Use the actual serialized segment as the oracle. Straddle the address
+/// limit by one byte in each direction without relying on the size helper.
+priv fn check_boundary(name: str, occurrence: u64) needs { std.test.Asserts } {
+    let step = publication(name, occurrence)
+    let room = plasmaflow.reports.MAX_ADDRESS_BYTES - step.address().len()
+    step.depth = 1
+    for size in (room - 1)..=(room + 1) {
+        step.scope = std.text.repeat("s", size)
+        let fits = step.address().len() <= plasmaflow.reports.MAX_ADDRESS_BYTES
+        assert validate_publication(step) == fits
+    }
+}
+
+test "scoped publications agree with the rendered address at every decimal width" (seed: u64, mut tape: std.Tape) {
+    // All eight default seeds exercise both sides of each length-prefix
+    // change, delimiters, multibyte names and the maximum identifier.
+    let names = ["x", "order:@x/", "abcdefghij", std.text.repeat("a", 99),
+        std.text.repeat("a", 100), "通知/@1", std.text.repeat("a", 511),
+        std.text.repeat("a", plasmaflow.reports.MAX_ID_BYTES)]
+    let name = names[seed % names.len]
+    check_boundary(name, 0)
+    check_boundary(name, std.u64.MAX)
+    check_boundary(name, tape.pick(std.u64.MAX))
+    let power = 10u64
+    while true {
+        check_boundary(name, power - 1)
+        check_boundary(name, power)
+        if power > std.u64.MAX / 10 { break }
+        power *= 10
+    }
+}
+
+test "invalid names and scopes are refused before address sizing" {
+    for name in ["", " ", "s\0", std.text.repeat("a", plasmaflow.reports.MAX_ID_BYTES + 1)] {
+        assert !validate_publication(publication(name, 1))
+    }
+    let step = publication("valid", 1)
+    step.scope = "orphan"
+    assert !validate_publication(step)
+    step.depth = 1
+    step.scope = "invalid\0"
+    assert !validate_publication(step)
+    step.scope = std.text.repeat("s", plasmaflow.reports.MAX_ADDRESS_BYTES + 1)
+    assert !validate_publication(step)
+}

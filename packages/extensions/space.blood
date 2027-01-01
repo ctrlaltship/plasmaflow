@@ -16,9 +16,7 @@ pub struct Revision {
 @derive(Eq, Show)
 pub enum Error { Invalid, Limit, Missing, Conflict, Denied, Stale, WrongState, MergeConflict(str) }
 
-priv fn valid_label(value: str) -> bool {
-    value.len() <= plasmaflow.reports.MAX_ID_BYTES && !value.trim_view().is_empty() && !value.contains("\0")
-}
+priv fn valid_label(value: str) -> bool { plasmaflow.reports.valid_id(value) }
 
 priv fn valid_text(value: str) -> bool {
     value.len() <= plasmaflow.reports.MAX_TEXT_BYTES && !value.contains("\0")

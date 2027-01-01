@@ -51,18 +51,7 @@ pub struct Step {
     pub depth: u32 = 0,
 }
 
-/// Length prefixes distinguish delimiter characters in a name from ancestry.
-pub fn segment(parent: str, kind: str, name: str, occurrence: u64) -> str {
-    "$parent$kind${name.len()}:$name@$occurrence/"
-}
-
-pub fn Step.address(step: Step) -> str {
-    segment(step.scope, "s", step.name, step.occurrence)
-}
-
-pub fn valid_name(name: str) -> bool {
-    name.len() <= plasmaflow.reports.MAX_ID_BYTES && !name.trim_view().is_empty() && !name.contains("\0")
-}
+pub fn valid_name(name: str) -> bool { plasmaflow.reports.valid_id(name) }
 
 pub fn Step.valid(step: Step) -> bool {
     if !valid_name(step.name) || step.scope.len() > plasmaflow.reports.MAX_ADDRESS_BYTES { return false }
@@ -73,7 +62,7 @@ pub fn Step.valid(step: Step) -> bool {
         .Signal(channel) => valid_name(channel),
         .Parallel(text) | .Coordinate(text) => !text.is_empty(),
         .Inbox(request) => request.valid(),
-        .Publish(content) => content.valid() && step.address().len() <= plasmaflow.reports.MAX_ADDRESS_BYTES,
+        .Publish(content) => content.valid() && address_fits(step),
     }
 }
 

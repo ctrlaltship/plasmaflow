@@ -123,7 +123,7 @@ pub fn valid_path(path: str) -> bool {
 
 priv fn authorized(directory: Option<Location>, target: Location) -> bool {
     let .Some(pin) = directory else { return false }
-    if !label(pin.workspace, MAX_ID_BYTES) || !label(pin.revision, MAX_ID_BYTES) { return false }
+    if !valid_id(pin.workspace) || !valid_id(pin.revision) { return false }
     if pin.workspace != target.workspace || pin.revision != target.revision { return false }
     if !valid_path(pin.path) || !valid_path(target.path) { return false }
     target.path.len() > pin.path.len() && target.path.starts_with(pin.path)

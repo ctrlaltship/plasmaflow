@@ -1,0 +1,22 @@
+namespace plasmaflow.definition
+
+priv const STEP_KIND: str = "s"
+priv const SEPARATOR_BYTES: u64 = 3
+
+/// Length prefixes distinguish delimiter characters in a name from ancestry.
+pub fn segment(parent: str, kind: str, name: str, occurrence: u64) -> str {
+    "$parent$kind${name.len()}:$name@$occurrence/"
+}
+
+pub fn Step.address(step: Step) -> str {
+    segment(step.scope, STEP_KIND, step.name, step.occurrence)
+}
+
+/// The caller already bounded the two strings. Unsigned integers use
+/// decimal digits in both segment interpolation and canonical JSON.
+/// Count the colon, at sign and slash without materializing the address.
+priv fn address_fits(step: Step) -> bool {
+    let labels = step.scope.len() + STEP_KIND.len() + step.name.len()
+    let digits = plasmaflow.codec.encoded_size(step.name.len()) + plasmaflow.codec.encoded_size(step.occurrence)
+    labels + digits + SEPARATOR_BYTES <= plasmaflow.reports.MAX_ADDRESS_BYTES
+}
