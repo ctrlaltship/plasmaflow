@@ -1,25 +1,31 @@
 namespace plasmaflow.dispatch
 
-/// Use the same live policy as the worker endpoint. Replacement registrations
-/// are allowed. A selected worker/program pair must resolve unambiguously.
+/// Every worker/program key for either role must be unambiguous. Check
+/// all candidates so a replacement cannot mask a conflicting registration.
 priv fn permits_child(programs: Vec<Program>, parent: plasmaflow.api.Start, child: plasmaflow.api.Start)
     fails { plasmaflow.api.Error } {
-    let source: Option<u64> = .None
-    let destination: Option<u64> = .None
+    require_general(parent)?
+    require_general(child)?
+    let sources: Set<u64> = Set.new()
+    let destinations: Set<u64> = Set.new()
+    let granted = false
+    let runnable = false
     for program in programs {
         if program.worker == 0 || program.worker > std.i64.MAX.to_u64() { continue }
-        if destination.is_none() && matches_pin(program, child) { destination = .Some(program.worker) }
-        if source.is_some() || !matches_pin(program, parent) { continue }
+        if program.program == child.handle.program {
+            if !destinations.insert(program.worker) { fail .Conflict }
+            if matches_pin(program, child) { runnable = true }
+        }
+        if program.program != parent.handle.program { continue }
+        if !sources.insert(program.worker) { fail .Conflict }
+        if !matches_pin(program, parent) { continue }
         match try include_child(program, parent.handle.run, child) {
-            .Ok(_) => source = .Some(program.worker),
+            .Ok(_) => granted = true,
             .Err(.Denied) => (),
             .Err(error) => fail error,
         }
     }
-    let .Some(owner) = source else { fail .Denied }
-    let .Some(worker) = destination else { fail .Denied }
-    let _ = registered(programs, owner, parent)?
-    let _ = registered(programs, worker, child)?
+    if !granted || !runnable { fail .Denied }
 }
 
 priv fn include_child(program: Program, run: u64, child: plasmaflow.api.Start) fails { plasmaflow.api.Error } {

@@ -50,14 +50,14 @@ priv fn resource(policy: Coordination, lock: plasmaflow.interrun.Lock)
 
 priv fn owned(policy: Coordination, start: plasmaflow.api.Start) fails { plasmaflow.api.Error } {
     if start.handle.run == policy.parent { fail .Denied }
-    let found = false
-    for listed in policy.children {
-        if listed.handle.run != start.handle.run { continue }
-        if found { fail .Conflict }
-        if listed != start { fail .Denied }
-        found = true
+    let match_index: Option<u64> = .None
+    for index in 0..policy.children.len() {
+        if policy.children[index].handle.run != start.handle.run { continue }
+        if match_index.is_some() { fail .Conflict }
+        match_index = .Some(index)
     }
-    if !found { fail .Denied }
+    let .Some(index) = match_index else { fail .Denied }
+    if policy.children[index] != start { fail .Denied }
     if !start.valid() { fail .Invalid }
     plasmaflow.codec.validate(start.input) catch { _ => fail .Invalid }
 }

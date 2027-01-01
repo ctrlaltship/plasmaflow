@@ -36,6 +36,39 @@ test "child admission requires both program pins, one exact grant and valid work
     assert (try permits_child(substitute, parent, child)) is .Err(.Denied)
 }
 
+test "replacement ordering cannot resolve duplicate child routes or grants" {
+    let parent = admission()
+    let child = child_start()
+    for role in 0..2 {
+        let routes = driver_programs()
+        let replacement = Program { worker: 19, ..routes[role].clone() }
+        let other = routes[1 - role]
+        let same = routes[role]
+        let wrong_pin = Program { version: "v2", ..same.clone() }
+        permits_child([replacement.clone(), other.clone(), same.clone()], parent, child)?
+        for registration in [same.clone(), wrong_pin] {
+            for order in [
+                [same.clone(), registration.clone(), replacement.clone()],
+                [replacement.clone(), same.clone(), registration.clone()],
+                [registration.clone(), replacement.clone(), same.clone()],
+                [registration.clone(), same.clone(), replacement.clone()],
+                [same.clone(), replacement.clone(), registration.clone()],
+                [replacement.clone(), registration.clone(), same.clone()],
+            ] {
+                let snapshot = std.slice.to_vec(order[0..order.len()])
+                snapshot.push(other.clone())
+                assert (try permits_child(snapshot, parent, child)) is .Err(.Conflict)
+            }
+        }
+    }
+    let mismatch = plasmaflow.api.Start { input: "41", ..child.clone() }
+    for values in [[mismatch.clone(), child.clone()], [child.clone(), mismatch]] {
+        let programs = driver_programs()
+        programs[0].coordination[0].children = std.slice.to_vec(values[0..values.len()])
+        assert (try permits_child(programs, parent, child)) is .Err(.Conflict)
+    }
+}
+
 test "the child driver validates polling limits and cannot revive after stop" {
     let high = std.i64.MAX.to_u64()
     assert (try ChildDriver.new(.Some(0))) is .Err(.Invalid)

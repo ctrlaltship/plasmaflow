@@ -34,9 +34,13 @@ priv fn find(programs: Vec<Program>, worker: u64, program: u64)
     programs[selected]
 }
 
+priv fn require_general(start: plasmaflow.api.Start) fails { plasmaflow.api.Error } {
+    if start.profile != .General || start.limits.manual_retries.is_some() { fail .Denied }
+}
+
 priv fn registered(programs: Vec<Program>, worker: u64, start: plasmaflow.api.Start)
     -> view Program from { programs } fails { plasmaflow.api.Error } {
-    if start.profile != .General || start.limits.manual_retries.is_some() { fail .Denied }
+    require_general(start)?
     let program = find(programs, worker, start.handle.program)?
     if !matches_pin(program, start) { fail .WrongVersion }
     program
