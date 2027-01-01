@@ -45,6 +45,8 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Race](../../verification/races_tests.blood) | Two registered entries, each a wait or independent start, worker replacement | 52 | 92 | 4 |
 | [Commit authority](../../verification/authority_tests.blood) | One open revision, two workers and epochs, wrong program, repeated replies | 10 | 70 | 3 |
 | [Engine fold and permissions](../../verification/fold_tests.blood) | One operation, two attempts, an absolute timer, acknowledgment loss, restart and cancellation | 22 | 53 | 7 |
+| [Timer lifecycle](../../verification/timer_model_tests.blood) | One timer, one optional pause and handoff, early and repeated wakes, cancellation | 23 | 66 | 7 |
+| [Timer reconstruction](../../verification/timer_tests.blood) | Distinct committed prefixes for each of six ways to set the deadline | 35 | 96 | 6 |
 | [Approval and dispatch](../../verification/approval_model_tests.blood) | Boolean review, one publication, two attempts, restart, cancellation and reply loss | 22 | 82 | 7 |
 | [Approval journal refinement](../../verification/approval_tests.blood) | Distinct committed histories of the same review, including both orders of confirmation and cancellation | 24 | 86 | 6 |
 | [SDK failure propagation](../../packages/sdk/settlement_refinement_tests.blood) | Recorded response, changed call site, callback exit and unread suffix | 33 | 329 | 3 |
@@ -114,6 +116,14 @@ The [worker tests](../../packages/worker/activator_tests.blood) also check repla
 The [serial engine refinement](../../verification/fold_tests.blood) independently specifies a workflow with a provider request and an absolute timer. The checker drives `Run.prepare`, `Run.accept` and `Run.restore` through the entire model. It rebuilds each accepted prefix under a new owner and compares the run phase, completed step count, attempt and revision. It checks the pending deadline, refusal of early wakes and concurrent proposals, and exactly which transitions issue a permission. A negative control that reports a grant after a lost acknowledgment must produce a violation.
 
 This profile includes one retry, definitive evidence, cancellation before and during the request, crash self-loops and timer delivery. The immutable log provided to the model stores typed actions. Encoding, journal I/O, arbitrary callbacks, corrupted records and concurrent database writers require separate evidence.
+
+### Timers at the storage limit
+
+The [six cases](../../verification/timer_clock_tests.blood) use an absolute deadline or a delay in milliseconds, seconds, minutes, hours or days. Each targets the last millisecond the journal can store.
+
+The engine rebuilds each committed prefix and checks the deadline, queue entry, fence and recorded result. A pause hides the queue entry. A handoff keeps the deadline. Immediate and missed deadlines complete in the scheduling decision.
+
+Four negative controls hide an overflow, accept an early wake, lose a deadline on handoff or expose a paused timer. The [reopen tests](../../integration/settlement/timers.blood) check absolute and relative timers on memory, SQLite and PostgreSQL.
 
 ### Approval and dispatch
 

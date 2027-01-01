@@ -83,6 +83,8 @@ A timer holds no worker slot and consumes no operation attempt. Waiting directly
 
 Engine clock arguments, stored wake times, rehearsal `start_ms` and `elapsed_ms` use **Unix milliseconds** or elapsed milliseconds. Before absolute timers were introduced, bare engine timestamps used seconds. Multiply those values by 1,000 when updating a caller. The meaning of `.Days(7)` is unchanged.
 
+A wake must fit in a nonnegative signed 64-bit timestamp. If it exceeds that range, the engine reports `DeadlineOverflow` before committing the step. [Rehearsal](../packages/testing/timers_tests.blood) applies the same limit.
+
 ## Complete SDK contract
 
 The following tables specify the behavior required of each profile and its host. The [catalog](admission.md) supports general workflows and a smaller [checked language](checks.md). A [local supervisor](supervision.md) can host both. [Remote workers](agent.md) use the serial profile. Operation and extension services depend on the capabilities the host supplies. The [roadmap](roadmap.md) and [verification ledger](proofs/index.md) track outstanding requirements.
