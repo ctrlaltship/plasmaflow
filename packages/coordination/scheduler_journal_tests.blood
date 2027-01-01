@@ -1,0 +1,49 @@
+namespace plasmaflow.coordination
+
+priv fn saved_delivery(key: u64) -> Entry {
+    .{ prior: 0, key, at_ms: 10, fact: .Submit(.Deliver(incoming(1, .Latest))) }
+}
+
+/// A valid duplicate may read its original receipt but can never append.
+priv layer DeliveryReceipt(): plasmaflow.store.Journal {
+    fn head(_run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+
+    fn page(_run: u64, _after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+
+    fn lookup(run: u64, key: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if run != STREAM || key != 1 { fail .InvalidData }
+        .Some(row(saved_delivery(key)) catch { _ => fail .InvalidData })
+    }
+
+    fn append(_change: plasmaflow.store.Change, _create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+}
+
+test "a repeated delivery still requires a public coordinator command key" {
+    let session = empty()
+    restore(mut session, row(saved_delivery(1))?)?
+    let reserved = plasmaflow.api.RUNNER_KEY_BASE
+    provide { DeliveryReceipt() } {
+        let retry = Command { key: 1, at_ms: 10, action: .Deliver(incoming(1, .Latest)) }
+        let receipt = Ack { duplicate: true, revision: 1 }
+        assert session.submit(retry)? == receipt
+        retry.at_ms = 20
+        assert (try session.submit(retry)) is .Err(.KeyReuse)
+        retry.key = reserved - 1
+        assert session.submit(retry)? == receipt
+        for key in [0u64, reserved, std.u64.MAX] {
+            retry.key = key
+            assert (try session.submit(retry)) is .Err(.Invalid)
+            let restored = empty()
+            assert (try restore(mut restored, row(saved_delivery(key))?)) is .Err(.Corrupt)
+            assert restored.revision() == 0
+        }
+        assert session.revision() == 1 && session.now() == 10
+    }
+}

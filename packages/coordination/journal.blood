@@ -126,6 +126,7 @@ priv fn append(mut session: Session, entry: Entry) -> Ack needs { plasmaflow.sto
 
 pub fn Session.submit(mut session: Session, command: Command) -> Ack
     needs { plasmaflow.store.Journal } fails { Error } {
+    if !valid_submit_key(command.key) { fail .Invalid }
     if duplicate(session, command)? is .Some(ack) { return ack }
     let entry = Entry {
         prior: session.revision, key: command.key, at_ms: command.at_ms, fact: .Submit(command.action.clone()),

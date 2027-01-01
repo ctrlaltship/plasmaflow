@@ -133,11 +133,13 @@ priv fn validate_fact(session: Session, fact: Fact, at_ms: u64) -> Option<Decisi
     .None
 }
 
+priv fn valid_submit_key(key: u64) -> bool { key > 0 && key < plasmaflow.api.RUNNER_KEY_BASE }
+
 priv fn prepare(session: Session, entry: Entry) -> Option<Decision> fails { Error } {
     if entry.prior != session.revision || entry.at_ms < session.clock { fail .Stale }
     if session.revision >= plasmaflow.api.RUNNER_KEY_BASE - 1 { fail .Limit }
     if entry.fact is .Submit(_) {
-        if entry.key == 0 || entry.key >= plasmaflow.api.RUNNER_KEY_BASE { fail .Invalid }
+        if !valid_submit_key(entry.key) { fail .Invalid }
     } else if entry.key != plasmaflow.api.RUNNER_KEY_BASE + session.revision { fail .Invalid }
     if session.commands.contains(entry.key) { fail .KeyReuse }
     validate_fact(session, entry.fact, entry.at_ms)?
