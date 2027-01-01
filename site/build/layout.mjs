@@ -70,6 +70,12 @@ export function page(file, { title, description, styles = [], scripts = [], cont
   <script src="${root}theme.js"></script>
   ${css.join('\n  ')}
   ${js.join('\n  ')}
+  <!-- Privacy-friendly analytics by Plausible -->
+  <script async src="https://plausible.io/js/pa-I0INcnAoNZ3OJiLAL4ebr.js"></script>
+  <script>
+    window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+    plausible.init()
+  </script>
 </head>
 <body id="top">
   <!-- vocabulary -->

@@ -20,6 +20,7 @@ function* elements(node) {
 function inspect(file) {
   const path = '/' + file.replace(/index\.html$/, '')
   const ids = new Set()
+  const headScripts = []
   const links = []
   const alternatives = {}
   const switches = {}
@@ -29,6 +30,9 @@ function inspect(file) {
     const attrs = Object.fromEntries(node.attrs.map(attr => [attr.name, attr.value]))
     if (node.tagName === 'html') locale = attrs.lang
     if (node.tagName === 'h1') headings++
+    if (node.tagName === 'script' && node.parentNode.tagName === 'head') {
+      headScripts.push({ src: attrs.src, async: 'async' in attrs, code: text(node) })
+    }
     if (attrs.id) {
       assert(!ids.has(attrs.id), `Duplicate id ${attrs.id} in ${path}`)
       ids.add(attrs.id)
@@ -45,7 +49,7 @@ function inspect(file) {
   }
   assert.equal(headings, 1, path)
   assert.equal(canonical, origin + path, file)
-  return [path, { locale, links, ids, alternatives, switches }]
+  return [path, { locale, links, ids, alternatives, switches, headScripts }]
 }
 
 const pages = new Map([...files].filter(name => name.endsWith('index.html')).map(inspect))
@@ -65,6 +69,16 @@ test('every page has the same routes in every language', () => {
       assert.deepEqual(current.switches, urls, url)
       assert.deepEqual(current.alternatives, { ...urls, 'x-default': urls.en }, url)
     }
+  }
+})
+
+test('each page loads Plausible asynchronously and initializes it once', () => {
+  for (const [path, { headScripts }] of pages) {
+    const loaders = headScripts.filter(script => script.src?.startsWith('https://plausible.io/js/'))
+    assert.equal(loaders.length, 1, path)
+    assert(loaders[0].async, path)
+    const inline = headScripts.map(script => script.code).join('\n')
+    assert.equal(inline.match(/\bplausible\.init\(\)/g)?.length, 1, path)
   }
 })
 
