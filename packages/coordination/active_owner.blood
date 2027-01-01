@@ -1,17 +1,15 @@
 namespace plasmaflow.coordination
 
-/// The latest live prefix at each distance from the leaf. At most MAX_DEPTH
-/// observations survive, independent of the number of runs or journal size.
-priv struct Ancestors {
+/// The latest live prefix for one direct caller and at most MAX_DEPTH
+/// parents. Retention is independent of run count and journal size.
+priv struct OwnerStatuses {
     priv retain: bool = true,
-    priv live: Vec<plasmaflow.durable.ObservedStatus> = [],
+    priv caller: Option<plasmaflow.durable.ObservedStatus> = .None,
+    priv parents: Vec<plasmaflow.durable.ObservedStatus> = [],
 }
 
-priv fn Ancestors.require_live(mut ancestors: Ancestors, handle: plasmaflow.api.Handle, level: u64)
-    needs { plasmaflow.store.Journal } fails { Error } {
-    let prior: Option<plasmaflow.durable.ObservedStatus> = if level < ancestors.live.len() {
-        .Some(ancestors.live[level])
-    } else { .None }
+priv fn read_live(handle: plasmaflow.api.Handle, prior: Option<plasmaflow.durable.ObservedStatus>)
+    -> plasmaflow.durable.ObservedStatus needs { plasmaflow.store.Journal } fails { Error } {
     let owner = plasmaflow.durable.observe_status(handle, prior) catch {
         plasmaflow.durable.Error.UnknownRun => fail .Missing,
         plasmaflow.durable.Error.Storage(reason) => fail .Storage(reason),
@@ -21,15 +19,24 @@ priv fn Ancestors.require_live(mut ancestors: Ancestors, handle: plasmaflow.api.
         .Cancelling | .Cancelled | .Complete | .Failed => fail .Closed,
         .Ready | .Executing | .Sleeping | .Waiting => (),
     }
-    if !ancestors.retain { return }
-    if level == ancestors.live.len() { ancestors.live.push(owner) }
-    else { ancestors.live[level] = owner }
+    owner
+}
+
+priv fn OwnerStatuses.check_parent(mut statuses: OwnerStatuses, handle: plasmaflow.api.Handle, level: u64)
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let prior: Option<plasmaflow.durable.ObservedStatus> = if level < statuses.parents.len() {
+        .Some(statuses.parents[level])
+    } else { .None }
+    let live = read_live(handle, prior)?
+    if !statuses.retain { return }
+    if level == statuses.parents.len() { statuses.parents.push(live) }
+    else { statuses.parents[level] = live }
 }
 
 /// Cancellation may already be durable on an ancestor while the coordinator
 /// has not yet observed it. Each owned edge requires a live parent. A
 /// detached edge stops propagation, including through deeper descendants.
-priv fn check_owners(runs: Map<u64, Run>, handle: plasmaflow.api.Handle, mut ancestors: Ancestors)
+priv fn check_owners(runs: Map<u64, Run>, handle: plasmaflow.api.Handle, mut statuses: OwnerStatuses)
     needs { plasmaflow.store.Journal } fails { Error } {
     let current = handle
     for level in 0..(MAX_DEPTH.to_u64() + 1) {
@@ -45,6 +52,32 @@ priv fn check_owners(runs: Map<u64, Run>, handle: plasmaflow.api.Handle, mut anc
         if link.policy == .Detached { return }
         if level == MAX_DEPTH.to_u64() { fail .Corrupt }
         current = link.parent
-        ancestors.require_live(current, level)?
+        statuses.check_parent(current, level)?
     }
+}
+
+/// New owner work depends on its attached ancestors. Cleanup, clock
+/// advancement and independent admissions can still proceed during drain.
+priv fn work_owner(action: Action) -> Option<Owner> {
+    match action {
+        .Acquire(claim) => .Some(claim.owner),
+        .Write { token, .. } | .Renew { token, .. } => .Some(token.owner),
+        .Spawn(child) => .Some(child.parent),
+        .Join { parent, .. } => .Some(parent),
+        .Release(_) | .Revoke(_) | .Cancel(_) | .Advance | .Deliver(_) | .Admit { .. } => .None,
+    }
+}
+
+/// A managed run owns its own cancellation and epoch. An external owner
+/// may have no run journal at all and is fenced by the coordinator alone.
+priv fn check_direct_owner(runs: Map<u64, Run>, owner: Owner, mut statuses: OwnerStatuses)
+    needs { plasmaflow.store.Journal } fails { Error } {
+    check_owner(runs, owner)?
+    if runs.get_view(owner.handle.run) is .Some(run) && run.state.phase == .Running {
+        let live = read_live(owner.handle, statuses.caller)?
+        if live.fence().epoch != owner.epoch { fail .WrongOwner }
+        if live.paused() { fail .Closed }
+        if statuses.retain { statuses.caller = .Some(live) }
+    }
+    check_owners(runs, owner.handle, mut statuses)?
 }

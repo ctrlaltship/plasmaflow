@@ -92,7 +92,7 @@ pub struct Session {
     priv calls: Map<Address, u64>,
     priv locks: Locks,
     priv runs: Map<u64, Run>,
-    priv ancestors: Ancestors = .{},
+    priv statuses: OwnerStatuses = .{},
     priv unlaunched: Map<u64, Unlaunched>,
     priv active: std.BTreeMap<u64, bool>,
     priv deliveries: Deliveries,

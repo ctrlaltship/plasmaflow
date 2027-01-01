@@ -24,7 +24,7 @@ priv struct Entry {
 }
 
 priv fn check_acquire(session: Session, claim: Claim, at_ms: u64) fails { Error } {
-    check_owner(session, claim.owner)?
+    check_owner(session.runs, claim.owner)?
     if session.runs.get_view(claim.owner.handle.run) is .Some(run) && run.state.joining.is_some() {
         fail .Deadlock
     }
@@ -50,7 +50,7 @@ priv fn validate_action(session: Session, action: Action, at_ms: u64) -> Option<
         .Renew { token, expires_ms } => check_renewal(session.locks, token, at_ms, expires_ms)?,
         .Advance => (),
         .Revoke(owner) => {
-            check_owner(session, owner)?
+            check_owner(session.runs, owner)?
             if owner.epoch == std.i64.MAX.to_u64() { fail .Limit }
         },
         .Cancel(handle) => check_cancel(session, handle)?,

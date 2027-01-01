@@ -63,6 +63,8 @@ priv fn contracts() fails { Failure } {
     }
     check_nested()?
     check_owner_chains()?
+    check_direct_commands()?
+    check_holder_commands()?
     check_collisions() catch {
         Failure { rule } => fail Failure { rule },
         error => fail Failure { rule: "child admission collision ($error)" },

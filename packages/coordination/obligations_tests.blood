@@ -26,9 +26,9 @@ test "a transfer during a yielded critical section gates both epochs until defin
     let token = Token { owner: parent, ticket: session.revision() }
     check_reservations(session, parent, 1)?
     observed(mut session, .Close { owner: parent, reason: .Revoke })?
-    assert (try check_owner(session, parent)) is .Err(.WrongOwner)
+    assert (try check_owner(session.runs, parent)) is .Err(.WrongOwner)
     let successor = Owner { epoch: 1, ..parent }
-    check_owner(session, successor)?
+    check_owner(session.runs, successor)?
     assert (try check_reservations(session, successor, 1)) is .Err(.WrongOwner)
     assert (try invoke(mut session, successor, 2, .Write { token, value: "7" })) is .Err(.WrongOwner)
     observed(mut session, .Close { owner: successor, reason: .Cancel })?

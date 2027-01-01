@@ -2,12 +2,15 @@ namespace plasmaflow.durable
 
 /// A read-only observation of one validated, immutable journal prefix.
 /// Keep observations within the journal namespace that produced them.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct ObservedStatus {
     priv head: plasmaflow.types.Fence,
     priv value: plasmaflow.api.Status,
+    priv suspended: bool,
 }
 
+pub fn ObservedStatus.fence(observation: ObservedStatus) -> plasmaflow.types.Fence { observation.head }
+pub fn ObservedStatus.paused(observation: ObservedStatus) -> bool { observation.suspended }
 pub fn ObservedStatus.status(observation: ObservedStatus) -> plasmaflow.api.Status { observation.value }
 
 /// Always read the current head. Only an exact match can avoid replay.
@@ -21,5 +24,5 @@ pub fn observe_status(handle: plasmaflow.api.Handle, previous: Option<ObservedSt
     }
     let session = replay_to(handle, head)?
     defer session.close()
-    ObservedStatus { head, value: session.status() }
+    ObservedStatus { head, value: session.status(), suspended: session.paused() }
 }

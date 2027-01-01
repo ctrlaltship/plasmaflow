@@ -1,0 +1,93 @@
+namespace remotecoordinationcheck
+
+/// Two coordinators can see the same decision after the first response
+/// was lost. A subsequent cancellation must not erase a durable receipt.
+priv fn lost_grant() needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.api.Error, plasmaflow.coordination.Error } {
+    lineage(2, 0)?
+    let log = plasmaflow.coordination.open()?
+    let peer = plasmaflow.coordination.open()?
+    let owner = plasmaflow.coordination.Owner { handle: at_level(2), epoch: 0 }
+    let before = log.revision()
+    let command = held_stock(owner)
+    let cut = provide { journalfaults.Interrupt(.Run(plasmaflow.coordination.STREAM), .After) } {
+        try log.submit(command)
+    }
+    require(cut is .Err(.Storage(.AmbiguousCommit)) && log.revision() == before, "grant reply reached the caller")?
+    cancel()?
+    let altered = command.clone()
+    altered.at_ms += 1
+    require((try peer.submit(altered)) is .Err(.KeyReuse) && peer.revision() == before,
+        "an altered retry did not report key reuse")?
+    let saved = log.submit(command)?
+    let expected = plasmaflow.coordination.Ack { revision: before + 1, duplicate: true }
+    require(saved == expected && log.revision() == expected.revision && peer.submit(command)? == expected,
+        "a cancelled ancestor hid the committed receipt")?
+    let token = plasmaflow.coordination.Token { owner, ticket: saved.revision }
+    require(!log.current(token, NOW)? && log.position(token) == .Some(.Held), "retry reissued usable permission")?
+    let _ = log.submit(.{ key: 11, at_ms: NOW, action: .Release(token) })?
+    require(plasmaflow.coordination.open()?.revision() == before + 2, "retry duplicated a command")?
+}
+
+@derive(Copy, Eq, std.Variants, std.Name)
+priv enum HolderChange { Cancel, Pause, Transfer }
+
+priv fn change_holder(handle: plasmaflow.api.Handle, change: HolderChange)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { plasmaflow.api.Error, plasmaflow.durable.Error } {
+    if change == .Transfer {
+        let session = plasmaflow.durable.open(handle)?
+        defer session.close()
+        let leased = session.advance(NOW, .Lease(.Claim(TTL)), FIRST)?
+        let _ = plasmaflow.durable.Applied.passive(move leased)?
+        return
+    }
+    let expected = plasmaflow.api.Gateway.inspect(handle)?.fence
+    let command: plasmaflow.api.Command = if change == .Cancel { .Cancel } else { .Pause }
+    let _ = plasmaflow.api.Gateway.send(.{ key: 1, at_ms: NOW, request: .{ expected, command } })?
+}
+
+priv fn check_holder_change(change: HolderChange) needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.api.Error, plasmaflow.coordination.Error, plasmaflow.durable.Error } {
+    lineage(1, 0)?
+    let log = plasmaflow.coordination.open()?
+    let owner = plasmaflow.coordination.Owner { handle: at_level(1), epoch: 0 }
+    let grant = log.submit(held_stock(owner))?
+    let token = plasmaflow.coordination.Token { owner, ticket: grant.revision }
+    require(log.current(token, NOW)?, "running owner has no live grant")?
+    change_holder(owner.handle, change)?
+    let denied: plasmaflow.coordination.Error = if change == .Transfer { .WrongOwner } else { .Closed }
+    let write = plasmaflow.coordination.Command { key: 11, at_ms: NOW, action: .Write { token, value: "25" } }
+    require((try log.submit(write)) == .Err(denied) && !log.current(token, NOW)?,
+        "the old holder could still write after ${change.name()}")?
+    let call = plasmaflow.coordination.Invocation {
+        owner, step: 1, action: .Acquire(.{ owner, scope: .Shared, name: "tax", expires_ms: NOW + 20 }),
+    }
+    require((try log.invoke(call, NOW)) == .Err(denied), "the old holder could still acquire a lock")?
+    require(log.revision() == grant.revision && log.read(owner, .Shared, "stock").is_none(),
+        "the stale holder changed storage")?
+    if change == .Pause {
+        let expected = plasmaflow.api.Gateway.inspect(owner.handle)?.fence
+        let _ = plasmaflow.api.Gateway.send(.{ key: 2, at_ms: NOW, request: .{ expected, command: .Resume } })?
+        require(log.current(token, NOW)? && !log.submit(write)?.duplicate, "resume did not restore a live grant")?
+    }
+    let _ = log.submit(.{ key: 12, at_ms: NOW, action: .Release(token) })?
+    require(plasmaflow.coordination.open()?.position(token).is_none(), "stale holder prevented cleanup")?
+}
+
+priv fn check_holder_commands() fails { Failure } {
+    provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway } {
+        lost_grant() catch {
+            Failure { rule } => fail Failure { rule },
+            _ => fail Failure { rule: "the interrupted grant was not recoverable" },
+        }
+    }
+    for change in HolderChange.values() {
+        provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway } {
+            check_holder_change(change) catch {
+                Failure { rule } => fail Failure { rule },
+                _ => fail Failure { rule: "holder check failed after ${change.name()}" },
+            }
+        }
+    }
+}

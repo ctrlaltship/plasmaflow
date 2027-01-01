@@ -1,0 +1,82 @@
+namespace remotecoordinationcheck
+
+priv fn held_stock(owner: plasmaflow.coordination.Owner) -> plasmaflow.coordination.Command {
+    .{ key: 10, at_ms: NOW, action: .Acquire(.{
+        owner, scope: .Shared, name: "stock", expires_ms: NOW + 10,
+    }) }
+}
+
+priv fn child_actions(token: plasmaflow.coordination.Token) -> Vec<plasmaflow.coordination.Action> {
+    let owner = token.owner
+    [
+        .Acquire(.{ owner, scope: .Shared, name: "tax", expires_ms: NOW + 20 }),
+        .Renew { token, expires_ms: NOW + 20 },
+        .Write { token, value: "25" },
+        .Spawn(.{
+            parent: owner, address: "additional",
+            start: .{ handle: at_level(4), workflow: "tree", version: "1", input: "0" },
+        }),
+    ]
+}
+
+/// The ancestor is cancelled in its own stream. No cancellation has
+/// reached the coordinator yet, so the existing holder still owes cleanup.
+priv fn closed_commands(mut log: plasmaflow.coordination.Session, token: plasmaflow.coordination.Token)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    let owner = token.owner
+    let receipt = log.submit(held_stock(owner))?
+    require(receipt.duplicate && receipt.revision == token.ticket, "lost the committed lock receipt")?
+    for action in move child_actions(token) {
+        let reply = try log.submit(.{ key: 11, at_ms: NOW, action })
+        require(reply is .Err(.Closed), "a direct command bypassed ancestor cancellation")?
+    }
+    require(!log.current(token, NOW)?, "a cancelled owner kept live write authority")?
+    require(log.revision() == token.ticket && log.position(token) == .Some(.Held)
+        && log.read(owner, .Shared, "stock").is_none(), "a refused command changed state")?
+    let released = log.submit(.{ key: 11, at_ms: NOW, action: .Release(token) })?
+    require(!released.duplicate && released.revision == token.ticket + 1, "cleanup could not release the lock")?
+    let restored = plasmaflow.coordination.open()?
+    let join = plasmaflow.coordination.Command { key: 12, at_ms: NOW, action: .Join { parent: owner, address: "next" } }
+    require((try restored.submit(join)) is .Err(.Closed), "reopening the coordinator restored join authority")?
+    require(restored.revision() == released.revision && restored.position(token).is_none()
+        && restored.submit(held_stock(owner))? == receipt, "reopen changed cleanup or retry")?
+}
+
+priv fn detached_commands(mut log: plasmaflow.coordination.Session, token: plasmaflow.coordination.Token)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.coordination.Error } {
+    require(log.current(token, NOW)?, "a detached subtree lost its lock")?
+    let key: u64 = 11
+    for action in move child_actions(token) {
+        let ack = log.submit(.{ key, at_ms: NOW, action })?
+        require(!ack.duplicate, "a fresh direct command was already issued")?
+        key += 1
+    }
+    let restored = plasmaflow.coordination.open()?
+    require(restored.current(token, NOW)? && restored.read(token.owner, .Shared, "stock") == .Some("25")
+        && restored.child(token.owner.handle, "additional") == .Some(at_level(4)),
+        "reopening lost the detached subtree's authority")?
+}
+
+priv fn direct_commands(detached: u64) needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.api.Error, plasmaflow.coordination.Error } {
+    lineage(3, detached)?
+    let log = plasmaflow.coordination.open()?
+    let owner = plasmaflow.coordination.Owner { handle: at_level(2), epoch: 0 }
+    let grant = log.submit(held_stock(owner))?
+    let token = plasmaflow.coordination.Token { owner, ticket: grant.revision }
+    require(log.current(token, NOW)?, "the original holder did not acquire its lock")?
+    cancel()?
+    if detached == 0 { closed_commands(mut log, token)? }
+    else { detached_commands(mut log, token)? }
+}
+
+priv fn check_direct_commands() fails { Failure } {
+    for detached in 0..2 {
+        provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway } {
+            direct_commands(detached) catch {
+                Failure { rule } => fail Failure { rule },
+                _ => fail Failure { rule: "direct command check failed at detached level $detached" },
+            }
+        }
+    }
+}

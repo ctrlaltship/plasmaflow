@@ -13,7 +13,7 @@ priv fn launch(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64)
     needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Error } {
     let .Some(run) = session.runs.get_view(handle.run) else { fail .Missing }
     if run.state.phase == .Ready {
-        check_owners(session.runs, handle, mut session.ancestors)?
+        check_owners(session.runs, handle, mut session.statuses)?
         record(mut session, at_ms, .Authorize(handle))?
     }
     let .Some(sending) = session.runs.get_view(handle.run) else { fail .Corrupt }

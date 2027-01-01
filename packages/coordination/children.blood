@@ -11,10 +11,10 @@ priv fn check_start(session: Session, start: plasmaflow.api.Start) fails { Error
     plasmaflow.codec.validate(start.input) catch { _ => fail .Invalid }
 }
 
-priv fn check_owner(session: Session, owner: Owner) fails { Error } {
+priv fn check_owner(runs: Map<u64, Run>, owner: Owner) fails { Error } {
     check_handle(owner.handle)?
     if owner.epoch > std.i64.MAX.to_u64() { fail .Limit }
-    let .Some(run) = session.runs.get_view(owner.handle.run) else { return }
+    let .Some(run) = runs.get_view(owner.handle.run) else { return }
     if run.state.owner != owner { fail .WrongOwner }
     let phase = run.state.phase
     if run.state.sealed || run.state.cancellation_ms.is_some() { fail .Closed }
@@ -22,7 +22,7 @@ priv fn check_owner(session: Session, owner: Owner) fails { Error } {
 }
 
 priv fn check_spawn(session: Session, child: Child) fails { Error } {
-    check_owner(session, child.parent)?
+    check_owner(session.runs, child.parent)?
     if !plasmaflow.api.valid_pin(child.address) || child.parent.handle.run == child.start.handle.run { fail .Invalid }
     check_start(session, child.start)?
     let .Some(parent) = session.runs.get_view(child.parent.handle.run) else { return }
@@ -33,7 +33,7 @@ priv fn check_spawn(session: Session, child: Child) fails { Error } {
 }
 
 priv fn check_join(session: Session, parent: Owner, address: str, at_ms: u64) fails { Error } {
-    check_owner(session, parent)?
+    check_owner(session.runs, parent)?
     let .Some(child) = session.child(parent.handle, address) else { fail .Missing }
     let .Some(run) = session.runs.get_view(parent.handle.run) else { fail .Missing }
     if run.state.joining.is_some() && run.state.joining != .Some(child) { fail .Waiting }

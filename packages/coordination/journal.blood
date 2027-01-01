@@ -102,14 +102,31 @@ priv fn duplicate(session: Session, command: Command) -> Option<Ack>
     .None
 }
 
+/// A peer can commit the very same request after our last refresh. If
+/// live work is now barred, only an exact, durable receipt can succeed.
+priv fn recover_receipt(change: plasmaflow.store.Change, denied: Error) -> plasmaflow.store.Commit
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let found = plasmaflow.store.Journal.lookup(STREAM, change.command) catch { reason => fail .Storage(reason) }
+    let .Some(row) = found else { fail denied }
+    row.receipt().replay(change)
+}
+
+priv fn commit_change(mut session: Session, fact: Fact, change: plasmaflow.store.Change)
+    -> plasmaflow.store.Commit needs { plasmaflow.store.Journal } fails { Error } {
+    if fact is .Submit(action) && work_owner(action) is .Some(owner) {
+        check_direct_owner(session.runs, owner, mut session.statuses) catch {
+            denied => return recover_receipt(change, denied)?,
+        }
+    }
+    plasmaflow.store.Journal.append(change, session.revision == 0) catch { reason => fail .Storage(reason) }
+}
+
 priv fn append(mut session: Session, entry: Entry) -> Ack needs { plasmaflow.store.Journal } fails { Error } {
     let decision = prepare(session, entry)?
     let change = plasmaflow.store.Change {
         expected: fence(session.revision), command: entry.key, event: encode(entry)?,
     }
-    let receipt = plasmaflow.store.Journal.append(change, session.revision == 0) catch {
-        reason => fail .Storage(reason),
-    }
+    let receipt = commit_change(mut session, entry.fact, change)?
     let target = fence(session.revision + 1)
     match receipt {
         .Refused(_) | .UnknownRun => fail .Stale,
@@ -138,5 +155,11 @@ pub fn Session.submit(mut session: Session, command: Command) -> Ack
 pub fn Session.current(session: Session, token: Token, at_ms: u64) -> bool
     needs { plasmaflow.store.Journal } fails { Error } {
     check_prefix(session, at_ms)?
-    can_write(session.locks, token, at_ms)
+    if !can_write(session.locks, token, at_ms) { return false }
+    let statuses = OwnerStatuses { retain: false }
+    check_direct_owner(session.runs, token.owner, mut statuses) catch {
+        Error.Closed | Error.WrongOwner => return false,
+        reason => fail reason,
+    }
+    true
 }
