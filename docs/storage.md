@@ -99,16 +99,20 @@ The SQLite executable owns and deletes its temporary directory. For PostgreSQL, 
 
 ### Two active hosts
 
-The [replica exercise](../integration/replicas) starts two processes with distinct TLS identities, worker credentials, dispatch caches and database connections. The first clock stays at 1,000 ms. The second sees a 100 ms lease expire at 1,100 ms. Both listeners remain up throughout each handoff. A fresh worker reads the pending operation without a send grant.
+The [replica exercise](../integration/replicas) starts two listeners in separate processes with distinct TLS identities, worker credentials, dispatch caches and database connections. The first clock stays fixed at the later of 1,000 ms and the last durable coordinator time. The second sees a 100 ms lease expire at its exact deadline. Both listeners remain up.
+
+Two transfers change the owner on either side of the final authorization check. A fresh worker reads the pending operation without a send grant.
 
 | Replacement claims the run | First worker | Replacement worker |
 | --- | --- | --- |
 | Before the confirmation request | The old host refreshes its cached fence and refuses the stale send. | A definitive absence permits attempt two. |
 | After the host accepts confirmation, before its reply reaches the worker | The worker sends once. Its later report is stale. | A lookup recovers the first receipt. |
 
-The [provider](../integration/replicas/workflow.blood) counts each invocation. It reports absence only after the original worker has stopped and no asynchronous delivery remains. Each run must have one lookup, one effect, the expected attempt number, output `42` and no remaining queue entry. Both hosts must return the same terminal view for the second run. Each backend requires exactly 29 authenticated replies, including the stale refusals.
+The [provider](../integration/replicas/workflow.blood) counts each invocation. It reports absence only after the original worker has stopped and no asynchronous delivery remains. Each run must have one lookup, one effect, the expected attempt number, output `42` and no remaining queue entry. Both hosts must return the same terminal view for the second run.
 
-These checks use two processes on a single machine, controlled clocks and an in-process provider. The [handoff model](remote-recovery.md) explores delayed packets separately. A remote provider must fence an absent execution before authorizing a replacement.
+A [parent and child](../integration/replicas/family.blood) then lose both leases. The second worker takes over each run, performs the child operation once and joins its result. Three [fresh supervisor processes](../integration/replicas/supervisor.blood) handle launch, observation without launch grants and final replay. The last process checks both terminal epochs, the parent binding and release of the parent's resources. Each backend requires exactly 54 authenticated replies, including the stale refusals, and three provider effects across the scenarios.
+
+The checks run on a single machine with controlled clocks and an in-process provider. The [handoff model](remote-recovery.md) explores delayed packets separately. A remote provider must fence an absent execution before authorizing a replacement.
 
 ### Process interruptions
 

@@ -1,0 +1,46 @@
+namespace replicas
+
+priv const BATCH: str = "batch"
+priv const COORDINATOR_BYTES: u64 = 1048576
+
+priv fn batch_run(base: u64) -> u64 { base + 2 }
+priv fn child_run(base: u64) -> u64 { base + 3 }
+
+priv fn batch_start(base: u64) -> plasmaflow.api.Start {
+    .{ handle: handle(batch_run(base)), workflow: BATCH, version: VERSION, input: std.json.encode(child_run(base)) }
+}
+
+priv fn batch_program(base: u64, worker: u64) -> plasmaflow.dispatch.Program {
+    .{ worker, program: batch_run(base), workflow: BATCH, version: VERSION,
+        operations: [], coordination: [.{ parent: batch_run(base), children: [publish_start(child_run(base))] }] }
+}
+
+/// A fresh supervisor serves exactly one child intent. The observer has
+/// no launch grants. The last process replays both runs and the coordinator.
+priv fn supervise(base: u64, stage: Stage, at_ms: u64)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    if stage == .Verify { return verify_family(base)? }
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None) catch {
+        _ => fail Failure { rule: "invalid driver configuration" },
+    }
+    defer driver.stop()
+    let child = handle(child_run(base))
+    let permitted = if stage == .Launch { programs(base, PRIMARY) } else { [] }
+    let action: plasmaflow.coordination.Intent = if stage == .Launch { .Launch(child) } else { .Observe(child) }
+    let turn = driver.turn(at_ms, permitted) catch { reason => fail Failure { rule: "child turn failed ($reason)" } }
+    require(!turn.expired && turn.event == .Some(.Serviced(action)), "wrong supervisor intent")?
+}
+
+priv fn verify_family(base: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    let owner = handle(batch_run(base))
+    let parent = plasmaflow.durable.open(owner) catch { _ => fail Failure { rule: "parent replay" } }
+    defer parent.close()
+    let child = plasmaflow.durable.open(handle(child_run(base))) catch { _ => fail Failure { rule: "child replay" } }
+    defer child.close()
+    let coordinator = plasmaflow.coordination.open() catch { _ => fail Failure { rule: "coordinator replay" } }
+    require(parent.status() == .Complete && parent.lease().is_none() && parent.fence().epoch == 2,
+        "parent did not settle on its replacement lease")?
+    require(child.status() == .Complete && child.lease().is_none() && child.fence().epoch == 2,
+        "child did not settle on its replacement lease")?
+    require(child.parent() == .Some(owner) && coordinator.drained(owner), "lost child binding or unsettled join")?
+}

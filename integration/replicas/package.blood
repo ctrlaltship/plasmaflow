@@ -8,9 +8,11 @@ Package {
         Dep { name: "plasmaflow.activation" }
         Dep { name: "plasmaflow.agent" }
         Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.coordination" }
         Dep { name: "plasmaflow.dispatch" }
         Dep { name: "plasmaflow.durable" }
         Dep { name: "plasmaflow.sql", caps: [.Clock] }
+        Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.tasks" }
         Dep { name: "plasmaflow.tls", caps: [.Fs, .Net] }
         Dep { name: "plasmaflow.transport" }

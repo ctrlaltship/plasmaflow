@@ -1,0 +1,75 @@
+namespace replicas
+
+priv const BATCH_BUDGET: u64 = 16
+
+priv fn publish_batch(mut ctx: plasmaflow.Context, child: u64) -> bool fails { plasmaflow.Exit } {
+    let owned = ctx.start_child("upload", publish_start(child), .Owned)?
+    match ctx.join_child("published", owned)? {
+        .Ended(view) => view.status == .Complete && view.output == .Some("42"),
+        _ => false,
+    }
+}
+
+priv fn batch_turn(mut session: plasmaflow.agent.Session) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<u64, bool>(mut session, BATCH_BUDGET, { mut ctx, run =>
+        try publish_batch(mut ctx, run)
+    })?
+}
+
+priv fn await_child(base: u64, worker: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let parent = claim(batch_run(base), worker, BATCH)?
+    defer parent.close()
+    let progress = batch_turn(mut parent)?
+    require(progress.reason == .Blocked && progress.dispatches == 0, "parent skipped the join")?
+}
+
+priv fn publish_child(base: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let child = claim(child_run(base), SECONDARY)?
+    defer child.close()
+    let progress = advance(mut child)?
+    require(progress.reason == .Terminal && progress.dispatches == 1
+        && child.state().view.output == .Some("42"), "child failed on replacement host")?
+}
+
+priv fn finish_batch(base: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error } {
+    let agent = config(batch_run(base), SECONDARY, BATCH)
+    let parent = plasmaflow.agent.read(agent, handle(batch_run(base)))?
+    defer parent.close()
+    let progress = batch_turn(mut parent)?
+    require(progress.reason == .Terminal && progress.dispatches == 0
+        && parent.state().view.output == .Some("true"), "parent lost the child result")?
+}
+
+/// The first worker disappears with both leases. The second takes them
+/// over at exact expiry. No local execution state crosses the handoff.
+priv fn family(db: Database, base: u64, first: Peer, second: Peer)
+    needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { Failure, plasmaflow.api.Error } {
+    let receipts = std.sync.Mutex.new(Receipts {})
+    defer { let _ = std.sync.Mutex.into_inner(move receipts) }
+    provide { Provider(child_run(base), receipts), plasmaflow.agent.Running } {
+        provide { Clock(first.at_ms), plasmaflow.tls.Workers(first.endpoint, first.credential) } {
+            await_child(base, PRIMARY)?
+            coordinate(db, base, .Launch, first.at_ms)?
+            let child = claim(child_run(base), PRIMARY)?
+            child.close()
+        }
+        provide { Clock(second.at_ms), plasmaflow.tls.Workers(second.endpoint, second.credential) } {
+            await_child(base, SECONDARY)?
+            publish_child(base)?
+            coordinate(db, base, .Observe, second.at_ms)?
+            finish_batch(base)?
+        }
+    }
+    let final = receipts.with({ mut log => log })
+    require(final.sends == 1 && final.lookups == 0 && final.attempt == 1, "unexpected child provider calls")?
+    coordinate(db, base, .Verify, second.at_ms)?
+}

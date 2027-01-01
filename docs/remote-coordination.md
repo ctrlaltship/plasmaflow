@@ -155,6 +155,8 @@ A [transfer interruption](../integration/remotecoordination/leases.blood) checks
 
 The [driver contract](../integration/remotecoordination/driver_contract.blood) uses one worker for the parent and another for the child. It interrupts launches before and after the child commit, revokes authorization, attempts recovery against a different input, and keeps changing the coordinator between probes. It checks that an interrupted low-numbered launch leaves later work reachable and that matching registrations cannot launch detached or subject work. The [deadline case](../integration/remotecoordination/driver_expiry.blood) expires a lock, checks FIFO promotion, rejects a backwards clock and observes the return to polling.
 
+The [two-host SQL exercise](storage.md#two-active-hosts) transfers both an owning parent and its child to a replacement worker. It uses independent TLS hosts, then reopens both run journals and the coordinator after completion.
+
 ### Child observation benchmark
 
 The [driver benchmark](../integration/remotecoordination/driver_bench.blood) compares the bounded host turn with a direct coordinator refresh, seek and dispatch. Nine running children share one memory-backed journal. The first observation warms both paths. Each of 21 alternating pairs measures the remaining eight observations. The exercise checks the order, event, coordinator revision and each child revision. Blood 0.0.28 in release mode on a shared Apple M4 Pro measured these per-observation costs.

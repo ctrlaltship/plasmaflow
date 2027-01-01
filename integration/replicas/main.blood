@@ -2,9 +2,8 @@ namespace replicas
 
 priv const PRIMARY: u64 = 11
 priv const SECONDARY: u64 = 12
-priv const START_MS: u64 = 1000
+priv const EARLIEST_MS: u64 = 1000
 priv const TTL_MS: u64 = 100
-priv const TAKEOVER_MS: u64 = START_MS + TTL_MS
 priv const TIMEOUT_SECONDS: i64 = 90
 
 @derive(Show)
@@ -17,8 +16,14 @@ priv fn require(condition: bool, rule: str) fails { Failure } {
 @derive(std.Json)
 priv enum Database { SQLite(str), Postgres }
 
+@derive(Copy, Eq, std.Json)
+priv enum Stage { Launch, Observe, Verify }
+
+@derive(Copy, std.Json)
+priv enum Role { Listener(u64), Supervisor { stage: Stage, at_ms: u64 } }
+
 @derive(std.Json)
-priv struct Job { priv db: Database, priv base: u64, priv worker: u64 }
+priv struct Job { priv db: Database, priv base: u64, priv role: Role }
 
 priv const CHILD: str = "--replica"
 priv const READER: u64 = 13
@@ -44,7 +49,9 @@ priv fn driver() needs { System, std.sys.Process, std.tasks.Tasks } fails { Fail
     let args = std.os.args()
     if args.len() == 2 && args[0] == CHILD {
         let job = std.json.decode<Job>(args[1]) catch { _ => fail Failure { rule: "invalid host job" } }
-        if !(job.worker == PRIMARY || job.worker == SECONDARY) { fail Failure { rule: "invalid worker" } }
+        if job.role is .Listener(worker) && worker != PRIMARY && worker != SECONDARY {
+            fail Failure { rule: "invalid worker" }
+        }
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
         scope {

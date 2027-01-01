@@ -132,7 +132,7 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`conformance`](../integration/conformance/package.blood) | Common SQL contract and acknowledged-write benchmark | Clock |
 | [`crash`](../integration/crash/package.blood) | Interrupt a process at write and provider boundaries | Clock, Env, Process, Stdio |
 | [`sqlitecheck`](../integration/sqlite/package.blood) | Reopen a temporary SQLite file and run the interruption matrix | Process, Clock, Fs, Random, Stdio, Env |
-| [`replicas`](../integration/replicas/package.blood) | Transfer a run between two TLS hosts with separate caches and database connections | Clock, Env, Fs, Net, Process, Random, Scheduler, Stdio |
+| [`replicas`](../integration/replicas/package.blood) | Recover provider calls and owned children across two TLS hosts and fresh supervisors | Clock, Env, Fs, Net, Process, Random, Scheduler, Stdio |
 | [`pgcheck`](../integration/postgres/package.blood) | Reconnect PostgreSQL pools and run the interruption matrix | Process, Clock, Fs, Random, Stdio, Net, Env |
 | [`powercut`](../integration/powercut/package.blood) | Simulate persistent writes, interrupted transactions and queue migration | Clock, Env, Fs, Random, Stdio |
 | [`contention`](../integration/contention/package.blood) | Compete across writer processes and page the resulting queue | Clock, Env, Fs, Net, Process, Random, Stdio |

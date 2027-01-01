@@ -7,12 +7,16 @@ priv const SLICE: u64 = 4
 
 priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: run } }
 
-priv fn launch(run: u64) needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
-    let _ = plasmaflow.api.Gateway.launch(.{ handle: handle(run), workflow: WORKFLOW, version: VERSION, input: "41" })?
+priv fn publish_start(run: u64) -> plasmaflow.api.Start {
+    .{ handle: handle(run), workflow: WORKFLOW, version: VERSION, input: "41" }
 }
 
-priv fn config(run: u64, worker: u64) -> plasmaflow.agent.Config {
-    .{ worker, program: run, workflow: WORKFLOW, version: VERSION, page_size: 1 }
+priv fn launch(run: u64) needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let _ = plasmaflow.api.Gateway.launch(publish_start(run))?
+}
+
+priv fn config(run: u64, worker: u64, workflow: str = WORKFLOW) -> plasmaflow.agent.Config {
+    .{ worker, program: run, workflow: workflow.clone(), version: VERSION, page_size: 1 }
 }
 
 priv fn program(run: u64, worker: u64) -> plasmaflow.dispatch.Program {
@@ -21,7 +25,10 @@ priv fn program(run: u64, worker: u64) -> plasmaflow.dispatch.Program {
 }
 
 priv fn programs(base: u64, worker: u64) -> Vec<plasmaflow.dispatch.Program> {
-    [program(base, worker), program(base + 1, worker)]
+    [
+        program(base, worker), program(base + 1, worker),
+        batch_program(base, worker), program(child_run(base), worker),
+    ]
 }
 
 priv fn publish_value(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {

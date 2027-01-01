@@ -4,7 +4,7 @@ priv const NAME: str = "replica.test"
 priv const CONNECTION_MS: u64 = 15000
 
 @derive(std.Json)
-priv struct Ready { priv port: u16, priv ca: str }
+priv struct Ready { priv port: u16, priv ca: str, priv at_ms: u64 }
 
 priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System } fails { Failure } {
     try {
@@ -12,14 +12,14 @@ priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System } fails { F
             .SQLite(path) => {
                 provide { sql.sqlite.Open(path, busy_ms: 10000) } {
                     sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
-                    host(job.base, job.worker, stop)?
+                    execute(job, stop)?
                 }
             },
             .Postgres => {
                 let url = database_url()?
                 let pool = sql.pg.Pool.open_url(url)?
                 defer pool.close()
-                provide { sql.pg.Pooled(pool) } { host(job.base, job.worker, stop)? }
+                provide { sql.pg.Pooled(pool) } { execute(job, stop)? }
             },
         }
     } catch {
@@ -29,12 +29,23 @@ priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System } fails { F
     }
 }
 
+priv fn execute(job: Job, stop: std.tasks.CancelSource)
+    needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, tls.Tls }
+    fails { Failure, sql.Error, plasmaflow.api.Error, testidentity.Failure, std.sys.IoError } {
+    provide { plasmaflow.sql.Journal } {
+        match job.role {
+            .Listener(worker) => host(job.base, worker, stop)?,
+            .Supervisor { stage, at_ms } => supervise(job.base, stage, at_ms)?,
+        }
+    }
+}
+
 priv layer Clock(now: u64): plasmaflow.api.Clock {
     fn now_ms() -> u64 { now }
 }
 
-/// The reader has access only to the last run. Confirming its terminal
-/// result requests shutdown after the current reply has drained.
+/// The reader may inspect one completed run. The listener drains its
+/// authenticated reply before shutting down.
 priv layer Reader(stop: view std.tasks.CancelSource): plasmaflow.api.Gateway needs { plasmaflow.api.Gateway } {
     fn launch(_request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } { fail .Denied }
     fn send(_control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } { fail .Denied }
@@ -46,26 +57,38 @@ priv layer Reader(stop: view std.tasks.CancelSource): plasmaflow.api.Gateway nee
     }
 }
 
+/// Both hosts read the last durable coordinator time before any claims.
+/// Repeating the exercise in a shared database must never roll time back.
+priv fn host_clock(worker: u64) -> u64 needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let coordinator = plasmaflow.coordination.open() catch { _ => fail .Unavailable }
+    let start = std.num.max(EARLIEST_MS, coordinator.now())
+    if start > std.i64.MAX.to_u64() - 2 * TTL_MS { fail .Limit }
+    if worker == PRIMARY { start } else { start + TTL_MS }
+}
+
 priv fn host(base: u64, worker: u64, stop: std.tasks.CancelSource)
-    needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, tls.Tls }
+    needs { sql.Db, plasmaflow.store.Journal, plasmaflow.store.Queue, std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Stdio, std.sys.Random, tls.Tls }
     fails { sql.Error, plasmaflow.api.Error, testidentity.Failure, std.sys.IoError } {
-    let now = if worker == PRIMARY { START_MS } else { TAKEOVER_MS }
-    provide { plasmaflow.sql.Journal, Clock(now), plasmaflow.durable.TimedGateway } {
+    if worker == PRIMARY { plasmaflow.sql.initialize()? }
+    // The second pipe is filled only after the first listener is ready.
+    let registry = credentials(base, worker)?
+    defer registry.close()
+    let now = host_clock(worker)?
+    provide { Clock(now), plasmaflow.durable.TimedGateway } {
         if worker == PRIMARY {
-            plasmaflow.sql.initialize()?
             launch(base)?
             launch(base + 1)?
+            let _ = plasmaflow.api.Gateway.launch(batch_start(base))?
         }
-        let registry = credentials(base, worker)?
-        defer registry.close()
         provide { Reader(stop), plasmaflow.dispatch.Registered(programs(base, worker)),
-            plasmaflow.dispatch.CachedHost(.{}) } {
+            plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: COORDINATOR_BYTES }) } {
             let bundle = testidentity.issue(NAME)?
             defer bundle.close()
             let ca = std.text.from_utf8_slice(bundle.ca) catch { _ => fail .Invalid }
             let listener = plasmaflow.tls.listen(std.sys.SocketAddr.localhost(0), bundle.identity()?,
                 .{ timeout_ms: CONNECTION_MS })?
-            let hello = Ready { port: listener.port(), ca }
+            let hello = Ready { port: listener.port(), ca, at_ms: now }
             std.sys.Stdio.write_out("${std.json.encode(hello)}\n") catch {
                 reason => { listener.close()?; fail reason }
             }

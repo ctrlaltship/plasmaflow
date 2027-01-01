@@ -3,9 +3,9 @@ namespace replicas
 @derive(Copy, Eq)
 priv enum Timing { Before, After }
 
-priv fn claim(run: u64, worker: u64) -> plasmaflow.agent.Session
+priv fn claim(run: u64, worker: u64, workflow: str = WORKFLOW) -> plasmaflow.agent.Session
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt } fails { plasmaflow.api.Error } {
-    let agent = config(run, worker)
+    let agent = config(run, worker, workflow)
     let rows = plasmaflow.agent.poll(agent, 1)?
     if rows.len() != 1 || !handle(run).matches(rows[0].fence) { fail .Missing }
     plasmaflow.agent.claim(agent, rows[0], TTL_MS)?
@@ -15,7 +15,7 @@ priv fn claim(run: u64, worker: u64) -> plasmaflow.agent.Session
 /// session. Neither the old worker nor the new one can reuse a permit.
 priv fn replace(peer: Peer, run: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls,
     plasmaflow.agent.Halt } fails { plasmaflow.api.Error } {
-    provide { Clock(TAKEOVER_MS), plasmaflow.tls.Workers(peer.endpoint, peer.credential) } {
+    provide { Clock(peer.at_ms), plasmaflow.tls.Workers(peer.endpoint, peer.credential) } {
         let successor = claim(run, SECONDARY)?
         defer successor.close()
         if successor.state().view.fence.epoch != 2 || successor.state().pending.is_none() { fail .Corrupt }
@@ -60,7 +60,7 @@ priv fn transfer(run: u64, first: Peer, second: Peer, timing: Timing)
     let receipts = std.sync.Mutex.new(Receipts {})
     defer { let _ = std.sync.Mutex.into_inner(move receipts) }
     provide { Provider(run, receipts), plasmaflow.agent.Running } {
-        provide { Clock(START_MS), plasmaflow.tls.Workers(first.endpoint, first.credential) } {
+        provide { Clock(first.at_ms), plasmaflow.tls.Workers(first.endpoint, first.credential) } {
             let origin = claim(run, PRIMARY)?
             defer origin.close()
             let interrupted = provide { Interleave(second, run, timing) } { try advance(mut origin) }
@@ -70,7 +70,7 @@ priv fn transfer(run: u64, first: Peer, second: Peer, timing: Timing)
             let sends: u64 = if timing == .Before { 0 } else { 1 }
             require(prior.sends == sends && prior.lookups == 0, "fresh grant crossed the wrong boundary")?
         }
-        provide { Clock(TAKEOVER_MS), plasmaflow.tls.Workers(second.endpoint, second.credential) } {
+        provide { Clock(second.at_ms), plasmaflow.tls.Workers(second.endpoint, second.credential) } {
             recover(run, timing)?
         }
     }
@@ -79,11 +79,12 @@ priv fn transfer(run: u64, first: Peer, second: Peer, timing: Timing)
     require(final.sends == 1 && final.lookups == 1 && final.attempt == attempt, "duplicate or missing effect")?
 }
 
-priv fn exercise(base: u64, first: Peer, second: Peer)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
+priv fn exercise(db: Database, base: u64, first: Peer, second: Peer)
+    needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
     try {
         transfer(base, first, second, .Before)?
         transfer(base + 1, first, second, .After)?
+        family(db, base, first, second)?
         let prior = inspect(first, base + 1)?
         let current = inspect(second, base + 1)?
         require(prior == current && current.status == .Complete && current.fence.epoch == 2

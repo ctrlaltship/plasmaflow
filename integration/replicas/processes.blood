@@ -1,33 +1,54 @@
 namespace replicas
 
 /// Includes both terminal inspections and the rejected stale operations.
-priv const EXPECTED_REPLIES: u64 = 29
+priv const HANDOFF_REPLIES: u64 = 29
+priv const FAMILY_REPLIES: u64 = 25
 priv const READY_NS: u64 = 20000000000
 priv const READY_LIMIT: u64 = 8192
 priv const EXIT_NS: u64 = 15000000000
 
 priv linear struct Peer {
+    priv at_ms: u64,
     priv endpoint: plasmaflow.tls.Endpoint,
     priv credential: plasmaflow.transport.Credential,
     priv reader: plasmaflow.transport.Credential,
 }
 
 priv fn close_peer(move peer: Peer) {
-    let Peer { endpoint, credential, reader } = move peer
+    let Peer { endpoint, credential, reader, .. } = move peer
     endpoint.close()
     credential.close()
     reader.close()
 }
 
-/// Only public run IDs and the database selector are arguments. PostgreSQL
+/// Job arguments contain the role, run IDs and database selector. PostgreSQL
 /// reads its test URL in each host. Each fresh credential crosses one pipe.
-priv fn spawn(db: Database, base: u64, worker: u64) -> std.sys.IoChild
+priv fn command(db: Database, base: u64, role: Role) -> std.sys.Command
     needs { std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command(std.sys.Process.self_path()?)
     std.sys.arg(mut command, CHILD)
-    std.sys.arg(mut command, std.json.encode(Job { db: db.clone(), base, worker }))
+    std.sys.arg(mut command, std.json.encode(Job { db: db.clone(), base, role }))
     command.timeout_ns = TIMEOUT_SECONDS.to_u64() * 1000000000
-    std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+    move command
+}
+
+priv fn spawn(db: Database, base: u64, worker: u64) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    std.sys.spawn_io(command(db, base, .Listener(worker))?, std.sys.SpawnOptions.piped())?
+}
+
+/// Each turn opens its own database connection and starts with an empty
+/// projection. The supervisors communicate only through durable storage.
+priv fn coordinate(db: Database, base: u64, stage: Stage, at_ms: u64)
+    needs { std.sys.Process } fails { Failure } {
+    let cmd = command(db, base, .Supervisor { stage, at_ms }) catch {
+        _ => fail Failure { rule: "supervisor command" },
+    }
+    let out = std.sys.Process.run_status(cmd) catch { _ => fail Failure { rule: "supervisor process" } }
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) {
+        let phase = std.json.encode(stage)
+        fail Failure { rule: "supervisor failed during $phase" }
+    }
 }
 
 priv fn credential(mut child: std.sys.IoChild, identity: u64) -> plasmaflow.transport.Credential
@@ -65,7 +86,7 @@ priv fn connect(mut child: std.sys.IoChild, worker: u64) -> Peer
     let roots = tls.TrustStore.from_pem(hello.ca) catch { _ => fail .Invalid }
     let endpoint = plasmaflow.tls.Endpoint.open(std.sys.SocketAddr.localhost(hello.port), NAME, move roots,
         .{ timeout_ms: CONNECTION_MS })?
-    Peer { endpoint, credential: move key, reader }
+    Peer { at_ms: hello.at_ms, endpoint, credential: move key, reader }
 }
 
 priv fn finish(move child: std.sys.IoChild) -> u64 needs { std.sys.Process } fails { Failure } {
@@ -86,7 +107,7 @@ priv fn run(db: Database) needs { System, std.sys.Process } fails { Failure, std
     let base = std.perf.now_ns()
     let origin = spawn(db, base, PRIMARY)?
     let rival = spawn(db, base, SECONDARY) catch { reason => { std.sys.IoChild.abort(move origin); fail reason } }
-    check_hosts(base, mut origin, mut rival) catch {
+    check_hosts(db, base, mut origin, mut rival) catch {
         reason => {
             std.sys.IoChild.abort(move origin)
             std.sys.IoChild.abort(move rival)
@@ -96,18 +117,19 @@ priv fn run(db: Database) needs { System, std.sys.Process } fails { Failure, std
     let a = try finish(move origin)
     let b = try finish(move rival)
     let replies = a? + b?
-    require(replies == EXPECTED_REPLIES, "unexpected worker RPC count")?
-    std.sys.Stdio.write_out("Two hosts passed · $replies TLS replies, two confirmed effects\n")?
+    require(replies == HANDOFF_REPLIES + FAMILY_REPLIES, "unexpected worker RPC count $replies")?
+    std.sys.Stdio.write_out("Two hosts passed · $replies TLS replies, three confirmed effects and one owned child\n")?
 }
 
-priv fn check_hosts(base: u64, mut origin: std.sys.IoChild, mut rival: std.sys.IoChild)
+priv fn check_hosts(db: Database, base: u64, mut origin: std.sys.IoChild, mut rival: std.sys.IoChild)
     needs { System, std.sys.Process } fails { Failure } {
     try {
         let first = connect(mut origin, PRIMARY)?
         defer close_peer(move first)
         let second = connect(mut rival, SECONDARY)?
         defer close_peer(move second)
-        exercise(base, first, second)?
+        require(first.at_ms + TTL_MS == second.at_ms, "inconsistent host clocks")?
+        exercise(db, base, first, second)?
     } catch {
         Failure { rule } => fail Failure { rule },
         std.sys.IoError { .. } => fail Failure { rule: "host pipe I/O failed" },
