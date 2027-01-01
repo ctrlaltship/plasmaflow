@@ -31,8 +31,8 @@ priv fn schedule(run: Run, target: plasmaflow.types.Fence, move step: plasmaflow
             let timer = plasmaflow.scheduler.Timer.at(at)
             park(move step, now, timer)
         },
-        .Now => record(move step, .Value(std.json.encode(now)), .Ready),
-        .Record(_) | .Publish(_) => record(move step, .Value("null"), .Ready),
+        .Now => record(.Proposed(move step), .Value(std.json.encode(now)), .Ready),
+        .Record(_) | .Publish(_) => record(.Proposed(move step), .Value("null"), .Ready),
         .Inbox(request) => begin_wait(run, now, request.clone(), move step)?,
         .Parallel(_) => start_group(run, target, move step)?,
         .Coordinate(_) => coordinate(move step)?,
@@ -41,7 +41,7 @@ priv fn schedule(run: Run, target: plasmaflow.types.Fence, move step: plasmaflow
 }
 
 priv fn park(move step: plasmaflow.definition.Step, now: u64, timer: plasmaflow.scheduler.Timer) -> Change {
-    if timer.ready(now) { return record(move step, .Elapsed, .Ready) }
+    if timer.ready(now) { return record(.Proposed(move step), .Elapsed, .Ready) }
     enter(.Sleeping { step, timer })
 }
 
@@ -59,9 +59,9 @@ priv fn wake(run: Run, target: plasmaflow.types.Fence, now: u64) -> Change fails
         return retry(step.clone(), identity, target)
     }
     if run.inbox.waiting() { return inbox_event(run, now, .Wake)? }
-    let .Sleeping { step, timer } = run.phase else { fail .WrongState }
+    let .Sleeping { timer, .. } = run.phase else { fail .WrongState }
     if !timer.ready(now) { fail .NotDue }
-    record(step.clone(), .Elapsed, .Ready)
+    record(.Pending, .Elapsed, .Ready)
 }
 
 priv fn control(run: Run, at: u64, move command: plasmaflow.api.Command) -> Change fails { Error } {
@@ -83,7 +83,7 @@ priv fn deliver(run: Run, channel: str, move payload: str) -> Change fails { Err
     let .Waiting(step) = run.phase else { fail .WrongState }
     let .Signal(expected) = step.action else { fail .InvalidStep }
     if channel != expected { fail .WrongChannel }
-    record(step.clone(), .Value(move payload), .Ready)
+    record(.Pending, .Value(move payload), .Ready)
 }
 
 priv fn cancel(run: Run) -> Change fails { Error } {

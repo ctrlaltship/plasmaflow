@@ -1,0 +1,47 @@
+namespace plasmaflow.engine
+
+/// A step that completes immediately belongs to its proposal. A step
+/// that yielded remains with the run until the journal accepts its reply.
+priv enum StepSource { Proposed(plasmaflow.definition.Step), Pending }
+
+priv struct Completion {
+    priv source: StepSource,
+    priv result: plasmaflow.definition.Reply,
+}
+
+priv fn record(move source: StepSource, move result: plasmaflow.definition.Reply,
+    move phase: Phase) -> Change {
+    Change { replacement: .Some(move phase), append: .Some(.{ source, result }) }
+}
+
+priv fn park_unresolved(move source: StepSource, waiting: (move plasmaflow.definition.Step) -> Phase) -> Change {
+    let .Proposed(step) = move source else { return Change { replacement: .None } }
+    enter(waiting(move step))
+}
+
+priv fn install_phase(mut run: Run, move next: Phase, move append: Option<Completion>) fails { Error } {
+    let clear: Option<plasmaflow.activation.Identity> = if !(next is .Calling { .. })
+        && run.phase is .Calling { identity, .. } { .Some(identity) } else { .None }
+    if move append is .Some(entry) {
+        let step = take_step(mut run.phase, move entry.source)?
+        run.history.append(.{ step, result: move entry.result })
+    }
+    if clear is .Some(identity) { run.operations.clear_wait(identity) }
+    if next is .Coordinating(_) { run.coordinated = true }
+    run.phase = move next
+}
+
+/// No candidate borrows the live request across I/O. Only installation
+/// can move it out of the old phase, after the base fence has matched.
+priv fn take_step(mut phase: Phase, move source: StepSource) -> plasmaflow.definition.Step fails { Error } {
+    if move source is .Proposed(step) { return move step }
+    let prior = std.mem.replace(mut phase, .Ready)
+    match move prior {
+        .Calling { step, .. } => move step,
+        .Sleeping { step, .. } => move step,
+        .Waiting(step) => move step,
+        .Coordinating(step) => move step,
+        .Group(step) => move step,
+        other => { phase = move other; fail .InvalidCommit },
+    }
+}

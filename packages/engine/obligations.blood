@@ -36,14 +36,14 @@ priv fn coordinate(move step: plasmaflow.definition.Step) -> Change fails { Erro
 }
 
 priv fn coordinate_result(run: Run, move encoded: str) -> Change fails { Error } {
-    let .Coordinating(step) = run.phase else { fail .WrongState }
+    if !(run.phase is .Coordinating(_)) { fail .WrongState }
     let .Some(request) = run.obligation() else { fail .WrongState }
     let answer = plasmaflow.codec.decode<plasmaflow.interrun.Answer>(
         encoded, plasmaflow.codec.MAX_PAYLOAD_BYTES,
     ) catch { _ => fail .InvalidStep }
     let original = request_for(request)?
     if !original.accepts(answer) { fail .InvalidStep }
-    record(step.clone(), .Value(move encoded), .Ready)
+    record(.Pending, .Value(move encoded), .Ready)
 }
 
 priv fn closed(run: Run) -> Change fails { Error } {

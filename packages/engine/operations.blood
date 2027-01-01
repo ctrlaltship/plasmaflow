@@ -52,7 +52,7 @@ priv fn observe(run: Run, target: plasmaflow.types.Fence, at: u64,
         .Complete | .CancelWithReceipt => {
             let .Confirmed(value) = move outcome else { fail .WrongState }
             let phase: Phase = if decision == .Complete { .Ready } else { .Finishing(.Cancelled) }
-            record(step.clone(), .Value(move value), move phase)
+            record(.Pending, .Value(move value), move phase)
         },
     }
 }
@@ -61,7 +61,7 @@ priv fn record_failure(step: plasmaflow.definition.Step, ordinal: u64, move caus
     cancelling: bool) -> Change {
     let failure = plasmaflow.definition.Failure { ordinal, address: step.address(), cause }
     let phase: Phase = if cancelling { .Finishing(.Cancelled) } else { .Ready }
-    record(step.clone(), .Failed(move failure), move phase)
+    record(.Pending, .Failed(move failure), move phase)
 }
 
 priv fn exhausted(step: plasmaflow.definition.Step, ordinal: u64, settles: bool,

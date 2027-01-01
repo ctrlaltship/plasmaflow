@@ -1,5 +1,10 @@
 namespace plasmaflow.engine
 
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn stage_large_confirmation(run: Run, identity: plasmaflow.activation.Identity) -> Update fails { Error } {
+    confirm_lookup(run, identity)?
+}
+
 test "a confirmed lookup retains the exact request until its commit is installed" {
     let expected = lookup_step(large_argument())
     let .Call(op) = expected.action else { assert false; return }
@@ -8,7 +13,7 @@ test "a confirmed lookup retains the exact request until its commit is installed
     defer run.close()
     let base = run.fence()
     let identity = identity_for(run)?
-    let confirmed = confirm_lookup(run, identity)?
+    let confirmed = stage_large_confirmation(run, identity)?
     let target = confirmed.target()
     assert target.revision == base.revision + 1 && confirmed.wake_at() == .Some(0)
     assert run.fence() == base && run.completed_steps() == 0 && identity_for(run)? == identity
@@ -16,4 +21,54 @@ test "a confirmed lookup retains the exact request until its commit is installed
     assert run.completed_steps() == 1 && run.pending().is_none()
     let assert .Some(entry) = run.history().at(0)
     assert entry.step == expected && entry.result == .Value("true")
+}
+
+priv fn install_confirmation(mut run: Run, move candidate: Update, receipt: plasmaflow.store.Commit)
+    fails { Error } {
+    let permit = run.accept(move candidate, receipt)?
+    if move permit is .Some(work) {
+        let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+        fail .WrongState
+    }
+}
+
+test "lost and superseded confirmations leave the pending argument with the run" {
+    let expected = lookup_step(large_argument())
+    let .Call(op) = expected.action else { assert false; return }
+    let run = awaiting_lookup(op.input.clone())?
+    defer run.close()
+    let identity = identity_for(run)?
+    let base = run.fence()
+    let duplicate = stage_large_confirmation(run, identity)?
+    let receipt = plasmaflow.store.Commit.Duplicate(duplicate.target())
+    assert (try install_confirmation(mut run, move duplicate, receipt)) is .Err(.InvalidCommit)
+    assert run.fence() == base && run.completed_steps() == 0
+    let stale = stage_large_confirmation(run, identity)?
+    let target = stale.target()
+    run.control(.{ expected: base, command: .Pause })?
+    assert (try run.restore(move stale, target)) is .Err(.InvalidCommit)
+    let assert .Some(pending) = run.pending()
+    assert pending.identity == identity && pending.operation == op
+    assert run.paused() && run.completed_steps() == 0
+    let current = stage_large_confirmation(run, identity)?
+    let fresh = plasmaflow.store.Commit.Fresh(current.target())
+    install_confirmation(mut run, move current, fresh)?
+    assert run.paused() && run.wake_at().is_none() && run.pending().is_none()
+    let assert .Some(row) = run.history().at(0)
+    assert row.step == expected && row.result == .Value("true")
+}
+
+test "a late confirmation records its original request while cancellation drains" {
+    let run = awaiting_lookup(large_argument())?
+    defer run.close()
+    let identity = identity_for(run)?
+    let base = run.fence()
+    run.control(.{ expected: base, command: .Cancel })?
+    assert run.status() == .Cancelling
+    let confirmed = stage_large_confirmation(run, identity)?
+    let target = confirmed.target()
+    run.restore(move confirmed, target)?
+    assert run.status() == .Cancelled && run.completed_steps() == 1
+    let assert .Some(row) = run.history().at(0)
+    assert row.step == lookup_step(large_argument()) && row.result == .Value("true")
 }

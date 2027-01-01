@@ -20,7 +20,7 @@ pub enum Event {
 priv struct Change {
     // None keeps the phase owned by the run, including its pending request.
     priv replacement: Option<Phase>,
-    priv append: Option<plasmaflow.history.Entry> = .None,
+    priv append: Option<Completion> = .None,
     priv dispatch: bool = false,
     priv branch: Option<Branch> = .None,
     priv operation: Option<plasmaflow.operations.Update> = .None,
@@ -48,11 +48,6 @@ pub struct Update {
     priv authority: plasmaflow.leases.State,
     priv paused: bool,
     priv distributed: bool,
-}
-
-priv fn record(move step: plasmaflow.definition.Step, move result: plasmaflow.definition.Reply,
-    move phase: Phase) -> Change {
-    Change { replacement: .Some(move phase), append: .Some(.{ step, result }) }
 }
 
 pub fn Update.target(update: Update) -> plasmaflow.types.Fence { update.target }
@@ -167,6 +162,7 @@ priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision
 
 priv fn install(mut run: Run, move update: Update) fails { Error } {
     if run.fence != update.base { fail .InvalidCommit }
+    if update.change.append.is_some() && update.change.replacement.is_none() { fail .InvalidCommit }
     retain_cause(mut run, update.change)
     let Change { replacement, append, operation, parallel, inbox, dispatch, branch } = move update.change
     if move branch is .Some(link) { install_branch(mut run, move link)? }
@@ -177,21 +173,12 @@ priv fn install(mut run: Run, move update: Update) fails { Error } {
         run.inbox.apply(move delivery) catch { _ => fail .InvalidCommit }
     }
     if move operation is .Some(prepared) { run.operations.apply(move prepared) }
-    if move replacement is .Some(next) { install_phase(mut run, move next) }
-    if move append is .Some(entry) { run.history.append(move entry) }
+    if move replacement is .Some(next) { install_phase(mut run, move next, move append)? }
     if dispatch { run.dispatch_revision = update.target.revision }
     run.distributed = update.distributed
     run.paused = update.paused
     run.authority = update.authority
     run.fence = update.target
-}
-
-priv fn install_phase(mut run: Run, move next: Phase) {
-    if next is .Coordinating(_) { run.coordinated = true }
-    if !(next is .Calling { .. }) && run.phase is .Calling { identity, .. } {
-        run.operations.clear_wait(identity)
-    }
-    run.phase = move next
 }
 
 /// Replay deliberately has no code path returning a permit.

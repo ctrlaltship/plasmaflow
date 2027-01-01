@@ -48,14 +48,14 @@ priv fn start_group(run: Run, target: plasmaflow.types.Fence, move step: plasmaf
         reason => fail .Parallel(reason),
     }
     let update = prepare_group(run, target, .Issue { name: step.name.clone(), instruction })?
-    group_result(move step, move update)
+    group_result(.Proposed(move step), move update)
 }
 
-priv fn group_result(move step: plasmaflow.definition.Step, move update: plasmaflow.parallel.Update) -> Change {
+priv fn group_result(move source: StepSource, move update: plasmaflow.parallel.Update) -> Change {
     let change = if update.answer() is .Some(reply) {
-        record(move step, .Value(std.json.encode(reply)), .Ready)
+        record(move source, .Value(std.json.encode(reply)), .Ready)
     } else {
-        enter(.Group(move step))
+        park_unresolved(move source, { move step => .Group(move step) })
     }
     change.parallel = .Some(move update)
     move change
@@ -65,8 +65,8 @@ priv fn group_event(run: Run, target: plasmaflow.types.Fence, move request: plas
     -> Change fails { Error } {
     if terminal(run.phase) || request is .Issue { .. } | .Cancel { fail .WrongState }
     if request is .Drive {
-        let .Group(step) = run.phase else { fail .WrongState }
-        return group_result(step.clone(), prepare_group(run, target, .Drive)?)
+        if !(run.phase is .Group(_)) { fail .WrongState }
+        return group_result(.Pending, prepare_group(run, target, .Drive)?)
     }
     let update = prepare_group(run, target, move request)?
     Change { replacement: .None, parallel: .Some(move update) }
