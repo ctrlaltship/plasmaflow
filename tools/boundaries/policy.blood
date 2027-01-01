@@ -376,6 +376,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.api",
                 "plasmaflow.durable",
                 "plasmaflow.engine",
+                "plasmaflow.history",
                 "plasmaflow.operationhost",
                 "plasmaflow.operations",
                 "plasmaflow.runner",

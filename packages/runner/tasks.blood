@@ -26,9 +26,9 @@ pub fn report_task(mut session: plasmaflow.durable.Session, now_ms: u64, identit
     move observation: plasmaflow.activation.Observation)
     needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     let dispatch = observation.base
-    if !session.start_request().handle.matches(dispatch) || dispatch.revision != identity.execution { fail .Stale }
-    refresh(mut session, dispatch.epoch, identity)?
-    if !session.owns_task(identity) { fail .Stale }
+    if identity.step < plasmaflow.activation.TASK_BASE || !session.start_request().handle.matches(dispatch)
+        || dispatch.revision != identity.execution { fail .Stale }
+    refresh_dispatch(mut session, dispatch.epoch, dispatch.revision, identity)?
     if observation.outcome is .Inconclusive { return }
     let event = plasmaflow.engine.Event.Observe { identity, outcome: move observation.outcome }
     let result = session.advance(now_ms, move event) catch { reason => fail plasmaflow.durable.public_error(reason) }

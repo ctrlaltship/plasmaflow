@@ -1,0 +1,130 @@
+namespace operationcheck
+
+priv const REDISPATCH_RUN: u64 = 6210
+priv const INITIAL_DISPATCH: u64 = 2
+
+@derive(Copy, Eq, Show)
+priv enum Source { Execution, Supervision, Lookup }
+
+@derive(Copy)
+priv struct Interleaving { priv resumes: u64, priv updates: u64 }
+
+/// A second session resumes the same operation before the first reply
+/// arrives. Publishing news then separates the run head from the dispatch.
+priv fn redispatch(identity: plasmaflow.activation.Identity, plan: Interleaving)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let owner = plasmaflow.durable.open(handle(identity.run))?
+    defer owner.close()
+    for _ in 0..plan.resumes {
+        let wait = plasmaflow.operations.Command.Defer(.{ until_ms: .Some(START_MS) })
+        let _ = owner.operation_write(.{ identity, command: move wait }, START_MS)?
+        let _ = issue(mut owner, START_MS, resume(identity))?
+    }
+    for i in 0..plan.updates {
+        let news = plasmaflow.operations.Command.Publish(.{ key: "stock", position: i + 1 })
+        let _ = owner.operation_write(.{ identity, command: move news }, START_MS)?
+    }
+}
+
+priv layer Delayed(plan: Interleaving, reply: view plasmaflow.activation.Outcome, sends: view std.sync.Mutex<u64>):
+    plasmaflow.worker.Operations needs { plasmaflow.store.Journal } {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        sends.with({ mut count => count += 1 })
+        if request.identity.attempt != 1 || request.dispatch.is_none() { return .Inconclusive }
+        if (try redispatch(request.identity, plan)).is_err() { return .Inconclusive }
+        reply.to_owned()
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_some() || (try redispatch(request.identity, plan)).is_err() { return .Inconclusive }
+        reply.to_owned()
+    }
+}
+
+priv fn delayed_reply(mut session: plasmaflow.durable.Session, source: Source)
+    -> bool needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.durable.Error } {
+    if source == .Lookup {
+        let _ = issue(mut session, START_MS, call("quantity"))?
+        return (try plasmaflow.runner.reconcile(mut session, binding(), START_MS)) is .Err(.Stale)
+    }
+    let report: plasmaflow.runner.StalePermit = if source == .Supervision { .ReportPending } else { .Reject }
+    let progress = try plasmaflow.runner.drive<u64, u64>(mut session, binding(), START_MS, 1,
+        { mut ctx, input => try workflow(mut ctx, input) }, report)
+    progress is .Err(.Stale)
+}
+
+priv layer CurrentEvidence(reply: view plasmaflow.activation.Outcome): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_some() && request.identity.attempt == 2 { return .Confirmed("42") }
+        .Inconclusive
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_some() || request.identity.attempt != 1 { return .Inconclusive }
+        reply.to_owned()
+    }
+}
+
+priv fn check_recovery(run: u64, plan: Interleaving, reply: plasmaflow.activation.Outcome)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let owner = plasmaflow.durable.open(handle(run))?
+    defer owner.close()
+    let .Some(work) = owner.pending() else { fail Failure { rule: "lost resumed dispatch" } }
+    let revision = work.identity.execution + 2 * plan.resumes
+    require(work.dispatch.is_none() && work.identity.execution == INITIAL_DISPATCH && work.identity.attempt == 1
+        && owner.fence().epoch == 0 && owner.fence().revision == revision + plan.updates
+        && owner.dispatch_revision(work.identity)? == revision,
+        "stale reply changed the resumed dispatch")?
+    if reply is .Inconclusive { passive(mut owner, START_MS, .Control(.Cancel))? }
+    let evidence: plasmaflow.activation.Outcome = if reply is .Confirmed(_) { .Confirmed("42") } else { .FencedAbsent }
+    let count = provide { CurrentEvidence(evidence) } {
+        plasmaflow.runner.reconcile(mut owner, binding(), START_MS) catch { reason =>
+            fail Failure { rule: "current lookup failed with $reason" }
+        }
+    }
+    let expected = if reply is .FencedAbsent { 1u64 } else { 0u64 }
+    require(count == expected && owner.pending().is_none(), "current lookup lost or repeated a retry")?
+    if reply is .Inconclusive {
+        require(owner.status() == .Cancelled, "current evidence could not drain cancellation")?
+        return
+    }
+    require(owner.history().at(0) is .Some(row) && row.result == .Value("42"), "wrong resumed result")?
+    passive(mut owner, START_MS, .Propose(.Complete))?
+}
+
+priv fn start_trial(run: u64) -> plasmaflow.durable.Session
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let code = binding()
+    let started = plasmaflow.durable.start(.{
+        handle: handle(run), workflow: code.workflow, version: code.version, input: "42", limits: .{ attempts: 2 },
+    })?
+    require(started is .Fresh(_), "redispatch reused a run")?
+    plasmaflow.durable.open(handle(run))?
+}
+
+priv fn check_delayed(run: u64, source: Source, plan: Interleaving, reply: plasmaflow.activation.Outcome)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let original = start_trial(run)?
+    defer original.close()
+    let sends = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move sends) }
+    let refused = provide { Delayed(plan, reply, sends) } { delayed_reply(mut original, source)? }
+    let expected = if source == .Lookup { 0u64 } else { 1u64 }
+    require(refused && sends.with({ mut count => count }) == expected, "$source accepted a stale reply in run $run")?
+    check_recovery(run, plan, reply)?
+}
+
+/// Test one shape of journal growth against every callback and reply.
+pub fn check_redispatch(first: u64 = REDISPATCH_RUN, resumes: u64 = 1, updates: u64 = 1)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let plan = Interleaving { resumes, updates }
+    let run = first
+    for source in [Source.Execution, .Supervision, .Lookup] {
+        let replies: Vec<plasmaflow.activation.Outcome> = [.Confirmed("7"), .FencedAbsent, .Inconclusive]
+        for reply in replies {
+            check_delayed(run, source, plan, reply)?
+            run += 1
+        }
+    }
+    check_task_reports(run, plan)?
+}

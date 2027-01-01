@@ -20,9 +20,10 @@ pub fn reconcile_task(mut session: plasmaflow.durable.Session, binding: Binding,
 
 priv fn recover(mut session: plasmaflow.durable.Session, now_ms: u64, request: plasmaflow.activation.Pending)
     -> u64 needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
-    let base = session.fence()
+    let epoch = session.fence().epoch
+    let revision = dispatch_revision(session, request.identity)?
     let result = plasmaflow.worker.Operations.reconcile(request)
-    refresh(mut session, base.epoch, request.identity)?
+    refresh_dispatch(mut session, epoch, revision, request.identity)?
     if result is .Inconclusive { return 0 }
     let coordinator = plasmaflow.coordination.Session.new()
     let next = commit(mut session, mut coordinator, now_ms, .Observe { identity: request.identity, outcome: move result })?
@@ -42,11 +43,8 @@ priv struct Delivery {
 priv fn confirm_pending(mut session: plasmaflow.durable.Session, epoch: u64, revision: u64,
     identity: plasmaflow.activation.Identity)
     needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
-    refresh(mut session, epoch, identity)?
-    let current = session.dispatch_revision(identity) catch { reason => fail plasmaflow.durable.public_error(reason) }
-    if current != revision || (identity.step < plasmaflow.activation.TASK_BASE && session.deferral().is_some()) {
-        fail .Stale
-    }
+    refresh_dispatch(mut session, epoch, revision, identity)?
+    if identity.step < plasmaflow.activation.TASK_BASE && session.deferral().is_some() { fail .Stale }
 }
 
 priv fn dispatch(mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
@@ -82,16 +80,23 @@ priv fn attempt(mut session: plasmaflow.durable.Session, mut coordinator: plasma
     }
     let observation = plasmaflow.worker.dispatch(move checked)
     sends += 1
-    refresh(mut session, observation.base.epoch, identity)?
+    refresh_dispatch(mut session, observation.base.epoch, observation.base.revision, identity)?
     if observation.outcome is .Inconclusive { return .None }
     commit(mut session, mut coordinator, now_ms, .Observe { identity, outcome: move observation.outcome })?
 }
 
-priv fn refresh(mut session: plasmaflow.durable.Session, epoch: u64, identity: plasmaflow.activation.Identity)
+priv fn dispatch_revision(session: plasmaflow.durable.Session, identity: plasmaflow.activation.Identity)
+    -> u64 fails { plasmaflow.api.Error } {
+    session.dispatch_revision(identity) catch { reason => fail plasmaflow.durable.public_error(reason) }
+}
+
+/// Context writes may advance the run. Only the same dispatch can answer
+/// after refresh, even when a resume kept the operation identity and epoch.
+priv fn refresh_dispatch(mut session: plasmaflow.durable.Session, epoch: u64, revision: u64,
+    identity: plasmaflow.activation.Identity)
     needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     session.refresh() catch { reason => fail plasmaflow.durable.public_error(reason) }
-    if session.fence().epoch != epoch { fail .Stale }
-    let _ = session.cancellation(identity) catch { reason => fail plasmaflow.durable.public_error(reason) }
+    if session.fence().epoch != epoch || dispatch_revision(session, identity)? != revision { fail .Stale }
 }
 
 priv fn commit(mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,

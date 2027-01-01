@@ -1,0 +1,12 @@
+namespace profiles
+
+test "operation replies remain bound to their own dispatch across deferral and recovery"
+    (seed: u64, mut tape: std.Tape) {
+    let offset = tape.pick(32)
+    let first = if seed % 2 == 0 { 1 + offset } else { std.i64.MAX.to_u64() - RANGE_SIZE - offset }
+    for resumes in 1u64..3 {
+        for updates in 0u64..4 {
+            provide { plasmaflow.memory.Journal } { operationcheck.check_redispatch(first, resumes, updates)? }
+        }
+    }
+}

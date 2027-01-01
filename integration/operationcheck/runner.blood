@@ -107,6 +107,7 @@ priv fn before_driver_restart() needs { plasmaflow.store.Journal } fails { Failu
     start_driver(CANCEL_BEFORE, .BeforeWrite)?
     start_driver(CANCEL_WAIT, .None)?
     start_driver(CANCEL_AFTER, .None)?
+    check_redispatch()?
 }
 
 priv fn restart_driver(id: u64, interrupt: Interrupt)

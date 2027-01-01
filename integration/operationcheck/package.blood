@@ -9,6 +9,7 @@ Package {
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.durable" }
         Dep { name: "plasmaflow.engine" }
+        Dep { name: "plasmaflow.history" }
         Dep { name: "plasmaflow.operationhost" }
         Dep { name: "plasmaflow.operations" }
         Dep { name: "plasmaflow.runner" }

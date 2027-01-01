@@ -1,0 +1,59 @@
+namespace operationcheck
+
+priv fn mixed(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let _ = ctx.start("first", plasmaflow.operation<u64, u64>("quantity", .Reconcile, input))?
+    let _ = ctx.start("second", plasmaflow.operation<u64, u64>("quantity", .Reconcile, input))?
+    workflow(mut ctx, input)?
+}
+
+priv fn start_tasks(mut original: plasmaflow.durable.Session, reply: plasmaflow.activation.Outcome)
+    needs { plasmaflow.store.Journal } fails { Failure } {
+    let started = provide { CurrentEvidence(reply) } {
+        plasmaflow.runner.drive<u64, u64>(mut original, binding(), START_MS, 2,
+            { mut ctx, input => try mixed(mut ctx, input) }) catch { error =>
+                fail Failure { rule: "starting tasks failed with $error" }
+            }
+    }
+    require(started.dispatches == 0 && original.next_claim() == .Some(1), "missing queued tasks")?
+}
+
+priv fn claimed_task(mut original: plasmaflow.durable.Session) -> plasmaflow.activation.Permit
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error } {
+    let claim = original.advance(START_MS, .Parallel(.Claim(1)))?
+    let .Some(task) = plasmaflow.durable.Applied.take(move claim) else { fail .UnexpectedPermit }
+    move task
+}
+
+/// Task reports stay pinned to their own claims when a serial operation
+/// defers and resumes in another journal session on the same run.
+priv fn check_task_reports(run: u64, plan: Interleaving)
+    needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let original = start_trial(run)?
+    defer original.close()
+    let reply = plasmaflow.activation.Outcome.Confirmed("42")
+    start_tasks(mut original, reply)?
+    let first = claimed_task(mut original)?
+    let identity = first.identity
+    let answer = plasmaflow.activation.Permit.consume(move first, reply.clone())
+    let _ = issue(mut original, START_MS, .Parallel(.Claim(2)))?
+    let serial = issue(mut original, START_MS, call("quantity"))?
+    let wait = plasmaflow.operations.Command.Defer(.{ until_ms: .Some(START_MS) })
+    let parked = try original.operation_write(.{ identity, command: move wait }, START_MS)
+    require(parked is .Err(.Operation(.Denied)), "a task acquired a serial wait")?
+    redispatch(serial.identity, plan)?
+    plasmaflow.runner.report_task(mut original, START_MS, identity, answer.clone()) catch {
+        error => fail Failure { rule: "serial resume blocked a task report $error" },
+    }
+    let repeated = try plasmaflow.runner.report_task(mut original, START_MS, identity, move answer)
+    require(repeated is .Err(.Stale), "a settled claim accepted a duplicate answer")?
+    let count = provide { CurrentEvidence(reply) } {
+        plasmaflow.runner.reconcile_task(mut original, binding(), START_MS, 2) catch {
+            error => fail Failure { rule: "serial resume blocked task recovery $error" },
+        }
+    }
+    let expected = serial.identity.execution + 2 * plan.resumes
+    require(count == 0 && original.active_tasks() == 0 && original.dispatch_revision(serial.identity)? == expected,
+        "task evidence changed the serial dispatch")?
+    passive(mut original, START_MS, .Observe { identity: serial.identity, outcome: .Confirmed("42") })?
+    passive(mut original, START_MS, .Propose(.Complete))?
+}
