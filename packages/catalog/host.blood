@@ -19,12 +19,12 @@ priv fn invoke(entry: Executable, mut ctx: plasmaflow.Context, input: Pin) -> Re
 
 /// The caller retains the session, including on refusal or suspension.
 pub fn Admission.drive(admission: Admission, mut session: plasmaflow.durable.Session, authority: Authority,
-    now_ms: u64, budget: u64) -> plasmaflow.runner.Progress
+    now_ms: u64, budget: u64, stale_permit: plasmaflow.runner.StalePermit = .Reject) -> plasmaflow.runner.Progress
     needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     check_session(admission, session, authority)?
     provide { Guard(admission, authority) } {
         plasmaflow.runner.drive<Pin, bool>(mut session, authority.binding, now_ms, budget,
-            { mut ctx, input => invoke(admission.executable, mut ctx, input) })?
+            { mut ctx, input => invoke(admission.executable, mut ctx, input) }, stale_permit)?
     }
 }
 

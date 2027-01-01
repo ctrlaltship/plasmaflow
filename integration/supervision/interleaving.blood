@@ -2,9 +2,13 @@ namespace supervisioncheck
 
 priv const INDEPENDENT: u64 = 6717
 
-/// The caller sees the successful claim only after another owner has
-/// committed cancellation. The run has no coordinator registration.
-priv layer CancelAfterClaim: plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+@derive(Copy, Eq)
+priv enum Cut { BeforeClaim, AfterClaim, BeforeObservation, Replacement }
+
+/// Cancellation can win a claim or observation CAS. It can also arrive
+/// with a possible lease takeover before a successful claim returns.
+priv layer InterruptClaim(target: u64, prior: u64, cut: Cut): plasmaflow.store.Journal
+    needs { plasmaflow.store.Journal } {
     fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
         plasmaflow.store.Journal.head(run)?
     }
@@ -19,9 +23,14 @@ priv layer CancelAfterClaim: plasmaflow.store.Journal needs { plasmaflow.store.J
 
     fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
         fails { plasmaflow.store.Fault } {
+        let selected = change.expected.run == target && change.expected.revision == prior
+        if selected && cut is .BeforeClaim | .BeforeObservation {
+            let _ = plasmaflow.durable.cancel_owned(change.expected, RECOVERY_MS) catch { _ => fail .InvalidData }
+        }
         let reply = plasmaflow.store.Journal.append(change, create)?
-        if change.expected.run == INDEPENDENT && change.expected.revision == 1 && reply is .Fresh(grant) {
+        if selected && reply is .Fresh(grant) {
             let _ = plasmaflow.durable.cancel_owned(grant, RECOVERY_MS) catch { _ => fail .InvalidData }
+            if cut == .Replacement { replace_owner(grant)? }
         }
         reply
     }
@@ -48,7 +57,7 @@ priv fn interrupt_independent() needs { plasmaflow.api.Gateway, plasmaflow.store
     let count = std.sync.Mutex.new(0u64)
     defer { let _ = std.sync.Mutex.into_inner(move count) }
     provide { Mail, CountSends(count) } {
-        provide { CancelAfterClaim } {
+        provide { InterruptClaim(INDEPENDENT, 1, .AfterClaim) } {
             let result = try drive_mail(mut session)
             require(count.with({ mut sends => sends }) == 0, "dispatch ignored cancellation after the claim")?
             require(result is .Err(.Stale), "changed run head did not fence the fresh attempt")?

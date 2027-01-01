@@ -1,0 +1,160 @@
+namespace supervisioncheck
+
+priv fn replace_owner(grant: plasmaflow.types.Fence)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.store.Fault } {
+    let session = plasmaflow.durable.open(.{ run: grant.run, program: grant.program }) catch { _ => fail .InvalidData }
+    defer session.close()
+    let lease = session.advance(RECOVERY_MS, .Lease(.Claim(100)), WORKER) catch { _ => fail .InvalidData }
+    let _ = plasmaflow.durable.Applied.passive(move lease) catch { _ => fail .InvalidData }
+}
+
+priv fn mail_callback(mut ctx: plasmaflow.Context, value: std.json.Value) -> Result<std.json.Value, plasmaflow.Exit> {
+    plasmaflow.supervisor.invoke<u64, bool>(mut ctx, value, { mut inner, move input => try send(mut inner, input) })
+}
+
+priv fn send_task(mut ctx: plasmaflow.Context, value: u64) -> bool fails { plasmaflow.Exit } {
+    let task = ctx.start("post", plasmaflow.operation<bool, u64>("mail", .Reconcile, value))?
+    let _ = ctx.join("sent", [task])?
+    true
+}
+
+priv fn task_callback(mut ctx: plasmaflow.Context, value: std.json.Value) -> Result<std.json.Value, plasmaflow.Exit> {
+    plasmaflow.supervisor.invoke<u64, bool>(mut ctx, value, {
+        mut inner, move input => try send_task(mut inner, input)
+    })
+}
+
+priv layer Absent: plasmaflow.worker.Operations {
+    fn execute(_request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome { .FencedAbsent }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.cancelling && request.dispatch.is_none() { return .FencedAbsent }
+        .Inconclusive
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Work { Serial, Retry, Task, Checked }
+
+@derive(Copy)
+priv struct Trial {
+    priv run: u64,
+    priv work: Work,
+    priv cut: Cut = .AfterClaim,
+    priv activations: u64 = 1,
+    priv dispatches: u64 = 0,
+}
+
+priv fn program_for(work: Work) -> plasmaflow.supervisor.Program {
+    match work {
+        .Serial | .Retry => .{ binding: sender(), entry: .Callback(mail_callback) },
+        .Task => .{ binding: .{ program: POST, workflow: "task", version: "1" }, entry: .Callback(task_callback) },
+        .Checked => .{ binding: .{ program: VERIFIED, workflow: "review", version: "1" }, entry: .Checked },
+    }
+}
+
+priv fn interrupted_start(trial: Trial, binding: plasmaflow.runner.Binding, registry: plasmaflow.catalog.Registry)
+    -> plasmaflow.api.Start fails { Failure } {
+    if trial.work == .Checked {
+        let admission = registry.admit(.{ project: release() }, .{}, trial.run, .Checked) catch {
+            error => fail Failure { rule: "checked admission $error" },
+        }
+        return admission.start_request().to_owned()
+    }
+    let handle = plasmaflow.api.Handle { run: trial.run, program: binding.program }
+    plasmaflow.client.start(handle, binding.workflow, binding.version, 7u64)
+}
+
+priv fn check_turn(trial: Trial, turn: plasmaflow.supervisor.Turn, handle: plasmaflow.api.Handle) fails { Failure } {
+    if trial.cut is .BeforeClaim | .Replacement {
+        require(turn.run.is_none(), "a losing or replaced owner reported activity")?
+        return
+    }
+    let expected = plasmaflow.runner.Progress {
+        reason: .NeedsEvidence, activations: trial.activations, dispatches: trial.dispatches,
+    }
+    require(turn.run == .Some(.{ handle, progress: expected }), "missing or inaccurate recovery for run ${trial.run}")?
+}
+
+priv fn reconcile_turn(trial: Trial, binding: plasmaflow.runner.Binding, placement: plasmaflow.supervisor.Placement,
+    mut session: plasmaflow.durable.Session)
+    -> u64 needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { Failure, plasmaflow.api.Error } {
+    if trial.work == .Task {
+        require(session.outstanding() == [1], "the abandoned task lost its claim")?
+        return plasmaflow.runner.reconcile_task(mut session, binding, RECOVERY_MS, 1)?
+    }
+    let attempt: u32 = if trial.work == .Retry { 2 } else { 1 }
+    require(session.pending() is .Some(work) && work.identity.attempt == attempt,
+        "the abandoned call lost its attempt")?
+    if trial.work == .Checked {
+        let admission = placement.registry.restore(session.start_request()) catch {
+            error => fail Failure { rule: "checked recovery $error" },
+        }
+        return admission.reconcile(mut session, placement.members[0].authority, RECOVERY_MS)?
+    }
+    plasmaflow.runner.reconcile(mut session, binding, RECOVERY_MS)?
+}
+
+priv fn recover_turn(trial: Trial, binding: plasmaflow.runner.Binding, placement: plasmaflow.supervisor.Placement)
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error, plasmaflow.durable.Error } {
+    let session = plasmaflow.durable.open(.{ run: trial.run, program: binding.program })?
+    defer session.close()
+    if trial.cut == .BeforeClaim {
+        require(session.status() == .Cancelled && session.pending().is_none(), "losing CAS issued work")?
+        return
+    }
+    require(session.status() == .Cancelling, "the interruption missed the committed claim")?
+    if trial.cut == .Replacement {
+        require(session.lease() is .Some(owner) && owner.worker == WORKER, "lost replacement lease")?
+        let release = session.advance(RECOVERY_MS, .Lease(.Release), WORKER)?
+        let _ = plasmaflow.durable.Applied.passive(move release)?
+    } else {
+        require(session.wake_at().is_none(), "an unresolved local claim remained in the queue")?
+    }
+    let sends = reconcile_turn(trial, binding, placement, mut session)?
+    require(sends == 0 && session.status() == .Cancelled, "recovery failed to drain without sending")?
+}
+
+priv fn interrupt_turn(trial: Trial, placement: plasmaflow.supervisor.Placement)
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let program = program_for(trial.work)
+    let start = interrupted_start(trial, program.binding, placement.registry)?
+    launch(start)?
+    let host = plasmaflow.supervisor.Host.new([program.clone()], .{ poll_ms: .None }) catch {
+        error => fail Failure { rule: "registration $error" },
+    }
+    defer host.stop()
+    let count = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move count) }
+    provide { Absent, CountSends(count) } {
+        // Admission is revision one. Each activation and provider observation
+        // adds one frame. A retry is authorized in the observation itself.
+        let prior = trial.activations + trial.dispatches
+        provide { InterruptClaim(trial.run, prior, trial.cut) } {
+            let turn = host.turn(RECOVERY_MS, .Some(placement)) catch { error => fail Failure { rule: "turn $error" } }
+            check_turn(trial, turn, start.handle)?
+        }
+        recover_turn(trial, program.binding, placement) catch {
+            Failure { rule } => fail Failure { rule },
+            _ => fail Failure { rule: "failed to recover interrupted run ${trial.run}" },
+        }
+    }
+    require(count.with({ mut sends => sends }) == trial.dispatches, "a fenced grant reached a provider")?
+}
+
+priv fn interrupted_turns(registry: plasmaflow.catalog.Registry)
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let live = members(true)
+    let placement = plasmaflow.supervisor.Placement { registry, worker: WORKER, members: live }
+    let trials: Vec<Trial> = [
+        .{ run: 6718, work: .Serial },
+        .{ run: 6719, work: .Task, activations: 3 },
+        .{ run: 6720, work: .Retry, dispatches: 1 },
+        .{ run: 6721, work: .Checked, activations: 2 },
+        .{ run: 6722, work: .Serial, cut: .BeforeClaim },
+        .{ run: 6723, work: .Serial, cut: .Replacement },
+        .{ run: 6724, work: .Serial, cut: .BeforeObservation, dispatches: 1 },
+    ]
+    for trial in trials { interrupt_turn(trial, placement)? }
+}

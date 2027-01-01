@@ -15,6 +15,11 @@ pub fn Binding.matches(binding: Binding, start: plasmaflow.api.Start) -> bool {
 @derive(Copy, Eq)
 pub enum Stop { Blocked, NeedsEvidence, Terminal, Yielded }
 
+/// A supervisor can surface the pending work of an interrupted slice.
+/// A caller managing the session directly receives the original stale error.
+@derive(Copy, Eq)
+pub enum StalePermit { Reject, ReportPending }
+
 @derive(Copy, Eq)
 pub struct Progress {
     pub reason: Stop,
@@ -26,9 +31,10 @@ pub struct Progress {
 pub fn drive<I: std.Json, O: std.Json>(
     mut session: plasmaflow.durable.Session, binding: Binding, now_ms: u64, budget: u64,
     workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
+    stale_permit: StalePermit = .Reject,
 ) -> Progress needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     let coordinator = plasmaflow.coordination.Session.new()
-    drive_with(mut session, mut coordinator, binding, now_ms, budget, workflow)?
+    drive_with(mut session, mut coordinator, binding, now_ms, budget, workflow, stale_permit)?
 }
 
 /// The caller retains the coordinator projection for subsequent runs or slices.
@@ -38,8 +44,9 @@ pub fn drive_with<I: std.Json, O: std.Json>(
     mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     binding: Binding, now_ms: u64, budget: u64,
     workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
+    stale_permit: StalePermit = .Reject,
 ) -> Progress needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
-    run_slice(mut session, mut coordinator, binding, now_ms, budget, .Inline, workflow)?
+    run_slice(mut session, mut coordinator, binding, now_ms, budget, .Inline(stale_permit), workflow)?
 }
 
 /// Leave group claims in the journal queue for a structured concurrent executor.
@@ -55,7 +62,7 @@ pub fn park_with<I: std.Json, O: std.Json>(
 }
 
 @derive(Copy)
-priv enum Scheduling { Inline, External(Option<fn() -> bool>) }
+priv enum Scheduling { Inline(StalePermit), External(Option<fn() -> bool>) }
 
 priv fn host_cancelled(mode: Scheduling) -> bool {
     mode is .External(.Some(stop)) && stop()
@@ -85,8 +92,12 @@ priv fn run_slice<I: std.Json, O: std.Json>(
         }
         if mode is .External(_) && next is .Parallel(.Claim(_)) { break }
         let permit = commit(mut session, mut coordinator, now_ms, move next)?
-        sends += dispatch(mut session, mut coordinator, now_ms, mode, move permit)?
         slices += 1
+        let delivery = dispatch(mut session, mut coordinator, now_ms, mode, move permit)?
+        sends += delivery.sends
+        if delivery.interrupted {
+            return Progress { reason: .NeedsEvidence, activations: slices, dispatches: sends }
+        }
     }
     Progress { reason: stopped(session, slices == budget), activations: slices, dispatches: sends }
 }

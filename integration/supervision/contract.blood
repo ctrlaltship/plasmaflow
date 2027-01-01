@@ -151,5 +151,6 @@ pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.stor
         untouched()?
         interrupted_delivery(registry)?
         interrupt_independent()?
+        interrupted_turns(registry)?
     }
 }

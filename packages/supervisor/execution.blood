@@ -42,7 +42,8 @@ priv fn execute(entry: Execution, binding: plasmaflow.runner.Binding, mut sessio
         // the recursive JSON value before the worker seals that context.
         .Callback(run) => plasmaflow.runner.drive_with<std.json.Value, std.json.Value>(
             mut session, mut coordinator, binding, now_ms, budget, { mut ctx, input => run(mut ctx, input).clone() },
+            .ReportPending,
         )?,
-        .Checked { admission, authority } => admission.drive(mut session, authority, now_ms, budget)?,
+        .Checked { admission, authority } => admission.drive(mut session, authority, now_ms, budget, .ReportPending)?,
     }
 }
