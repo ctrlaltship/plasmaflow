@@ -1,3 +1,4 @@
+import { interfaceMessages } from './locales.mjs'
 import { picker } from './picker.mjs'
 import { escape, icon } from './io.mjs'
 import { page } from './layout.mjs'
@@ -55,7 +56,7 @@ function explorer(items) {
       ${picker('layers', 'Filter by layer', [
         ['', 'All layers'], ...groups.map((group, i) => [String(i), group]),
       ], { selected: '' })}
-      <output aria-live="polite">${items.length} packages</output>
+      <output aria-live="polite" data-count="${items.length}">${interfaceMessages.packages}</output>
     </div>
     <p class="search-help">Select a package to see dependencies and capabilities. <small>Blood</small> marks a toolchain package.</p>
     <div id="packages">${layers.join('')}</div>

@@ -9,10 +9,21 @@ const isToken = node => hidden.has(node.tagName) || attribute(node, 'class') ===
 const text = node => node.nodeName === '#text'
 const normalize = str => str.trim().replace(/\s+/g, ' ')
 
-function translateText(source, translate) {
+function translateText(source, translate, count) {
   const clean = normalize(source)
   if (!clean || standalone.test(clean) || literals.test(clean)) return source
-  return source.replace(source.trim(), () => translate(clean))
+  const label = count === undefined ? translate(clean) : countedLabel(clean, count, translate)
+  return source.replace(source.trim(), () => label)
+}
+
+// A statically rendered page can be translated again without making its
+// current package total part of the catalog key.
+function countedLabel(label, count, translate) {
+  if (!/^\d+$/.test(count)) throw new Error(`Invalid count for ${label}`)
+  const key = label.includes('{n}') ? label : label.replace(count, '{n}')
+  const translated = translate(key)
+  if (!translated.includes('{n}')) throw new Error(`Missing count in ${translated}`)
+  return translated.replace('{n}', count)
 }
 
 function translatableInline(node) {
@@ -97,7 +108,7 @@ function attributes(node, translate, { locale, link }) {
 
 function inspect(node, translate, options) {
   if (text(node)) {
-    node.value = translateText(node.value, translate)
+    node.value = translateText(node.value, translate, attribute(node.parentNode, 'data-count'))
     return
   }
   attributes(node, translate, options)

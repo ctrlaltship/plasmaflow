@@ -1,7 +1,8 @@
 import { escape, icon } from './io.mjs'
 
-export function link(label, target, type = 'more') {
-  return `<a class="${type}" href="${target}">${escape(label)} ${icon('right')}</a>`
+export function link(label, target, { count } = {}) {
+  const quantity = count === undefined ? '' : ` data-count="${escape(String(count))}"`
+  return `<a class="more" href="${target}"${quantity}>${escape(label)} ${icon('right')}</a>`
 }
 
 export function lead(section, title, description) {

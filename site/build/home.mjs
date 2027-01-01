@@ -35,7 +35,7 @@ function toolkit(count) {
       <h2 id="toolkit">Choose the pieces<br>your app needs.</h2>
       <p>Start with the SDK and a virtual clock. Add a database or remote workers as your application grows.</p>
       ${link('Read the SDK guide', 'sdk.html')}
-      ${link(`Browse all ${count} packages`, 'packages.html')}
+      ${link('Browse all {n} packages', 'packages.html', { count })}
     </div>
     <ul>${parts.map(([name, role, purpose]) => `<li><a href="packages.html#${name}"><div><strong>${role}</strong><code>${name}</code></div><p>${escape(purpose)}</p>${icon('right')}</a></li>`).join('')}</ul>
   </section>`

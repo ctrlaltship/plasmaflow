@@ -248,3 +248,33 @@ test('catalogs share the same phrases and preserve code, link and count markers'
     }
   }
 })
+
+test('localized package totals follow the actual catalog without client scripts', () => {
+  for (const locale of Object.keys(languages)) {
+    const prefix = locale === 'en' ? '' : locale.toLowerCase() + '/'
+    const labels = locale === 'en' ? {} : JSON.parse(read(`site/locales/${locale}.json`))
+    const page = [...elements(html(prefix + 'packages/index.html'))]
+    const total = page.filter(node => node.tagName === 'details' &&
+      node.attrs.some(attr => attr.name === 'class' && attr.value === 'package')).length
+    assert(total > 0)
+    const expected = key => (labels[key] ?? key).replace('{n}', String(total))
+    const home = [...elements(html(prefix + 'index.html'))]
+    const browse = home.find(node => node.tagName === 'a' && node.attrs.some(attr => attr.name === 'data-count'))
+    assert.equal(text(browse).trim(), expected('Browse all {n} packages'), locale)
+    assert.equal(text(page.find(node => node.tagName === 'output')), expected('{n} packages'), locale)
+  }
+})
+
+test('translated counts use a stable phrase and leave literal numbers alone', () => {
+  const keys = []
+  const translate = key => { keys.push(key); return key.replace('{n} packages', 'Pakete ({n})') }
+  for (const count of [2, 102]) {
+    const template = `<output data-count="${count}">{n} packages</output><p>Blood 0.0.30</p>`
+    const rendered = translatedHTML(template, translate)
+    assert(rendered.includes(`>Pakete (${count})</output>`))
+    assert(rendered.includes('<p>Blood 0.0.30</p>'))
+  }
+  assert.deepEqual(keys, ['{n} packages', 'Blood 0.0.30', '{n} packages', 'Blood 0.0.30'])
+  assert.throws(() => translatedHTML('<output data-count="-1">{n} packages</output>', translate), /Invalid count/)
+  assert.throws(() => translatedHTML('<output data-count="12">{n} packages</output>', () => 'Pakete'), /Missing count/)
+})
