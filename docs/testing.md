@@ -88,12 +88,14 @@ The PostgreSQL commands require `PLASMAFLOW_TEST_POSTGRES` pointing to a dedicat
 ## Performance
 
 ```sh
-blood bench benchmarks packages integration/transport --frozen --samples 21 --warmup-ms 100 --min-ms 200
+blood bench benchmarks packages integration/transport --frozen --samples 21 --warmup-ms 100 --min-ms 200 --sums benchmarks/checksums.tsv
 BLOOD_THREADS=2 blood run networkbench.main --release --frozen
 BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- concurrent
 BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- queued
 BLOOD_NO_VERDICT_CACHE=1 blood run measure.main --frozen
 ```
+
+CI checks the [expected result](../benchmarks/checksums.tsv) of each benchmark and fails if a workload disappears. When changing a workload, verify its new result independently before updating the checksum.
 
 [Workload definitions and measured results](performance.md) describe what is timed. Recheck regressions on an idle host before drawing conclusions from elapsed time.
 
