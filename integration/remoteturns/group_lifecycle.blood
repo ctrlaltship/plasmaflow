@@ -1,0 +1,127 @@
+namespace remoteturncheck
+
+priv fn expect_loss(mut group: plasmaflow.agent.WorkerGroup, source: plasmaflow.agent.TurnSource, run: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure } {
+    let expected = plasmaflow.agent.TurnError { cause: .UnknownCommit, handle: .Some(handle(run)) }
+    require((try group.turn()) == .Err(expected), "group hid an uncertain action")?
+    require(group.last() == .Some(source), "group lost the source of a failed turn")?
+}
+
+/// A short halt starts after the outer loop's initial check. The real
+/// dispatcher's successful release clears it before the turn returns.
+priv layer HaltOnSelection(probe: view std.sync.Mutex<Record>): plasmaflow.api.Clock {
+    fn now_ms() -> u64 {
+        probe.with({ mut record => {
+            if !record.fired { record.halted = true; record.fired = true }
+            record.now_ms
+        } })
+    }
+}
+
+priv fn drain_group(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Locked)?
+    launch(2, .Locked)?
+    let group = plasmaflow.agent.WorkerGroup.new(config(), 2, policy())?
+    defer close_slots(move group)
+    group_job(mut group, .Intake(0), 1, .Yielded)?
+    group_job(mut group, .Retained(0), 1, .Blocked)?
+    group_job(mut group, .Intake(1), 2, .Blocked)?
+    require(group.queue() == .Now && group.next() == .At(START + HALF_LEASE), "full group spun on intake")?
+    let trial = snapshot(probe).trial
+    if trial == .GroupPulse {
+        set_time(probe, START + HALF_LEASE)
+        provide { HaltOnSelection(probe) } { group_quiet(mut group, .Some(.Retained(0)), .Now)? }
+        require(!snapshot(probe).halted && group.queue() == .Stopped, "halt observed by one owner was lost")?
+    } else {
+        if trial == .GroupHalt { probe.with({ mut record => { record.halted = true } }) }
+        else { group.stop() }
+        if trial == .GroupRelease { expect_loss(mut group, .Retained(0), 1)? }
+        else { group_quiet(mut group, .Some(.Retained(0)), .Now)? }
+    }
+    require(snapshot(probe).releases == 1, "shutdown released multiple leases in one turn")?
+    let next: plasmaflow.agent.Next = if trial == .GroupRelease { .Suspended } else { .Stopped }
+    group_quiet(mut group, .Some(.Retained(1)), next)?
+    group.notify()
+    group.resume()
+    group_quiet(mut group, .None, next)?
+    require(snapshot(probe).releases == 2, "shutdown repeated a release")?
+    if trial == .GroupRelease {
+        require(group.owner(0)?.failure().is_some(), "uncertain release was forgotten")?
+        let failed = group.take(0)?
+        failed.close()
+    }
+    require(group.next() == .Stopped, "halted group restarted")?
+}
+
+priv fn failed_intake(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Locked)?
+    launch(2, .Return)?
+    let group = plasmaflow.agent.WorkerGroup.new(config(), 2, policy())?
+    defer close_slots(move group)
+    group_job(mut group, .Intake(0), 1, .Yielded)?
+    group_job(mut group, .Retained(0), 1, .Blocked)?
+    expect_loss(mut group, .Intake(1), 2)?
+    group.notify()
+    require(group.queue() == .Suspended, "notification retried an uncertain claim")?
+    set_time(probe, START + HALF_LEASE)
+    group_quiet(mut group, .Some(.Retained(0)), .At(START + LEASE_MS))?
+    let lost = plasmaflow.agent.read(config(), handle(2))?
+    lost.release()?
+    group.resume()
+    group_quiet(mut group, .Some(.Intake(1)), .Now)?
+    group_job(mut group, .Intake(1), 2, .Terminal)?
+    complete(2)?
+    group.stop()
+    group_quiet(mut group, .Some(.Retained(0)), .Stopped)?
+}
+
+priv fn failed_owner(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Locked)?
+    let group = plasmaflow.agent.WorkerGroup.new(config(), 2, policy())?
+    defer close_slots(move group)
+    group_job(mut group, .Intake(0), 1, .Yielded)?
+    group_job(mut group, .Retained(0), 1, .Blocked)?
+    group_quiet(mut group, .Some(.Intake(1)), .At(START + HALF_LEASE))?
+    set_time(probe, START + HALF_LEASE)
+    expect_loss(mut group, .Retained(0), 1)?
+    let lost = plasmaflow.api.Gateway.inspect(handle(1))?
+    require(group.owner(0)?.handle().is_none() && group.owner(0)?.failure().is_some(), "lost lease retained")?
+    set_time(probe, START + LEASE_MS + HALF_LEASE)
+    group.notify_owner(0)?
+    launch(3, .Return)?
+    group.notify()
+    ready_runs(mut group)?
+    complete(3)?
+    require(group.next() == .Suspended, "failed owner not visible after intake")?
+    require(plasmaflow.api.Gateway.inspect(handle(1))? == lost, "failed identity was reclaimed")?
+    let failed = group.take(0)?
+    failed.close()
+    require(group.next() == .Idle && snapshot(probe).renewals == 1, "failed owner retried")?
+}
+
+priv fn suspended_owner(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Restricted)?
+    launch(3, .Return)?
+    let group = plasmaflow.agent.WorkerGroup.new(config(), 2, .{ ttl_ms: LEASE_MS, budget: 16, poll_ms: .None })?
+    defer close_slots(move group)
+    group_job(mut group, .Intake(0), 1, .NeedsEvidence)?
+    group_job(mut group, .Intake(1), 3, .Terminal)?
+    complete(3)?
+    group.stop()
+    group.notify_owner(0)?
+    group_quiet(mut group, .None, .Suspended)?
+    require(group.owner(0)?.handle() == .Some(handle(1)), "lost a suspended owner during shutdown")?
+    let slot = group.take(0)?
+    let .Some(session) = move slot.take() else { fail Failure { rule: "missing protected session" } }
+    provide { Settle } { finish_session(move session)? }
+    require(group.next() == .Stopped && snapshot(probe).releases == 0, "suspended lease was released")?
+}

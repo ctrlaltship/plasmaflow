@@ -23,9 +23,16 @@ priv fn Series.add(mut series: Series, sample: Sample) {
     series.bytes.push(sample.bytes / RUNS)
 }
 
+@derive(Copy, Eq, std.Json)
+priv enum Driver { Single, Batched, Manual, Group }
+
+priv fn page_size(driver: Driver) -> u32 { if driver == .Single { 1 } else { PAGE } }
+
 @derive(Copy, std.Json)
 priv struct PerRun {
     priv queue_page_size: u32,
+    @std.Json(omit_empty)
+    priv two_owner_driver: Option<Driver> = .None,
     priv samples: u64 = SAMPLES,
     priv runs_per_sample: u64 = RUNS,
     priv median_ns: u64,
@@ -34,14 +41,16 @@ priv struct PerRun {
     priv median_heap_bytes: u64,
 }
 
-priv fn summarize(mut series: Series, queue_page_size: u32) -> PerRun {
+priv fn summarize(mut series: Series, driver: Driver) -> PerRun {
     series.nanos.sort()
     series.allocations.sort()
     series.bytes.sort()
     let median = SAMPLES / 2
     let p95 = (SAMPLES * 95 + 99) / 100 - 1
     PerRun {
-        queue_page_size, median_ns: series.nanos[median], p95_ns: series.nanos[p95],
+        queue_page_size: page_size(driver),
+        two_owner_driver: if driver is .Manual | .Group { .Some(driver) } else { .None },
+        median_ns: series.nanos[median], p95_ns: series.nanos[p95],
         median_heap_allocs: series.allocations[median], median_heap_bytes: series.bytes[median],
     }
 }
@@ -66,7 +75,9 @@ priv fn measure(mut scheduler: plasmaflow.agent.Scheduler) -> Sample
     Sample { nanos, allocations: std.perf.heap_allocs() - allocations, bytes: std.perf.heap_bytes() - heap }
 }
 
-priv fn sample(queue_page_size: u32) -> Sample fails { Failure, plasmaflow.api.Error } {
+priv fn sample(driver: Driver) -> Sample fails { Failure, plasmaflow.api.Error } {
+    if driver is .Manual | .Group { return rotation_sample(driver)? }
+    let queue_page_size = page_size(driver)
     let probe = std.sync.Mutex.new(Record { trial: .Pages })
     defer { let _ = std.sync.Mutex.into_inner(move probe) }
     let grants: Vec<plasmaflow.dispatch.Program> = [grant(WORKER)]
@@ -81,15 +92,23 @@ priv fn sample(queue_page_size: u32) -> Sample fails { Failure, plasmaflow.api.E
     }
 }
 
-priv fn compare() -> Vec<PerRun> fails { Failure, plasmaflow.api.Error } {
-    let single = Series {}
-    let batched = Series {}
-    let _ = sample(1)?
-    let _ = sample(PAGE)?
-    for pair in 0..SAMPLES {
-        if pair % 2 == 0 { single.add(sample(1)?) }
-        batched.add(sample(PAGE)?)
-        if pair % 2 == 1 { single.add(sample(1)?) }
+priv fn pair(mut results: Vec<PerRun>, left: Driver, right: Driver) fails { Failure, plasmaflow.api.Error } {
+    let first = Series {}
+    let second = Series {}
+    let _ = sample(left)?
+    let _ = sample(right)?
+    for index in 0..SAMPLES {
+        if index % 2 == 0 { first.add(sample(left)?) }
+        second.add(sample(right)?)
+        if index % 2 == 1 { first.add(sample(left)?) }
     }
-    [summarize(mut single, 1), summarize(mut batched, PAGE)]
+    results.push(summarize(mut first, left))
+    results.push(summarize(mut second, right))
+}
+
+priv fn compare() -> Vec<PerRun> fails { Failure, plasmaflow.api.Error } {
+    let results: Vec<PerRun> = []
+    pair(mut results, .Single, .Batched)?
+    pair(mut results, .Manual, .Group)?
+    move results
 }

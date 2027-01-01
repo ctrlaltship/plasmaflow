@@ -34,18 +34,23 @@ priv fn idle(mut scheduler: plasmaflow.agent.Scheduler, expected: plasmaflow.age
     require(step(mut scheduler)? == plasmaflow.agent.Turn { next: expected }, "expected $expected")?
 }
 
-priv fn exercise(trial: Trial) fails { Failure, plasmaflow.api.Error } {
-    let probe = std.sync.Mutex.new(Record { trial })
-    defer { let _ = std.sync.Mutex.into_inner(move probe) }
-    let grants: Vec<plasmaflow.dispatch.Program> = [grant(WORKER), grant(PEER)]
+priv fn coordinated_grant() -> plasmaflow.dispatch.Program {
+    let worker = grant(WORKER)
     for parent in [1u64, 2u64] {
         let policy = plasmaflow.dispatch.Coordination { parent,
             locks: [.{ name: LOCK_NAME, until_ms: LOCK_UNTIL, values: ["42"] }],
         }
         if parent == 1 { policy.children.push(start(2, .Return)) }
-        grants[0].coordination.push(move policy)
+        worker.coordination.push(move policy)
     }
-    if trial is .NarrowGrant | .Sibling | .LockedEvidence { grants[0].parallel = true }
+    move worker
+}
+
+priv fn exercise(trial: Trial) fails { Failure, plasmaflow.api.Error } {
+    let probe = std.sync.Mutex.new(Record { trial })
+    defer { let _ = std.sync.Mutex.into_inner(move probe) }
+    let grants: Vec<plasmaflow.dispatch.Program> = [coordinated_grant(), grant(PEER)]
+    if trial is .NarrowGrant | .Sibling | .LockedEvidence | .GroupEvidence { grants[0].parallel = true }
     if trial == .NarrowGrant {
         grants[1].parallel = true
         grants[1].operations = []
@@ -56,6 +61,11 @@ priv fn exercise(trial: Trial) fails { Failure, plasmaflow.api.Error } {
         plasmaflow.dispatch.Registered(grants), Inspect(probe), Reports } {
         match trial {
             .Pages => fairness(probe)?,
+            .Rotation => rotate(probe)?,
+            .GroupStop | .GroupHalt | .GroupPulse | .GroupRelease => drain_group(probe)?,
+            .GroupClaim => failed_intake(probe)?,
+            .GroupRenewal => failed_owner(probe)?,
+            .GroupEvidence => suspended_owner(probe)?,
             .Evidence => evidence_budget(probe)?,
             .Capacity => evidence_capacity(probe)?,
             .Sibling => sibling(probe)?,
@@ -74,7 +84,7 @@ priv fn exercise(trial: Trial) fails { Failure, plasmaflow.api.Error } {
             .Halt | .Rejected => cleanup(probe)?,
             _ => lost_reply(probe)?,
         }
-        let lookups: u64 = match trial { .Evidence => 2, .Sibling | .LockedEvidence => 1, _ => 0 }
+        let lookups: u64 = match trial { .Evidence => 2, .Sibling | .LockedEvidence | .GroupEvidence => 1, _ => 0 }
         require(snapshot(probe).lookups == lookups, "unexpected reconciliation count")?
     }
 }

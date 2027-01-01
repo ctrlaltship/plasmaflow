@@ -1,0 +1,108 @@
+namespace remoteturncheck
+
+priv fn observed(result: Result<plasmaflow.agent.Turn, plasmaflow.agent.TurnError>) -> plasmaflow.agent.Turn
+    fails { Failure } {
+    let .Ok(turn) = result else { fail Failure { rule: "benchmark turn failed" } }
+    turn
+}
+
+/// Two parked owners renew before each of two equally sized batches of
+/// independent work. Compare the same RPCs with a fixed, manual event order.
+priv fn timed_rotation(probe: std.sync.Mutex<Record>, turn: (plasmaflow.agent.TurnSource)
+    -> Result<plasmaflow.agent.Turn, plasmaflow.agent.TurnError>) -> Sample
+    needs { plasmaflow.api.Gateway } fails { Failure, plasmaflow.api.Error } {
+    let prior = [plasmaflow.api.Gateway.inspect(handle(1))?, plasmaflow.api.Gateway.inspect(handle(2))?]
+    for run in 3..(RUNS + 3) { launch(run, .Return)? }
+    let heap = std.perf.heap_bytes()
+    let allocations = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    let expected = 3u64
+    for wave in 1..3 {
+        set_time(probe, START + wave * HALF_LEASE)
+        for index in 0..2 {
+            if observed(turn(.Retained(index)))?.run.is_some() {
+                fail Failure { rule: "renewal started an activation" }
+            }
+        }
+        for _ in 0..(RUNS / 2) {
+            let item = observed(turn(.Intake(2)))?
+            let .Some(activity) = item.run else { fail Failure { rule: "missed an independent run" } }
+            if activity.handle != handle(expected) || activity.progress.reason != .Terminal {
+                fail Failure { rule: "unexpected worker benchmark result" }
+            }
+            expected += 1
+        }
+    }
+    if observed(turn(.Intake(2)))?.run.is_some() { fail Failure { rule: "duplicate benchmark run" } }
+    let nanos = std.perf.now_ns() - start
+    let sample = Sample { nanos, allocations: std.perf.heap_allocs() - allocations, bytes: std.perf.heap_bytes() - heap }
+    for view in prior {
+        let final = plasmaflow.api.Gateway.inspect(handle(view.fence.run))?
+        require(final.fence.epoch == view.fence.epoch && final.fence.revision == view.fence.revision + 2,
+            "benchmark missed a lease renewal")?
+    }
+    for run in 3..(RUNS + 3) { complete(run)? }
+    sample
+}
+
+priv fn finish_pair(mut first: plasmaflow.agent.Owner, mut second: plasmaflow.agent.Owner,
+    probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    set_time(probe, WAKE_MS)
+    finish(mut first, 1)?
+    second.notify()
+    finish(mut second, 2)?
+}
+
+priv fn timed_manual(probe: std.sync.Mutex<Record>, policy: plasmaflow.agent.Policy) -> Sample
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    let scheduler = plasmaflow.agent.Scheduler.new(config(), policy)?
+    let first = claim_owner(mut scheduler, 1, .Blocked)?
+    defer first.close()
+    let second = claim_owner(mut scheduler, 2, .Blocked)?
+    defer second.close()
+    let idle = plasmaflow.agent.Owner.new()
+    defer idle.close()
+    let result = timed_rotation(probe, { source => match source {
+        .Intake(_) => try scheduler.turn(mut idle),
+        .Retained(0) => try first.turn(),
+        .Retained(_) => try second.turn(),
+    } })?
+    require(scheduler.next() == .Idle && first.next() == .At(WAKE_MS), "manual benchmark missed a wake")?
+    finish_pair(mut first, mut second, probe)?
+    result
+}
+
+priv fn timed_group(probe: std.sync.Mutex<Record>, policy: plasmaflow.agent.Policy) -> Sample
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    let group = plasmaflow.agent.WorkerGroup.new(config(), 3, policy)?
+    defer close_slots(move group)
+    group_job(mut group, .Intake(0), 1, .Blocked)?
+    group_job(mut group, .Intake(1), 2, .Blocked)?
+    let result = timed_rotation(probe, { _source => try group.turn() })?
+    require(group.next() == .At(WAKE_MS), "group benchmark missed a wake")?
+    let first = group.take(0)?
+    defer first.close()
+    let second = group.take(1)?
+    defer second.close()
+    finish_pair(mut first, mut second, probe)?
+    result
+}
+
+priv fn rotation_sample(driver: Driver) -> Sample fails { Failure, plasmaflow.api.Error } {
+    let probe = std.sync.Mutex.new(Record { trial: .Rotation })
+    defer { let _ = std.sync.Mutex.into_inner(move probe) }
+    let grants: Vec<plasmaflow.dispatch.Program> = [coordinated_grant()]
+    provide { plasmaflow.memory.Journal, Clock(probe), Provider(probe), plasmaflow.agent.Running,
+        plasmaflow.durable.TimedGateway, plasmaflow.dispatch.Registered(grants), plasmaflow.dispatch.CachedHost(.{}),
+        Reports } {
+        launch(1, .Locked)?
+        launch(2, .Locked)?
+        let policy = plasmaflow.agent.Policy { queue_page_size: PAGE, ttl_ms: LEASE_MS, budget: 3, poll_ms: .None }
+        if driver == .Manual { timed_manual(probe, policy)? }
+        else { timed_group(probe, policy)? }
+    }
+}

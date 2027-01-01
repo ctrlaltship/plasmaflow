@@ -4,6 +4,7 @@ namespace remoteturncheck
 priv enum Trial {
     Pages, Timers, Limits, Halt, Rejected, Claim, Proposal, Observation, Release,
     Evidence, Capacity, Sibling, LockedEvidence,
+    Rotation, GroupStop, GroupHalt, GroupPulse, GroupRelease, GroupClaim, GroupRenewal, GroupEvidence,
     Locks, Child, Handoff, OwnerHalt, ExplicitRelease, Expired, Renewal, Control, NarrowGrant, LastMillisecond,
 }
 
@@ -35,13 +36,13 @@ priv layer Provider(probe: view std.sync.Mutex<Record>): plasmaflow.worker.Opera
     fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
         let trial = probe.with({ mut record => { record.sends += 1; record.trial } })
         if request.dispatch.is_none() || request.operation.input != "21" { return .Confirmed("0") }
-        if trial is .Pages | .Release | .Evidence | .Capacity | .LockedEvidence { return .Inconclusive }
+        if trial is .Pages | .Release | .Evidence | .Capacity | .LockedEvidence | .GroupEvidence { return .Inconclusive }
         if trial == .Sibling && request.identity.step == plasmaflow.activation.TASK_BASE + 1 { return .Inconclusive }
         .Confirmed("42")
     }
     fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
         let trial = probe.with({ mut record => { record.lookups += 1; record.trial } })
-        if request.dispatch.is_some() || !(trial is .Evidence | .Sibling | .LockedEvidence) { return .Inconclusive }
+        if request.dispatch.is_some() || !(trial is .Evidence | .Sibling | .LockedEvidence | .GroupEvidence) { return .Inconclusive }
         if request.cancelling { return .FencedAbsent }
         .Confirmed("42")
     }
@@ -61,15 +62,24 @@ priv fn trigger(action: plasmaflow.tasks.Action) -> Option<Trial> {
 /// Apply a fault only after the real dispatcher returns a successful reply.
 priv fn discard(mut record: Record, method: plasmaflow.tasks.Method) -> bool {
     if method is .Poll { .. } | .PollAfter { .. } { record.polls += 1 }
-    let .Act { action, .. } = method else { return false }
+    let .Act { expected, action } = method else { return false }
     let .Some(event) = trigger(action) else { return false }
-    if event == .Release { record.releases += 1 }
+    if event == .Release {
+        record.releases += 1
+        if record.trial == .GroupPulse { record.halted = false }
+    }
     if event == .Renewal { record.renewals += 1 }
     if event == .Claim {
         if record.trial == .Halt { record.halted = true }
         if record.trial == .LastMillisecond { record.now_ms += 1 }
     }
-    if record.fired || record.trial != event { return false }
+    let inject = match record.trial {
+        .GroupClaim => event == .Claim && expected.run == 2,
+        .GroupRelease => event == .Release,
+        .GroupRenewal => event == .Renewal,
+        _ => record.trial == event,
+    }
+    if record.fired || !inject { return false }
     record.fired = true
     true
 }

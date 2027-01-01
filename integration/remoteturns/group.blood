@@ -1,0 +1,88 @@
+namespace remoteturncheck
+
+priv fn close_slots(move group: plasmaflow.agent.WorkerGroup) {
+    for slot in move group.into_owners() { slot.close() }
+}
+
+priv fn group_step(mut group: plasmaflow.agent.WorkerGroup, source: Option<plasmaflow.agent.TurnSource>)
+    -> plasmaflow.agent.Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure } {
+    let turn = group.turn() catch { error => fail Failure { rule: "unexpected worker failure ${error.cause}" } }
+    require(group.last() == source, "expected turn from $source, observed ${group.last()}")?
+    require(turn.next == group.next(), "wake hint excluded another slot")?
+    turn
+}
+
+priv fn group_job(mut group: plasmaflow.agent.WorkerGroup, source: plasmaflow.agent.TurnSource, run: u64,
+    reason: plasmaflow.agent.Stop)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure } {
+    let turn = group_step(mut group, .Some(source))?
+    let .Some(activity) = turn.run else { fail Failure { rule: "missing group run $run" } }
+    require(activity.handle == handle(run) && activity.progress.reason == reason, "unexpected group run $run")?
+}
+
+priv fn group_quiet(mut group: plasmaflow.agent.WorkerGroup, source: Option<plasmaflow.agent.TurnSource>,
+    next: plasmaflow.agent.Next)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure } {
+    let turn = group_step(mut group, source)?
+    require(turn.run.is_none() && turn.next == next, "expected no activation until $next, got ${turn.next}")?
+}
+
+priv fn ready_runs(mut group: plasmaflow.agent.WorkerGroup)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler }
+    fails { Failure } {
+    // At most eight remaining activations per fixture, plus one empty seek.
+    for _ in 0..9 {
+        if group.next() != .Now { return }
+        let _ = group.turn() catch { error => fail Failure { rule: "finish failed ${error.cause}" } }
+    }
+    require(group.next() != .Now, "active group did not yield")?
+}
+
+priv fn rotate(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Locked)?
+    launch(2, .Locked)?
+    let group = plasmaflow.agent.WorkerGroup.new(config(), 3, policy())?
+    defer close_slots(move group)
+    group_job(mut group, .Intake(0), 1, .Yielded)?
+    group_job(mut group, .Retained(0), 1, .Blocked)?
+    group_job(mut group, .Intake(1), 2, .Blocked)?
+    group_quiet(mut group, .Some(.Intake(2)), .At(START + HALF_LEASE))?
+    let before = snapshot(probe)
+    set_time(probe, START + HALF_LEASE - 1)
+    group_quiet(mut group, .None, .At(START + HALF_LEASE))?
+    require(snapshot(probe).calls == before.calls, "early group call reached the dispatcher")?
+    for incoming in [3u64, 4u64] {
+        let now = START + (incoming - 2) * HALF_LEASE
+        set_time(probe, now)
+        launch(incoming, .Return)?
+        group.notify()
+        group_quiet(mut group, .Some(.Retained(0)), .Now)?
+        group_quiet(mut group, .Some(.Retained(1)), .Now)?
+        group_job(mut group, .Intake(2), incoming, .Terminal)?
+        group_quiet(mut group, .Some(.Intake(2)), .At(std.num.min(now + HALF_LEASE, WAKE_MS)))?
+        complete(incoming)?
+    }
+    require(snapshot(probe).renewals == 4, "queue arrivals starved a heartbeat")?
+    set_time(probe, WAKE_MS)
+    launch(5, .Return)?
+    group.notify()
+    group_job(mut group, .Retained(0), 1, .Yielded)?
+    group_job(mut group, .Intake(2), 5, .Terminal)?
+    ready_runs(mut group)?
+    complete(5)?
+    complete(1)?
+    group.notify_owner(1)?
+    ready_runs(mut group)?
+    complete(2)?
+    for run in [1u64, 2u64] {
+        let view = plasmaflow.api.Gateway.inspect(handle(run))?
+        require(view.fence.epoch == 1, "protected body was transferred")?
+    }
+    require(group.next() == .Idle && snapshot(probe).releases == 0, "group left work behind")?
+}
