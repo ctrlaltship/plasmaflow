@@ -164,4 +164,10 @@ jobs:
 
       - name: Exercise release benchmarks
         if: matrix.suite == 'native'
-        run: blood bench benchmarks packages integration/transport --frozen --samples 9 --warmup-ms 100 --min-ms 100
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/benchmarks.json"
+          blood bench benchmarks packages integration/transport --frozen --samples 9 --warmup-ms 100 --min-ms 100 \
+            --sums benchmarks/checksums.tsv --save "$results"
+          # Blood checks each result. Also fail if an expected benchmark disappears.
+          jq -er '.rows | map(.name) | sort[]' "$results" | diff -u <(cut -f1 benchmarks/checksums.tsv) -
