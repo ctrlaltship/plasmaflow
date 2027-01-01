@@ -74,6 +74,8 @@ The [claim refinement](../packages/agent/group_refinement_tests.blood) exhausts 
 
 The native contract separately checks journal recovery, handoff, cancellation, lost acknowledgments, policy rejection and bounded progress. Two callback barriers require a refill while a sibling is blocked. Other cases check partial failure, expiry during a call and a clean shutdown. Provider behavior, task scheduling and the network remain outside the finite proof.
 
+The [two-host exercise](storage.md#two-active-hosts) transfers live claims between listeners that share SQLite or PostgreSQL. It cuts a lookup before and after the provider read, reopens a race with one live sibling and drops replies for either or both committed observations. The replacement must recover the first completion and join the same pair in input order without another dispatch.
+
 The first benchmark verifies an insertion among 256 live executions. Its companion allocation test applies a zero-allocation and zero-buffer-copy budget to the check. The second benchmark decodes and authorizes 64 task descriptors against eight registered operation grants.
 
 These [shared-host measurements](results/remote-parallel.json) came from Blood 0.0.28 on an Apple M4 Pro running macOS arm64. The figures describe individual invocations across nine release samples. Scheduling noise varied considerably across batches.

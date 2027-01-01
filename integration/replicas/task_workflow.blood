@@ -1,0 +1,114 @@
+namespace replicas
+
+priv const PAIR: str = "two-parts"
+priv const TASK_TURN_BUDGET: u64 = 12
+
+@derive(Copy, Eq, std.Variants)
+priv enum Loss { Neither, Leading, Trailing, Both }
+
+@derive(Copy, Eq, std.Variants)
+priv enum Transfer { BeforeLookup, AfterBody, AfterLookup, AfterWinner }
+
+@derive(Copy)
+priv struct Schedule {
+    priv run: u64,
+    priv leading: u64,
+    priv loss: Loss,
+    priv point: Transfer,
+}
+
+priv fn schedules(base: u64) -> Vec<Schedule> {
+    let plans: Vec<Schedule> = []
+    for point in Transfer.values() {
+        for leading in [1u64, 2u64] {
+            for loss in Loss.values() {
+                if (point is .AfterBody | .AfterLookup) && loss != .Neither { continue }
+                let run = base + plans.len()
+                plans.push(.{ run, leading, loss, point })
+            }
+        }
+    }
+    move plans
+}
+
+priv fn inspected_pair(base: u64) -> Schedule {
+    let plans = schedules(base)
+    plans[plans.len() - 1]
+}
+
+priv fn inspected_run(fixture: Fixture) -> u64 {
+    if fixture.scenario == .Parallel { return inspected_pair(fixture.base).run }
+    fixture.base + 1
+}
+
+priv fn drops(plan: Schedule, task: u64) -> bool {
+    match plan.loss {
+        .Neither => false,
+        .Leading => task == plan.leading,
+        .Trailing => task != plan.leading,
+        .Both => true,
+    }
+}
+
+priv fn task_programs(base: u64, worker: u64) -> Vec<plasmaflow.dispatch.Program>
+    needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let routes: Vec<plasmaflow.dispatch.Program> = []
+    for plan in schedules(base) {
+        if worker == PRIMARY {
+            let input = PartsInput { size: 4, race_first: plan.point == .AfterWinner }
+            let _ = plasmaflow.api.Gateway.launch(.{ handle: handle(plan.run), workflow: PAIR,
+                version: VERSION, input: std.json.encode(input) })?
+        }
+        routes.push(.{ worker, program: plan.run, workflow: PAIR, version: VERSION, parallel: true,
+            operations: [.{ name: OPERATION, recovery: .Reconcile }] })
+    }
+    move routes
+}
+
+@derive(Copy, std.Json)
+priv struct PartsInput { priv size: u64, priv race_first: bool }
+
+@derive(std.Json)
+priv struct Joined {
+    priv left: u64,
+    priv right: u64,
+    priv earliest: str,
+    priv left_ordinal: u64,
+    priv right_ordinal: u64,
+}
+
+priv fn expected_output(leading: u64) -> str {
+    let earliest = if leading == 1 { "left" } else { "right" }
+    std.json.encode(Joined { left: 4, right: 2, earliest, left_ordinal: leading, right_ordinal: 3 - leading })
+}
+
+priv fn earliest_part(mut ctx: plasmaflow.Context, left: plasmaflow.Handle<plasmaflow.Call<u64>>,
+    right: plasmaflow.Handle<plasmaflow.Call<u64>>) -> str fails { plasmaflow.Exit } {
+    let winner = ctx.race("earliest", [left.entry("left"), right.entry("right")])?
+    if winner.completion.ordinal != 1 { fail plasmaflow.Exit {} }
+    winner.key
+}
+
+/// A parked race and a race opened after both tasks complete must agree.
+/// Joining preserves handle order and exposes the original commit ordinals.
+priv fn upload_parts(mut ctx: plasmaflow.Context, input: PartsInput) -> Joined fails { plasmaflow.Exit } {
+    let left = ctx.start("left", plasmaflow.operation<u64, u64>(OPERATION, .Reconcile, input.size))?
+    let right = ctx.start("right", plasmaflow.operation<u64, u64>(OPERATION, .Reconcile, input.size / 2))?
+    let early: Option<str> = if input.race_first { .Some(earliest_part(mut ctx, left, right)?) } else { .None }
+    let joined = ctx.join("pair", [left, right])?
+    let .Value(first) = joined[0].outcome else { fail plasmaflow.Exit {} }
+    let .Value(second) = joined[1].outcome else { fail plasmaflow.Exit {} }
+    let earliest = match move early {
+        .Some(key) => move key,
+        .None => earliest_part(mut ctx, left, right)?,
+    }
+    Joined { left: first, right: second, earliest, left_ordinal: joined[0].ordinal, right_ordinal: joined[1].ordinal }
+}
+
+priv fn pair_turn(mut session: plasmaflow.agent.Session) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<PartsInput, Joined>(mut session, TASK_TURN_BUDGET, { mut ctx, input =>
+        try upload_parts(mut ctx, input)
+    })?
+}

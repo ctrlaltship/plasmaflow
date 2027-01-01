@@ -60,7 +60,7 @@ priv fn family(fixture: Fixture, first: Peer, second: Peer)
     provide { Provider(child_run(base), receipts), plasmaflow.agent.Running } {
         provide { Clock(first.at_ms), plasmaflow.tls.Workers(first.endpoint, first.credential) } {
             await_child(base, PRIMARY)?
-            if fixture.supervision != .Attached {
+            if fixture.scenario != .Attached {
                 launch_owned(fixture, first.at_ms)?
                 let child = claim(child_run(base), PRIMARY)?
                 child.close()

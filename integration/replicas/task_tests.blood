@@ -1,0 +1,19 @@
+namespace replicas
+
+test "both orders cover every reply loss at the join and parked race plus both lookup cuts" {
+    let plans = schedules(100)
+    assert plans.len() == 20
+    let inspected = inspected_pair(100)
+    assert inspected.point == .AfterWinner && inspected.leading == 2 && inspected.loss == .Both
+    for i in 0..plans.len() {
+        let plan = plans[i]
+        assert plan.run == 100 + i
+        assert plan.leading == 1 || plan.leading == 2
+        if plan.point is .AfterBody | .AfterLookup { assert !drops(plan, 1) && !drops(plan, 2) }
+        for j in 0..i {
+            let other = plans[j]
+            assert plan.point != other.point || plan.leading != other.leading || drops(plan, 1) != drops(other, 1)
+                || drops(plan, 2) != drops(other, 2)
+        }
+    }
+}

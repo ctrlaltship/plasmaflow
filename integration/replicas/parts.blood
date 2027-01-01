@@ -1,0 +1,49 @@
+namespace replicas
+
+/// The provider has accepted both parts, but their results become visible
+/// only on lookup. Count every attempt, including a duplicate or bad read.
+priv struct Parts {
+    priv writes: u64 = 0,
+    priv lookups: u64 = 0,
+    priv left: Option<plasmaflow.activation.Identity> = .None,
+    priv right: Option<plasmaflow.activation.Identity> = .None,
+}
+
+priv fn part_id(request: plasmaflow.activation.Pending, run: u64) -> Option<u64> {
+    if request.identity.run != run || request.identity.attempt != 1 || request.cancelling
+        || request.operation.name != OPERATION { return .None }
+    let step = request.identity.step
+    if step == plasmaflow.activation.TASK_BASE + 1 && request.operation.input == "4" { return .Some(1) }
+    if step == plasmaflow.activation.TASK_BASE + 2 && request.operation.input == "2" { return .Some(2) }
+    .None
+}
+
+priv layer PartStore(run: u64, ledger: view std.sync.Mutex<Parts>): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        ledger.with({ mut log =>
+            log.writes += 1
+            if request.dispatch is .Some(fence) && fence.run == run && fence.epoch == 1
+                && fence.revision == request.identity.execution && part_id(request, run) is .Some(id) {
+                if id == 1 { log.left = .Some(request.identity) }
+                else { log.right = .Some(request.identity) }
+            }
+        })
+        .Inconclusive
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let id = part_id(request, run)
+        let receipt = ledger.with({ mut log =>
+            log.lookups += 1
+            if id == .Some(1) { log.left } else { log.right }
+        })
+        if id.is_none() || request.dispatch.is_some() || receipt != .Some(request.identity) { return .Inconclusive }
+        .Confirmed(request.operation.input.clone())
+    }
+}
+
+priv fn complete_parts(log: Parts, point: Transfer) -> bool {
+    let lookups: u64 = if point == .AfterLookup { 3 } else { 2 }
+    log.writes == 2 && log.lookups == lookups && log.left is .Some(left)
+        && log.right is .Some(right) && left.execution != right.execution
+}

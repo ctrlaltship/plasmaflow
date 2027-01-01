@@ -6,8 +6,8 @@ namespace replicas
 priv enum Cut { Authorization, Admission, Recovery, Observation }
 
 priv fn launch_owned(fixture: Fixture, at_ms: u64) needs { std.sys.Process } fails { Failure } {
-    if fixture.supervision == .Separate { return coordinate(fixture, .Launch, at_ms)? }
-    require(fixture.supervision == .Interrupted, "attached driver owns launch")?
+    if fixture.scenario == .Separate { return coordinate(fixture, .Launch, at_ms)? }
+    require(fixture.scenario == .Interrupted, "attached driver owns launch")?
     for stage in [
         Stage.Interrupt(.Authorization), .Withhold, .Interrupt(.Admission), .Interrupt(.Recovery), .CheckLaunch,
     ] {
@@ -16,9 +16,10 @@ priv fn launch_owned(fixture: Fixture, at_ms: u64) needs { std.sys.Process } fai
 }
 
 priv fn observe_owned(fixture: Fixture, at_ms: u64) needs { std.sys.Process } fails { Failure } {
-    match fixture.supervision {
+    match fixture.scenario {
         .Separate => coordinate(fixture, .Observe, at_ms)?,
         .Attached => (),
+        .Parallel => fail Failure { rule: "parallel tasks have no child supervisor" },
         .Interrupted => {
             coordinate(fixture, .Interrupt(.Observation), at_ms)?
             coordinate(fixture, .CheckResult, at_ms)?

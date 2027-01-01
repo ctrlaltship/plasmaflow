@@ -83,15 +83,22 @@ priv fn exercise(fixture: Fixture, first: Peer, second: Peer)
     needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
     let base = fixture.base
     try {
-        // The second host's first authenticated call is the takeover
-        // poll, after the first worker has saved its complete join.
-        family(fixture, first, second)?
-        transfer(base, first, second, .Before)?
-        transfer(base + 1, first, second, .After)?
-        let prior = inspect(first, base + 1)?
-        let current = inspect(second, base + 1)?
+        let output = if fixture.scenario == .Parallel {
+            task_handoffs(base, first, second)?
+            expected_output(inspected_pair(base).leading)
+        } else {
+            // The second host starts maintenance only after the takeover
+            // poll, once the first worker has saved its complete join.
+            family(fixture, first, second)?
+            transfer(base, first, second, .Before)?
+            transfer(base + 1, first, second, .After)?
+            "42"
+        }
+        let run = inspected_run(fixture)
+        let prior = inspect(first, run)?
+        let current = inspect(second, run)?
         require(prior == current && current.status == .Complete && current.fence.epoch == 2
-            && current.output == .Some("42"), "hosts disagree on the committed result")?
+            && current.output == .Some(output), "hosts disagree on the committed result")?
     } catch {
         Failure { rule } => fail Failure { rule },
         reason => fail Failure { rule: "handover failed ($reason)" },

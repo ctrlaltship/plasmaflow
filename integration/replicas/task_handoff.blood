@@ -1,0 +1,117 @@
+namespace replicas
+
+/// The host has replied over TLS, but the worker exits the call without
+/// learning that its observation was committed.
+priv layer LoseObservation: plasmaflow.transport.Workers needs { plasmaflow.transport.Workers } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
+        let response = plasmaflow.transport.Workers.dispatch(worker, payload)?
+        if request.method is .Act { action: .Observe { .. }, .. } { fail .UnknownCommit }
+        move response
+    }
+}
+
+priv fn record_part(mut owner: plasmaflow.agent.Session, plan: Schedule, task: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, plasmaflow.agent.Halt }
+    fails { Failure, plasmaflow.api.Error } {
+    if drops(plan, task) {
+        let result = provide { LoseObservation } { try plasmaflow.agent.reconcile_task(mut owner, task) }
+        require(result is .Err(.UnknownCommit), "lost observation treated as a response")?
+        require((try plasmaflow.agent.reconcile_task(mut owner, task)) is .Err(.Stale), "uncertain session reused")?
+    } else {
+        plasmaflow.agent.reconcile_task(mut owner, task)?
+    }
+}
+
+priv fn resolve_part(mut owner: plasmaflow.agent.Session, plan: Schedule, task: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, plasmaflow.agent.Halt }
+    fails { Failure, plasmaflow.api.Error } {
+    record_part(mut owner, plan, task)?
+    if drops(plan, task) {
+        let fresh = plasmaflow.agent.read(config(plan.run, SECONDARY, PAIR), handle(plan.run))?
+        let previous = std.mem.replace(mut owner, move fresh)
+        previous.close()
+    }
+    require((try plasmaflow.agent.reconcile_task(mut owner, task)) is .Err(.Invalid), "completed claim restored")?
+}
+
+priv fn settle_parts(mut owner: plasmaflow.agent.Session, plan: Schedule)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, plasmaflow.agent.Halt }
+    fails { Failure, plasmaflow.api.Error } {
+    if plan.point == .AfterWinner {
+        require(owner.state().group is .Some(wait) && wait.drive && wait.claims.len() == 1,
+            "takeover did not restore the winner and its live sibling")?
+    }
+    let blocked = pair_turn(mut owner)?
+    require(blocked.reason == .NeedsEvidence && blocked.dispatches == 0
+        && owner.state().view.fence.epoch == 2, "takeover repeated a provider dispatch")?
+    if plan.point == .AfterWinner {
+        require(blocked.activations > 0, "winner did not release the parked race")?
+        require((try plasmaflow.agent.reconcile_task(mut owner, plan.leading)) is .Err(.Invalid), "winner restored")?
+    } else {
+        resolve_part(mut owner, plan, plan.leading)?
+    }
+    let trailing = 3 - plan.leading
+    require(owner.state().group is .Some(group) && group.claims.len() == 1
+        && group.claims[0].id == trailing, "first observation consumed the wrong claim")?
+    resolve_part(mut owner, plan, trailing)?
+    let done = pair_turn(mut owner)?
+    require(done.reason == .Terminal && done.dispatches == 0 && owner.state().view.status == .Complete
+        && owner.state().view.output == .Some(expected_output(plan.leading)) && owner.state().view.fence.epoch == 2
+        && owner.state().group.is_none() && owner.state().lease.is_none(), "completion changed order or retained authority")?
+    require(plasmaflow.agent.poll(config(plan.run, SECONDARY, PAIR), 1)?.is_empty(), "joined pair remained queued")?
+}
+
+priv fn take_over_parts(plan: Schedule, first: Peer, second: Peer)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls,
+        plasmaflow.worker.Operations, plasmaflow.agent.Halt } fails { Failure, plasmaflow.api.Error } {
+    provide { Clock(first.at_ms), plasmaflow.tls.Workers(first.endpoint, first.credential) } {
+        let origin = claim(plan.run, PRIMARY, PAIR)?
+        defer origin.close()
+        let sent = pair_turn(mut origin)?
+        require(sent.reason == .NeedsEvidence && sent.dispatches == 2 && origin.state().group is .Some(group)
+            && group.claims.len() == 2, "lost a sibling at dispatch")?
+        interrupt_origin(mut origin, plan, second)?
+    }
+    provide { Clock(second.at_ms), plasmaflow.tls.Workers(second.endpoint, second.credential) } {
+        let successor = plasmaflow.agent.read(config(plan.run, SECONDARY, PAIR), handle(plan.run))?
+        defer successor.close()
+        settle_parts(mut successor, plan)?
+    }
+}
+
+priv fn task_handoffs(base: u64, first: Peer, second: Peer)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure, plasmaflow.api.Error } {
+    for plan in schedules(base) {
+        let ledger = std.sync.Mutex.new(Parts {})
+        defer { let _ = std.sync.Mutex.into_inner(move ledger) }
+        provide { PartStore(plan.run, ledger), plasmaflow.agent.Running } {
+            take_over_parts(plan, first, second)?
+        }
+        require(ledger.with({ mut log => complete_parts(log, plan.point) }),
+            "duplicate, missing or misidentified part")?
+    }
+}
+
+priv const PAIR_CALLS: u64 = 32
+priv const REPLAYED_WINNER_PAGES: u64 = 3
+
+/// Each session read costs one call. A new session after a parked race
+/// must also fetch the two start records and the committed winner again.
+priv fn task_replies() -> u64 {
+    let count: u64 = 2 // Terminal inspection on each host.
+    for plan in schedules(0) {
+        count += PAIR_CALLS
+        match plan.point {
+            .AfterBody => count += 1,
+            .AfterLookup => count += 2,
+            .BeforeLookup | .AfterWinner => (),
+        }
+        if drops(plan, plan.leading) && plan.point != .AfterWinner { count += 1 }
+        if drops(plan, 3 - plan.leading) {
+            count += 1
+            if plan.point == .AfterWinner { count += REPLAYED_WINNER_PAGES }
+        }
+    }
+    count
+}

@@ -37,8 +37,8 @@ priv fn service_intent(permitted: Vec<plasmaflow.dispatch.Program>, at_ms: u64) 
 priv fn supervise(fixture: Fixture, stage: Stage, at_ms: u64)
     needs { plasmaflow.store.Journal, std.sys.Process } fails { Failure } {
     if stage == .Verify { return verify_family(fixture)? }
-    if fixture.supervision == .Interrupted { return resume_child(fixture.base, stage, at_ms)? }
-    require(fixture.supervision == .Separate && stage is .Launch | .Observe, "unexpected standalone supervisor")?
+    if fixture.scenario == .Interrupted { return resume_child(fixture.base, stage, at_ms)? }
+    require(fixture.scenario == .Separate && stage is .Launch | .Observe, "unexpected standalone supervisor")?
     let child = handle(child_run(fixture.base))
     let permitted = if stage == .Launch { programs(fixture.base, PRIMARY) } else { [] }
     let action: plasmaflow.coordination.Intent = if stage == .Launch { .Launch(child) } else { .Observe(child) }
@@ -59,7 +59,7 @@ priv fn verify_family(fixture: Fixture) needs { plasmaflow.store.Journal } fails
     let coordinator = fixture_coordinator([]) catch { _ => fail Failure { rule: "coordinator replay or drain" } }
     require(parent.status() == .Complete && parent.lease().is_none() && parent.fence().epoch == 2,
         "parent did not settle on its replacement lease")?
-    let epoch: u64 = if fixture.supervision == .Attached { 1 } else { 2 }
+    let epoch: u64 = if fixture.scenario == .Attached { 1 } else { 2 }
     require(child.status() == .Complete && child.lease().is_none() && child.fence().epoch == epoch,
         "child did not settle on the expected lease")?
     require(child.parent() == .Some(owner) && coordinator.drained(owner), "lost child binding or unsettled join")?

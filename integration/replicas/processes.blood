@@ -106,8 +106,8 @@ priv fn finish(move child: std.sys.IoChild) -> u64 needs { std.sys.Process } fai
 }
 
 priv fn run(db: Database) needs { System, std.sys.Process } fails { Failure, std.sys.IoError } {
-    for supervision in [Supervision.Separate, .Attached, .Interrupted] {
-        let fixture = Fixture { db: db.clone(), base: std.perf.now_ns(), supervision }
+    for scenario in [Scenario.Separate, .Attached, .Interrupted, .Parallel] {
+        let fixture = Fixture { db: db.clone(), base: std.perf.now_ns(), scenario }
         test_pair(fixture)?
     }
 }
@@ -125,12 +125,16 @@ priv fn test_pair(fixture: Fixture) needs { System, std.sys.Process } fails { Fa
     let a = try finish(move origin)
     let b = try finish(move rival)
     let replies = a? + b?
-    let family = match fixture.supervision {
-        .Separate | .Interrupted => FAMILY_REPLIES,
-        .Attached => FAMILY_REPLIES - CHILD_CLAIM_REPLIES,
+    let expected = match fixture.scenario {
+        .Separate | .Interrupted => HANDOFF_REPLIES + FAMILY_REPLIES,
+        .Attached => HANDOFF_REPLIES + FAMILY_REPLIES - CHILD_CLAIM_REPLIES,
+        .Parallel => task_replies(),
     }
-    require(replies == HANDOFF_REPLIES + family, "unexpected worker RPC count $replies")?
-    std.sys.Stdio.write_out("Two hosts passed (${fixture.supervision}) · $replies TLS replies, three confirmed effects and one owned child\n")?
+    require(replies == expected, "${fixture.scenario} expected $expected replies and received $replies")?
+    let outcome = if fixture.scenario == .Parallel {
+        "20 task histories and 40 distinct effects"
+    } else { "three confirmed effects and one owned child" }
+    std.sys.Stdio.write_out("Two hosts passed (${fixture.scenario}) · $replies TLS replies, $outcome\n")?
 }
 
 priv fn check_hosts(fixture: Fixture, mut origin: std.sys.IoChild, mut rival: std.sys.IoChild)

@@ -126,6 +126,17 @@ The interrupted exercise exits after authorization, admission, recovery of the l
 
 A fresh process verifies both terminal leases are clear, the original parent binding remains intact, the coordinator drained the parent's resources and no child intent remains. Both listeners stay online through each takeover. The fixture stops using the first worker and advances the supplied lease clock. The [process interruption checks](#process-interruptions) exercise actual process exits.
 
+A fourth exercise runs 20 independent [two-part uploads](../integration/replicas/task_workflow.blood). The original worker sends both parts and loses both direct results. The replacement recovers the original execution identities and joins the replies in handle order. The race must name the part with the first committed completion, even if the worker has to fetch its history again.
+
+| [Transfer point](../integration/replicas/task_cut.blood) | Schedules | What must survive |
+| --- | ---: | --- |
+| Before either lookup | 8 | Both orders and all four combinations of lost observation replies |
+| After fetching the task body | 2 | Refusal before the old worker can consult the provider |
+| After a provider lookup | 2 | Refusal of the old observation and one fresh lookup of that receipt |
+| After deciding a parked race | 8 | The original winner and one live sibling, in both orders with all reply losses |
+
+Each adapter must account for 672 authenticated replies, 40 distinct writes and 42 lookups across those uploads. A lost observation reply can require another read of the history. It cannot authorize another write. The replacement must release its lease and leave no work on the due queue.
+
 The checks run on a single machine with controlled clocks and an in-process provider. The [handoff model](remote-recovery.md) explores delayed packets separately. A remote provider must fence an absent execution before authorizing a replacement.
 
 ### Process interruptions
