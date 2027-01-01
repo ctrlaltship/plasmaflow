@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs'
 import { relative } from 'node:path/posix'
 import { emit, escape, output, read } from './io.mjs'
-import { languages, interfaceMessages } from './locales.mjs'
+import { languages, interfaceMessages, translateFrom } from './locales.mjs'
 import { translatedHTML } from './messages.mjs'
 import { metadata } from './metadata.mjs'
 import { domain, route } from './paths.mjs'
@@ -40,8 +40,11 @@ function vocabulary(translate) {
 }
 
 function translator(locale) {
-  const entries = locale === 'en' ? {} : JSON.parse(read(`site/locales/${locale}.json`))
-  return key => Object.hasOwn(entries, key) ? entries[key] : key
+  if (locale === 'en') return source => source
+  const entries = JSON.parse(read(`site/locales/${locale}.json`))
+  return translateFrom(entries, source => {
+    console.warn(`Missing ${locale} translation for ${JSON.stringify(source)}`)
+  })
 }
 
 const translateByLocale = new Map(Object.keys(languages).map(locale => [locale, translator(locale)]))

@@ -19,7 +19,7 @@ Open [the local site](http://127.0.0.1:4173/). Rebuild after editing a source fi
 
 - Change a guide in its Markdown source. Add new guides to `build/guides.mjs` and write their introductions in `build/synopses.mjs`.
 - Edit the runnable workflows in `examples/` at the repository root. Update the replay snapshots in `build/replays.mjs` when the steps or outcomes change. The build checks that each highlighted line still exists.
-- Add each translated phrase to all catalogs in `locales/`. English uses the unprefixed route. Other languages use a lowercase language prefix. Phrases without a translation use the English wording. Preserve the numbered markers for inline elements and code.
+- Add each translated phrase to all catalogs in `locales/`. English uses the unprefixed route. Other languages use a lowercase language prefix. The build reports each missing phrase once per language and uses the English wording until a translation is available. Preserve the numbered markers for inline elements and code.
 
 ## Search, sharing and Markdown
 

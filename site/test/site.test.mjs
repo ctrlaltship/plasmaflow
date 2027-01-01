@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { parse } from 'parse5'
 import { output, read, repository } from '../build/io.mjs'
-import { languages } from '../build/locales.mjs'
+import { languages, translateFrom } from '../build/locales.mjs'
 import { translatedHTML } from '../build/messages.mjs'
 
 const origin = 'https://plasmaflow.dev'
@@ -218,6 +218,19 @@ test('both deployment modes use the same journal and storage backends', () => {
       }
     }
   }
+})
+
+test('a phrase absent from every catalog still reports a fallback in each language', () => {
+  const missing = []
+  const spanish = translateFrom({ Copy: 'Copiar', Error: 'Error' }, source => missing.push(['es', source]))
+  const french = translateFrom({ Copy: 'Copier' }, source => missing.push(['fr', source]))
+  assert.equal(spanish('Copy'), 'Copiar')
+  assert.equal(spanish('Error'), 'Error')
+  assert.equal(spanish('New guide'), 'New guide')
+  assert.equal(spanish('New guide'), 'New guide')
+  assert.equal(french('New guide'), 'New guide')
+  assert.equal(french('constructor'), 'constructor')
+  assert.deepEqual(missing, [['es', 'New guide'], ['fr', 'New guide'], ['fr', 'constructor']])
 })
 
 test('catalogs share the same phrases and preserve code, link and count markers', () => {

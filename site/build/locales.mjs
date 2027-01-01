@@ -19,3 +19,16 @@ export const interfaceMessages = {
   packages: '{n} packages',
   package: '1 package',
 }
+
+// Each catalog reports a fallback once even when many pages share a label.
+export function translateFrom(entries, onMissing) {
+  const reported = new Set()
+  return source => {
+    if (Object.hasOwn(entries, source)) return entries[source]
+    if (!reported.has(source)) {
+      reported.add(source)
+      onMissing(source)
+    }
+    return source
+  }
+}
