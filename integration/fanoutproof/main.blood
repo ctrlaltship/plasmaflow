@@ -1,0 +1,49 @@
+namespace fanoutproof
+
+@derive(Show)
+pub enum Failure {
+    IncompleteModel, IncompleteRefinement, Violation(str), Unknown(str), MissedFault(str),
+    NoProgress, MissedStall(str),
+}
+
+priv fn check_fault(fault: Fault, proof: verify.Proof<Input>) fails { Failure } {
+    let (input, kind) = match fault {
+        .DropPause => (Input.Pause, verify.FailureKind.ConformDrift),
+        .OldDispatch => (Input.ClaimLeft, verify.FailureKind.ConformOutput),
+        .AcceptStale => (Input.Stale, verify.FailureKind.ConformRefused),
+        _ => fail .MissedFault(fault.name().clone()),
+    }
+    let control = verify.breaks(fault.name(), proof, op: .Some(input.name().clone()), kind: .Some(kind))
+    if !(control is .Caught { .. }) { fail .MissedFault(fault.name().clone()) }
+}
+
+priv fn interrupted_graph(model: Protocol)
+    -> verify.Space<State, Input, verify.Exact<Protocol, State>> fails { Failure } {
+    let spec = verify.spec<Protocol, State, Input>(model)
+    let found = spec.try_explore(.{ name: "interrupted batch" })
+    if found.verdict is .Violated { detail, .. } { fail .Violation(detail.clone()) }
+    if !found.space.is_exhausted()
+        || !(found.verdict is .Proved { stats: .Graph { states: 647, edges: 2290, depth: 11, .. } }) {
+        fail .IncompleteModel
+    }
+    check_progress(model, found.space)?
+    move found.space
+}
+
+pub fn main() fails { Failure } {
+    let model = Protocol { controls: true }
+    let graph = interrupted_graph(model)?
+    let faults: Vec<Fault> = [.None, .DropPause, .OldDispatch, .AcceptStale]
+    for fault in faults {
+        let proof = refine(model, graph, fault)
+        if fault != .None {
+            check_fault(fault, proof)?
+            continue
+        }
+        if proof is .Violated { detail, .. } { fail .Violation(detail.clone()) }
+        if proof is .Unknown { detail, .. } { fail .Unknown(detail.clone()) }
+        if !(proof is .Proved { stats: .Graph { states: 2980, edges: 8554, depth: 10, .. } }) {
+            fail .IncompleteRefinement
+        }
+    }
+}

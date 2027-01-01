@@ -1,0 +1,16 @@
+Package {
+    name: "fanoutproof"
+    entry: "fanoutproof.main"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.definition" }
+        Dep { name: "plasmaflow.engine" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.parallel" }
+        Dep { name: "plasmaflow.types" }
+        Dep { name: "verify", source: .Blood }
+    ]
+}

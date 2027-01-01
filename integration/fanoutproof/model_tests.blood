@@ -1,0 +1,53 @@
+namespace fanoutproof
+
+priv fn prove(fault: Fault) -> verify.Proof<Input> needs { std.test.Asserts } {
+    let spec = verify.spec<Protocol, State, Input>(Protocol {})
+    let found = spec.try_explore(.{ name: "fanout" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 31, edges: 82, depth: 8, .. } }
+    refine(Protocol {}, found.space, fault)
+}
+
+test "all two-item fan-out prefixes refine admission, recovery, cancellation and ordered settlement" {
+    let proof = prove(.None)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 63, edges: 130, depth: 7, .. } }
+}
+
+test "replaying a lost task permission violates fan-out output refinement" {
+    verify.breaks("lost-grant", prove(.Reissue), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "a cancelled run cannot discard an unobserved parallel dispatch" {
+    verify.breaks("outstanding", prove(.Abandon), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "reissuing a settled batch with its original fence is illegal" {
+    verify.breaks("stale", prove(.IgnoreStaleBase), kind: .Some(.ConformAccepted)).assert_caught()
+}
+
+test "all fair batch executions settle and each progress assumption is necessary" {
+    assert (try interrupted_graph(Protocol { controls: true })).is_ok()
+}
+
+test "a pending task can settle during a pause but the sibling must wait for resume" {
+    let state = State {}
+    let machine = Machine { fault: .None }
+    let commands: Vec<Input> = [.Issue, .ClaimLeft, .Pause, .Transfer, .Confirm]
+    for command in commands {
+        let assert .Some(next) = successor(state, command)
+        assert (try verify.Sut.apply(mut machine, command)).is_ok()
+        assert verify.Sut.observe(machine) == next
+        assert output(state, command, machine)
+        state = next
+    }
+    assert state.left == .Idle && state.right == .Queued && paused(state)
+    assert (try verify.Sut.apply(mut machine, .ClaimRight)).is_err()
+    assert verify.Sut.observe(machine) == state && machine.permission.is_none()
+    assert (try verify.Sut.apply(mut machine, .Resume)).is_ok()
+    let resumed = verify.Sut.observe(machine)
+    assert !paused(resumed) && resumed.transferred
+    assert (try verify.Sut.apply(mut machine, .ClaimRight)).is_ok()
+    assert output(resumed, .ClaimRight, machine)
+}

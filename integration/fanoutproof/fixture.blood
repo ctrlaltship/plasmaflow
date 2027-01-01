@@ -1,0 +1,54 @@
+namespace fanoutproof
+
+priv const RUN: u64 = 8102
+priv const PROGRAM: u64 = 81
+priv const TASK_BASE: u64 = 9223372036854775808
+
+priv fn lookup(id: u64) -> plasmaflow.definition.Operation {
+    .{ name: "lookup", input: std.json.encode(id), recovery: .Reconcile }
+}
+
+priv fn step() -> plasmaflow.definition.Step {
+    let instruction = plasmaflow.parallel.Instruction.Each { width: 2, items: [
+        .{ key: "left", operation: lookup(2) }, .{ key: "right", operation: lookup(3) },
+    ] }
+    .{ name: "pair", action: .Parallel(std.json.encode(instruction)) }
+}
+
+priv fn failure() -> plasmaflow.parallel.Outcome { .Failed { reason: "refused", partial: .Some("3") } }
+
+priv fn execution(run: plasmaflow.engine.Run, id: u64) -> u64 {
+    if run.task(id) is .Some(work) { return work.identity.execution }
+    0
+}
+
+priv fn identity(id: u64, revision: u64) -> plasmaflow.activation.Identity {
+    .{ run: RUN, step: TASK_BASE + id, attempt: 1, execution: revision }
+}
+
+priv fn event(run: plasmaflow.engine.Run, input: Input) -> plasmaflow.engine.Event fails { verify.Refused } {
+    match input {
+        .Issue => .Propose(.Request(step())),
+        .ClaimLeft | .LoseLeft => .Parallel(.Claim(2)),
+        .ClaimRight | .LoseRight => .Parallel(.Claim(3)),
+        .Confirm => .Observe { identity: identity(2, execution(run, 2)), outcome: .Confirmed("2") },
+        .Fail => .Parallel(.Finish { id: 3, execution: execution(run, 3), outcome: failure() }),
+        .Cancel => .Control(.Cancel),
+        .Drive => .Parallel(.Drive),
+        .Pause => .Control(.Pause),
+        .Resume => .Control(.Resume),
+        .Transfer => .Handoff,
+        .Stale | .Crash => fail verify.Refused {},
+    }
+}
+
+priv fn rebuild(log: Vec<plasmaflow.engine.Event>) -> plasmaflow.engine.Run fails { verify.Refused } {
+    let run = plasmaflow.engine.Run.admitted(RUN, PROGRAM, .{ parallelism: 2, items: 2 })
+    errdefer run.close()
+    for entry in log {
+        let update = run.prepare(run.fence(), 0, entry.clone()) catch { _ => fail verify.Refused {} }
+        let target = update.target()
+        run.restore(move update, target) catch { _ => fail verify.Refused {} }
+    }
+    move run
+}

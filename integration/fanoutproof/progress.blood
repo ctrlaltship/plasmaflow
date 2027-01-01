@@ -1,0 +1,68 @@
+namespace fanoutproof
+
+@derive(Copy)
+priv enum Goal { Settled }
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Fair { Worker, Evidence, Resume }
+
+impl verify.Temporal<State, Input, Goal, Fair> for Protocol {
+    fn holds(_model: Self, _goal: Goal, state: State) -> bool {
+        state.answered || state.phase == .Cancelled
+    }
+
+    fn law(_model: Self, input: Input) -> Option<Fair> {
+        match input {
+            .Issue | .ClaimLeft | .LoseLeft | .ClaimRight | .LoseRight | .Drive => .Some(.Worker),
+            .Confirm | .Fail => .Some(.Evidence),
+            .Resume => .Some(.Resume),
+            _ => .None,
+        }
+    }
+
+    fn law_bit(_model: Self, law: Fair) -> u8 {
+        match law { .Worker => 0, .Evidence => 1, .Resume => 2 }
+    }
+}
+
+priv fn assumptions(omit: Option<Fair>) -> Vec<verify.Fairness<Fair>> {
+    let rules: Vec<verify.Fairness<Fair>> = []
+    for law in Fair.values() {
+        if omit != .Some(law) { rules.push(.Weak { law }) }
+    }
+    move rules
+}
+
+// All productive transitions in this profile advance the revision. A
+// counterexample must therefore stall with the omitted action still enabled.
+priv fn stalled(model: Protocol, missing: Fair, proof: verify.Proof<Input>) -> bool {
+    let .Violated { id, witness: .Lasso { stem, cycle, .. }, .. } = proof else { return false }
+    if id.kind != .Liveness || cycle.is_empty() { return false }
+    let state = State {}
+    for input in stem {
+        let .Some(next) = allowed(model, state, input) else { return false }
+        state = next
+    }
+    if state.answered || state.phase == .Cancelled { return false }
+    for input in cycle {
+        if allowed(model, state, input) != .Some(state) { return false }
+    }
+    for input in Input.values() {
+        if verify.Temporal.law(model, input) == .Some(missing) && allowed(model, state, input).is_some() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn check_progress(model: Protocol, graph: verify.Space<State, Input, verify.Exact<Protocol, State>>)
+    fails { Failure } {
+    let spec = verify.spec<Protocol, State, Input>(model)
+    let goal: Vec<verify.Property<Goal>> = [.Eventually { pred: .Settled }]
+    let result = spec.try_liveness_of(graph, goal, assumptions(.None), .{ name: "batch settlement" })
+    if !(result is .Proved { .. }) { fail .NoProgress }
+    for missing in Fair.values() {
+        let control = spec.try_liveness_of(graph, goal, assumptions(.Some(missing)), .{ name: "stalled batch" })
+        if !stalled(model, missing, control) { fail .MissedStall(missing.name().clone()) }
+    }
+}

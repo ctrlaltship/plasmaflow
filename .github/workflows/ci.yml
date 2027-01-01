@@ -112,6 +112,7 @@ jobs:
           blood run authorproof.main --release --frozen
           blood run relationsproof.main --release --frozen
           blood run handoffproof.main --release --frozen
+          blood run fanoutproof.main --release --frozen
           blood run executorcheck.main --release --frozen
           blood run historybench.main --release --frozen
 

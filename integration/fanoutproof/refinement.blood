@@ -1,0 +1,95 @@
+namespace fanoutproof
+
+@derive(Eq)
+priv struct Snapshot {
+    priv log: Vec<plasmaflow.engine.Event> = [],
+    priv state: State = .{},
+}
+
+@derive(Copy, Eq, std.Name)
+priv enum Fault { None, Reissue, Abandon, IgnoreStaleBase, DropPause, OldDispatch, AcceptStale }
+
+priv struct Machine {
+    priv fault: Fault,
+    priv saved: Snapshot = .{},
+    priv permission: Option<plasmaflow.activation.Pending> = .None,
+}
+
+impl verify.Snapshot<Snapshot> for Machine {
+    fn save(sut: Self) -> Snapshot { sut.saved.clone() }
+    fn restore(mut sut: Self, move saved: Snapshot) { sut.saved = move saved; sut.permission = .None }
+}
+
+priv fn check_old_epoch(run: plasmaflow.engine.Run, fault: Fault) fails { verify.Refused } {
+    let stale = run.fence()
+    if fault != .AcceptStale { stale.epoch = 0 }
+    if !((try run.prepare(stale, 0, .Handoff)) is .Err(.Conflict(.StaleEpoch))) {
+        fail verify.Refused {}
+    }
+}
+
+priv fn install(mut run: plasmaflow.engine.Run, move update: plasmaflow.engine.Update, input: Input, fault: Fault)
+    -> Option<plasmaflow.activation.Pending> fails { verify.Refused } {
+    let target = update.target()
+    if input is .LoseLeft | .LoseRight && fault != .Reissue {
+        run.restore(move update, target) catch { _ => fail verify.Refused {} }
+        return .None
+    }
+    let permit = run.accept(move update, .Fresh(target)) catch { _ => fail verify.Refused {} }
+    if move permit is .Some(grant) {
+        let pending = plasmaflow.activation.Permit.into_request(move grant)
+        if fault == .OldDispatch { pending.dispatch = .Some(.{ epoch: 0, ..target }) }
+        return .Some(move pending)
+    }
+    .None
+}
+
+impl verify.Sut<State, Input> for Machine {
+    fn reset(mut sut: Self) { sut = Machine { fault: sut.fault } }
+
+    fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
+        sut.permission = .None
+        if !in_scope(sut.saved.state, input) { fail verify.Refused {} }
+        let run = rebuild(sut.saved.log)?
+        defer run.close()
+        if project(run, sut.saved.log) != sut.saved.state || !history_matches(run, sut.saved.log) { fail verify.Refused {} }
+        if input == .Crash { return }
+        if input == .Stale { check_old_epoch(run, sut.fault)?; return }
+        let next = event(run, input)?
+        let base = run.fence()
+        if input == .Issue && sut.fault != .IgnoreStaleBase { base.revision = 1 }
+        let update = run.prepare(base, 0, next.clone()) catch { _ => fail verify.Refused {} }
+        let wake = update.wake_at()
+        sut.permission = install(mut run, move update, input, sut.fault)?
+        sut.saved.log.push(move next)
+        sut.saved.state = project(run, sut.saved.log)
+        if wake != run.wake_at() || !history_matches(run, sut.saved.log) { sut.saved.state.phase = .Invalid }
+        if sut.fault == .DropPause && input == .Pause { sut.saved.state.paused_at = 0 }
+        if sut.fault == .Abandon && run.status() == .Cancelling { sut.saved.state.phase = .Cancelled }
+    }
+
+    fn observe(sut: Self) -> State { sut.saved.state }
+}
+
+priv fn output(state: State, input: Input, sut: Machine) -> bool {
+    let id: u64 = match input {
+        .ClaimLeft => 2,
+        .ClaimRight => 3,
+        _ => return sut.permission.is_none(),
+    }
+    let target = plasmaflow.types.Fence { run: RUN, program: PROGRAM, revision: state.revision + 1, epoch: epoch(state) }
+    let expected = plasmaflow.activation.Pending {
+        identity: identity(id, target.revision), operation: lookup(id), dispatch: .Some(target), cancelling: false,
+    }
+    sut.permission == .Some(move expected)
+}
+
+priv fn refine(model: Protocol, graph: verify.Space<State, Input, verify.Exact<Protocol, State>>,
+    fault: Fault) -> verify.Proof<Input> {
+    let spec = verify.spec<Protocol, State, Input>(model)
+    let machine = Machine { fault }
+    spec.try_refine_out(
+        graph, mut machine, .{ name: "parked claims" },
+        { state => state }, { state, input, sut => output(state, input, sut) },
+    )
+}

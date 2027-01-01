@@ -1,0 +1,80 @@
+namespace fanoutproof
+
+priv fn slot(run: plasmaflow.engine.Run, id: u64) -> Slot {
+    let .Some(task) = run.task(id) else {
+        if run.task_info(id).is_some() { return .Queued }
+        return .Idle
+    }
+    if task.dispatch.is_some() || task.cancelling != (run.status() == .Cancelling)
+        || task.identity != identity(id, task.identity.execution) || task.operation != lookup(id) { return .Invalid }
+    .Claimed(task.identity.execution)
+}
+
+priv fn phase(status: plasmaflow.api.Status) -> Phase {
+    match status {
+        .Ready => .Ready,
+        .Waiting => .Waiting,
+        .Cancelling => .Closing,
+        .Cancelled => .Cancelled,
+        _ => .Invalid,
+    }
+}
+
+priv fn scheduled(run: plasmaflow.engine.Run, state: State) -> bool {
+    let queued: Option<u64> = if state.left == .Queued { .Some(2) }
+        else if state.right == .Queued { .Some(3) } else { .None }
+    let parked: Option<u64> = if state.phase == .Waiting { .Some(1) } else { .None }
+    if run.parked_id() != parked || run.paused() != paused(state) { return false }
+    if paused(state) { return run.wake_at().is_none() && run.next_claim().is_none() && !run.drive_ready() }
+    let ready = state.phase == .Waiting && empty(state)
+    let wake = state.phase == .Ready || ready || queued.is_some()
+    let expected: Option<u64> = if wake { .Some(0) } else { .None }
+    run.wake_at() == expected && run.next_claim() == queued && run.drive_ready() == ready
+}
+
+/// Keep both boundaries of a pause. Different interruption
+/// orders can expose the same live slots and must each survive a restart.
+priv fn project(run: plasmaflow.engine.Run, log: Vec<plasmaflow.engine.Event>) -> State {
+    let state = State {
+        revision: run.fence().revision, phase: phase(run.status()),
+        left: slot(run, 2), right: slot(run, 3),
+        answered: run.completed_steps() == 1, transferred: run.fence().epoch == 1,
+    }
+    for index in 0..log.len() {
+        match log[index] {
+            .Control(.Pause) => state.paused_at = index + 2,
+            .Control(.Resume) => state.resumed_at = index + 2,
+            _ => (),
+        }
+    }
+    let expected = plasmaflow.types.Fence { run: RUN, program: PROGRAM, revision: log.len() + 1, epoch: epoch(state) }
+    if run.fence() != expected { return State { phase: .Invalid } }
+    let live: Vec<u64> = []
+    if state.left != .Idle { live.push(2) }
+    if state.right != .Idle { live.push(3) }
+    if !scheduled(run, state) || run.outstanding() != live || run.active_tasks() != live.len()
+        || run.pending().is_some() || run.completed_steps() > 1 { return State { phase: .Invalid } }
+    state
+}
+
+// Position in the accepted event stream determines ordinal independently
+// of the implementation's result vector. A failed sibling withdraws a queued task.
+priv fn expected_answer(log: Vec<plasmaflow.engine.Event>) -> plasmaflow.parallel.Answer {
+    let left: u64 = 0
+    let right: u64 = 0
+    for entry in log {
+        if entry is .Observe { .. } { left = right + 1 }
+        if entry is .Parallel(.Finish { .. }) { right = left + 1 }
+    }
+    let first: plasmaflow.parallel.Completion = if left == 0 {
+        .{ ordinal: 2, outcome: .Stopped(.None) }
+    } else {
+        .{ ordinal: left, outcome: .Value("2") }
+    }
+    .Batch([move first, .{ ordinal: right, outcome: failure() }])
+}
+
+priv fn history_matches(run: plasmaflow.engine.Run, log: Vec<plasmaflow.engine.Event>) -> bool {
+    let .Some(row) = run.history().at(0) else { return run.completed_steps() == 0 }
+    row.step == step() && row.result == .Value(std.json.encode(expected_answer(log)))
+}

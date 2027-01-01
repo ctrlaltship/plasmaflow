@@ -1,0 +1,143 @@
+namespace fanoutproof
+
+// A single two-item batch. Both claims can lose their acknowledgement.
+// The left task succeeds and the right task fails. Either may finish first.
+// Cancellation and crash are available at every prefix allowed by the owner.
+@derive(Copy, Eq, Hash)
+priv enum Phase { Ready, Waiting, Closing, Cancelled, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv enum Slot { Idle, Queued, Claimed(u64), Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv revision: u64 = 1,
+    priv phase: Phase = .Ready,
+    priv left: Slot = .Idle,
+    priv right: Slot = .Idle,
+    priv answered: bool = false,
+    priv transferred: bool = false,
+    priv paused_at: u64 = 0,
+    priv resumed_at: u64 = 0,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Input {
+    Issue, ClaimLeft, LoseLeft, ClaimRight, LoseRight, Confirm, Fail, Cancel, Drive, Crash,
+    Pause, Resume, Transfer, Stale,
+}
+
+priv fn paused(state: State) -> bool {
+    state.phase == .Waiting && state.paused_at != 0 && state.resumed_at == 0
+}
+
+priv fn epoch(state: State) -> u64 { if state.transferred { 1 } else { 0 } }
+
+/// Scope administrative commands to one pause cycle and one owner
+/// replacement while the batch is parked. The engine must still enforce
+/// admission for every claim, drive, reply, cancellation and stale fence.
+priv fn in_scope(state: State, input: Input) -> bool {
+    match input {
+        .Pause => state.phase == .Waiting && state.resumed_at == 0,
+        .Resume => state.phase == .Waiting,
+        .Transfer => state.phase == .Waiting && !state.transferred,
+        .Stale => state.transferred,
+        _ => true,
+    }
+}
+
+priv fn empty(state: State) -> bool { state.left == .Idle && state.right == .Idle }
+
+priv fn withdraw(slot: Slot) -> Slot { if slot == .Queued { .Idle } else { slot } }
+
+priv fn successor(state: State, input: Input) -> Option<State> {
+    if !in_scope(state, input) { return .None }
+    let next = State { revision: state.revision + 1, ..state }
+    match input {
+        .Crash | .Stale => return .Some(state),
+        .Pause => {
+            if paused(state) { return .None }
+            next.paused_at = next.revision
+        },
+        .Resume => {
+            if !paused(state) { return .None }
+            next.resumed_at = next.revision
+        },
+        .Transfer => next.transferred = true,
+        .Issue => {
+            if state.revision != 1 { return .None }
+            next.phase = .Waiting
+            next.left = .Queued
+            next.right = .Queued
+        },
+        .ClaimLeft | .LoseLeft => {
+            if paused(state) || state.left != .Queued { return .None }
+            next.left = .Claimed(next.revision)
+        },
+        .ClaimRight | .LoseRight => {
+            if paused(state) || state.right != .Queued { return .None }
+            next.right = .Claimed(next.revision)
+        },
+        .Confirm => {
+            if !(state.left is .Claimed(_)) { return .None }
+            next.left = .Idle
+        },
+        .Fail => {
+            if !(state.right is .Claimed(_)) { return .None }
+            next.right = .Idle
+            next.left = withdraw(state.left)
+        },
+        .Cancel => {
+            if !(state.phase is .Ready | .Waiting) { return .None }
+            next.left = withdraw(state.left)
+            next.right = withdraw(state.right)
+            next.phase = .Closing
+        },
+        .Drive => {
+            if paused(state) || state.phase != .Waiting || !empty(state) { return .None }
+            next.phase = .Ready
+            next.answered = true
+        },
+    }
+    if next.phase == .Closing && empty(next) { next.phase = .Cancelled }
+    .Some(next)
+}
+
+@derive(Copy)
+priv struct Protocol { controls: bool = false }
+
+priv fn allowed(model: Protocol, state: State, input: Input) -> Option<State> {
+    if !model.controls && input is .Pause | .Resume | .Transfer | .Stale { return .None }
+    successor(state, input)
+}
+
+impl verify.Named<Input> for Protocol {
+    fn action_name(_m: Self, input: Input) -> str { input.name().clone() }
+}
+
+impl verify.Model<State, Input> for Protocol {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(model: Self, state: State, mut out: Vec<Input>) {
+        for input in Input.values() {
+            if allowed(model, state, input).is_some() { out.push(input) }
+        }
+    }
+
+    fn step(model: Self, state: State, input: Input) -> Option<State> { allowed(model, state, input) }
+
+    fn check(_m: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        if state.resumed_at != 0 && (state.paused_at == 0 || state.resumed_at <= state.paused_at) {
+            broken.push(verify.FailureId.invariant("fanout", .Custom("invalid-resume")))
+        }
+        if (state.answered || state.phase == .Cancelled) && !empty(state) {
+            broken.push(verify.FailureId.invariant("fanout", .Custom("premature-result")))
+        }
+        if state.phase == .Closing && (empty(state) || state.left == .Queued || state.right == .Queued) {
+            broken.push(verify.FailureId.invariant("fanout", .Custom("invalid-drain")))
+        }
+        if state.left is .Claimed(revision) && state.right == .Claimed(revision) {
+            broken.push(verify.FailureId.invariant("fanout", .Custom("execution-reuse")))
+        }
+    }
+}

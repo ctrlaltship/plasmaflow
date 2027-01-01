@@ -1009,6 +1009,20 @@ priv fn policy() -> Vec<Rule> {
             caps: ["Clock", "Net", "Random", "Scheduler", "Stdio"],
         },
         .{
+            name: "fanoutproof",
+            path: "integration/fanoutproof",
+            deps: [
+                "plasmaflow.activation",
+                "plasmaflow.api",
+                "plasmaflow.definition",
+                "plasmaflow.engine",
+                "plasmaflow.history",
+                "plasmaflow.parallel",
+                "plasmaflow.types",
+                "verify",
+            ],
+        },
+        .{
             name: "handoffproof",
             path: "integration/handoffproof",
             deps: [
