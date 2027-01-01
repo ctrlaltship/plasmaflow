@@ -79,12 +79,13 @@ priv fn transfer(run: u64, first: Peer, second: Peer, timing: Timing)
     require(final.sends == 1 && final.lookups == 1 && final.attempt == attempt, "duplicate or missing effect")?
 }
 
-priv fn exercise(db: Database, base: u64, first: Peer, second: Peer)
+priv fn exercise(fixture: Fixture, first: Peer, second: Peer)
     needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
+    let base = fixture.base
     try {
         transfer(base, first, second, .Before)?
         transfer(base + 1, first, second, .After)?
-        family(db, base, first, second)?
+        family(fixture, first, second)?
         let prior = inspect(first, base + 1)?
         let current = inspect(second, base + 1)?
         require(prior == current && current.status == .Complete && current.fence.epoch == 2

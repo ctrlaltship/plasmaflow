@@ -26,9 +26,11 @@ priv fn fixture_coordinator(expected: Vec<plasmaflow.coordination.Intent>) -> pl
 
 /// A fresh supervisor serves exactly one child intent. The observer has
 /// no launch grants. The last process replays both runs and the coordinator.
-priv fn supervise(base: u64, stage: Stage, at_ms: u64)
+priv fn supervise(fixture: Fixture, stage: Stage, at_ms: u64)
     needs { plasmaflow.store.Journal } fails { Failure } {
-    if stage == .Verify { return verify_family(base)? }
+    if stage == .Verify { return verify_family(fixture)? }
+    require(fixture.supervision == .Separate, "unexpected standalone supervisor")?
+    let base = fixture.base
     let driver = plasmaflow.dispatch.ChildDriver.new(.None) catch {
         _ => fail Failure { rule: "invalid driver configuration" },
     }
@@ -43,7 +45,8 @@ priv fn supervise(base: u64, stage: Stage, at_ms: u64)
     require(!turn.expired && turn.event == .Some(.Serviced(action)), "wrong supervisor intent")?
 }
 
-priv fn verify_family(base: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+priv fn verify_family(fixture: Fixture) needs { plasmaflow.store.Journal } fails { Failure } {
+    let base = fixture.base
     let owner = handle(batch_run(base))
     let parent = plasmaflow.durable.open(owner) catch { _ => fail Failure { rule: "parent replay" } }
     defer parent.close()
@@ -52,7 +55,8 @@ priv fn verify_family(base: u64) needs { plasmaflow.store.Journal } fails { Fail
     let coordinator = fixture_coordinator([]) catch { _ => fail Failure { rule: "coordinator replay or drain" } }
     require(parent.status() == .Complete && parent.lease().is_none() && parent.fence().epoch == 2,
         "parent did not settle on its replacement lease")?
-    require(child.status() == .Complete && child.lease().is_none() && child.fence().epoch == 2,
-        "child did not settle on its replacement lease")?
+    let epoch: u64 = if fixture.supervision == .Separate { 2 } else { 1 }
+    require(child.status() == .Complete && child.lease().is_none() && child.fence().epoch == epoch,
+        "child did not settle on the expected lease")?
     require(child.parent() == .Some(owner) && coordinator.drained(owner), "lost child binding or unsettled join")?
 }

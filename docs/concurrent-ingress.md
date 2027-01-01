@@ -39,6 +39,18 @@ Inside `serve_network`, install `plasmaflow.server.Queued(move calls)` around li
 
 The [reply channel](../packages/server/transfer.blood) is private to one request. A lost reply after transfer makes a worker request or mutation uncertain. An inspection can be retried. The connection deadline still bounds the reply write. A client timeout cannot withdraw an admitted call, and a slow database call delays everyone waiting for the owner. Bound the service's execution time separately.
 
+### Share the journal with scheduled work
+
+Use [`owner.turn(wait_ms)`](../packages/server/turn.blood) to service at most one call and keep the owner. Pass `.Some(0)` for a poll, a positive number of milliseconds for a bounded wait, or `.None` to wait for input or closure. The wait applies only while the queue is empty.
+
+| Result | Next step |
+| --- | --- |
+| `.Served` | One handler ran. Notify any local projection that may need refreshing. |
+| `.Idle` | The wait expired. Check scheduled work again. |
+| `.Closed` | The queue drained after closure or the scope was cancelled. Leave the loop. |
+
+Use `defer owner.close()` when driving turns yourself. The [two-host example](../integration/replicas/service.blood) runs one [child driver](remote-coordination.md#drive-the-host) turn before every queue turn. It polls the queue between consecutive maintenance steps, so neither queue must drain before the other gets service. The host chooses how to handle denied intents and service errors. On error, close the owner, signal the listener and join it before returning. The listener can otherwise stay in its accept loop.
+
 ## Resource limits and shutdown
 
 - Choose a width from 1 through `plasmaflow.network.MAX_LANES` (64). Any other value fails with `.Invalid`. A width above `std.tasks.Tasks.width()` fails with `.Unavailable`. Both failures consume the listener.
@@ -59,8 +71,8 @@ The returned counters distinguish authenticated replies, including signed refusa
 ## Verification
 
 ```sh
-blood test adapters/network packages/transport integration/networkbench --engine vm --frozen
-blood test adapters/network packages/transport integration/networkbench --engine native --release --frozen
+blood test adapters/network packages/transport packages/server packages/dispatch integration/networkbench --engine vm --frozen
+blood test adapters/network packages/transport packages/server packages/dispatch integration/networkbench --engine native --release --frozen
 BLOOD_THREADS=4 blood run ingresscheck.main --release --frozen
 BLOOD_THREADS=2 blood bench integration/transport --frozen --samples 9 --warmup-ms 100 --min-ms 100 --json
 BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- concurrent
@@ -70,7 +82,7 @@ The [finite check](../adapters/network/lane_tests.blood) compares the lane claim
 
 The [live check](../integration/ingress) holds one silent socket open with a 30-second budget on each adapter. Another peer disconnects immediately. The next client must receive a signed refusal and two worker replies with five-second client budgets. The final handler requests shutdown before sending its reply. A separate pair must enter both handlers before either can finish. Other checks cover invalid width, a pre-cancelled listener, a repeated lane index and cancelling the task scope during socket waits.
 
-The [single-owner check](../integration/ingress/queued.blood) repeats the stalled-peer case using a task-local counter. In the [pressure test](../integration/ingress/pressure.blood), two authenticated clients compete for a queue of one before the owner can start. One must receive a signed refusal. Draining the queue must invoke the handler once. Closing it instead must refuse the remaining call.
+The [single-owner check](../integration/ingress/queued.blood) repeats the stalled-peer case using a task-local counter. In the [pressure test](../integration/ingress/pressure.blood), two authenticated clients compete for a queue of one before the owner can start. One must receive a signed refusal. Draining the queue must invoke the handler once. Closing it instead must refuse the remaining call. A separate [wait check](../integration/ingress/queued.blood) exercises polling, timeouts, closure and cancellation while the queue is empty.
 
 For the cost of serializing dispatch while keeping both lanes active, see the [paired single-owner results](queued-results.md).
 

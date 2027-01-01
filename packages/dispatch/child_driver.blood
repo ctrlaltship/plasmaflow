@@ -5,6 +5,19 @@ pub const MAX_DRIVER_PROGRAMS: u64 = 256
 @derive(Copy, Eq, Show)
 pub enum Next { Now, At(u64), Idle, Stopped }
 
+/// The host clock measures durable deadlines. The channel takes only a
+/// bounded relative delay. A past deadline never blocks an available RPC.
+pub fn Next.wait_ms(next: Next, now: u64) -> Option<u32> {
+    match next {
+        .Now => .Some(0),
+        .At(at) => {
+            if at <= now { return .Some(0) }
+            .Some(std.num.min(at - now, std.u32.MAX.to_u64()).to_u32())
+        },
+        .Idle | .Stopped => .None,
+    }
+}
+
 /// A denied intent remains pending. A refused launch has a durable outcome.
 @derive(Copy, Eq)
 pub enum ChildEvent {

@@ -1,0 +1,34 @@
+namespace plasmaflow.server
+
+/// A timeout is a chance to service other host work. Closed means that
+/// admission ended and the queue drained, or this task was cancelled.
+@derive(Copy, Eq, Show)
+pub enum Turn { Served, Idle, Closed }
+
+priv const NS_PER_MS: u64 = 1000000
+
+priv fn receive(inbox: std.sync.Channel<Forwarded>, wait_ms: Option<u32>)
+    -> Result<Forwarded, std.sync.RecvTimeoutError> {
+    let .Some(delay) = wait_ms else {
+        let request = inbox.recv() catch { std.sync.ChannelClosed {} => return .Err(.Closed) }
+        return .Ok(move request)
+    }
+    if delay > 0 { return inbox.recv_timeout(delay.to_u64() * NS_PER_MS) }
+    match inbox.try_recv() {
+        .Ok(request) => .Ok(move request),
+        .Err(.Empty) => .Err(.Timeout),
+        .Err(.Closed) => .Err(.Closed),
+    }
+}
+
+/// Serve at most one authenticated call. None waits until a call or
+/// closure. Zero polls immediately. The wait never limits handler runtime.
+pub fn Owner.turn(mut owner: Owner, wait_ms: Option<u32> = .None) -> Turn
+    needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers } {
+    if std.tasks.scope_cancelled() { return .Closed }
+    match receive(owner.inbox, wait_ms) {
+        .Err(.Timeout) => .Idle,
+        .Err(.Closed) => .Closed,
+        .Ok(request) => { dispatch_one(move request); .Served },
+    }
+}

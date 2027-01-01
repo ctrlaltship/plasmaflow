@@ -22,8 +22,18 @@ priv enum Stage { Launch, Observe, Verify }
 @derive(Copy, std.Json)
 priv enum Role { Listener(u64), Supervisor { stage: Stage, at_ms: u64 } }
 
+@derive(Copy, Eq, Show, std.Json)
+priv enum Supervision { Separate, Attached }
+
 @derive(std.Json)
-priv struct Job { priv db: Database, priv base: u64, priv role: Role }
+priv struct Fixture {
+    priv db: Database,
+    priv base: u64,
+    priv supervision: Supervision,
+}
+
+@derive(std.Json)
+priv struct Job { priv fixture: Fixture, priv role: Role }
 
 priv const CHILD: str = "--replica"
 priv const READER: u64 = 13

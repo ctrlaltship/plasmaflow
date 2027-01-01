@@ -24,6 +24,9 @@ pub fn main() fails { Failure, plasmaflow.api.Error, std.sys.IoError, testidenti
         plain_stall(registry, secret)?
         tls_stall(registry, secret, bundle)?
         overlap(registry, secret)?
+        deadlines()?
+        cancel_wait(.None)?
+        cancel_wait(.Some(SERVER_MS.to_u32()))?
         queued_stall(secret)?
         pressure(secret, .Drain)?
         pressure(secret, .Close)?

@@ -1,0 +1,25 @@
+namespace replicas
+
+/// One maintenance step and at most one authenticated call per iteration.
+/// A busy listener cannot starve the coordinator. A long intent backlog
+/// cannot monopolize the journal owner either.
+priv fn serve_calls(move owner: plasmaflow.server.Owner, stop: std.tasks.CancelSource,
+    policy: Option<view Vec<plasmaflow.dispatch.Program>>)
+    needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error } {
+    let .Some(routes) = policy else { owner.run(); return }
+    let queue = move owner
+    defer queue.close()
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    defer driver.stop()
+    loop {
+        if stop.is_cancelled() { driver.stop() }
+        let turn = driver.turn(plasmaflow.api.Clock.now_ms(), routes)?
+        if turn.event is .Some(.Denied { .. }) | .Some(.Refused { .. }) { fail .Denied }
+        match queue.turn(turn.next.wait_ms(plasmaflow.api.Clock.now_ms())) {
+            .Served => driver.notify(),
+            .Idle => (),
+            .Closed => return,
+        }
+    }
+}

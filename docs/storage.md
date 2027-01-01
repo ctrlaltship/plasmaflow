@@ -112,7 +112,14 @@ Two transfers change the owner on either side of the final authorization check. 
 
 The [provider](../integration/replicas/workflow.blood) counts each invocation. It reports absence only after the original worker has stopped and no asynchronous delivery remains. Each run must have one lookup, one effect, the expected attempt number, output `42` and no remaining queue entry. Both hosts must return the same terminal view for the second run.
 
-A [parent and child](../integration/replicas/family.blood) then lose both leases. The second worker takes over each run, performs the child operation once and joins its result. Three [fresh supervisor processes](../integration/replicas/supervisor.blood) handle launch, observation without launch grants and final replay. The last process checks both terminal epochs, the parent binding and release of the parent's resources. Each backend requires exactly 54 authenticated replies, including the stale refusals, and three provider effects across the scenarios.
+Each backend runs two independent [parent and child](../integration/replicas/family.blood) scenarios. Both repeat the provider handoffs above. Each pair of hosts must produce exactly three provider effects across its four runs, even with the rejected stale attempts.
+
+| Host policy | Point of takeover | Required outcome | TLS replies |
+| --- | --- | --- | ---: |
+| [Separate supervisors](../integration/replicas/supervisor.blood) | The first worker has claimed both runs. | Fresh processes launch the child, observe without launch grants and replay the result. Both runs finish at epoch 2. | 54 |
+| [Attached driver](../integration/replicas/service.blood) | The first worker has saved the parent's request but has yet to launch the child. | The second listener discovers the intent, launches and observes the child between ordinary worker calls. The parent finishes at epoch 2, the child at epoch 1. | 52 |
+
+A fresh process verifies both terminal leases are clear, the original parent binding remains intact, the coordinator drained the parent's resources and no child intent remains. Both listeners stay online through each takeover. The fixture stops using the first worker and advances the supplied lease clock. The [process interruption checks](#process-interruptions) exercise actual process exits.
 
 The checks run on a single machine with controlled clocks and an in-process provider. The [handoff model](remote-recovery.md) explores delayed packets separately. A remote provider must fence an absent execution before authorizing a replacement.
 

@@ -3,6 +3,7 @@ namespace replicas
 /// Includes both terminal inspections and the rejected stale operations.
 priv const HANDOFF_REPLIES: u64 = 29
 priv const FAMILY_REPLIES: u64 = 25
+priv const CHILD_CLAIM_REPLIES: u64 = 2
 priv const READY_NS: u64 = 20000000000
 priv const READY_LIMIT: u64 = 8192
 priv const EXIT_NS: u64 = 15000000000
@@ -23,25 +24,25 @@ priv fn close_peer(move peer: Peer) {
 
 /// Job arguments contain the role, run IDs and database selector. PostgreSQL
 /// reads its test URL in each host. Each fresh credential crosses one pipe.
-priv fn command(db: Database, base: u64, role: Role) -> std.sys.Command
+priv fn command(fixture: Fixture, role: Role) -> std.sys.Command
     needs { std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command(std.sys.Process.self_path()?)
     std.sys.arg(mut command, CHILD)
-    std.sys.arg(mut command, std.json.encode(Job { db: db.clone(), base, role }))
+    std.sys.arg(mut command, std.json.encode(Job { fixture: fixture.clone(), role }))
     command.timeout_ns = TIMEOUT_SECONDS.to_u64() * 1000000000
     move command
 }
 
-priv fn spawn(db: Database, base: u64, worker: u64) -> std.sys.IoChild
+priv fn spawn(fixture: Fixture, worker: u64) -> std.sys.IoChild
     needs { std.sys.Process } fails { std.sys.IoError } {
-    std.sys.spawn_io(command(db, base, .Listener(worker))?, std.sys.SpawnOptions.piped())?
+    std.sys.spawn_io(command(fixture, .Listener(worker))?, std.sys.SpawnOptions.piped())?
 }
 
 /// Each turn opens its own database connection and starts with an empty
 /// projection. The supervisors communicate only through durable storage.
-priv fn coordinate(db: Database, base: u64, stage: Stage, at_ms: u64)
+priv fn coordinate(fixture: Fixture, stage: Stage, at_ms: u64)
     needs { std.sys.Process } fails { Failure } {
-    let cmd = command(db, base, .Supervisor { stage, at_ms }) catch {
+    let cmd = command(fixture, .Supervisor { stage, at_ms }) catch {
         _ => fail Failure { rule: "supervisor command" },
     }
     let out = std.sys.Process.run_status(cmd) catch { _ => fail Failure { rule: "supervisor process" } }
@@ -104,10 +105,16 @@ priv fn finish(move child: std.sys.IoChild) -> u64 needs { std.sys.Process } fai
 }
 
 priv fn run(db: Database) needs { System, std.sys.Process } fails { Failure, std.sys.IoError } {
-    let base = std.perf.now_ns()
-    let origin = spawn(db, base, PRIMARY)?
-    let rival = spawn(db, base, SECONDARY) catch { reason => { std.sys.IoChild.abort(move origin); fail reason } }
-    check_hosts(db, base, mut origin, mut rival) catch {
+    for supervision in [Supervision.Separate, .Attached] {
+        let fixture = Fixture { db: db.clone(), base: std.perf.now_ns(), supervision }
+        test_pair(fixture)?
+    }
+}
+
+priv fn test_pair(fixture: Fixture) needs { System, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let origin = spawn(fixture, PRIMARY)?
+    let rival = spawn(fixture, SECONDARY) catch { reason => { std.sys.IoChild.abort(move origin); fail reason } }
+    check_hosts(fixture, mut origin, mut rival) catch {
         reason => {
             std.sys.IoChild.abort(move origin)
             std.sys.IoChild.abort(move rival)
@@ -117,11 +124,15 @@ priv fn run(db: Database) needs { System, std.sys.Process } fails { Failure, std
     let a = try finish(move origin)
     let b = try finish(move rival)
     let replies = a? + b?
-    require(replies == HANDOFF_REPLIES + FAMILY_REPLIES, "unexpected worker RPC count $replies")?
-    std.sys.Stdio.write_out("Two hosts passed · $replies TLS replies, three confirmed effects and one owned child\n")?
+    let family = match fixture.supervision {
+        .Separate => FAMILY_REPLIES,
+        .Attached => FAMILY_REPLIES - CHILD_CLAIM_REPLIES,
+    }
+    require(replies == HANDOFF_REPLIES + family, "unexpected worker RPC count $replies")?
+    std.sys.Stdio.write_out("Two hosts passed (${fixture.supervision}) · $replies TLS replies, three confirmed effects and one owned child\n")?
 }
 
-priv fn check_hosts(db: Database, base: u64, mut origin: std.sys.IoChild, mut rival: std.sys.IoChild)
+priv fn check_hosts(fixture: Fixture, mut origin: std.sys.IoChild, mut rival: std.sys.IoChild)
     needs { System, std.sys.Process } fails { Failure } {
     try {
         let first = connect(mut origin, PRIMARY)?
@@ -129,7 +140,7 @@ priv fn check_hosts(db: Database, base: u64, mut origin: std.sys.IoChild, mut ri
         let second = connect(mut rival, SECONDARY)?
         defer close_peer(move second)
         require(first.at_ms + TTL_MS == second.at_ms, "inconsistent host clocks")?
-        exercise(db, base, first, second)?
+        exercise(fixture, first, second)?
     } catch {
         Failure { rule } => fail Failure { rule },
         std.sys.IoError { .. } => fail Failure { rule: "host pipe I/O failed" },

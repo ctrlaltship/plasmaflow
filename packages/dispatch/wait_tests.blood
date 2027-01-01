@@ -1,0 +1,45 @@
+namespace plasmaflow.dispatch
+
+/// A wait must reach a future deadline exactly or use a full interval
+/// while the deadline remains farther away. Compare by addition so this
+/// oracle never shares the implementation's subtraction or narrowing.
+priv fn valid_wait(next: Next, now: u64, delay: Option<u32>) -> bool {
+    match next {
+        .Now => delay == .Some(0),
+        .Idle | .Stopped => delay.is_none(),
+        .At(due) => {
+            let .Some(ms) = delay else { return false }
+            if ms == 0 { return now >= due }
+            if ms.to_u64() > std.u64.MAX - now { return false }
+            let end = now + ms.to_u64()
+            end == due || (end < due && ms == std.u32.MAX)
+        },
+    }
+}
+
+test "relative queue waits match absolute maintenance deadlines across both clock limits" {
+    let interval = std.u32.MAX.to_u64()
+    let last = std.i64.MAX.to_u64()
+    let times = [
+        0u64, 1, 2, interval - 1, interval, interval + 1,
+        last - interval - 1, last - interval, last - 1, last, last + 1,
+        std.u64.MAX - interval, std.u64.MAX - 1, std.u64.MAX,
+    ]
+    let checked = 0u64
+    for now in times {
+        for next in [Next.Now, .Idle, .Stopped] {
+            assert valid_wait(next, now, next.wait_ms(now))
+            checked += 1
+        }
+        for due in times {
+            let next = Next.At(due)
+            assert valid_wait(next, now, next.wait_ms(now))
+            checked += 1
+        }
+    }
+    assert checked == 238
+    assert !valid_wait(.At(interval + 1), 0, .Some(0))
+    assert !valid_wait(.At(last), last - 1, .Some(2))
+    assert !valid_wait(.At(0), std.u64.MAX, .Some(1))
+    assert !valid_wait(.Idle, 0, .Some(0))
+}

@@ -8,7 +8,7 @@ priv struct Ready { priv port: u16, priv ca: str, priv at_ms: u64 }
 
 priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System, std.tasks.Tasks } fails { Failure } {
     try {
-        match job.db {
+        match job.fixture.db {
             .SQLite(path) => {
                 provide { sql.sqlite.Open(path, busy_ms: 10000) } {
                     sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
@@ -34,8 +34,8 @@ priv fn execute(job: Job, stop: std.tasks.CancelSource)
     fails { Failure, sql.Error, plasmaflow.api.Error, std.sys.IoError } {
     provide { plasmaflow.sql.Journal } {
         match job.role {
-            .Listener(worker) => host(job.base, worker, stop)?,
-            .Supervisor { stage, at_ms } => supervise(job.base, stage, at_ms)?,
+            .Listener(worker) => host(job.fixture, worker, stop)?,
+            .Supervisor { stage, at_ms } => supervise(job.fixture, stage, at_ms)?,
         }
     }
 }
@@ -66,10 +66,11 @@ priv fn host_clock(worker: u64) -> u64 needs { plasmaflow.store.Journal } fails 
     if worker == PRIMARY { start } else { start + TTL_MS }
 }
 
-priv fn host(base: u64, worker: u64, stop: std.tasks.CancelSource)
+priv fn host(fixture: Fixture, worker: u64, stop: std.tasks.CancelSource)
     needs { sql.Db, plasmaflow.store.Journal, plasmaflow.store.Queue, std.sys.Net, std.sys.Poll, std.sys.Clock,
         std.sys.Stdio, std.sys.Random, std.tasks.Tasks, tls.Tls }
     fails { sql.Error, plasmaflow.api.Error, std.sys.IoError } {
+    let base = fixture.base
     if worker == PRIMARY { plasmaflow.sql.initialize()? }
     // The second pipe is filled only after the first listener is ready.
     let keys = std.sync.Channel.new<plasmaflow.transport.Registry>(1)
@@ -85,9 +86,12 @@ priv fn host(base: u64, worker: u64, stop: std.tasks.CancelSource)
             launch(base + 1)?
             let _ = plasmaflow.api.Gateway.launch(batch_start(base))?
         }
-        provide { Reader(stop), plasmaflow.dispatch.Registered(programs(base, worker)),
+        let routes = programs(base, worker)
+        provide { Reader(stop), plasmaflow.dispatch.Registered(routes),
             plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: COORDINATOR_BYTES }) } {
-            queued_host(keys, stop, now)?
+            let attached = fixture.supervision == .Attached && worker == SECONDARY
+            let policy: Option<view Vec<plasmaflow.dispatch.Program>> = if attached { .Some(routes) } else { .None }
+            queued_host(keys, stop, now, policy)?
         }
     }
 }

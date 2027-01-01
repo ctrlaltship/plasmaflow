@@ -37,9 +37,7 @@ pub fn Owner.close(move owner: Owner) {
 /// Run on the task that owns the database connection, dispatch cache and
 /// workflow services. No journal state crosses into a network task.
 pub fn Owner.run(move owner: Owner) needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers } {
-    defer owner.close()
-    while !std.tasks.scope_cancelled() {
-        let request = owner.inbox.recv() catch { std.sync.ChannelClosed {} => return }
-        dispatch_one(move request)
-    }
+    let active = move owner
+    defer active.close()
+    while active.turn() == .Served {}
 }

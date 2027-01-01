@@ -60,3 +60,50 @@ priv fn queued_stall(secret: Vec<u8>)
         check_counts(stats.replies, stats.interrupted, stats.rejected)?
     }
 }
+
+/// A timed wait does not stop the owner. Closing admission wakes both
+/// blocking and polling callers without invoking any application code.
+priv fn deadlines() needs { std.sys.Clock } fails { Failure, plasmaflow.api.Error } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let (owner, calls) = plasmaflow.server.bind(1)?
+    defer owner.close()
+    defer calls.release()
+    provide { Closed, Serial(stop) } {
+        if owner.turn(.Some(0)) != .Idle { fail .Admission }
+        let start = std.sys.Clock.now()
+        if owner.turn(.Some(2)) != .Idle { fail .Admission }
+        let elapsed = std.sys.Clock.now() - start
+        if elapsed < 1000000 || elapsed >= JOIN_LIMIT_NS { fail .Shutdown }
+        calls.close()
+        if owner.turn(.Some(0)) != .Closed || owner.turn() != .Closed { fail .Shutdown }
+    }
+}
+
+/// Cancellation must release the journal owner even if the listener
+/// still owns a sending endpoint and no maintenance deadline is due.
+priv fn cancel_wait(wait: Option<u32>) needs { std.tasks.Tasks, std.sys.Clock }
+    fails { Failure, plasmaflow.api.Error } {
+    let closed = std.sync.Atomic.new(false)
+    defer { let _ = std.sync.Atomic.into_inner(move closed) }
+    let start = std.sys.Clock.now()
+    let cancelled = try {
+        with_timeout(std.time.Duration { ns: CANCEL_AFTER_NS }) {
+            closed.store(await_closure(wait)?, .SeqCst)
+        }
+        false
+    } catch {
+        std.tasks.Timeout {} => true,
+        _ => ?,
+    }
+    if !cancelled || !closed.load(.SeqCst) || std.sys.Clock.now() - start >= JOIN_LIMIT_NS { fail .Shutdown }
+}
+
+priv fn await_closure(wait: Option<u32>) -> bool fails { plasmaflow.api.Error } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let (owner, calls) = plasmaflow.server.bind(1)?
+    defer owner.close()
+    defer calls.release()
+    provide { Closed, Serial(stop) } { owner.turn(wait) == .Closed }
+}
