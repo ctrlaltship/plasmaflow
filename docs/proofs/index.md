@@ -26,6 +26,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
 | [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
 | [Worker budget](../../packages/agent/group_drive_tests.blood) | Twelve work conditions, four budget states and both shutdown states | 1 | 96 | 1 |
+| [Child driver](../../integration/remotecoordination/driver_proof.blood) | Two launch intents, grant withdrawal, notification, restart and stop | 14 | 70 | 7 |
 | [Coordinator grants](../../packages/dispatch/grant_proof_tests.blood) | Eight history or registration contexts and 21 proposals | 1 | 168 | 1 |
 | [Coordinator replies](../../packages/agent/coordination_proof_tests.blood) | Three wait phases and eleven acknowledgment classes | 1 | 33 | 1 |
 | [Child result size](../../packages/bridge/join_refinement_tests.blood) | Exact payload boundary, wrong owner and unfinished child | 1 | 12 | 1 |
@@ -131,7 +132,7 @@ The [typed decoder checks](../../packages/codec/canonical_tests.blood) compare 2
 
 The [scheduler](../remote-scheduling.md#check-and-measure) checks 27 states and 189 transitions across three rows and two-row pages. Without progress or notification the number of remaining turns must strictly decrease. The [evidence model](../../packages/agent/evidence_refinement_tests.blood) checks two states and 14 transitions for a single parked fence. The [owner check](../../packages/agent/owner_refinement_tests.blood) exercises 40 combinations of time, renewal responses and notification. The [callback budget](../remote-parallel.md#verify) checks 22 reachable states and 132 transitions with two slots and three available calls. The [turn decision](../remote-parallel.md#when-a-turn-runs-out-of-budget) distinguishes runnable work from an unchanged coordinator wait.
 
-The [host and agent](../remote-coordination.md#check-the-contract) check grants, receipts, owned launches and cancellation independently. The [checked worker](../remote-admission.md) has a distinct boundary for provider evidence. The [SQL interruption suite](../storage.md#process-interruptions) tests process exits. The [two-host contract](../storage.md#two-active-hosts) keeps both servers live during takeover. Combining these results does not prove arbitrary concurrent database histories, network schedules or provider behavior.
+The [host and agent](../remote-coordination.md#check-the-contract) check grants, receipts, owned launches and cancellation independently. The [child driver](../remote-coordination.md#drive-the-host) checks each edge after replaying a shortest path into fresh memory journals. Other paths to the same abstract state need separate evidence. The [checked worker](../remote-admission.md) has a distinct boundary for provider evidence. The [SQL interruption suite](../storage.md#process-interruptions) tests process exits. The [two-host contract](../storage.md#two-active-hosts) keeps both servers live during takeover. Combining these results does not prove arbitrary concurrent database histories, network schedules or provider behavior.
 
 ### Authenticated network boundaries
 

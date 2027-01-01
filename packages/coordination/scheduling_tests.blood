@@ -87,3 +87,13 @@ test "expiry uses a reserved key and honors renewal, equal deadlines and replay 
     restore(mut session, row(late)?)?
     assert session.deadline().is_none() && session.position(successor).is_none()
 }
+
+test "a host never schedules an impossible poll or lock deadline" {
+    let high = std.i64.MAX.to_u64()
+    assert next_probe(10, .None, .None).is_none()
+    assert next_probe(10, .Some(5), .Some(20)) == .Some(15)
+    assert next_probe(10, .Some(20), .Some(15)) == .Some(15)
+    assert next_probe(high - 1, .Some(std.u64.MAX), .None) == .Some(high)
+    assert next_probe(high - 1, .None, .Some(std.u64.MAX)) == .Some(high)
+    assert next_probe(high, .Some(100), .Some(std.u64.MAX)).is_none()
+}

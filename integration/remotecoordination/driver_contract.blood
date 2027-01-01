@@ -1,0 +1,145 @@
+namespace remotecoordinationcheck
+
+/// The fixture has one child. A suffix boundary may require one additional
+/// turn before that child can be visited again.
+priv fn expect_child_turn(mut driver: plasmaflow.dispatch.ChildDriver, programs: Vec<plasmaflow.dispatch.Program>,
+    expected: plasmaflow.dispatch.ChildEvent) needs { plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    let turn = driver.turn(NOW, programs)?
+    if turn.next == .Now && turn.event.is_none() { turn = driver.turn(NOW, programs)? }
+    require(!turn.expired && turn.event == .Some(expected), "unexpected child driver turn")?
+}
+
+priv fn finish_parent(output: str) needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.worker.Operations, plasmaflow.store.Journal } fails { plasmaflow.api.Error, Failure } {
+    let owner = plasmaflow.agent.read(config(), parent())?
+    defer owner.close()
+    require(drive(mut owner)?.reason == .Terminal && owner.state().view.output == .Some(output.clone())
+        && coordinator()?.drained(parent()), "parent did not receive child result")?
+}
+
+priv fn remote_family() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.worker.Operations, plasmaflow.api.Gateway, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    launch_family()?
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    let child = shipment().handle
+    let blocked = plasmaflow.dispatch.ChildEvent.Denied { intent: .Launch(child), reason: .Denied }
+    let missing: Vec<plasmaflow.dispatch.Program> = [program(FIRST)]
+    let allowed: Vec<plasmaflow.dispatch.Program> = [program(FIRST), child_program(SECOND)]
+    let before = coordinator()?.revision()
+    expect_child_turn(mut driver, missing, blocked)?
+    require(driver.turn(NOW, missing)?.next == .Idle && coordinator()?.revision() == before,
+        "denied launch changed state or did not park")?
+    require(driver.turn(NOW, allowed)?.next == .Idle && (try plasmaflow.api.Gateway.inspect(child)) is .Err(.Missing),
+        "idle driver launched without notification")?
+    driver.notify()
+    expect_child_turn(mut driver, allowed, .Serviced(.Launch(child)))?
+    require(plasmaflow.api.Gateway.inspect(child)?.status == .Ready, "server executed child workflow")?
+    ship(SECOND)?
+    driver.notify()
+    expect_child_turn(mut driver, [], .Serviced(.Observe(child)))?
+    finish_parent("43")?
+    driver.stop()
+    driver.notify()
+    require(driver.turn(NOW, allowed)? == .{ next: .Stopped }, "stopped driver accepted work")?
+}
+
+priv fn cut_driver(mut driver: plasmaflow.dispatch.ChildDriver, move point: journalfaults.Point,
+    expected: plasmaflow.api.Error) needs { plasmaflow.store.Journal } fails { Failure } {
+    provide { journalfaults.Interrupt(.Run(shipment().handle.run), move point) } {
+        require((try driver.turn(NOW, programs())) == .Err(expected), "interrupted launch reported success")?
+    }
+    let state = coordinator()?.state(shipment().handle)
+    require(state is .Some(child) && child.phase == .Sending, "lost authorized launch")?
+}
+
+priv fn interrupted_driver() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+    plasmaflow.worker.Operations, plasmaflow.api.Gateway, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    launch_family()?
+    let child = shipment().handle
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    cut_driver(mut driver, .Before, .Unavailable)?
+    driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    expect_child_turn(mut driver, [], .Denied { intent: .Launch(child), reason: .Denied })?
+    require((try plasmaflow.api.Gateway.inspect(child)) is .Err(.Missing), "revoked grant created an unseen start")?
+    driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    cut_driver(mut driver, .After, .UnknownCommit)?
+    cancel_family()?
+    driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    // Fail even duplicate launch attempts. Recovery must use a read.
+    provide { journalfaults.Interrupt(.Run(child.run), .Before) } {
+        expect_child_turn(mut driver, [], .Recovered(child))?
+    }
+    require(plasmaflow.api.Gateway.inspect(child)?.fence.revision == 1, "recovery changed the child")?
+    expect_child_turn(mut driver, [], .Serviced(.Cancel(child)))?
+    expect_child_turn(mut driver, [], .Serviced(.Observe(child)))?
+    let owner = plasmaflow.agent.read(config(), parent())?
+    defer owner.close()
+    require(drive(mut owner)?.reason == .Terminal && owner.state().view.status == .Cancelled
+        && plasmaflow.api.Gateway.inspect(child)?.status == .Cancelled, "cancelled family did not drain")?
+}
+
+priv fn refused_driver() needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+    plasmaflow.worker.Operations, plasmaflow.api.Gateway, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    launch_family()?
+    let start = shipment()
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    cut_driver(mut driver, .Before, .Unavailable)?
+    let _ = plasmaflow.api.Gateway.launch(.{ input: "41", ..start.clone() })?
+    driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    expect_child_turn(mut driver, [], .Denied { intent: .Launch(start.handle), reason: .Denied })?
+    require(coordinator()?.pending() == [.Launch(start.handle)], "mismatched admission acknowledged as a child")?
+    driver.notify()
+    expect_child_turn(mut driver, programs(), .Refused { handle: start.handle, reason: .Conflict })?
+    require(plasmaflow.api.Gateway.inspect(start.handle)?.fence.revision == 1, "refusal mutated another start")?
+    finish_parent("0")?
+}
+
+/// Change the coordinator between every probe. Even a failed low launch
+/// cannot hide the higher run. Other hosts own detached and subject work.
+priv fn changing_intents() needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { plasmaflow.api.Error, plasmaflow.coordination.Error, Failure } {
+    prepare_children()?
+    let owned = later_start()
+    let detached = later_start()
+    detached.handle.run += 1
+    let independent = later_start()
+    independent.handle.run += 2
+    let log = plasmaflow.coordination.open()?
+    let _ = log.submit(.{ key: 4, at_ms: NOW, action: .Spawn(.{
+        parent: .{ handle: parent(), epoch: 0 }, address: "standalone", policy: .Detached, start: detached.clone(),
+    }) })?
+    let _ = log.submit(.{ key: 5, at_ms: NOW, action: .Admit { subject: "dispatch", start: independent.clone() } })?
+    let policy = routes(true)
+    policy[0].coordination[0].children = [shipment(), owned.clone(), detached.clone(), independent.clone()]
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    provide { journalfaults.Interrupt(.Run(shipment().handle.run), .Before) } {
+        require((try driver.turn(NOW, policy)) is .Err(.Unavailable), "first intent was not interrupted")?
+    }
+    for handle in [owned.handle, detached.handle, independent.handle] {
+        log.refresh()?
+        let _ = log.submit(.{ key: handle.run + 10, at_ms: NOW, action: .Advance })?
+        driver.notify()
+        let next = driver.turn(NOW, policy)?
+        let expected: plasmaflow.dispatch.ChildEvent = if handle == owned.handle {
+            .Serviced(.Launch(handle))
+        } else { .Denied { intent: .Launch(handle), reason: .Denied } }
+        require(next.event == .Some(expected), "coordinator changes lost an intent or bypassed ownership")?
+    }
+    require(plasmaflow.api.Gateway.inspect(owned.handle)?.status == .Ready, "later child was starved")?
+    for handle in [shipment().handle, detached.handle, independent.handle] {
+        require((try plasmaflow.api.Gateway.inspect(handle)) is .Err(.Missing), "foreign intent created a run")?
+    }
+}
+
+priv fn check_changing_intents() fails { Failure } {
+    provide { plasmaflow.memory.Journal, plasmaflow.durable.Gateway } {
+        changing_intents() catch {
+            Failure { rule } => fail Failure { rule },
+            _ => fail Failure { rule: "intent scheduling fixture failed" },
+        }
+    }
+}

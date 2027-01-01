@@ -33,3 +33,47 @@ pub fn Session.expire(mut session: Session, at_ms: u64) -> bool
     check_prefix(session, at_ms)?
     expire_due(mut session, at_ms)?
 }
+
+pub fn Intent.handle(intent: Intent) -> plasmaflow.api.Handle {
+    match intent {
+        .Launch(handle) | .Cancel(handle) | .Observe(handle) => handle,
+    }
+}
+
+/// A rejected or interrupted intent still consumes its position in this pass.
+pub fn Session.seek_intent(session: Session, mut cursor: plasmaflow.store.Scan<u64>) -> Option<Intent> {
+    if cursor.done() { return .None }
+    let candidate = session.next_intent(cursor.after() ?? 0)
+    if candidate is .Some(intent) { cursor.advance(intent.handle().run) }
+    else { cursor.finish() }
+    candidate
+}
+
+/// Clock regression is distinct from a concurrent writer winning a journal CAS.
+@derive(Copy, Eq, Show)
+pub struct InvalidClock {}
+
+/// At most one expiry transition per host turn, even when many locks are due.
+pub fn Session.refresh_at(mut session: Session, now_ms: u64) -> bool
+    needs { plasmaflow.store.Journal } fails { Error, InvalidClock } {
+    session.refresh()?
+    if now_ms < session.now() || now_ms > std.i64.MAX.to_u64() { fail InvalidClock {} }
+    if !due(session, now_ms) { return false }
+    session.expire(now_ms)?
+}
+
+/// Compute the next host wake-up within the signed database clock range.
+/// A later coordinator expiry can request one final probe at the horizon.
+/// A host parked at that instant can still receive explicit notifications.
+pub fn next_probe(now_ms: u64, poll_ms: Option<u64>, deadline: Option<u64>) -> Option<u64> {
+    let high = std.i64.MAX.to_u64()
+    let wake = deadline
+    if deadline is .Some(at) && at > high {
+        wake = if now_ms < high { .Some(high) } else { .None }
+    }
+    if poll_ms is .Some(delay) && now_ms < high {
+        let poll = now_ms + std.num.min(delay, high - now_ms)
+        wake = .Some(std.num.min(poll, wake ?? poll))
+    }
+    wake
+}

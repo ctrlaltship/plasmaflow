@@ -21,5 +21,6 @@ Package {
         Dep { name: "plasmaflow.transport" }
         Dep { name: "plasmaflow.types" }
         Dep { name: "plasmaflow.worker" }
+        Dep { name: "verify", source: .Blood }
     ]
 }

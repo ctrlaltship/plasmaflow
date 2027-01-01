@@ -1,0 +1,28 @@
+namespace plasmaflow.store
+
+/// An exclusive cursor survives notifications until its current suffix ends.
+/// Always consume a selected key, even if dispatch or authorization fails.
+@derive(Copy, Eq)
+pub struct Scan<K> {
+    priv after: Option<K> = .None,
+    priv changed: bool = false,
+    priv done: bool = false,
+}
+
+pub fn Scan.new<K>() -> Scan<K> { Scan<K> {} }
+pub fn Scan.after<K: Copy>(scan: Scan<K>) -> Option<K> { scan.after }
+pub fn Scan.done<K>(scan: Scan<K>) -> bool { scan.done }
+
+pub fn Scan.notify<K>(mut scan: Scan<K>) {
+    scan.done = false
+    scan.changed = scan.after.is_some()
+}
+
+pub fn Scan.advance<K>(mut scan: Scan<K>, move key: K) { scan.after = .Some(move key) }
+
+/// An interrupted suffix requires one full pass before declaring quiet.
+pub fn Scan.finish<K>(mut scan: Scan<K>) {
+    scan.after = .None
+    scan.done = !scan.changed
+    scan.changed = false
+}

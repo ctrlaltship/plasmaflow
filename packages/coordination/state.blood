@@ -117,9 +117,14 @@ pub fn Session.read(session: Session, owner: Owner, scope: Scope, name: str) -> 
 }
 
 pub fn Session.state(session: Session, handle: plasmaflow.api.Handle) -> Option<State> {
+    let .Some(state) = session.state_view(handle) else { return .None }
+    .Some(state.to_owned())
+}
+
+pub fn Session.state_view(session: Session, handle: plasmaflow.api.Handle) -> Option<view State> {
     let .Some(run) = session.runs.get_view(handle.run) else { return .None }
     if run.state.owner.handle != handle { return .None }
-    .Some(run.state.clone())
+    .Some(run.state)
 }
 
 pub fn Session.child(session: Session, parent: plasmaflow.api.Handle, address: str) -> Option<plasmaflow.api.Handle> {
@@ -179,9 +184,19 @@ pub fn Session.pending(session: Session) -> Vec<Intent> {
 
 /// Only queued and unresolved launch intents retain their payload in the active projection.
 pub fn Session.start_request(session: Session, handle: plasmaflow.api.Handle) -> Option<plasmaflow.api.Start> {
+    let .Some(start) = session.start_view(handle) else { return .None }
+    .Some(start.to_owned())
+}
+
+pub fn Session.start_view(session: Session, handle: plasmaflow.api.Handle) -> Option<view plasmaflow.api.Start> {
     let .Some(run) = session.runs.get_view(handle.run) else { return .None }
     if run.state.owner.handle != handle { return .None }
-    run.request.clone()
+    start_for(run)
+}
+
+priv fn start_for(run: Run) -> Option<view plasmaflow.api.Start> {
+    if run.request is .Some(start) { return .Some(start) }
+    .None
 }
 
 @derive(Copy, Eq, std.Json)

@@ -38,8 +38,12 @@ priv fn registered(programs: Vec<Program>, worker: u64, start: plasmaflow.api.St
     -> view Program from { programs } fails { plasmaflow.api.Error } {
     if start.profile != .General || start.limits.manual_retries.is_some() { fail .Denied }
     let program = find(programs, worker, start.handle.program)?
-    if program.workflow != start.workflow || program.version != start.version { fail .WrongVersion }
+    if !matches_pin(program, start) { fail .WrongVersion }
     program
+}
+
+priv fn matches_pin(program: Program, start: plasmaflow.api.Start) -> bool {
+    program.program == start.handle.program && program.workflow == start.workflow && program.version == start.version
 }
 
 priv fn permitted(registered: Program, operation: plasmaflow.definition.Operation) fails { plasmaflow.api.Error } {

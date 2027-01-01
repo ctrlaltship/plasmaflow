@@ -62,11 +62,47 @@ sequenceDiagram
 ```
 
 1. Call `agent.drive` on a claimed session. A `.Request` or `.Closing` state takes priority over new work. A pending turn returns `.Blocked` without spending another activation. Allow a later turn after the host advances a child or frees a lock. A spent budget can return `.Yielded` with the request already committed.
-2. Run a trusted [child dispatcher](coordination.md#driving-the-host) under the same journal and gateway. It owns launch, cancellation and observation. Call `session.next_intent` and `session.dispatch` in bounded passes. A parent result remains private until every owned child settles. An authorized launch whose response was lost must be reconciled before cancellation can finish.
+2. Run the trusted [child driver](#drive-the-host) under the same journal as the endpoint. It owns launch, cancellation, observation and lock expiry. A parent result remains private until every owned child settles. An authorized launch whose response was lost must be reconciled before cancellation can finish.
 3. Keep the worker lease live while a protected body is suspended. Renew it before expiry. Releasing or reclaiming a lease changes the epoch and revokes old lock slots. A replacement can resume a child join. A replacement inside a lost critical section must stop and let the host cancel or recover the run under an explicit policy.
 4. Discard a session after a lost response. Use `agent.read` under a live lease or claim again when eligible. A repeated coordinator turn for the same parent and ordinal resolves the recorded operation. The two journals commit separately. Recovery handles a durable coordinator result whose parent acknowledgment still needs to commit.
 
 The [task protocol](../packages/tasks/tasks.blood) carries the exact run fence in `Coordinate(expected)` and `Confirm(expected)`. Uncoordinated state omits the optional coordination field. A pending reply must preserve the whole parent state apart from the sampled host clock. A resolved request adds one completed step. A resolved closure publishes a terminal result without adding a step. Neither reply grants a provider call.
+
+## Drive the host
+
+Use [`dispatch.ChildDriver`](../packages/dispatch/child_driver.blood) beside the worker endpoint. A driver belongs to one append-only journal namespace. It needs only `store.Journal`, and the two workflow callbacks stay in [separate worker sessions](../integration/remotecoordination/driver_contract.blood).
+
+```blood
+let destination = plasmaflow.dispatch.Program {
+    worker: 12, program: 102, workflow: "ship", version: "v1",
+}
+let programs: Vec<plasmaflow.dispatch.Program> = [parent, destination]
+let driver = plasmaflow.dispatch.ChildDriver.new(.Some(1000))?
+let turn = driver.turn(now_ms, programs)?
+```
+
+Supply trusted, nondecreasing Unix milliseconds in the signed 64-bit range and the same live registration snapshot used by `dispatch.Registered`. The driver caps scheduled wake-ups at the last representable instant. At that instant an idle driver can still receive explicit notifications. Each active turn refreshes the projection, expires due lock holders and waiters in one transition and services at most one intent. The bound counts decisions. Cold recovery folds the coordinator history and an observation may replay the child journal. The driver keeps its own projection for the life of the instance. It retains no connection or launch permission. The endpoint cache budget applies to the endpoint only.
+
+| `turn.next` | Host response |
+| --- | --- |
+| `.Now` | Schedule another bounded turn. |
+| `.At(ms)` | Wake at the earlier lock deadline or polling deadline. |
+| `.Idle` | Wait for notification. Passing `.None` to the constructor disables periodic polling. |
+| `.Stopped` | Release the driver. This instance cannot resume. |
+
+Call `driver.notify()` after child completion, parent requests, grant changes or other external writes. It breaks a wait and preserves the exclusive run cursor. A denied or interrupted low-numbered row cannot keep the driver from considering the next run. After an interrupted pass the driver revisits the skipped prefix before parking. Call `driver.stop()` at shutdown. Cancellation remains a separate durable request. A new driver starts at the beginning and reconstructs its projection from the journal. Keep the instance alive between turns so that repeated low-numbered arrivals cannot starve later work.
+
+The driver accepts up to 256 program registrations. It does not retain them across turns. Only an owned child may launch. The host matches an eligible parent registration against its stored start, requires the full child grant for that parent run and checks an independently registered destination. The selected worker and program pairs must be unique. Replacement registrations may take over these roles. Finite, detached and subject launches are outside this driver's admission policy.
+
+| `turn.event` | Meaning |
+| --- | --- |
+| `.None` | No intent selected. `turn.expired` separately records lock expiry. |
+| `.Serviced(intent)` | The gateway handled one authorized launch, cancellation or observation. The child can still be active. |
+| `.Denied { intent, reason }` | The host withheld the request. The intent stays pending for a later authorized turn. |
+| `.Refused { handle, reason }` | The gateway declined a launch conclusively. The coordinator saved the rejection. |
+| `.Recovered(handle)` | A previously authorized launch already committed. Recovery verified its original start without sending another request. |
+
+If a turn fails, handle the reported error and retry from the same journal. The cursor moves ahead of a failing row. A lost reply can leave the launch in `.Sending`. With a live grant the gateway deduplicates an identical start. After revocation, recovery reads the original admission and checks every field against the coordinator request. A missing or mismatched start does not authorize creation or acknowledgment. The launch remains pending because an earlier request could still arrive. Registered authority can resolve it on a later pass. Observation and cancellation of an existing owned child can finish after grant withdrawal.
 
 ## Admit an owned child
 
@@ -108,13 +144,27 @@ blood bench packages/dispatch --frozen --samples 9 --warmup-ms 100 --min-ms 100
 | [Host grants](../packages/dispatch/grant_proof_tests.blood) | 8 prepared history or policy contexts × 21 proposals, 168 edges | Transfer a ticket, resurrect a released ticket, substitute child input, ignore revocation |
 | [Worker acknowledgments](../packages/agent/coordination_proof_tests.blood) | 3 wait phases × 11 responses, 33 edges | Trust a grant, accept changed ownership, assume a lost response succeeded |
 | [Child ownership](../packages/coordination/child_refinement_tests.blood) | 14 states, 30 edges, depth 6 | Close early, admit before launch, ignore cancellation, lose the known parent |
+| [Child driver](../integration/remotecoordination/driver_proof.blood) | 14 states, 70 edges, exploration depth 7 | Lose position on notification, ignore revocation, ignore shutdown, forget a child on restart |
 | [Provider handoff](../integration/handoffproof) | 231 states, 1,408 edges, depth 7 | Send twice, replay a read, send after replacement, guess absence, ignore provider fencing |
 
-Each check requires an exhausted graph, production correspondence and a detected violation for every mutant. The first two use one-state graphs at depth one. Arbitrary histories, journal isolation, network failures and scheduler fairness need separate evidence. The [underlying coordinator checks](coordination.md#evidence-and-bounds) cover ticket and child transitions.
+Each check requires an exhausted graph, production correspondence and a detected violation for every mutant. The first two use one-state graphs at depth one. The [driver model](../integration/remotecoordination/driver_model.blood) covers two children and five actions. It checks every edge from its shortest prefix against fresh real memory journals. The longest prefix is six actions. This reset-based check does not exhaust every concrete history for an abstract state. Arbitrary histories, journal isolation, network failures and scheduler fairness need separate evidence. The [underlying coordinator checks](coordination.md#evidence-and-bounds) cover ticket and child transitions.
 
 The [authenticated loopback exercise](../integration/agent/coordination.blood) drops a successful lock acknowledgment, restores the worker and checks the protected write and child withdrawal. The [native contract](../integration/remotecoordination) covers both dispatch hosts, grant revocation, unauthorized proposals, interruption on either journal, a lost authorized launch, cancellation, a contended acquisition across renewal, explicit handoff, lease loss and lock expiry before provider dispatch. A [plain child workflow](../integration/remotecoordination/managed.blood) exercises unacknowledged starts, older leases and an independent lease acquired before the parent registered its child. The [pre-send tests](../integration/remotecoordination/child_fences.blood) interrupt a fresh grant with cancellation or owner replacement, withhold the coordinator from a cold host and check that a retry cannot advance the run after cancellation.
 
 A [transfer interruption](../integration/remotecoordination/leases.blood) checks both sides of a lease change. If the run append fails before committing, the next holder sees the original refusal. If the lease has advanced but updating the coordinator fails, the host returns `.UnknownCommit`. Inspect the current lease before deciding whether to retry. The scheduler must never skip a committed takeover as a lost race.
+
+The [driver contract](../integration/remotecoordination/driver_contract.blood) uses one worker for the parent and another for the child. It interrupts launches before and after the child commit, revokes authorization, attempts recovery against a different input, and keeps changing the coordinator between probes. It checks that an interrupted low-numbered launch leaves later work reachable and that matching registrations cannot launch detached or subject work. The [deadline case](../integration/remotecoordination/driver_expiry.blood) expires a lock, checks FIFO promotion, rejects a backwards clock and observes the return to polling.
+
+### Child observation benchmark
+
+The [driver benchmark](../integration/remotecoordination/driver_bench.blood) compares the bounded host turn with a direct coordinator refresh, seek and dispatch. Nine running children share one memory-backed journal. The first observation warms both paths. Each of 21 alternating pairs measures the remaining eight observations. The exercise checks the order, event, coordinator revision and each child revision. Blood 0.0.28 in release mode on a shared Apple M4 Pro measured these per-observation costs.
+
+| Host path | Median | p95 | Median allocations | Median allocated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Manual | 1.942 µs | 2.010 µs | 6 | 2,176 |
+| Child driver | 1.989 µs | 2.020 µs | 6 | 2,176 |
+
+These timings exclude cold recovery, launch admission, worker execution, database I/O and network latency.
 
 ### Ordinary dispatch benchmark
 

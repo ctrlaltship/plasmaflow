@@ -1,11 +1,5 @@
 namespace plasmaflow.supervisor
 
-priv fn target(intent: plasmaflow.coordination.Intent) -> plasmaflow.api.Handle {
-    match intent {
-        .Launch(handle) | .Cancel(handle) | .Observe(handle) => handle,
-    }
-}
-
 priv fn registration(programs: Vec<Program>, program: u64) -> Option<view Program> {
     for entry in programs {
         if entry.binding.program == program { return .Some(entry) }
@@ -16,34 +10,27 @@ priv fn registration(programs: Vec<Program>, program: u64) -> Option<view Progra
 priv fn permitted(coordinator: plasmaflow.coordination.Session, program: Program,
     intent: plasmaflow.coordination.Intent, placement: Option<Placement>) -> bool
     needs { plasmaflow.store.Journal } fails { Error } {
-    let handle = target(intent)
+    let handle = intent.handle()
     if intent is .Launch(_) {
-        let .Some(request) = coordinator.start_request(handle) else { fail .Coordinator(.Corrupt) }
+        let .Some(request) = coordinator.start_view(handle) else { fail .Coordinator(.Corrupt) }
         return resolve(program, request, placement).is_some()
     }
     // Validate the immutable start without folding the entire history twice.
     // The coordinator's gateway reads the authoritative current status.
-    let row = plasmaflow.store.Journal.lookup(handle.run, 0) catch { reason => fail .Storage(reason) }
-    let .Some(start) = row else { fail .Coordinator(.Corrupt) }
-    let session = plasmaflow.durable.restore_start(handle, start) catch {
+    let found = plasmaflow.durable.find_start(handle) catch {
+        plasmaflow.durable.Error.Storage(reason) => fail .Storage(reason),
         error => fail .Run(plasmaflow.durable.public_error(error)),
     }
-    defer session.close()
-    resolve(program, session.start_request(), placement).is_some()
+    let .Some(start) = found else { fail .Coordinator(.Corrupt) }
+    resolve(program, start, placement).is_some()
 }
 
 /// Advance the scan even when a registration is absent or not currently
 /// authorized. Only the coordinator can launch, inspect or cancel an intent.
 priv fn service_intent(mut host: Host, placement: Option<Placement>)
     needs { plasmaflow.store.Journal } fails { Error } {
-    if host.schedule.intent.done { return }
-    let after = host.schedule.intent.after ?? 0
-    let .Some(intent) = host.coordinator.next_intent(after) else {
-        finish(mut host.schedule.intent)
-        return
-    }
-    let handle = target(intent)
-    host.schedule.intent.after = .Some(handle.run)
+    let .Some(intent) = host.coordinator.seek_intent(mut host.schedule.intent) else { return }
+    let handle = intent.handle()
     let .Some(program) = registration(host.programs, handle.program) else { return }
     if !permitted(host.coordinator, program, intent, placement)? { return }
     provide { plasmaflow.durable.Gateway } {

@@ -1,0 +1,34 @@
+namespace remotecoordinationcheck
+
+priv fn reserve_slot(mut session: plasmaflow.coordination.Session, run: u64, expiry: u64)
+    -> plasmaflow.coordination.Token needs { plasmaflow.store.Journal } fails { Failure } {
+    let owner = plasmaflow.coordination.Owner { handle: .{ run, program: 107 }, epoch: 0 }
+    let claim = plasmaflow.coordination.Claim { owner, scope: .Shared, name: INVENTORY, expires_ms: expiry }
+    let ack = session.submit(.{ key: run, at_ms: NOW, action: .Acquire(move claim) }) catch {
+        error => fail Failure { rule: "cannot seed lease ($error)" },
+    }
+    plasmaflow.coordination.Token { owner, ticket: ack.revision }
+}
+
+priv fn deadline_driver() needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error, Failure } {
+    let session = coordinator()?
+    let first = reserve_slot(mut session, 1, INITIAL_MS)?
+    let second = reserve_slot(mut session, 2, EXTENDED_MS)?
+    require(session.position(first) == .Some(.Held) && session.position(second) == .Some(.Waiting),
+        "driver deadline fixture did not contend")?
+    let invalid = plasmaflow.dispatch.ChildDriver.new(.None)?
+    require((try invalid.turn(NOW - 1, [])) is .Err(.Invalid), "coordinator clock moved backwards")?
+    let oversized = Vec.filled(plasmaflow.dispatch.MAX_DRIVER_PROGRAMS + 1, child_program(SECOND))
+    require((try invalid.turn(NOW, oversized)) is .Err(.Limit), "unbounded registration scan")?
+    let driver = plasmaflow.dispatch.ChildDriver.new(.Some(200))?
+    require(driver.turn(NOW, [])?.next == .At(INITIAL_MS), "lock deadline lost to polling interval")?
+    require(driver.turn(INITIAL_MS - 1, [])? == .{ next: .At(INITIAL_MS) }, "early turn expired a lock")?
+    require(driver.turn(INITIAL_MS, [])?.expired, "first deadline did not advance")?
+    let promoted = coordinator()?
+    require(promoted.revision() == session.revision() + 1 && promoted.position(first).is_none()
+        && promoted.position(second) == .Some(.Held), "driver bypassed FIFO promotion")?
+    require(driver.turn(INITIAL_MS, [])?.next == .At(EXTENDED_MS), "second deadline was lost")?
+    require((try driver.turn(NOW, [])) is .Err(.Invalid), "host clock moved backwards")?
+    require(driver.turn(EXTENDED_MS, [])?.expired, "second deadline did not advance")?
+    require(driver.turn(EXTENDED_MS, [])?.next == .At(EXTENDED_MS + 200), "idle poll was not restored")?
+}

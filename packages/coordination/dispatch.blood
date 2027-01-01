@@ -63,3 +63,21 @@ pub fn Session.dispatch(mut session: Session, handle: plasmaflow.api.Handle, at_
     let .Some(current) = session.runs.get_view(handle.run) else { fail .Corrupt }
     intent(current)
 }
+
+/// Reconcile a lost launch acknowledgment using only a committed, validated
+/// first row. No caller-supplied receipt or gateway can create a run here.
+pub fn Session.recover_launch(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64) -> bool
+    needs { plasmaflow.store.Journal } fails { Error } {
+    check_prefix(session, at_ms)?
+    require_phase(session, handle, .Sending)?
+    let .Some(run) = session.runs.get_view(handle.run) else { fail .Missing }
+    let .Some(expected) = run.request else { fail .Corrupt }
+    let found = plasmaflow.durable.find_start(handle) catch {
+        error => fail .Gateway(plasmaflow.durable.public_error(error)),
+    }
+    let .Some(start) = found else { return false }
+    if start != expected { return false }
+    let fence = plasmaflow.types.Fence { run: handle.run, program: handle.program, revision: 1 }
+    record(mut session, at_ms, .Launched(fence))?
+    true
+}

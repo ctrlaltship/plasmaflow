@@ -1052,6 +1052,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.transport",
                 "plasmaflow.types",
                 "plasmaflow.worker",
+                "verify",
             ],
             caps: ["Clock", "Stdio"],
         },

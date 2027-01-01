@@ -38,10 +38,9 @@ pub fn Host.next(host: Host) -> Next { host.schedule.next }
 
 priv fn refresh(mut coordinator: plasmaflow.coordination.Session, now_ms: u64)
     needs { plasmaflow.store.Journal } fails { Error } {
-    coordinator.refresh() catch { reason => fail .Coordinator(reason) }
-    if coordinator.now() > now_ms { fail .Clock }
-    if coordinator.deadline() is .Some(due) && due <= now_ms {
-        let _ = coordinator.expire(now_ms) catch { reason => fail .Coordinator(reason) }
+    let _ = coordinator.refresh_at(now_ms) catch {
+        plasmaflow.coordination.InvalidClock {} => fail .Clock,
+        reason => fail .Coordinator(reason),
     }
 }
 

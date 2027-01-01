@@ -1,0 +1,82 @@
+namespace plasmaflow.dispatch
+
+pub const MAX_DRIVER_PROGRAMS: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum Next { Now, At(u64), Idle, Stopped }
+
+/// A denied intent remains pending. A refused launch has a durable outcome.
+@derive(Copy, Eq)
+pub enum ChildEvent {
+    Serviced(plasmaflow.coordination.Intent),
+    Recovered(plasmaflow.api.Handle),
+    Denied { intent: plasmaflow.coordination.Intent, reason: plasmaflow.api.Error },
+    Refused { handle: plasmaflow.api.Handle, reason: plasmaflow.api.Error },
+}
+
+@derive(Eq)
+pub struct ChildTurn {
+    pub next: Next,
+    pub expired: bool = false,
+    pub event: Option<ChildEvent> = .None,
+}
+
+/// A disposable host-side projection and scan. No execution callback, queue,
+/// worker identity, launch grant or journal connection lives in this driver.
+pub struct ChildDriver {
+    priv coordinator: plasmaflow.coordination.Session,
+    priv scan: plasmaflow.store.Scan<u64>,
+    priv poll_ms: Option<u64>,
+    priv now_ms: u64 = 0,
+    priv next: Next = .Now,
+}
+
+pub fn ChildDriver.new(poll_ms: Option<u64> = .Some(1000)) -> ChildDriver fails { plasmaflow.api.Error } {
+    if poll_ms is .Some(delay) && (delay == 0 || delay > std.i64.MAX.to_u64()) { fail .Invalid }
+    ChildDriver { coordinator: plasmaflow.coordination.Session.new(), scan: plasmaflow.store.Scan.new<u64>(), poll_ms }
+}
+
+pub fn ChildDriver.next(driver: ChildDriver) -> Next { driver.next }
+
+pub fn ChildDriver.notify(mut driver: ChildDriver) {
+    if driver.next == .Stopped { return }
+    driver.scan.notify()
+    driver.next = .Now
+}
+
+pub fn ChildDriver.stop(mut driver: ChildDriver) { driver.next = .Stopped }
+
+priv fn rest(mut driver: ChildDriver) {
+    if !driver.scan.done() { return }
+    let due = plasmaflow.coordination.next_probe(driver.now_ms, driver.poll_ms, driver.coordinator.deadline())
+    driver.next = if due is .Some(at) { .At(at) } else { .Idle }
+}
+
+/// Service at most one expiry transition and one owned intent. The caller
+/// supplies trusted time and a current registration snapshot for each turn.
+pub fn ChildDriver.turn(mut driver: ChildDriver, now_ms: u64, programs: Vec<Program>) -> ChildTurn
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    if driver.next == .Stopped { return .{ next: .Stopped } }
+    if now_ms < driver.now_ms || now_ms > std.i64.MAX.to_u64() { fail .Invalid }
+    if programs.len() > MAX_DRIVER_PROGRAMS { fail .Limit }
+    driver.now_ms = now_ms
+    if driver.next is .At(at) && now_ms >= at { driver.notify() }
+    if driver.next != .Now { return .{ next: driver.next } }
+    errdefer driver.notify()
+    let before = driver.coordinator.revision()
+    let expired = driver.coordinator.refresh_at(now_ms) catch {
+        plasmaflow.coordination.InvalidClock {} => fail .Invalid,
+        error => fail plasmaflow.bridge.coordination_error(error),
+    }
+    // A changed suffix can promote work behind an existing cursor. Refresh
+    // before selection so a cold scan never repeats its first pass.
+    let ready = driver.coordinator.revision()
+    if ready != before { driver.scan.notify() }
+    let event: Option<ChildEvent> = .None
+    if driver.coordinator.seek_intent(mut driver.scan) is .Some(intent) {
+        event = .Some(dispatch_child(mut driver.coordinator, programs, intent, now_ms)?)
+    }
+    if ready != driver.coordinator.revision() { driver.notify() }
+    else { rest(mut driver) }
+    ChildTurn { next: driver.next, expired, event }
+}

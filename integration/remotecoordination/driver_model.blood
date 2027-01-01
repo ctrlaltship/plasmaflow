@@ -1,0 +1,76 @@
+namespace remotecoordinationcheck
+
+/// The first child is always denied. The later child may launch only on
+/// a permitted probe. Neither child vanishes while the host scans.
+@derive(Copy, Eq, Hash)
+priv enum Visit { First, Later, RevisitLater, End, RevisitEnd, Idle, Stopped }
+
+@derive(Copy, Eq, Hash)
+priv struct DriverState { priv visit: Visit = .First, priv running: bool = false, priv invalid: bool = false }
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum DriverAction { Granted, Revoked, Notify, Stop, Restart }
+
+@derive(Copy)
+priv struct DriverModel {}
+
+impl verify.Named<DriverAction> for DriverModel {
+    fn action_name(_model: Self, action: DriverAction) -> str { action.name().clone() }
+}
+
+priv fn notified(visit: Visit) -> Visit {
+    match visit {
+        .Later => .RevisitLater,
+        .End => .RevisitEnd,
+        .Idle => .First,
+        _ => visit,
+    }
+}
+
+priv fn probe(state: DriverState, allow: bool) -> DriverState {
+    match state.visit {
+        .First => .{ visit: .Later, ..state },
+        .Later | .RevisitLater => {
+            let changed = state.visit == .RevisitLater || (allow && !state.running)
+            .{ visit: if changed { .RevisitEnd } else { .End }, running: state.running || allow }
+        },
+        .RevisitEnd => .{ visit: .First, ..state },
+        .End => .{ visit: .Idle, ..state },
+        .Idle | .Stopped => state,
+    }
+}
+
+impl verify.Model<DriverState, DriverAction> for DriverModel {
+    fn init(_model: Self, mut out: Vec<DriverState>) { out.push(DriverState {}) }
+    fn actions(_model: Self, _state: DriverState, mut out: Vec<DriverAction>) {
+        for action in DriverAction.values() { out.push(action) }
+    }
+    fn step(_model: Self, state: DriverState, action: DriverAction) -> Option<DriverState> {
+        .Some(match action {
+            .Granted | .Revoked => probe(state, action == .Granted),
+            .Stop => .{ visit: .Stopped, ..state },
+            .Notify => .{ visit: notified(state.visit), ..state },
+            .Restart => .{ visit: .First, ..state },
+        })
+    }
+    fn check(_model: Self, state: DriverState, mut broken: Vec<verify.FailureId>) {
+        if state.invalid { broken.push(verify.FailureId.invariant("child host", .Custom("invalid launch"))) }
+        if state.visit == .Stopped && notified(state.visit) != .Stopped {
+            broken.push(verify.FailureId.invariant("child host", .Custom("notify after stop")))
+        }
+    }
+}
+
+priv fn expected_event(state: DriverState, action: DriverAction) -> Option<plasmaflow.dispatch.ChildEvent> {
+    if !(action is .Granted | .Revoked) { return .None }
+    let later = later_start().handle
+    match state.visit {
+        .First => .Some(.Denied { intent: .Launch(shipment().handle), reason: .Denied }),
+        .Later | .RevisitLater => {
+            if state.running { return .Some(.Serviced(.Observe(later))) }
+            if action == .Granted { return .Some(.Serviced(.Launch(later))) }
+            .Some(.Denied { intent: .Launch(later), reason: .Denied })
+        },
+        _ => .None,
+    }
+}

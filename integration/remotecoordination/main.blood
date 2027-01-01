@@ -4,6 +4,7 @@ namespace remotecoordinationcheck
 priv enum Scenario {
     DirectHost, CachedHost, Closing, Withdraw, Cancel, Denied, Interrupt, Replacement, Expiry, Contention, LeaseLoss, TransferCut,
     InterruptedChild, LegacyChild, AdoptedChild, MissingParent, ChildCancelled, ChildReplaced, ChildConfirmed,
+    DriverAgents, DriverCut, DriverRefusal, DriverExpiry,
 }
 
 priv fn exercise(scenario: Scenario) fails { plasmaflow.api.Error, Failure } {
@@ -33,6 +34,10 @@ priv fn exercise(scenario: Scenario) fails { plasmaflow.api.Error, Failure } {
                     .ChildCancelled => before_child_send(.Cancel)?,
                     .ChildReplaced => before_child_send(.Replace)?,
                     .ChildConfirmed => conclusive_child()?,
+                    .DriverAgents => remote_family()?,
+                    .DriverCut => interrupted_driver()?,
+                    .DriverRefusal => refused_driver()?,
+                    .DriverExpiry => deadline_driver()?,
                 }
             }
         }
@@ -49,6 +54,12 @@ priv fn exercise(scenario: Scenario) fails { plasmaflow.api.Error, Failure } {
 
 pub fn main() fails { Failure, std.sys.IoError } {
     provide { std.sys.Host } {
+        verify_driver() catch {
+            Failure { rule } => {
+                std.sys.Stdio.eprintln("Child driver check failed ($rule)")
+                fail Failure { rule }
+            },
+        }
         for scenario in Scenario.values() {
             exercise(scenario) catch {
                 Failure { rule } => {
@@ -71,6 +82,12 @@ pub fn main() fails { Failure, std.sys.IoError } {
             error => fail Failure { rule: "benchmark failed ($error)" },
         }
         std.sys.Stdio.write_out(std.json.encode(result))?
+        std.sys.Stdio.write_out("\n")?
+        let timings = benchmark_driver() catch {
+            Failure { rule } => fail Failure { rule },
+            error => fail Failure { rule: "driver benchmark failed ($error)" },
+        }
+        std.sys.Stdio.write_out(std.json.encode(timings))?
         std.sys.Stdio.write_out("\n")?
     }
 }

@@ -1,6 +1,6 @@
 namespace plasmaflow.bridge
 
-priv fn coordination_error(error: plasmaflow.coordination.Error) -> plasmaflow.api.Error {
+pub fn coordination_error(error: plasmaflow.coordination.Error) -> plasmaflow.api.Error {
     match error {
         .Gateway(reason) => reason,
         .Storage(reason) => plasmaflow.durable.public_error(.Storage(reason)),

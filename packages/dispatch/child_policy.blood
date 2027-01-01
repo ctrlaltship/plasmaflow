@@ -1,0 +1,70 @@
+namespace plasmaflow.dispatch
+
+/// Use the same live policy as the worker endpoint. Replacement registrations
+/// are allowed. A selected worker/program pair must resolve unambiguously.
+priv fn permits_child(programs: Vec<Program>, parent: plasmaflow.api.Start, child: plasmaflow.api.Start)
+    fails { plasmaflow.api.Error } {
+    let source: Option<u64> = .None
+    let destination: Option<u64> = .None
+    for program in programs {
+        if program.worker == 0 || program.worker > std.i64.MAX.to_u64() { continue }
+        if destination.is_none() && matches_pin(program, child) { destination = .Some(program.worker) }
+        if source.is_some() || !matches_pin(program, parent) { continue }
+        match try include_child(program, parent.handle.run, child) {
+            .Ok(_) => source = .Some(program.worker),
+            .Err(.Denied) => (),
+            .Err(error) => fail error,
+        }
+    }
+    let .Some(owner) = source else { fail .Denied }
+    let .Some(worker) = destination else { fail .Denied }
+    let _ = registered(programs, owner, parent)?
+    let _ = registered(programs, worker, child)?
+}
+
+priv fn include_child(program: Program, run: u64, child: plasmaflow.api.Start) fails { plasmaflow.api.Error } {
+    owned(grants(program, run)?, child)?
+}
+
+/// Revoking a launch permission must never discard an already-created child.
+/// The coordinator can recover only an exact start from its immutable row.
+priv fn refuse_launch(mut coordinator: plasmaflow.coordination.Session, handle: plasmaflow.api.Handle,
+    phase: plasmaflow.coordination.Phase, now_ms: u64, reason: plasmaflow.api.Error)
+    -> ChildEvent needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    if phase == .Sending {
+        let recovered = coordinator.recover_launch(handle, now_ms) catch {
+            error => fail plasmaflow.bridge.coordination_error(error),
+        }
+        if recovered { return .Recovered(handle) }
+    }
+    .Denied { intent: .Launch(handle), reason }
+}
+
+priv fn dispatch_child(mut coordinator: plasmaflow.coordination.Session, programs: Vec<Program>,
+    intent: plasmaflow.coordination.Intent, now_ms: u64) -> ChildEvent
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let handle = intent.handle()
+    let .Some(child) = coordinator.state_view(handle) else { fail .Corrupt }
+    let .Some(link) = child.parent else { return .Denied { intent, reason: .Denied } }
+    if link.policy != .Owned { return .Denied { intent, reason: .Denied } }
+    if intent is .Launch(_) {
+        let phase = child.phase
+        let .Some(start) = coordinator.start_view(handle) else { fail .Corrupt }
+        let found = plasmaflow.durable.find_start(link.parent) catch {
+            error => fail plasmaflow.durable.public_error(error),
+        }
+        let .Some(parent) = found else { return .Denied { intent, reason: .Missing } }
+        if (try permits_child(programs, parent, start)) is .Err(reason) {
+            return refuse_launch(mut coordinator, handle, phase, now_ms, reason)?
+        }
+    }
+    provide { plasmaflow.durable.Gateway } {
+        let _ = coordinator.dispatch(handle, now_ms) catch {
+            error => fail plasmaflow.bridge.coordination_error(error),
+        }
+    }
+    if intent is .Launch(_) && coordinator.outcome(handle) is .Some(.Rejected(reason)) {
+        return .Refused { handle, reason }
+    }
+    .Serviced(intent)
+}

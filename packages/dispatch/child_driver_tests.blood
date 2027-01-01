@@ -1,0 +1,57 @@
+namespace plasmaflow.dispatch
+
+priv fn driver_programs() -> Vec<Program> {
+    let source = registration()
+    source.coordination.push(listed())
+    let request = child_start()
+    let destination = Program {
+        worker: 7, program: request.handle.program, workflow: request.workflow, version: request.version,
+    }
+    [source, destination]
+}
+
+test "child admission requires both program pins, one exact grant and valid worker identities" {
+    let parent = admission()
+    let child = child_start()
+    let programs = driver_programs()
+    permits_child(programs, parent, child)?
+    assert (try permits_child([programs[0].clone()], parent, child)) is .Err(.Denied)
+    assert (try permits_child([programs[1].clone()], parent, child)) is .Err(.Denied)
+    assert (try permits_child(programs, .{ version: "v2", ..parent.clone() }, child)) is .Err(.Denied)
+    assert (try permits_child(programs, parent, .{ input: "41", ..child.clone() })) is .Err(.Denied)
+    assert (try permits_child(programs, parent, .{ profile: .Finite, ..child.clone() })) is .Err(.Denied)
+    for position in 0..programs.len() {
+        let missing = programs.clone()
+        missing[position].worker = 0
+        assert (try permits_child(missing, parent, child)) is .Err(.Denied)
+        let duplicate = programs.clone()
+        duplicate.push(programs[position].clone())
+        assert (try permits_child(duplicate, parent, child)) is .Err(.Conflict)
+    }
+    let ambiguous = programs.clone()
+    ambiguous[0].coordination.push(listed())
+    assert (try permits_child(ambiguous, parent, child)) is .Err(.Conflict)
+    let substitute = programs.clone()
+    substitute[0].coordination[0].children[0].limits.attempts += 1
+    assert (try permits_child(substitute, parent, child)) is .Err(.Denied)
+}
+
+test "the child driver validates polling limits and cannot revive after stop" {
+    let high = std.i64.MAX.to_u64()
+    assert (try ChildDriver.new(.Some(0))) is .Err(.Invalid)
+    assert (try ChildDriver.new(.Some(high + 1))) is .Err(.Invalid)
+    let driver = ChildDriver.new(.Some(100))?
+    assert driver.next() == .Now
+    driver.now_ms = high - 2
+    driver.scan.finish()
+    rest(mut driver)
+    assert driver.next() == .At(high)
+    driver.notify()
+    driver.now_ms = high
+    driver.scan.finish()
+    rest(mut driver)
+    assert driver.next() == .Idle
+    driver.stop()
+    driver.notify()
+    assert driver.next() == .Stopped
+}

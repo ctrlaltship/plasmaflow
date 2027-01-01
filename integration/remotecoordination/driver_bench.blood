@@ -1,0 +1,91 @@
+namespace remotecoordinationcheck
+
+/// One warm-up and eight measured observations cover exactly one ordered
+/// suffix. Both paths use the same read-only children and journal heads.
+priv fn seed_observations() needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { plasmaflow.api.Error, Failure } {
+    launch(.Join)?
+    let log = coordinator()?
+    for index in 0..(CALLS + 1) {
+        let start = shipment()
+        start.handle.run += index
+        let child = start.handle
+        let task = plasmaflow.coordination.Child {
+            parent: .{ handle: parent(), epoch: 0 }, address: "position/$index", start,
+        }
+        let _ = log.submit(.{ key: index + 1, at_ms: NOW, action: .Spawn(move task) }) catch {
+            error => fail Failure { rule: "cannot seed child ($error)" },
+        }
+        let pending = log.dispatch(child, NOW) catch {
+            error => fail Failure { rule: "cannot start child ($error)" },
+        }
+        require(pending == .Some(.Observe(child)), "benchmark seed did not launch")?
+    }
+}
+
+priv fn observe_next(mut log: plasmaflow.coordination.Session, after: u64) -> plasmaflow.api.Handle
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Failure } {
+    let _ = log.refresh_at(NOW) catch { _ => fail Failure { rule: "manual refresh failed" } }
+    let .Some(.Observe(child)) = log.next_intent(after) else { fail Failure { rule: "manual scan drift" } }
+    let pending = log.dispatch(child, NOW) catch { _ => fail Failure { rule: "manual observation failed" } }
+    require(pending == .Some(.Observe(child)), "manual observation changed")?
+    child
+}
+
+priv fn observe_turn(mut driver: plasmaflow.dispatch.ChildDriver) -> plasmaflow.api.Handle
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error, Failure } {
+    let turn = driver.turn(NOW, [])?
+    let .Some(.Serviced(.Observe(child))) = turn.event else { fail Failure { rule: "driver scan drift" } }
+    require(!turn.expired && turn.next == .Now, "driver left the active pass")?
+    child
+}
+
+priv fn time_observation(driven: bool) -> Batch
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    let log = coordinator()?
+    let next = if driven { observe_turn(mut driver)? } else { observe_next(mut log, 0)? }
+    require(next == shipment().handle, "warm-up position drift")?
+    let heap = std.perf.heap_bytes()
+    let allocations = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    for _ in 0..CALLS {
+        let actual = if driven { observe_turn(mut driver)? } else { observe_next(mut log, next.run)? }
+        next.run += 1
+        require(actual == next, "observed child drift")?
+    }
+    let elapsed = std.perf.now_ns() - start
+    Batch {
+        nanos: elapsed / CALLS, allocs: (std.perf.heap_allocs() - allocations) / CALLS,
+        bytes: (std.perf.heap_bytes() - heap) / CALLS,
+    }
+}
+
+@derive(std.Json)
+priv struct DriverMetrics {
+    priv samples: u64 = PAIRS,
+    priv observations: u64 = CALLS,
+    priv manual: Metrics,
+    priv driver: Metrics,
+}
+
+priv fn benchmark_driver() -> DriverMetrics fails { plasmaflow.api.Error, Failure } {
+    provide { plasmaflow.memory.Journal, plasmaflow.durable.Gateway } {
+        seed_observations()?
+        let before = coordinator()?.revision()
+        let manual = Samples {}
+        let driven = Samples {}
+        for pair in 0..PAIRS {
+            if pair % 2 == 0 { sample_batch(mut manual, time_observation(false)?) }
+            sample_batch(mut driven, time_observation(true)?)
+            if pair % 2 == 1 { sample_batch(mut manual, time_observation(false)?) }
+        }
+        require(coordinator()?.revision() == before, "benchmark advanced coordinator")?
+        let child = shipment().handle
+        for _ in 0..(CALLS + 1) {
+            require(plasmaflow.api.Gateway.inspect(child)?.fence.revision == 1, "benchmark advanced child")?
+            child.run += 1
+        }
+        DriverMetrics { manual: summarize(mut manual), driver: summarize(mut driven) }
+    }
+}

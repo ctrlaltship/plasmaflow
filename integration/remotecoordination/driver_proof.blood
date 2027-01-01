@@ -1,0 +1,132 @@
+namespace remotecoordinationcheck
+
+priv fn later_start() -> plasmaflow.api.Start {
+    let destination = shipment()
+    destination.handle.run += 1
+    move destination
+}
+
+priv fn routes(enabled: bool) -> Vec<plasmaflow.dispatch.Program> {
+    let source = program(FIRST, enabled)
+    if enabled { source.coordination[0].children = [later_start()] }
+    [source, child_program(SECOND)]
+}
+
+priv fn prepare_children() needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { plasmaflow.coordination.Error, plasmaflow.api.Error } {
+    launch(.Join)?
+    let coordinator = plasmaflow.coordination.Session.new()
+    let requests = [later_start(), shipment()]
+    for start in move requests {
+        let run = start.handle.run
+        let child = plasmaflow.coordination.Child {
+            parent: .{ handle: parent(), epoch: 0 }, address: "child/$run", start,
+        }
+        let _ = coordinator.submit(.{ key: run, at_ms: NOW, action: .Spawn(move child) })?
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum DriverFault { None, LosePosition, IgnoreRevocation, IgnoreStop, ForgetChild }
+
+priv struct DriverMachine {
+    priv log: Vec<DriverAction> = [],
+    priv view: DriverState = .{},
+    priv fault: DriverFault,
+}
+
+priv fn exercise_turn(mut driver: plasmaflow.dispatch.ChildDriver, action: DriverAction, fault: DriverFault)
+    -> Option<plasmaflow.dispatch.ChildEvent> needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    match action {
+        .Notify => {
+            driver.notify()
+            if fault == .LosePosition && driver.next() == .Now { driver = plasmaflow.dispatch.ChildDriver.new(.None)? }
+        },
+        .Restart => driver = plasmaflow.dispatch.ChildDriver.new(.None)?,
+        .Stop => if fault != .IgnoreStop { driver.stop() },
+        .Granted | .Revoked => {
+            let policy = routes(action == .Granted || fault == .IgnoreRevocation)
+            return driver.turn(NOW, policy)?.event
+        },
+    }
+    .None
+}
+
+/// Observe the public cursor without exposing driver internals. At most
+/// two additional denied probes reveal the next key and whether a pass
+/// will repeat. The machine rebuilds the original trace for every edge.
+priv fn next_visit(mut driver: plasmaflow.dispatch.ChildDriver) -> Visit
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    if driver.next() == .Stopped { return .Stopped }
+    if driver.next() == .Idle { return .Idle }
+    let next = driver.turn(NOW, [])?
+    if next.event.is_none() { return if next.next == .Idle { .End } else { .RevisitEnd } }
+    if next.event == .Some(.Denied { intent: .Launch(shipment().handle), reason: .Denied }) { return .First }
+    let wrap = driver.turn(NOW, [])?
+    if wrap.event.is_some() { fail .Corrupt }
+    if wrap.next == .Idle { .Later } else { .RevisitLater }
+}
+
+/// Rebuild the real journals for the path under examination. The model
+/// checks each legal edge from its shortest prefix, including self-loops.
+priv fn replay_driver(mut machine: DriverMachine, event: DriverAction)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { plasmaflow.coordination.Error, plasmaflow.durable.Error, plasmaflow.api.Error } {
+    prepare_children()?
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    for action in machine.log { let _ = exercise_turn(mut driver, action, machine.fault)? }
+    let actual = exercise_turn(mut driver, event, machine.fault)?
+    let running = plasmaflow.durable.find_start(later_start().handle)?.is_some()
+    let unauthorized = plasmaflow.durable.find_start(shipment().handle)?.is_some()
+    let invalid = unauthorized || actual != expected_event(machine.view, event)
+    machine.view = .{ visit: next_visit(mut driver)?, running, invalid }
+    machine.log.push(event)
+}
+
+impl verify.Sut<DriverState, DriverAction> for DriverMachine {
+    fn reset(mut sut: Self) {
+        sut.log.clear()
+        sut.view = DriverState {}
+    }
+    fn apply(mut sut: Self, action: DriverAction) fails { verify.Refused } {
+        provide { plasmaflow.memory.Journal, plasmaflow.durable.Gateway } {
+            replay_driver(mut sut, action) catch { _ => fail verify.Refused {} }
+        }
+        if sut.fault == .ForgetChild && action == .Restart { sut.view.running = false }
+    }
+    fn observe(sut: Self) -> DriverState { sut.view }
+}
+
+priv fn driver_graph(label: str, expected_depth: u32, proof: verify.Proof<DriverAction>) fails { Failure } {
+    if proof is .Violated { detail, .. } { fail Failure { rule: detail.clone() } }
+    if proof is .Unknown { detail, .. } { fail Failure { rule: detail.clone() } }
+    let .Proved { stats: .Graph { states, edges, depth, .. } } = proof else {
+        fail Failure { rule: "incomplete driver $label" }
+    }
+    require(states == 14 && edges == 70 && depth == expected_depth, "unexpected $label graph ($states states, $edges edges, depth $depth)")?
+}
+
+priv fn verify_driver() fails { Failure } {
+    check_changing_intents()?
+    let model = verify.spec<DriverModel, DriverState, DriverAction>(DriverModel {})
+    let found = model.try_explore(.{ name: "child host" })
+    require(found.space.is_exhausted(), "child driver exploration stopped early")?
+    driver_graph("model", 7, found.verdict)?
+    for fault in [DriverFault.None, .LosePosition, .IgnoreRevocation, .IgnoreStop, .ForgetChild] {
+        let machine = DriverMachine { fault }
+        let proof = model.try_conform(found.space, mut machine, .{ name: "real child driver" })
+        if fault == .None {
+            driver_graph("conformance", 6, proof)?
+        } else {
+            let action: DriverAction = match fault {
+                .LosePosition => DriverAction.Notify,
+                .IgnoreRevocation => .Revoked,
+                .IgnoreStop => .Stop,
+                .ForgetChild => .Restart,
+                .None => fail Failure { rule: "missing fault" },
+            }
+            let mutant = verify.breaks("child host", proof, op: .Some(action.name().clone()), kind: .Some(.ConformDrift))
+            require(mutant is .Caught { .. }, "child driver mutation $fault escaped")?
+        }
+    }
+}

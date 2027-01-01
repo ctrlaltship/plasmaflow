@@ -40,7 +40,16 @@ priv fn page(id: u64, after: u64) -> Vec<plasmaflow.store.Record>
     move records
 }
 
-pub fn restore_start(handle: plasmaflow.api.Handle, row: plasmaflow.store.Record) -> Session fails { Error } {
+/// Validate just the immutable admission row, without replaying later changes.
+pub fn find_start(handle: plasmaflow.api.Handle) -> Option<plasmaflow.api.Start>
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let found = plasmaflow.store.Journal.lookup(handle.run, 0) catch { reason => fail .Storage(reason) }
+    let .Some(row) = found else { return .None }
+    .Some(admission_for(handle, row)?)
+}
+
+priv fn admission_for(handle: plasmaflow.api.Handle, row: plasmaflow.store.Record)
+    -> plasmaflow.api.Start fails { Error } {
     let base = plasmaflow.types.Fence { run: handle.run, program: handle.program }
     let expected = plasmaflow.types.Fence { revision: 1, ..base }
     if row.prior != base || row.committed != expected || row.command != 0 || row.wake_at != .Some(0) {
@@ -49,6 +58,11 @@ pub fn restore_start(handle: plasmaflow.api.Handle, row: plasmaflow.store.Record
     let request = decode<plasmaflow.api.Start>(row.event)?
     validate_start(request)?
     if request.handle != handle || row.event.len() > request.limits.bytes { fail .Corrupt }
+    move request
+}
+
+pub fn restore_start(handle: plasmaflow.api.Handle, row: plasmaflow.store.Record) -> Session fails { Error } {
+    let request = admission_for(handle, row)?
     let run = plasmaflow.engine.Run.admitted(handle.run, handle.program, request.limits)
     Session { run, request, usage: .{ work: row.event.len() } }
 }

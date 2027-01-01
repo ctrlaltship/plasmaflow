@@ -70,7 +70,7 @@ priv struct Samples {
     priv bytes: Vec<u64> = [],
 }
 
-priv fn Samples.push(mut samples: Samples, batch: Batch) {
+priv fn sample_batch(mut samples: Samples, batch: Batch) {
     samples.nanos.push(batch.nanos)
     samples.allocs.push(batch.allocs)
     samples.bytes.push(batch.bytes)
@@ -114,9 +114,9 @@ priv fn benchmark() -> Comparison fails { plasmaflow.api.Error, Failure } {
         let cold = Samples {}
         let warm = Samples {}
         for pair in 0..PAIRS {
-            if pair % 2 == 0 { cold.push(measure(work, 0)?) }
-            warm.push(measure(work, work.charge)?)
-            if pair % 2 == 1 { cold.push(measure(work, 0)?) }
+            if pair % 2 == 0 { sample_batch(mut cold, measure(work, 0)?) }
+            sample_batch(mut warm, measure(work, work.charge)?)
+            if pair % 2 == 1 { sample_batch(mut cold, measure(work, 0)?) }
         }
         require(coordinator()?.revision() == work.revision && totals(counts) == Counts {},
             "a repeated wait mutated the projection or sent work")?

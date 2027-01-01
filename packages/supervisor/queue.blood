@@ -41,7 +41,7 @@ priv fn attempt(mut host: Host, index: u64, row: plasmaflow.store.Due, placement
     let .Some(entry) = resolve(program, session.start_request(), placement) else { return .None }
     if row.at_ms > host.now_ms {
         earliest(mut host.schedule, row.at_ms)
-        finish(mut host.schedule.programs[index])
+        host.schedule.programs[index].finish()
         return .None
     }
     if host.coordinator.readiness(session) == .Blocked { return .None }
@@ -57,7 +57,7 @@ priv fn service_queue(mut host: Host, placement: Option<Placement>) -> Option<Ac
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.worker.Operations } fails { Error } {
     let .Some(index) = rotate(mut host.schedule) else { return .None }
     let program = host.programs[index].binding.program
-    let candidate = seek(program, host.schedule.programs[index].after)?
+    let candidate = seek(program, host.schedule.programs[index].after())?
     let .Some(row) = selected(mut host.schedule.programs[index], candidate) else { return .None }
     attempt(mut host, index, row, placement)?
 }

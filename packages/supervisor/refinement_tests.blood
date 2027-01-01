@@ -68,12 +68,12 @@ priv fn next_row(index: u64, after: Option<plasmaflow.store.Due>) -> Option<plas
 }
 
 priv fn probe_next(mut probe: Probe, index: u64) {
-    let candidate = next_row(index, probe.state.schedule.programs[index].after)
+    let candidate = next_row(index, probe.state.schedule.programs[index].after())
     let .Some(row) = selected(mut probe.state.schedule.programs[index], candidate) else { return }
     probe.visited = .Some(row.fence.run)
     if row.fence.run == 20 || row.fence.run == 12 {
         invalidate_all(mut probe.state.schedule)
-        if probe.lose_position { probe.state.schedule.programs[0].after = .None }
+        if probe.lose_position { probe.state.schedule.programs[0] = plasmaflow.store.Scan.new<plasmaflow.store.Due>() }
     }
 }
 
