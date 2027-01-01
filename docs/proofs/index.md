@@ -122,6 +122,10 @@ The [reopen contract](../../integration/settlement) exercises the runner and all
 
 The pure [lock refinement](../../verification/relations_tests.blood) checks one activation per journal boundary. Both the inline and scoped drivers must refine every edge. Before each of the 47 reachable states advances, a stopped host must preserve both revisions, the query result and the operation count. The native [child refinement](../../integration/relationsproof) reopens all three streams over the real memory adapter. The tests must catch four broken lock transitions, an ignored stop and three broken child transitions. Run the latter with `blood run relationsproof.main --release --frozen`. The [live contracts](../../integration/relations) separately exercise both SQL adapters. Interleaving and abrupt process termination have distinct coverage.
 
+The [ancestor check](../../integration/remotecoordination/owner_chain.blood) exercises 1,089 cases on a 32-edge chain. It crosses every cancelled prefix of the 32 ancestors with each possible location of a single detached edge or no detachment. A direct-parent check and a check that ignores detachment both disagree with the expected results. This finite exercise covers one chain shape and ordered cancellation prefixes.
+
+The [supervisor contract](../../integration/supervision/interleaving.blood) inserts a cancellation between committing an independent claim and returning its receipt. It requires zero provider sends and successful reconciliation on memory, SQLite and PostgreSQL.
+
 ### Retry lineages
 
 The [implementation refinement](../../verification/lineage_tests.blood) checks the active history, byte counters, refusal and operation identity after a branch. Reconstruction replays the journal without issuing another grant. Six negative controls and a separate partition of 1,024 possible target matches test the guards. The [reopen contract](../../integration/lineage) checks the real provider boundary and the [operator policy](../lineage.md) names the remaining trust assumptions.

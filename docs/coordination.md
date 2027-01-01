@@ -57,6 +57,8 @@ The child start intent and parent address are one coordinator record. The bridge
 
 `ctx.cancel_child` records a cooperative request. A child cancelled before dispatch authorization is withdrawn. An authorized launch may have reached the gateway, so it remains visible until a retry or [admission recovery](remote-coordination.md#drive-the-host) settles it. Then cancellation targets the live child through `durable.cancel_owned`. Only that trusted route can use the reserved control key `api.RUNNER_KEY_BASE - 1`. A confirmed terminal outcome, including retained output, survives a later cancellation.
 
+Before a new launch or a workflow operation, the [coordinator](../packages/coordination/active_owner.blood) checks each owned ancestor in its run journal. A cancellation can already be durable there while the immediate parent is still waiting. The check stops at the first detached link. A parent waiting for its children during normal completion can still let them finish.
+
 If a child never launched, `session.outcome(handle)` keeps the refused or withdrawn result for its parent. The ID remains unavailable to another coordinated launch. An independent durable run at that ID can register its own root and acquire locks. Its current ownership takes precedence in `session.state(handle)`. Joining or cancelling the old child cannot affect that root.
 
 `ctx.latest(name, subject, start)` admits an independent run for a fixed subject. The active run continues. Only the newest pending input survives, with each discarded run pointing to its successor through `Superseded`. Releasing the active subject and promoting the successor share a coordinator transaction. A subject never promotes before attached children drain.

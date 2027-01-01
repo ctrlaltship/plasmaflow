@@ -55,6 +55,12 @@ A full open reads every revision captured at the start. The SQL reader uses the 
 
 The PostgreSQL run used a disposable local database. SQLite used a temporary file. Host contention varied between samples. These measurements describe the recorded workload, including scheduler noise. Use the same command, machine and database settings to evaluate a change. See also [worker session caching](dispatch-cache.md) and [concurrent writer methodology](../integration/contention).
 
+### Cost of checking ownership
+
+The [paired measurements](results/owner-checks.json) compare release builds on a shared Apple M4 Pro with Blood 0.0.30. Nine pairs alternate which build runs first. The [history workload](../integration/historybench) checks each timer, result and dispatch. The [coordination workload](../integration/remotecoordination) checks repeated waits and child turns. Both record elapsed time and allocation volume.
+
+An independent workflow now checks the coordinator head before granting work. A fresh send checks both heads again. The 1,024-step run makes 1,537 coordinator reads and 512 run-head reads across its measured slices. An owned child also requires a live parent at each attached level. The serial timings exclude that additional work.
+
 ## Worker dispatch
 
 ```sh

@@ -1,0 +1,4150 @@
+{
+  "compiler": "Blood 0.0.30",
+  "host": "macOS 26.7.5 arm64, Apple M4 Pro, shared",
+  "build": "release",
+  "baseline": "63b781e",
+  "commands": [
+    "blood run historybench.main --release --frozen -- sqlite full",
+    "blood run remotecoordinationcheck.main --release --frozen"
+  ],
+  "method": {
+    "pair_count_per_series": 9,
+    "order": "Alternate which process runs first. The reversed series starts with the new build.",
+    "history": "Measured runner slices, including replay, writes, reads, and callback. Identical numbers of steps, records, canonical journal and history bytes are required in each pair.",
+    "coordination": "Each process checks recovery before measuring 21 pairs of 8 repeated waits or 8 observations. The reversed run repeats the comparison to check timing spread on the shared machine.",
+    "summary": "Median of per-process statistics across nine pairs. The range is the minimum and maximum of each per-process statistic. Heap bytes are cumulative per iteration. Raw per-process results follow."
+  },
+  "summary": {
+    "history": {
+      "memory_32": {
+        "base": {
+          "median_ns": {
+            "median": 9791.0,
+            "range": [
+              8958.0,
+              10750.0
+            ]
+          },
+          "p95_ns": {
+            "median": 46250.0,
+            "range": [
+              40500.0,
+              795208.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 38.647,
+            "range": [
+              38.647,
+              38.647
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 8206.294,
+            "range": [
+              8206.294,
+              8206.294
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 9458.0,
+            "range": [
+              8334.0,
+              16708.0
+            ]
+          },
+          "p95_ns": {
+            "median": 68833.0,
+            "range": [
+              46084.0,
+              6692042.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 38.647,
+            "range": [
+              38.647,
+              38.647
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 8206.294,
+            "range": [
+              8206.294,
+              8206.294
+            ]
+          }
+        }
+      },
+      "sqlite_32": {
+        "base": {
+          "median_ns": {
+            "median": 19246917.0,
+            "range": [
+              15421750.0,
+              29687166.0
+            ]
+          },
+          "p95_ns": {
+            "median": 32470584.0,
+            "range": [
+              29696833.0,
+              52744750.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 556.941,
+            "range": [
+              556.941,
+              556.941
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 126398.412,
+            "range": [
+              126398.412,
+              126398.412
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 17569833.0,
+            "range": [
+              14931125.0,
+              33986458.0
+            ]
+          },
+          "p95_ns": {
+            "median": 29609167.0,
+            "range": [
+              18629166.0,
+              255989084.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 578.412,
+            "range": [
+              578.412,
+              578.412
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 128435.118,
+            "range": [
+              128435.118,
+              128435.118
+            ]
+          }
+        }
+      },
+      "memory_256": {
+        "base": {
+          "median_ns": {
+            "median": 18125.0,
+            "range": [
+              17750.0,
+              23375.0
+            ]
+          },
+          "p95_ns": {
+            "median": 48375.0,
+            "range": [
+              46208.0,
+              75583.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 149.845,
+            "range": [
+              149.845,
+              149.845
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 16793.992,
+            "range": [
+              16793.992,
+              16793.992
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 18208.0,
+            "range": [
+              17625.0,
+              19333.0
+            ]
+          },
+          "p95_ns": {
+            "median": 48541.0,
+            "range": [
+              46333.0,
+              98500.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 149.845,
+            "range": [
+              149.845,
+              149.845
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 16793.992,
+            "range": [
+              16793.992,
+              16793.992
+            ]
+          }
+        }
+      },
+      "sqlite_256": {
+        "base": {
+          "median_ns": {
+            "median": 19947458.0,
+            "range": [
+              14799583.0,
+              37694417.0
+            ]
+          },
+          "p95_ns": {
+            "median": 39150875.0,
+            "range": [
+              23001375.0,
+              236615625.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 692.318,
+            "range": [
+              692.318,
+              692.318
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 141105.14,
+            "range": [
+              141105.14,
+              141105.14
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 20359166.0,
+            "range": [
+              16204083.0,
+              23688250.0
+            ]
+          },
+          "p95_ns": {
+            "median": 36554625.0,
+            "range": [
+              30680375.0,
+              45316875.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 714.667,
+            "range": [
+              714.667,
+              714.667
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 143226.256,
+            "range": [
+              143226.256,
+              143226.256
+            ]
+          }
+        }
+      },
+      "memory_1024": {
+        "base": {
+          "median_ns": {
+            "median": 53250.0,
+            "range": [
+              49500.0,
+              62208.0
+            ]
+          },
+          "p95_ns": {
+            "median": 178292.0,
+            "range": [
+              172625.0,
+              238375.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 533.616,
+            "range": [
+              533.616,
+              533.616
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 44544.606,
+            "range": [
+              44544.606,
+              44544.606
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 53959.0,
+            "range": [
+              51209.0,
+              63625.0
+            ]
+          },
+          "p95_ns": {
+            "median": 192959.0,
+            "range": [
+              176333.0,
+              282708.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 533.616,
+            "range": [
+              533.616,
+              533.616
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 44544.606,
+            "range": [
+              44544.606,
+              44544.606
+            ]
+          }
+        }
+      },
+      "sqlite_1024": {
+        "base": {
+          "median_ns": {
+            "median": 20311000.0,
+            "range": [
+              18116958.0,
+              23141208.0
+            ]
+          },
+          "p95_ns": {
+            "median": 37996833.0,
+            "range": [
+              32760500.0,
+              55232459.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 1084.674,
+            "range": [
+              1084.674,
+              1084.674
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 168936.47,
+            "range": [
+              168936.47,
+              168936.47
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 19689875.0,
+            "range": [
+              16677125.0,
+              24494666.0
+            ]
+          },
+          "p95_ns": {
+            "median": 36578292.0,
+            "range": [
+              32655917.0,
+              44617625.0
+            ]
+          },
+          "allocations_per_iteration": {
+            "median": 1107.109,
+            "range": [
+              1107.109,
+              1107.109
+            ]
+          },
+          "heap_bytes_per_iteration": {
+            "median": 171065.561,
+            "range": [
+              171065.561,
+              171065.561
+            ]
+          }
+        }
+      }
+    },
+    "coordination": {
+      "replayed": {
+        "base": {
+          "median_ns": {
+            "median": 31916,
+            "range": [
+              29927,
+              32130
+            ]
+          },
+          "p95_ns": {
+            "median": 32406,
+            "range": [
+              32088,
+              98307
+            ]
+          },
+          "median_allocs": {
+            "median": 184,
+            "range": [
+              184,
+              184
+            ]
+          },
+          "median_bytes": {
+            "median": 74415,
+            "range": [
+              74415,
+              74415
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 31671,
+            "range": [
+              30942,
+              47369
+            ]
+          },
+          "p95_ns": {
+            "median": 195724,
+            "range": [
+              31130,
+              2357838
+            ]
+          },
+          "median_allocs": {
+            "median": 184,
+            "range": [
+              184,
+              184
+            ]
+          },
+          "median_bytes": {
+            "median": 74415,
+            "range": [
+              74415,
+              74415
+            ]
+          }
+        }
+      },
+      "retained": {
+        "base": {
+          "median_ns": {
+            "median": 5052,
+            "range": [
+              4729,
+              5104
+            ]
+          },
+          "p95_ns": {
+            "median": 5140,
+            "range": [
+              5083,
+              16343
+            ]
+          },
+          "median_allocs": {
+            "median": 12,
+            "range": [
+              12,
+              12
+            ]
+          },
+          "median_bytes": {
+            "median": 4895,
+            "range": [
+              4895,
+              4895
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 5130,
+            "range": [
+              5088,
+              5229
+            ]
+          },
+          "p95_ns": {
+            "median": 9609,
+            "range": [
+              5187,
+              56380
+            ]
+          },
+          "median_allocs": {
+            "median": 12,
+            "range": [
+              12,
+              12
+            ]
+          },
+          "median_bytes": {
+            "median": 4895,
+            "range": [
+              4895,
+              4895
+            ]
+          }
+        }
+      },
+      "manual": {
+        "base": {
+          "median_ns": {
+            "median": 2026,
+            "range": [
+              1890,
+              3177
+            ]
+          },
+          "p95_ns": {
+            "median": 2093,
+            "range": [
+              2031,
+              3812
+            ]
+          },
+          "median_allocs": {
+            "median": 5,
+            "range": [
+              5,
+              5
+            ]
+          },
+          "median_bytes": {
+            "median": 1912,
+            "range": [
+              1912,
+              1912
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 2057,
+            "range": [
+              2036,
+              3349
+            ]
+          },
+          "p95_ns": {
+            "median": 2093,
+            "range": [
+              2062,
+              20255
+            ]
+          },
+          "median_allocs": {
+            "median": 5,
+            "range": [
+              5,
+              5
+            ]
+          },
+          "median_bytes": {
+            "median": 1912,
+            "range": [
+              1912,
+              1912
+            ]
+          }
+        }
+      },
+      "driver": {
+        "base": {
+          "median_ns": {
+            "median": 2109,
+            "range": [
+              1963,
+              2130
+            ]
+          },
+          "p95_ns": {
+            "median": 2156,
+            "range": [
+              2015,
+              11239
+            ]
+          },
+          "median_allocs": {
+            "median": 5,
+            "range": [
+              5,
+              5
+            ]
+          },
+          "median_bytes": {
+            "median": 1912,
+            "range": [
+              1912,
+              1912
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 2119,
+            "range": [
+              2099,
+              3437
+            ]
+          },
+          "p95_ns": {
+            "median": 2161,
+            "range": [
+              2130,
+              5755
+            ]
+          },
+          "median_allocs": {
+            "median": 5,
+            "range": [
+              5,
+              5
+            ]
+          },
+          "median_bytes": {
+            "median": 1912,
+            "range": [
+              1912,
+              1912
+            ]
+          }
+        }
+      }
+    },
+    "coordination_reversed": {
+      "replayed": {
+        "base": {
+          "median_ns": {
+            "median": 31958,
+            "range": [
+              31541,
+              51911
+            ]
+          },
+          "p95_ns": {
+            "median": 32322,
+            "range": [
+              31942,
+              366010
+            ]
+          },
+          "median_allocs": {
+            "median": 184,
+            "range": [
+              184,
+              184
+            ]
+          },
+          "median_bytes": {
+            "median": 74415,
+            "range": [
+              74415,
+              74415
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 31276,
+            "range": [
+              31057,
+              33369
+            ]
+          },
+          "p95_ns": {
+            "median": 31390,
+            "range": [
+              31260,
+              3920984
+            ]
+          },
+          "median_allocs": {
+            "median": 184,
+            "range": [
+              184,
+              184
+            ]
+          },
+          "median_bytes": {
+            "median": 74415,
+            "range": [
+              74415,
+              74415
+            ]
+          }
+        }
+      },
+      "retained": {
+        "base": {
+          "median_ns": {
+            "median": 5067,
+            "range": [
+              5036,
+              5109
+            ]
+          },
+          "p95_ns": {
+            "median": 5114,
+            "range": [
+              5062,
+              15401
+            ]
+          },
+          "median_allocs": {
+            "median": 12,
+            "range": [
+              12,
+              12
+            ]
+          },
+          "median_bytes": {
+            "median": 4895,
+            "range": [
+              4895,
+              4895
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 5083,
+            "range": [
+              5052,
+              5447
+            ]
+          },
+          "p95_ns": {
+            "median": 5119,
+            "range": [
+              5099,
+              9791
+            ]
+          },
+          "median_allocs": {
+            "median": 12,
+            "range": [
+              12,
+              12
+            ]
+          },
+          "median_bytes": {
+            "median": 4895,
+            "range": [
+              4895,
+              4895
+            ]
+          }
+        }
+      },
+      "manual": {
+        "base": {
+          "median_ns": {
+            "median": 2005,
+            "range": [
+              2000,
+              2026
+            ]
+          },
+          "p95_ns": {
+            "median": 2031,
+            "range": [
+              2020,
+              2203
+            ]
+          },
+          "median_allocs": {
+            "median": 5,
+            "range": [
+              5,
+              5
+            ]
+          },
+          "median_bytes": {
+            "median": 1912,
+            "range": [
+              1912,
+              1912
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 2057,
+            "range": [
+              2031,
+              2072
+            ]
+          },
+          "p95_ns": {
+            "median": 2083,
+            "range": [
+              2067,
+              5739
+            ]
+          },
+          "median_allocs": {
+            "median": 5,
+            "range": [
+              5,
+              5
+            ]
+          },
+          "median_bytes": {
+            "median": 1912,
+            "range": [
+              1912,
+              1912
+            ]
+          }
+        }
+      },
+      "driver": {
+        "base": {
+          "median_ns": {
+            "median": 2073,
+            "range": [
+              2052,
+              2093
+            ]
+          },
+          "p95_ns": {
+            "median": 2104,
+            "range": [
+              2088,
+              2385
+            ]
+          },
+          "median_allocs": {
+            "median": 5,
+            "range": [
+              5,
+              5
+            ]
+          },
+          "median_bytes": {
+            "median": 1912,
+            "range": [
+              1912,
+              1912
+            ]
+          }
+        },
+        "new": {
+          "median_ns": {
+            "median": 2114,
+            "range": [
+              2104,
+              2140
+            ]
+          },
+          "p95_ns": {
+            "median": 2140,
+            "range": [
+              2125,
+              3625
+            ]
+          },
+          "median_allocs": {
+            "median": 5,
+            "range": [
+              5,
+              5
+            ]
+          },
+          "median_bytes": {
+            "median": 1912,
+            "range": [
+              1912,
+              1912
+            ]
+          }
+        }
+      }
+    }
+  },
+  "pairs": {
+    "history": [
+      {
+        "first": "base",
+        "base": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 35649,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 897625,
+              "median_ns": 10084.0,
+              "p95_ns": 494292.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 104,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 306003542,
+              "median_ns": 15421750.0,
+              "p95_ns": 39972917.0,
+              "allocations_per_iteration": 556.9411764705883,
+              "heap_bytes_per_iteration": 126398.41176470589
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 58582,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 4369915,
+              "median_ns": 19750.0,
+              "p95_ns": 75583.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 124,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2058003623,
+              "median_ns": 14799583.0,
+              "p95_ns": 23001375.0,
+              "allocations_per_iteration": 692.3178294573644,
+              "heap_bytes_per_iteration": 141105.13953488372
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 28893,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 35440160,
+              "median_ns": 52709.0,
+              "p95_ns": 177084.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 95,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 10709702249,
+              "median_ns": 18116958.0,
+              "p95_ns": 37502417.0,
+              "allocations_per_iteration": 1084.6744639376218,
+              "heap_bytes_per_iteration": 168936.46978557506
+            }
+          }
+        ],
+        "new": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 19321,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 1656165,
+              "median_ns": 9417.0,
+              "p95_ns": 1009875.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 101,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 315719917,
+              "median_ns": 17371042.0,
+              "p95_ns": 28089375.0,
+              "allocations_per_iteration": 578.4117647058823,
+              "heap_bytes_per_iteration": 128435.11764705883
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 93506,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2737791,
+              "median_ns": 17625.0,
+              "p95_ns": 46917.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 107,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2377048583,
+              "median_ns": 16204083.0,
+              "p95_ns": 35184084.0,
+              "allocations_per_iteration": 714.6666666666666,
+              "heap_bytes_per_iteration": 143226.2558139535
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 7091,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 144401494,
+              "median_ns": 63625.0,
+              "p95_ns": 254209.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 102,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 9987770548,
+              "median_ns": 16677125.0,
+              "p95_ns": 36096541.0,
+              "allocations_per_iteration": 1107.1091617933723,
+              "heap_bytes_per_iteration": 171065.56140350876
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 30646,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 1044164,
+              "median_ns": 16708.0,
+              "p95_ns": 766750.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 124,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 257994085,
+              "median_ns": 14931125.0,
+              "p95_ns": 24992292.0,
+              "allocations_per_iteration": 578.4117647058823,
+              "heap_bytes_per_iteration": 128435.11764705883
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 68759,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3723121,
+              "median_ns": 19042.0,
+              "p95_ns": 61209.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 107,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2387013420,
+              "median_ns": 16920709.0,
+              "p95_ns": 30680375.0,
+              "allocations_per_iteration": 714.6666666666666,
+              "heap_bytes_per_iteration": 143226.2558139535
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 16876,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 60677528,
+              "median_ns": 52959.0,
+              "p95_ns": 214917.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 99,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 10316224242,
+              "median_ns": 17509417.0,
+              "p95_ns": 35485916.0,
+              "allocations_per_iteration": 1107.1091617933723,
+              "heap_bytes_per_iteration": 171065.56140350876
+            }
+          }
+        ],
+        "base": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 40944,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 781542,
+              "median_ns": 9375.0,
+              "p95_ns": 486791.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 79,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 402010168,
+              "median_ns": 19246917.0,
+              "p95_ns": 52744750.0,
+              "allocations_per_iteration": 556.9411764705883,
+              "heap_bytes_per_iteration": 126398.41176470589
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 91715,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2791245,
+              "median_ns": 17833.0,
+              "p95_ns": 48042.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 72,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3519146456,
+              "median_ns": 23864375.0,
+              "p95_ns": 47830750.0,
+              "allocations_per_iteration": 692.3178294573644,
+              "heap_bytes_per_iteration": 141105.13953488372
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 18029,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 56795744,
+              "median_ns": 53250.0,
+              "p95_ns": 184333.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 71,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 14321326077,
+              "median_ns": 23141208.0,
+              "p95_ns": 55232459.0,
+              "allocations_per_iteration": 1084.6744639376218,
+              "heap_bytes_per_iteration": 168936.46978557506
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 155183,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 206208,
+              "median_ns": 10750.0,
+              "p95_ns": 46042.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 90,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 355459876,
+              "median_ns": 20752500.0,
+              "p95_ns": 32470584.0,
+              "allocations_per_iteration": 556.9411764705883,
+              "heap_bytes_per_iteration": 126398.41176470589
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 75681,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3382581,
+              "median_ns": 18583.0,
+              "p95_ns": 55166.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 102,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2502158750,
+              "median_ns": 16806083.0,
+              "p95_ns": 34043792.0,
+              "allocations_per_iteration": 692.3178294573644,
+              "heap_bytes_per_iteration": 141105.13953488372
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 20184,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 50732042,
+              "median_ns": 62208.0,
+              "p95_ns": 238375.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 65,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 15601120743,
+              "median_ns": 21414083.0,
+              "p95_ns": 45511833.0,
+              "allocations_per_iteration": 1084.6744639376218,
+              "heap_bytes_per_iteration": 168936.46978557506
+            }
+          }
+        ],
+        "new": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 2257,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 14172374,
+              "median_ns": 10375.0,
+              "p95_ns": 6692042.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 39,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 804785708,
+              "median_ns": 33986458.0,
+              "p95_ns": 255989084.0,
+              "allocations_per_iteration": 578.4117647058823,
+              "heap_bytes_per_iteration": 128435.11764705883
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 56290,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 4547845,
+              "median_ns": 18792.0,
+              "p95_ns": 98500.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 90,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2841018792,
+              "median_ns": 19559416.0,
+              "p95_ns": 42991583.0,
+              "allocations_per_iteration": 714.6666666666666,
+              "heap_bytes_per_iteration": 143226.2558139535
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 15237,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 67204324,
+              "median_ns": 61084.0,
+              "p95_ns": 201292.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 86,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 11851560377,
+              "median_ns": 20917042.0,
+              "p95_ns": 36578292.0,
+              "allocations_per_iteration": 1107.1091617933723,
+              "heap_bytes_per_iteration": 171065.56140350876
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 101587,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 314998,
+              "median_ns": 11375.0,
+              "p95_ns": 68833.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 92,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 344863623,
+              "median_ns": 20751458.0,
+              "p95_ns": 29609167.0,
+              "allocations_per_iteration": 578.4117647058823,
+              "heap_bytes_per_iteration": 128435.11764705883
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 76902,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3328911,
+              "median_ns": 18208.0,
+              "p95_ns": 51667.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 90,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2827775912,
+              "median_ns": 20359166.0,
+              "p95_ns": 33745250.0,
+              "allocations_per_iteration": 714.6666666666666,
+              "heap_bytes_per_iteration": 143226.2558139535
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 20113,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 50910158,
+              "median_ns": 58875.0,
+              "p95_ns": 282708.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 90,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 11292676872,
+              "median_ns": 19689875.0,
+              "p95_ns": 39157792.0,
+              "allocations_per_iteration": 1107.1091617933723,
+              "heap_bytes_per_iteration": 171065.56140350876
+            }
+          }
+        ],
+        "base": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 29743,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 1075876,
+              "median_ns": 9958.0,
+              "p95_ns": 795208.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 101,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 316283248,
+              "median_ns": 16707375.0,
+              "p95_ns": 32221083.0,
+              "allocations_per_iteration": 556.9411764705883,
+              "heap_bytes_per_iteration": 126398.41176470589
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 25734,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 9947745,
+              "median_ns": 23375.0,
+              "p95_ns": 62000.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 112,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2278479210,
+              "median_ns": 15647167.0,
+              "p95_ns": 28205958.0,
+              "allocations_per_iteration": 692.3178294573644,
+              "heap_bytes_per_iteration": 141105.13953488372
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 28059,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 36494515,
+              "median_ns": 54917.0,
+              "p95_ns": 178750.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 89,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 11495325745,
+              "median_ns": 20311000.0,
+              "p95_ns": 37996833.0,
+              "allocations_per_iteration": 1084.6744639376218,
+              "heap_bytes_per_iteration": 168936.46978557506
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 126691,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 252582,
+              "median_ns": 10041.0,
+              "p95_ns": 46250.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 81,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 391257249,
+              "median_ns": 23101583.0,
+              "p95_ns": 32015833.0,
+              "allocations_per_iteration": 556.9411764705883,
+              "heap_bytes_per_iteration": 126398.41176470589
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 88667,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2887203,
+              "median_ns": 17833.0,
+              "p95_ns": 48375.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 76,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3364806508,
+              "median_ns": 22219750.0,
+              "p95_ns": 50019708.0,
+              "allocations_per_iteration": 692.3178294573644,
+              "heap_bytes_per_iteration": 141105.13953488372
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 27453,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 37300051,
+              "median_ns": 55042.0,
+              "p95_ns": 176541.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 77,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 13227172916,
+              "median_ns": 19030250.0,
+              "p95_ns": 44633584.0,
+              "allocations_per_iteration": 1084.6744639376218,
+              "heap_bytes_per_iteration": 168936.46978557506
+            }
+          }
+        ],
+        "new": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 165446,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 193416,
+              "median_ns": 8417.0,
+              "p95_ns": 48750.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 103,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 309384957,
+              "median_ns": 17338583.0,
+              "p95_ns": 32343916.0,
+              "allocations_per_iteration": 578.4117647058823,
+              "heap_bytes_per_iteration": 128435.11764705883
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 87503,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2925581,
+              "median_ns": 18000.0,
+              "p95_ns": 48042.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 87,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2939882004,
+              "median_ns": 21344000.0,
+              "p95_ns": 36554625.0,
+              "allocations_per_iteration": 714.6666666666666,
+              "heap_bytes_per_iteration": 143226.2558139535
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 27362,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 37423376,
+              "median_ns": 51209.0,
+              "p95_ns": 178291.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 85,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 12023165754,
+              "median_ns": 19714750.0,
+              "p95_ns": 42366083.0,
+              "allocations_per_iteration": 1107.1091617933723,
+              "heap_bytes_per_iteration": 171065.56140350876
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 142859,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 223996,
+              "median_ns": 9458.0,
+              "p95_ns": 47125.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 74,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 428201628,
+              "median_ns": 24433166.0,
+              "p95_ns": 37652792.0,
+              "allocations_per_iteration": 578.4117647058823,
+              "heap_bytes_per_iteration": 128435.11764705883
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 92626,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2763787,
+              "median_ns": 17750.0,
+              "p95_ns": 46709.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 78,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3273950382,
+              "median_ns": 22791875.0,
+              "p95_ns": 45316875.0,
+              "allocations_per_iteration": 714.6666666666666,
+              "heap_bytes_per_iteration": 143226.2558139535
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 6785,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 150920092,
+              "median_ns": 54000.0,
+              "p95_ns": 188208.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 94,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 10842203449,
+              "median_ns": 18707875.0,
+              "p95_ns": 36739458.0,
+              "allocations_per_iteration": 1107.1091617933723,
+              "heap_bytes_per_iteration": 171065.56140350876
+            }
+          }
+        ],
+        "base": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 181389,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 176416,
+              "median_ns": 8958.0,
+              "p95_ns": 40500.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 113,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 281734625,
+              "median_ns": 15801917.0,
+              "p95_ns": 30041667.0,
+              "allocations_per_iteration": 556.9411764705883,
+              "heap_bytes_per_iteration": 126398.41176470589
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 87110,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2938793,
+              "median_ns": 18125.0,
+              "p95_ns": 48958.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 88,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2878860535,
+              "median_ns": 19326917.0,
+              "p95_ns": 40499541.0,
+              "allocations_per_iteration": 692.3178294573644,
+              "heap_bytes_per_iteration": 141105.13953488372
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 29319,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 34925954,
+              "median_ns": 52125.0,
+              "p95_ns": 172625.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 89,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 11426761530,
+              "median_ns": 19044667.0,
+              "p95_ns": 38967833.0,
+              "allocations_per_iteration": 1084.6744639376218,
+              "heap_bytes_per_iteration": 168936.46978557506
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 152684,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 209583,
+              "median_ns": 9791.0,
+              "p95_ns": 56125.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 64,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 499192168,
+              "median_ns": 29687166.0,
+              "p95_ns": 47064834.0,
+              "allocations_per_iteration": 556.9411764705883,
+              "heap_bytes_per_iteration": 126398.41176470589
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 79737,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3210540,
+              "median_ns": 17750.0,
+              "p95_ns": 47958.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 32,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 7917636376,
+              "median_ns": 37694417.0,
+              "p95_ns": 236615625.0,
+              "allocations_per_iteration": 692.3178294573644,
+              "heap_bytes_per_iteration": 141105.13953488372
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 29885,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 34264568,
+              "median_ns": 49500.0,
+              "p95_ns": 178292.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 94,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 10817631329,
+              "median_ns": 18650584.0,
+              "p95_ns": 36390792.0,
+              "allocations_per_iteration": 1084.6744639376218,
+              "heap_bytes_per_iteration": 168936.46978557506
+            }
+          }
+        ],
+        "new": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 164911,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 194043,
+              "median_ns": 8334.0,
+              "p95_ns": 46084.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 83,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 381145875,
+              "median_ns": 22857583.0,
+              "p95_ns": 29101500.0,
+              "allocations_per_iteration": 578.4117647058823,
+              "heap_bytes_per_iteration": 128435.11764705883
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 87512,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2925293,
+              "median_ns": 17625.0,
+              "p95_ns": 46333.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 96,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2660884379,
+              "median_ns": 18286584.0,
+              "p95_ns": 30822625.0,
+              "allocations_per_iteration": 714.6666666666666,
+              "heap_bytes_per_iteration": 143226.2558139535
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 4176,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 245160090,
+              "median_ns": 53959.0,
+              "p95_ns": 192959.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 92,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 11118020723,
+              "median_ns": 19816709.0,
+              "p95_ns": 32655917.0,
+              "allocations_per_iteration": 1107.1091617933723,
+              "heap_bytes_per_iteration": 171065.56140350876
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 151928,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 210625,
+              "median_ns": 8792.0,
+              "p95_ns": 49750.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 96,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 330938667,
+              "median_ns": 17569833.0,
+              "p95_ns": 32774958.0,
+              "allocations_per_iteration": 578.4117647058823,
+              "heap_bytes_per_iteration": 128435.11764705883
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 87849,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2914090,
+              "median_ns": 18584.0,
+              "p95_ns": 48541.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 79,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3222285869,
+              "median_ns": 22700750.0,
+              "p95_ns": 39416250.0,
+              "allocations_per_iteration": 714.6666666666666,
+              "heap_bytes_per_iteration": 143226.2558139535
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 7723,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 132586434,
+              "median_ns": 51584.0,
+              "p95_ns": 180917.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 97,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 10488084965,
+              "median_ns": 18972375.0,
+              "p95_ns": 32708334.0,
+              "allocations_per_iteration": 1107.1091617933723,
+              "heap_bytes_per_iteration": 171065.56140350876
+            }
+          }
+        ],
+        "base": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 169386,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 188917,
+              "median_ns": 9416.0,
+              "p95_ns": 42500.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 106,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 300209333,
+              "median_ns": 17011250.0,
+              "p95_ns": 29696833.0,
+              "allocations_per_iteration": 556.9411764705883,
+              "heap_bytes_per_iteration": 126398.41176470589
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 88081,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2906415,
+              "median_ns": 18625.0,
+              "p95_ns": 47291.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 91,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 2795109292,
+              "median_ns": 19947458.0,
+              "p95_ns": 32715458.0,
+              "allocations_per_iteration": 692.3178294573644,
+              "heap_bytes_per_iteration": 141105.13953488372
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 14247,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 71869918,
+              "median_ns": 58167.0,
+              "p95_ns": 202250.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 84,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 12097945677,
+              "median_ns": 21862375.0,
+              "p95_ns": 37177875.0,
+              "allocations_per_iteration": 1084.6744639376218,
+              "heap_bytes_per_iteration": 168936.46978557506
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 176796,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 180999,
+              "median_ns": 9083.0,
+              "p95_ns": 41750.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 87,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 366565542,
+              "median_ns": 20709750.0,
+              "p95_ns": 38841833.0,
+              "allocations_per_iteration": 556.9411764705883,
+              "heap_bytes_per_iteration": 126398.41176470589
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 82982,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3085003,
+              "median_ns": 18042.0,
+              "p95_ns": 46208.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 81,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3144214165,
+              "median_ns": 21565541.0,
+              "p95_ns": 39150875.0,
+              "allocations_per_iteration": 692.3178294573644,
+              "heap_bytes_per_iteration": 141105.13953488372
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 11108,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 92178778,
+              "median_ns": 52000.0,
+              "p95_ns": 174792.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 89,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 11422552873,
+              "median_ns": 20533375.0,
+              "p95_ns": 32760500.0,
+              "allocations_per_iteration": 1084.6744639376218,
+              "heap_bytes_per_iteration": 168936.46978557506
+            }
+          }
+        ],
+        "new": [
+          {
+            "backend": "memory",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 13160,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 2431460,
+              "median_ns": 9917.0,
+              "p95_ns": 1356334.0,
+              "allocations_per_iteration": 38.64705882352941,
+              "heap_bytes_per_iteration": 8206.29411764706
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 32,
+            "frames": 50,
+            "frame_bytes": 13663,
+            "history_bytes": 5296,
+            "runner_steps_per_second": 120,
+            "drive": {
+              "samples": 17,
+              "iterations": 17,
+              "total_ns": 264821582,
+              "median_ns": 15943291.0,
+              "p95_ns": 18629166.0,
+              "allocations_per_iteration": 578.4117647058823,
+              "heap_bytes_per_iteration": 128435.11764705883
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 73326,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3491258,
+              "median_ns": 19333.0,
+              "p95_ns": 66667.0,
+              "allocations_per_iteration": 149.84496124031008,
+              "heap_bytes_per_iteration": 16793.992248062015
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 256,
+            "frames": 386,
+            "frame_bytes": 107567,
+            "history_bytes": 42857,
+            "runner_steps_per_second": 77,
+            "drive": {
+              "samples": 129,
+              "iterations": 129,
+              "total_ns": 3290601916,
+              "median_ns": 23688250.0,
+              "p95_ns": 43173417.0,
+              "allocations_per_iteration": 714.6666666666666,
+              "heap_bytes_per_iteration": 143226.2558139535
+            }
+          },
+          {
+            "backend": "memory",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 27428,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 37333405,
+              "median_ns": 53042.0,
+              "p95_ns": 176333.0,
+              "allocations_per_iteration": 533.6159844054581,
+              "heap_bytes_per_iteration": 44544.60623781676
+            }
+          },
+          {
+            "backend": "sqlite",
+            "steps": 1024,
+            "frames": 1538,
+            "frame_bytes": 433478,
+            "history_bytes": 173096,
+            "runner_steps_per_second": 75,
+            "drive": {
+              "samples": 513,
+              "iterations": 513,
+              "total_ns": 13649859963,
+              "median_ns": 24494666.0,
+              "p95_ns": 44617625.0,
+              "allocations_per_iteration": 1107.1091617933723,
+              "heap_bytes_per_iteration": 171065.56140350876
+            }
+          }
+        ]
+      }
+    ],
+    "coordination": [
+      {
+        "first": "base",
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 32083,
+              "p95_ns": 32406,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5052,
+              "p95_ns": 5104,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2026,
+              "p95_ns": 2041,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2093,
+              "p95_ns": 2125,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31250,
+              "p95_ns": 2357838,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5093,
+              "p95_ns": 10875,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2062,
+              "p95_ns": 2093,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2119,
+              "p95_ns": 2135,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31265,
+              "p95_ns": 32369,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5088,
+              "p95_ns": 5265,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2052,
+              "p95_ns": 2135,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2130,
+              "p95_ns": 2203,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31671,
+              "p95_ns": 32088,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5052,
+              "p95_ns": 5177,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2026,
+              "p95_ns": 2093,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2109,
+              "p95_ns": 2161,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31963,
+              "p95_ns": 32567,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5067,
+              "p95_ns": 5140,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2015,
+              "p95_ns": 3375,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2109,
+              "p95_ns": 3755,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31698,
+              "p95_ns": 528640,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5166,
+              "p95_ns": 6463,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2057,
+              "p95_ns": 2078,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2119,
+              "p95_ns": 2161,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 30942,
+              "p95_ns": 31130,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5088,
+              "p95_ns": 5187,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2067,
+              "p95_ns": 2078,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2114,
+              "p95_ns": 2130,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 32130,
+              "p95_ns": 32317,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5046,
+              "p95_ns": 5083,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2026,
+              "p95_ns": 2036,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2114,
+              "p95_ns": 2156,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31916,
+              "p95_ns": 32343,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5078,
+              "p95_ns": 5130,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2020,
+              "p95_ns": 2031,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2093,
+              "p95_ns": 2104,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31671,
+              "p95_ns": 483359,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5130,
+              "p95_ns": 11781,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2052,
+              "p95_ns": 2067,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2114,
+              "p95_ns": 2140,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31510,
+              "p95_ns": 71359,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5114,
+              "p95_ns": 9609,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2036,
+              "p95_ns": 8849,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2114,
+              "p95_ns": 3494,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 30260,
+              "p95_ns": 33505,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 4786,
+              "p95_ns": 5166,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 1890,
+              "p95_ns": 3338,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 1963,
+              "p95_ns": 2015,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 29927,
+              "p95_ns": 98307,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 4729,
+              "p95_ns": 9770,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 3177,
+              "p95_ns": 3812,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2130,
+              "p95_ns": 11239,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 32291,
+              "p95_ns": 328093,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5140,
+              "p95_ns": 29338,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 3349,
+              "p95_ns": 20255,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 3437,
+              "p95_ns": 5755,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 47369,
+              "p95_ns": 90375,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5229,
+              "p95_ns": 56380,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2046,
+              "p95_ns": 2062,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2099,
+              "p95_ns": 2130,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 32104,
+              "p95_ns": 88161,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5104,
+              "p95_ns": 16343,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2020,
+              "p95_ns": 3255,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2104,
+              "p95_ns": 3770,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31906,
+              "p95_ns": 32343,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5067,
+              "p95_ns": 5088,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2026,
+              "p95_ns": 2036,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2109,
+              "p95_ns": 2135,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 32281,
+              "p95_ns": 195724,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5151,
+              "p95_ns": 5599,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2062,
+              "p95_ns": 3307,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2140,
+              "p95_ns": 3973,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      }
+    ],
+    "coordination_reversed": [
+      {
+        "first": "new",
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31302,
+              "p95_ns": 31390,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5098,
+              "p95_ns": 5125,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2031,
+              "p95_ns": 2067,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2104,
+              "p95_ns": 2125,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31541,
+              "p95_ns": 68130,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5067,
+              "p95_ns": 5119,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2010,
+              "p95_ns": 2078,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2078,
+              "p95_ns": 2171,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31963,
+              "p95_ns": 32322,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5057,
+              "p95_ns": 5104,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2000,
+              "p95_ns": 2026,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2052,
+              "p95_ns": 2088,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31734,
+              "p95_ns": 61791,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5109,
+              "p95_ns": 9791,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2057,
+              "p95_ns": 2078,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2114,
+              "p95_ns": 2145,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31380,
+              "p95_ns": 3920984,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5125,
+              "p95_ns": 5323,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2046,
+              "p95_ns": 2083,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2119,
+              "p95_ns": 2135,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 32026,
+              "p95_ns": 32296,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5067,
+              "p95_ns": 5114,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2000,
+              "p95_ns": 2026,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2062,
+              "p95_ns": 2098,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31661,
+              "p95_ns": 31942,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5046,
+              "p95_ns": 5093,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2026,
+              "p95_ns": 2057,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2093,
+              "p95_ns": 2109,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31239,
+              "p95_ns": 31380,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5078,
+              "p95_ns": 5119,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2067,
+              "p95_ns": 2088,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2140,
+              "p95_ns": 2166,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31276,
+              "p95_ns": 31479,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5072,
+              "p95_ns": 5104,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2057,
+              "p95_ns": 2083,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2109,
+              "p95_ns": 2140,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 51911,
+              "p95_ns": 326578,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5109,
+              "p95_ns": 15401,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2005,
+              "p95_ns": 2031,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2088,
+              "p95_ns": 2125,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 32677,
+              "p95_ns": 366010,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5078,
+              "p95_ns": 9750,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2010,
+              "p95_ns": 2203,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2067,
+              "p95_ns": 2385,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31057,
+              "p95_ns": 31260,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5083,
+              "p95_ns": 5114,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2072,
+              "p95_ns": 2119,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2119,
+              "p95_ns": 2145,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31234,
+              "p95_ns": 31343,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5078,
+              "p95_ns": 5119,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2052,
+              "p95_ns": 2067,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2109,
+              "p95_ns": 2125,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31781,
+              "p95_ns": 32250,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5088,
+              "p95_ns": 5140,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2010,
+              "p95_ns": 2041,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2078,
+              "p95_ns": 2104,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "base",
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31958,
+              "p95_ns": 32145,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5036,
+              "p95_ns": 5062,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2005,
+              "p95_ns": 2031,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2073,
+              "p95_ns": 2093,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31234,
+              "p95_ns": 31359,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5052,
+              "p95_ns": 5099,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2062,
+              "p95_ns": 5739,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2135,
+              "p95_ns": 3625,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      },
+      {
+        "first": "new",
+        "new": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 33369,
+              "p95_ns": 33505,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5447,
+              "p95_ns": 5505,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2067,
+              "p95_ns": 2088,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2114,
+              "p95_ns": 2130,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ],
+        "base": [
+          {
+            "samples": 21,
+            "calls": 8,
+            "revisions": 66,
+            "charge": 5988,
+            "replayed": {
+              "median_ns": 31895,
+              "p95_ns": 32718,
+              "median_allocs": 184,
+              "median_bytes": 74415
+            },
+            "retained": {
+              "median_ns": 5057,
+              "p95_ns": 5114,
+              "median_allocs": 12,
+              "median_bytes": 4895
+            }
+          },
+          {
+            "samples": 21,
+            "observations": 8,
+            "manual": {
+              "median_ns": 2005,
+              "p95_ns": 2020,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            },
+            "driver": {
+              "median_ns": 2067,
+              "p95_ns": 2104,
+              "median_allocs": 5,
+              "median_bytes": 1912
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

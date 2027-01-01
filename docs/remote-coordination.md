@@ -98,7 +98,7 @@ Call `driver.notify()` after child completion, parent requests, grant changes or
 
 The driver accepts up to 256 program registrations. It does not retain them across turns. Only an owned child may launch. The host matches an eligible parent registration against its stored start, requires the full child grant for that parent run and checks an independently registered destination. Each worker and program pair for either program must be unique. A replacement registration cannot resolve an ambiguous pair. The check is independent of list order. Finite, detached and subject launches are outside this driver's admission policy.
 
-Before committing a new launch authorization, the driver reads the current parent journal. A cancelling or terminal parent leaves an unsent launch pending with `.Stale`. The parent worker must finish the closure turn to withdraw the child. An authorization already in `.Sending` can still reach the gateway. The coordinator must reconcile that start and propagate cancellation. Parent and coordinator writes are separate, so a cancellation concurrent with the driver’s read can still race authorization.
+Before a new launch authorization, the coordinator reads each [owned ancestor](coordination.md#child-and-subject-ownership). A cancelling or terminal ancestor leaves an unsent launch pending with `.Stale`. The parent worker must finish the closure turn to withdraw the child. An authorization already in `.Sending` can still reach the gateway. The coordinator must reconcile that start and propagate cancellation. Parent and coordinator writes are separate, so a cancellation concurrent with the driver’s read can still race authorization.
 
 | `turn.event` | Meaning |
 | --- | --- |

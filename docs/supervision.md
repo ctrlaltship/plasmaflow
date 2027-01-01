@@ -46,6 +46,10 @@ A turn that makes progress invalidates earlier idle observations. Each interrupt
 
 Use the existing control gateway to send `client.cancel(expected)` with a stable command key. Notify the host after the commit and continue driving to drain owned children. `host.stop()` is a separate, idempotent local shutdown between turns. It leaves durable runs and pending coordinator intents available to a replacement. A turn always closes any opened run session. After a crash, rebuild the host from the same registrations and trusted registry. Journal fences and the runner's fresh permits remain the source of execution authority. On storage ambiguity follow the [recovery protocol](protocol.md) before resuming the affected work.
 
+An embedded runner checks the run revision again before handing a fresh permit to a handler. If cancellation has already changed that revision, the runner returns `.Stale`. Reopen the session and reconcile the pending attempt. A later cancellation can still race a provider call, so the provider must enforce its own fencing contract.
+
+A replacement supervisor can recover the receipt for an authorized launch even after the destination registration disappears. It compares the original admission without sending a second request. An unsent child stays parked until a parent turn withdraws it or a permitted host can launch it.
+
 ## Evidence
 
 The [scheduler refinement](../packages/supervisor/refinement_tests.blood) checks a two-program example with two parked rows, later ready work and a competing registration. Its 12 states and 17 edges reach depth 7 including shutdown at every boundary. Resetting the first cursor after unrelated progress breaks the fifth-probe guarantee. A prepared notification and selection have zero heap allocations and zero buffer copies.
