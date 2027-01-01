@@ -12,6 +12,7 @@ pub fn main() fails { profiles.Failure } {
 }
 
 priv fn check_profiles() needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { profiles.Failure } {
+    check_notices()?
     profiles.before_reopen(0)?
     profiles.after_reopen(0)?
 }

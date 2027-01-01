@@ -40,7 +40,7 @@ priv enum Work { Serial, Retry, Task, Checked }
 priv struct Trial {
     priv run: u64,
     priv work: Work,
-    priv cut: Cut = .AfterClaim,
+    priv event: Interruption = .{},
     priv activations: u64 = 1,
     priv dispatches: u64 = 0,
 }
@@ -66,7 +66,7 @@ priv fn interrupted_start(trial: Trial, binding: plasmaflow.runner.Binding, regi
 }
 
 priv fn check_turn(trial: Trial, turn: plasmaflow.supervisor.Turn, handle: plasmaflow.api.Handle) fails { Failure } {
-    if trial.cut is .BeforeClaim | .Replacement {
+    if trial.event.cut == .BeforeClaim || trial.event.transfer {
         require(turn.run.is_none(), "a losing or replaced owner reported activity")?
         return
     }
@@ -100,12 +100,12 @@ priv fn recover_turn(trial: Trial, binding: plasmaflow.runner.Binding, placement
     fails { Failure, plasmaflow.api.Error, plasmaflow.durable.Error } {
     let session = plasmaflow.durable.open(.{ run: trial.run, program: binding.program })?
     defer session.close()
-    if trial.cut == .BeforeClaim {
+    if trial.event.cut == .BeforeClaim {
         require(session.status() == .Cancelled && session.pending().is_none(), "losing CAS issued work")?
         return
     }
     require(session.status() == .Cancelling, "the interruption missed the committed claim")?
-    if trial.cut == .Replacement {
+    if trial.event.transfer {
         require(session.lease() is .Some(owner) && owner.worker == WORKER, "lost replacement lease")?
         let release = session.advance(RECOVERY_MS, .Lease(.Release), WORKER)?
         let _ = plasmaflow.durable.Applied.passive(move release)?
@@ -131,7 +131,7 @@ priv fn interrupt_turn(trial: Trial, placement: plasmaflow.supervisor.Placement)
         // Admission is revision one. Each activation and provider observation
         // adds one frame. A retry is authorized in the observation itself.
         let prior = trial.activations + trial.dispatches
-        provide { InterruptClaim(trial.run, prior, trial.cut) } {
+        provide { InterruptClaim(trial.run, prior, trial.event) } {
             let turn = host.turn(RECOVERY_MS, .Some(placement)) catch { error => fail Failure { rule: "turn $error" } }
             check_turn(trial, turn, start.handle)?
         }
@@ -152,9 +152,9 @@ priv fn interrupted_turns(registry: plasmaflow.catalog.Registry)
         .{ run: 6719, work: .Task, activations: 3 },
         .{ run: 6720, work: .Retry, dispatches: 1 },
         .{ run: 6721, work: .Checked, activations: 2 },
-        .{ run: 6722, work: .Serial, cut: .BeforeClaim },
-        .{ run: 6723, work: .Serial, cut: .Replacement },
-        .{ run: 6724, work: .Serial, cut: .BeforeObservation, dispatches: 1 },
+        .{ run: 6722, work: .Serial, event: .{ cut: .BeforeClaim } },
+        .{ run: 6723, work: .Serial, event: .{ transfer: true } },
+        .{ run: 6724, work: .Serial, event: .{ cut: .BeforeObservation }, dispatches: 1 },
     ]
     for trial in trials { interrupt_turn(trial, placement)? }
 }

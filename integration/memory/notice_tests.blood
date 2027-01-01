@@ -1,0 +1,22 @@
+namespace memorycheck
+
+priv const SEED_COUNT: u64 = 8
+
+/// The native host checks all cases at one run ID. Split the real histories
+/// over the eight default seeds here and vary the ID at both ends of its range.
+test "the supervisor reports just the unresolved work of this slice and epoch" (seed: u64, mut tape: std.Tape) {
+    let offset = tape.pick(32)
+    let run = if seed % 2 == 0 { 1 + offset } else { std.i64.MAX.to_u64() - 1 - offset }
+    let trials: Vec<supervisioncheck.TaskTrial> = []
+    verify.Model.actions(NoticeModel { run }, false, mut trials)
+    assert trials.len() == NOTICE_CASES
+    for index in 0u64..trials.len() {
+        if index % SEED_COUNT != seed % SEED_COUNT { continue }
+        let trial = trials[index]
+        for prior in 0u64..index { assert trial != trials[prior] }
+        let result = provide { plasmaflow.memory.Journal, plasmaflow.durable.Gateway } {
+            supervisioncheck.observe_batch(trial)?
+        }
+        assert result == supervisioncheck.expected_batch(trial)
+    }
+}

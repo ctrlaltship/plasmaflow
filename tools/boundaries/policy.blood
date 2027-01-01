@@ -818,7 +818,14 @@ priv fn policy() -> Vec<Rule> {
         .{
             name: "memorycheck",
             path: "integration/memory",
-            deps: ["plasmaflow.memory", "plasmaflow.store", "profiles"],
+            deps: [
+                "plasmaflow.durable",
+                "plasmaflow.memory",
+                "plasmaflow.store",
+                "profiles",
+                "supervisioncheck",
+                "verify",
+            ],
             caps: ["Stdio"],
         },
         .{

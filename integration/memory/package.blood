@@ -4,8 +4,11 @@ Package {
     caps: [.Stdio]
     test_caps: []
     deps: [
+        Dep { name: "plasmaflow.durable" }
         Dep { name: "plasmaflow.memory" }
         Dep { name: "plasmaflow.store" }
         Dep { name: "profiles" }
+        Dep { name: "supervisioncheck" }
+        Dep { name: "verify", source: .Blood }
     ]
 }

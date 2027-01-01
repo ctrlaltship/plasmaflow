@@ -1,0 +1,113 @@
+namespace memorycheck
+
+priv const BATCH_WIDTH: u32 = 3
+priv const NOTICE_CASES: u64 = 126
+
+/// Each edge starts with a fresh journal and ends after the real host
+/// returns and all interrupted operations have been reconciled.
+@derive(Copy)
+priv struct NoticeModel { priv run: u64 }
+
+impl verify.Named<supervisioncheck.TaskTrial> for NoticeModel {
+    fn action_name(_model: Self, trial: supervisioncheck.TaskTrial) -> str { "$trial" }
+}
+
+priv fn add_settlements(mut out: Vec<supervisioncheck.TaskTrial>, trial: supervisioncheck.TaskTrial) {
+    let count = if trial.event.cut == .AfterClaim { trial.sends + 1 } else { trial.sends }
+    let choices = 1u64 << count
+    for settled in 0u64..choices {
+        let candidate = trial
+        candidate.event.settled = settled
+        out.push(candidate)
+        // A terminal run has no lease to transfer.
+        if settled + 1 < choices {
+            candidate.event.transfer = true
+            out.push(candidate)
+        }
+    }
+}
+
+impl verify.Model<bool, supervisioncheck.TaskTrial> for NoticeModel {
+    fn init(_model: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(model: Self, _state: bool, mut out: Vec<supervisioncheck.TaskTrial>) {
+        for sends in 0u64..BATCH_WIDTH.to_u64() {
+            // The previous turn may stop before registration or after
+            // any committed prefix of the registration and sends.
+            for prefix in 0u64..(sends + 2) {
+                for cut in [supervisioncheck.Cut.BeforeClaim, .AfterClaim] {
+                    add_settlements(mut out, .{ run: model.run, width: BATCH_WIDTH, sends, prefix, event: .{ cut } })
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: bool, _trial: supervisioncheck.TaskTrial) -> Option<bool> { .Some(state) }
+    fn check(_model: Self, _state: bool, mut _broken: Vec<verify.FailureId>) {}
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum NoticeFault { None, LastClaimOnly, CountUnsent, PreviousSlice, OldEpoch }
+
+priv struct NoticeProbe {
+    priv fault: NoticeFault,
+    priv result: Option<supervisioncheck.BatchResult> = .None,
+}
+
+impl verify.Snapshot<bool> for NoticeProbe {
+    fn save(_sut: Self) -> bool { false }
+    fn restore(mut sut: Self, move _snap: bool) { sut.result = .None }
+}
+
+priv fn distort(fault: NoticeFault, trial: supervisioncheck.TaskTrial, mut result: supervisioncheck.BatchResult) {
+    if fault == .LastClaimOnly && trial.event.cut == .AfterClaim && (result.pending >> trial.sends) == 0 {
+        result.notice = .None
+    }
+    if fault == .CountUnsent && trial.event.cut == .AfterClaim { result.sends += 1 }
+}
+
+impl verify.Sut<bool, supervisioncheck.TaskTrial> for NoticeProbe {
+    fn reset(mut sut: Self) { sut.result = .None }
+    fn apply(mut sut: Self, trial: supervisioncheck.TaskTrial) fails { verify.Refused } {
+        let delivered = trial
+        if sut.fault == .PreviousSlice && delivered.prefix > 1 { delivered.prefix = 0 }
+        if sut.fault == .OldEpoch { delivered.event.transfer = false }
+        let result = provide { plasmaflow.memory.Journal, plasmaflow.durable.Gateway } {
+            supervisioncheck.observe_batch(delivered) catch { _ => fail verify.Refused {} }
+        }
+        distort(sut.fault, trial, mut result)
+        sut.result = .Some(result)
+    }
+    fn observe(_sut: Self) -> bool { false }
+}
+
+priv fn check_refinement(fault: NoticeFault, proof: verify.Proof<supervisioncheck.TaskTrial>)
+    fails { profiles.Failure } {
+    if fault != .None {
+        let control = verify.breaks("$fault", proof, kind: .Some(.ConformOutput))
+        if !(control is .Caught { .. }) { fail profiles.Failure { rule: "missed notice defect $fault" } }
+        return
+    }
+    if proof is .Violated { detail, .. } { fail profiles.Failure { rule: detail.clone() } }
+    if !(proof is .Proved { stats: .Graph { states: 1, edges: NOTICE_CASES, .. } }) {
+        fail profiles.Failure { rule: "incomplete supervisor refinement" }
+    }
+}
+
+priv fn check_notices() fails { profiles.Failure } {
+    let spec = verify.spec<NoticeModel, bool, supervisioncheck.TaskTrial>(NoticeModel { run: 1 })
+    let found = spec.try_explore(.{ name: "three claims interrupted by cancellation" })
+    if !found.space.is_exhausted()
+        || !(found.verdict is .Proved { stats: .Graph { states: 1, edges: NOTICE_CASES, depth: 1, .. } }) {
+        fail profiles.Failure { rule: "incomplete interruption model" }
+    }
+    for fault in NoticeFault.values() {
+        let probe = NoticeProbe { fault }
+        let proof = spec.try_refine_out(
+            found.space, mut probe, .{ name: "recovery notice, sends and pending tasks" },
+            { state => state },
+            { _state, trial, sut => sut.result == .Some(supervisioncheck.expected_batch(trial)) },
+        )
+        check_refinement(fault, proof)?
+    }
+}

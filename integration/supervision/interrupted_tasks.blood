@@ -16,87 +16,108 @@ priv fn send_callback(mut ctx: plasmaflow.Context, value: std.json.Value) -> Res
     })
 }
 
-/// A second caller can reconcile one of the interrupted turn's sends before
-/// the runner refreshes the session. That task no longer justifies a notice.
-priv fn settle_cancelled(grant: plasmaflow.types.Fence, id: u64)
+priv const FIRST_MEMBER: u64 = 2
+priv const BATCH_PROGRAM: u64 = 676
+
+/// Another caller may settle any subset of the claims before the interrupted
+/// worker refreshes. None of those claims still justifies a recovery notice.
+priv fn settle_cancelled(grant: plasmaflow.types.Fence, members: u64)
     needs { plasmaflow.store.Journal } fails { plasmaflow.store.Fault } {
     let session = plasmaflow.durable.open(.{ run: grant.run, program: grant.program }) catch { _ => fail .InvalidData }
     defer session.close()
-    let .Some(identity) = session.task_identity(id) else { fail .InvalidData }
-    let evidence = session.advance(RECOVERY_MS, .Observe { identity, outcome: .FencedAbsent }) catch {
-        _ => fail .InvalidData,
+    let remaining = members
+    let id = FIRST_MEMBER
+    while remaining > 0 {
+        if (remaining & 1) != 0 {
+            let .Some(identity) = session.task_identity(id) else { fail .InvalidData }
+            let evidence = session.advance(RECOVERY_MS, .Observe { identity, outcome: .FencedAbsent }) catch {
+                _ => fail .InvalidData,
+            }
+            let _ = plasmaflow.durable.Applied.passive(move evidence) catch { _ => fail .InvalidData }
+        }
+        remaining = remaining >> 1
+        id += 1
     }
-    let _ = plasmaflow.durable.Applied.passive(move evidence) catch { _ => fail .InvalidData }
+}
+
+@derive(Copy, Eq, Show)
+pub struct TaskTrial {
+    pub run: u64,
+    pub width: u32 = 2,
+    pub sends: u64 = 1,
+    /// Activations committed before this turn. Registration uses one.
+    pub prefix: u64 = 0,
+    pub event: Interruption = .{ cut: .BeforeClaim },
+    pub direct: bool = false,
 }
 
 @derive(Copy, Eq)
-priv enum Driver { Host, Direct, EarlierSlice }
+pub struct BatchResult {
+    pub notice: Option<plasmaflow.supervisor.Activity>,
+    pub pending: u64,
+    pub sends: u64,
+}
 
-@derive(Copy)
-priv struct TaskTrial {
-    priv run: u64,
-    priv width: u32 = 2,
-    priv sends: u64 = 1,
-    priv cut: Cut = .BeforeClaim,
-    priv pending: Option<u64> = .Some(2),
-    priv driver: Driver = .Host,
+priv fn drive_prefix(trial: TaskTrial, binding: plasmaflow.runner.Binding, handle: plasmaflow.api.Handle)
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { Failure } {
+    let session = plasmaflow.durable.open(handle) catch { error => fail Failure { rule: "open $error" } }
+    defer session.close()
+    let budget = if trial.direct { 2 + trial.sends } else { trial.prefix }
+    let result = try plasmaflow.runner.drive<u32, bool>(mut session, binding, RECOVERY_MS, budget,
+        { mut ctx, input => try send_batch(mut ctx, input) })
+    if trial.direct {
+        require(result is .Err(.Stale), "direct drive hid the failed claim")?
+        return
+    }
+    let prior = plasmaflow.runner.Progress { reason: .Yielded, activations: budget, dispatches: budget - 1 }
+    require(result == .Ok(prior), "earlier slice did not leave its tasks pending")?
 }
 
 priv fn interrupt_batch(trial: TaskTrial, binding: plasmaflow.runner.Binding, handle: plasmaflow.api.Handle)
+    -> Option<plasmaflow.supervisor.Activity>
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.worker.Operations } fails { Failure } {
-    if trial.driver != .Host {
-        let session = plasmaflow.durable.open(handle) catch { error => fail Failure { rule: "open $error" } }
-        defer session.close()
-        let result = try plasmaflow.runner.drive<u32, bool>(mut session, binding, RECOVERY_MS,
-            if trial.driver == .Direct { 3 } else { 2 }, { mut ctx, input => try send_batch(mut ctx, input) })
-        if trial.driver == .Direct {
-            require(result is .Err(.Stale), "direct drive hid the failed claim")?
-            return
-        }
-        require(result is .Ok(progress) && progress.reason == .Yielded && progress.dispatches == 1,
-            "earlier slice did not leave its first task pending")?
-    }
+    if trial.direct || trial.prefix > 0 { drive_prefix(trial, binding, handle)? }
+    if trial.direct { return .None }
     let program = plasmaflow.supervisor.Program { binding: binding.clone(), entry: .Callback(send_callback) }
     let host = plasmaflow.supervisor.Host.new([move program], .{ poll_ms: .None }) catch {
         error => fail Failure { rule: "registration $error" },
     }
     defer host.stop()
     let turn = host.turn(RECOVERY_MS) catch { error => fail Failure { rule: "turn $error" } }
-    if trial.pending.is_none() || trial.driver == .EarlierSlice || trial.cut == .TransferBeforeClaim {
-        require(turn.run.is_none(), "notice without a live task owned by this turn for run ${trial.run}")?
-        return
-    }
-    let claims = if trial.cut is .SettleAfterClaim(_) { trial.sends + 1 } else { trial.sends }
-    let expected = plasmaflow.runner.Progress {
-        reason: .NeedsEvidence, activations: 1 + claims, dispatches: trial.sends,
-    }
-    require(turn.run == .Some(.{ handle, progress: expected }), "missing or inaccurate task notice for run ${trial.run}")?
+    turn.run
 }
 
-priv fn recover_batch(trial: TaskTrial, binding: plasmaflow.runner.Binding, handle: plasmaflow.api.Handle)
+priv fn recover_batch(trial: TaskTrial, binding: plasmaflow.runner.Binding, handle: plasmaflow.api.Handle) -> u64
     needs { plasmaflow.store.Journal, plasmaflow.worker.Operations }
     fails { Failure, plasmaflow.api.Error, plasmaflow.durable.Error } {
     let session = plasmaflow.durable.open(handle)?
     defer session.close()
-    if trial.cut == .TransferBeforeClaim {
+    if trial.event.transfer {
         require(session.lease() is .Some(owner) && owner.worker == WORKER, "batch lost its replacement owner")?
         let release = session.advance(RECOVERY_MS, .Lease(.Release), WORKER)?
         let _ = plasmaflow.durable.Applied.passive(move release)?
     } else {
         require(session.wake_at().is_none(), "cancelled batch retained a local queue wake")?
     }
-    if trial.pending is .Some(id) {
-        require(session.status() == .Cancelling && session.outstanding() == [id]
-            && session.task(id) is .Some(work) && work.cancelling, "wrong task survived cancellation")?
+    let pending = 0u64
+    let outstanding = session.outstanding()
+    for id in outstanding {
+        require(id >= FIRST_MEMBER && id < FIRST_MEMBER + trial.width.to_u64()
+            && session.status() == .Cancelling && session.task(id) is .Some(work) && work.cancelling,
+            "wrong task survived cancellation")?
+        let bit = 1u64 << (id - FIRST_MEMBER)
+        require((pending & bit) == 0, "duplicate task in recovery")?
+        pending = pending | bit
         let sends = plasmaflow.runner.reconcile_task(mut session, binding, RECOVERY_MS, id)?
         require(sends == 0, "task recovery issued another send")?
     }
     require(session.status() == .Cancelled && session.outstanding().is_empty(), "batch did not drain")?
+    pending
 }
 
-priv fn check_batch(trial: TaskTrial)
+pub fn observe_batch(trial: TaskTrial) -> BatchResult
     needs { plasmaflow.api.Gateway, plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
-    let binding = plasmaflow.runner.Binding { program: 676, workflow: "send-batch", version: "1" }
+    let binding = plasmaflow.runner.Binding { program: BATCH_PROGRAM, workflow: "send-batch", version: "1" }
     let handle = plasmaflow.api.Handle { run: trial.run, program: binding.program }
     let start = plasmaflow.client.start(handle, binding.workflow, binding.version, trial.width)
     start.limits.parallelism = trial.width
@@ -106,29 +127,49 @@ priv fn check_batch(trial: TaskTrial)
     provide { Mail, CountSends(count) } {
         // Admission and batch registration consume two revisions. Each
         // inconclusive send adds a claim but no observation.
-        provide { InterruptClaim(trial.run, 2 + trial.sends, trial.cut) } {
+        let notice = provide { InterruptClaim(trial.run, 2 + trial.sends, trial.event) } {
             interrupt_batch(trial, binding, handle)?
         }
-        recover_batch(trial, binding, handle) catch {
+        let pending = recover_batch(trial, binding, handle) catch {
             Failure { rule } => fail Failure { rule },
             _ => fail Failure { rule: "failed to recover batch ${trial.run}" },
         }
+        BatchResult { notice, pending, sends: count.with({ mut sends => sends }) }
     }
-    require(count.with({ mut sends => sends }) == trial.sends, "provider count changed for batch ${trial.run}")?
+}
+
+/// A winning claim contributes an activation even when cancellation
+/// prevents its send. The first slice also registered the batch.
+pub fn expected_batch(trial: TaskTrial) -> BatchResult {
+    let claimed = if trial.event.cut == .AfterClaim { trial.sends + 1 } else { trial.sends }
+    let pending = ((1u64 << claimed) - 1) ^ trial.event.settled
+    let result = BatchResult { pending, sends: trial.sends, notice: .None }
+    let prior_sends = if trial.prefix == 0 { 0u64 } else { trial.prefix - 1 }
+    if trial.direct || trial.event.transfer || (pending >> prior_sends) == 0 { return result }
+    let activations = claimed + 1 - trial.prefix
+    let handle = plasmaflow.api.Handle { run: trial.run, program: BATCH_PROGRAM }
+    let progress = plasmaflow.runner.Progress { reason: .NeedsEvidence, activations, dispatches: trial.sends - prior_sends }
+    result.notice = .Some(.{ handle, progress })
+    result
 }
 
 priv fn interrupted_tasks() needs { plasmaflow.api.Gateway, plasmaflow.store.Journal, plasmaflow.store.Queue }
     fails { Failure } {
     let trials: Vec<TaskTrial> = [
         .{ run: 6725 },
-        .{ run: 6726, sends: 0, pending: .None },
-        .{ run: 6727, cut: .TransferBeforeClaim },
-        .{ run: 6728, cut: .SettleBeforeClaim(2), pending: .None },
-        .{ run: 6729, cut: .SettleBeforeClaim(2), width: 3, sends: 2, pending: .Some(3) },
-        .{ run: 6730, driver: .Direct },
-        .{ run: 6731, driver: .EarlierSlice },
-        .{ run: 6732, cut: .SettleAfterClaim(3) },
-        .{ run: 6733, sends: 0, cut: .SettleAfterClaim(2), pending: .None },
+        .{ run: 6726, sends: 0 },
+        .{ run: 6727, event: .{ cut: .BeforeClaim, transfer: true } },
+        .{ run: 6728, event: .{ cut: .BeforeClaim, settled: 1 } },
+        .{ run: 6729, event: .{ cut: .BeforeClaim, settled: 1 }, width: 3, sends: 2 },
+        .{ run: 6730, direct: true },
+        .{ run: 6731, prefix: 2 },
+        .{ run: 6732, event: .{ settled: 2 } },
+        .{ run: 6733, sends: 0, event: .{ settled: 1 } },
+        .{ run: 6734, width: 3, sends: 2, prefix: 2, event: .{ settled: 4 } },
+        .{ run: 6735, width: 3, sends: 2, prefix: 2, event: .{ settled: 6 } },
+        .{ run: 6736, sends: 0, prefix: 1, event: .{ cut: .AfterClaim } },
     ]
-    for trial in trials { check_batch(trial)? }
+    for trial in trials {
+        require(observe_batch(trial)? == expected_batch(trial), "incorrect task recovery for run ${trial.run}")?
+    }
 }
