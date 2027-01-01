@@ -62,7 +62,8 @@ priv fn exercise(trial: Trial) fails { Failure, plasmaflow.api.Error } {
         match trial {
             .Pages => fairness(probe)?,
             .Rotation => rotate(probe)?,
-            .GroupStop | .GroupHalt | .GroupPulse | .GroupRelease => drain_group(probe)?,
+            .GroupStop | .GroupHalt | .GroupPulse | .GroupPulseLoss | .GroupReadOnce | .GroupRelease => drain_group(probe)?,
+            .GroupHandlerLoss => handler_stop(probe)?,
             .GroupClaim => failed_intake(probe)?,
             .GroupRenewal => failed_owner(probe)?,
             .GroupEvidence => suspended_owner(probe)?,
@@ -91,7 +92,15 @@ priv fn exercise(trial: Trial) fails { Failure, plasmaflow.api.Error } {
 
 pub fn main() fails { Failure, plasmaflow.api.Error, std.sys.IoError } {
     provide { std.sys.Host } {
-        for trial in Trial.values() { exercise(trial)? }
+        for trial in Trial.values() {
+            exercise(trial) catch {
+                Failure { rule } => {
+                    std.sys.Stdio.eprintln(rule)
+                    fail Failure { rule }
+                },
+                _ => ?,
+            }
+        }
         std.sys.Stdio.write_out(std.json.encode(compare()?))?
         std.sys.Stdio.write_out("\n")?
     }

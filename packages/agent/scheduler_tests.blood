@@ -63,8 +63,10 @@ priv layer RunSlice: TurnHandler
     }
 }
 
-test "a failed page fetch suspends until explicitly resumed and cancellation is final" {
-    let scheduler = Scheduler.new(binding())?
+test "a failed page fetch suspends until explicitly resumed and cancellation is final"
+    (_seed: u64, mut tape: std.Tape) {
+    let page = 1 + tape.pick(plasmaflow.store.MAX_DUE.to_u64()).to_u32()
+    let scheduler = Scheduler.new(binding(), .{ queue_page_size: page })?
     let slot = Owner.new()
     defer slot.close()
     provide { Lost, At(100), Unknown, Running, RunSlice } {
@@ -118,7 +120,9 @@ test "a prepared owner wakes without an allocation or a copied session" {
     assert notify_owner(mut slot)
 }
 
-test "a coordinated handoff preserves the exact lease without automatic renewals or release" {
+test "a coordinated handoff preserves the exact lease without automatic renewals or release"
+    (_seed: u64, mut tape: std.Tape) {
+    let at_ms = HEARTBEAT + tape.pick(EXPIRES - HEARTBEAT + 1)
     let handoff = Progress { reason: .NeedsHandoff, activations: 0, dispatches: 0 }
     provide { Running, At(100), Lost, Misreport(handoff) } {
         let session = owner(parked())?
@@ -127,7 +131,7 @@ test "a coordinated handoff preserves the exact lease without automatic renewals
         assert result == .Ok((handoff, .None))
         assert slot.handle() == .Some(target()) && slot.next() == .Suspended
         slot.notify()
-        provide { At(HEARTBEAT) } { assert (try slot.turn()) == .Ok(Turn { next: .Suspended }) }
+        provide { At(at_ms) } { assert (try slot.turn()) == .Ok(Turn { next: .Suspended }) }
         provide { Stopped } { assert (try slot.turn()) == .Ok(Turn { next: .Suspended }) }
         let held = slot.take()
         let .Some(current) = move held else { assert false; return }

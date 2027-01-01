@@ -6,7 +6,7 @@ priv const OWNER_TTL: u64 = 100
 priv const HEARTBEAT: u64 = 150
 
 @derive(Copy, Eq, Show, std.Variants)
-priv enum Moment { Early, Heartbeat, Expired, Halt }
+priv enum Moment { Early, Heartbeat, Expired, Halt, Pulse }
 
 @derive(Copy, Eq, Show, std.Variants)
 priv enum Interruption { None, NewEpoch, Read, Renewal, Release }
@@ -49,7 +49,7 @@ priv fn interruption(cause: plasmaflow.api.Error, next: Next = .Suspended) -> Ow
 }
 
 priv fn expected_owner(item: OwnerCase) -> OwnerResult {
-    if item.moment == .Halt {
+    if item.moment is .Halt | .Pulse {
         if item.fault == .Release { return interruption(.UnknownCommit, .Stopped) }
         return .{ next: .Stopped }
     }
@@ -65,8 +65,8 @@ priv fn expected_owner(item: OwnerCase) -> OwnerResult {
     move result
 }
 
-priv fn owner_time(moment: Moment) -> u64 {
-    match moment { .Early => HEARTBEAT - 1, .Heartbeat => HEARTBEAT, .Expired => EXPIRES, .Halt => 100 }
+priv fn owner_time(moment: Moment, early_ms: u64) -> u64 {
+    match moment { .Early => early_ms, .Heartbeat => HEARTBEAT, .Expired => EXPIRES, .Halt | .Pulse => 100 }
 }
 
 priv fn parked() -> plasmaflow.tasks.State {
@@ -111,20 +111,33 @@ priv layer OwnerServer(fault: Interruption): plasmaflow.transport.Workers {
 }
 
 @derive(Copy, Eq)
-priv enum OwnerDefect { None, DelayRenewal, Retry }
+priv enum OwnerDefect { None, DelayRenewal, Retry, ForgetStop }
 
-priv struct OwnerProbe { priv defect: OwnerDefect, priv result: OwnerResult = .{ next: .Idle } }
+priv layer SingleStop: Halt {
+    let signalled: std.cell.Cell<bool> = std.cell.Cell.new(false)
 
-priv fn owner_result(item: OwnerCase, defect: OwnerDefect) -> OwnerResult fails { plasmaflow.api.Error } {
+    fn requested() -> bool {
+        !signalled.replace(true)
+    }
+}
+
+priv struct OwnerProbe { priv defect: OwnerDefect, priv early_ms: u64, priv result: OwnerResult = .{ next: .Idle } }
+
+priv fn owner_result(item: OwnerCase, defect: OwnerDefect, early_ms: u64) -> OwnerResult fails { plasmaflow.api.Error } {
     let slot = Owner.new()
     defer slot.close()
     slot.policy = .{ ttl_ms: OWNER_TTL, poll_ms: .None }
     provide { At(100) } { retain_owner(mut slot, owner(parked())?)? }
     if item.notified { slot.notify() }
     if defect == .DelayRenewal { slot.renew_ms = EXPIRES }
-    let result = provide { At(owner_time(item.moment)), Running, OwnerServer(item.fault), Unknown, RunSlice } {
+    let result = provide { At(owner_time(item.moment, early_ms)), Running, OwnerServer(item.fault), Unknown, RunSlice } {
         if item.moment == .Halt { provide { Stopped } { try slot.turn() } }
-        else { try slot.turn() }
+        else if item.moment == .Pulse {
+            provide { SingleStop } {
+                if defect == .ForgetStop { try turn_owner(mut slot) }
+                else { try slot.turn() }
+            }
+        } else { try slot.turn() }
     }
     if defect == .Retry && result is .Err(error) && error.cause == .UnknownCommit { slot.work = .Now }
     let observed = OwnerResult { next: slot.next(), handle: slot.handle() }
@@ -147,26 +160,31 @@ impl verify.Sut<bool, OwnerCase> for OwnerProbe {
     fn reset(mut sut: Self) { sut.result = .{ next: .Idle } }
     fn observe(_sut: Self) -> bool { false }
     fn apply(mut sut: Self, item: OwnerCase) fails { verify.Refused } {
-        sut.result = owner_result(item, sut.defect) catch { _ => fail verify.Refused {} }
+        sut.result = owner_result(item, sut.defect, sut.early_ms) catch { _ => fail verify.Refused {} }
     }
 }
 
-priv fn check_owner(defect: OwnerDefect) -> verify.Proof<OwnerCase> needs { std.test.Asserts } {
+priv fn check_owner(defect: OwnerDefect, early_ms: u64) -> verify.Proof<OwnerCase> needs { std.test.Asserts } {
     let spec = verify.spec<OwnerModel, bool, OwnerCase>(OwnerModel {})
     let found = spec.try_explore(.{ name: "parked remote owner" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
-    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 40, depth: 1, .. } }
-    let probe = OwnerProbe { defect }
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 50, depth: 1, .. } }
+    let probe = OwnerProbe { defect, early_ms }
     spec.try_refine_out(found.space, mut probe, .{ name: "heartbeat and recovery" },
         { state => state }, { _state, item, sut => sut.result == expected_owner(item) })
 }
 
-test "a waiting lease renews without activating and drops authority on interruption" {
-    check_owner(.None).assert_proved()
+test "a waiting lease renews without activating and drops authority on interruption"
+    (_seed: u64, mut tape: std.Tape) {
+    let early_ms = 100 + tape.pick(HEARTBEAT - 100)
+    check_owner(.None, early_ms).assert_proved()
 }
 
-test "postponing renewal and immediately retrying after reply loss violate owner scheduling" {
-    verify.breaks("no-heartbeat", check_owner(.DelayRenewal), kind: .Some(.ConformOutput)).assert_caught()
-    verify.breaks("retry", check_owner(.Retry), kind: .Some(.ConformOutput)).assert_caught()
+test "delayed renewals, repeated writes and forgotten stop signals violate owner scheduling"
+    (_seed: u64, mut tape: std.Tape) {
+    let early_ms = 100 + tape.pick(HEARTBEAT - 100)
+    verify.breaks("lost-stop", check_owner(.ForgetStop, early_ms), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("no-heartbeat", check_owner(.DelayRenewal, early_ms), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("retry", check_owner(.Retry, early_ms), kind: .Some(.ConformOutput)).assert_caught()
 }

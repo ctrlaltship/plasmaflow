@@ -29,8 +29,8 @@ priv fn service_source(mut group: WorkerGroup, source: TurnSource) -> Turn
         .Intake(index) => admit(mut group.scheduler, mut group.slots, index)?,
         .Retained(index) => {
             if group.queue() == .Stopped {
-                provide { Draining } { group.slots[index].turn()? }
-            } else { group.slots[index].turn()? }
+                provide { Draining } { turn_owner(mut group.slots[index])? }
+            } else { turn_owner(mut group.slots[index])? }
         },
     }
 }
@@ -39,8 +39,14 @@ priv fn service_source(mut group: WorkerGroup, source: TurnSource) -> Turn
 /// returned hint covers all slots and intake together.
 pub fn WorkerGroup.turn(mut group: WorkerGroup) -> Turn
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
-    if Halt.requested() && group.queue() != .Stopped { group.stop() }
-    let hint = select_source(mut group, plasmaflow.api.Clock.now_ms())
+    provide { TurnHalt } { turn_group(mut group)? }
+}
+
+priv fn turn_group(mut group: WorkerGroup) -> Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
+    let now = plasmaflow.api.Clock.now_ms()
+    if group.queue() != .Stopped && Halt.requested() { group.stop() }
+    let hint = select_source(mut group, now)
     let .Some(source) = group.selected else { return .{ next: hint } }
     let result = try service_source(mut group, source)
     // A turn that observed a stop remains final even if the host's halt

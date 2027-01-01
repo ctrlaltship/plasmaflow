@@ -133,6 +133,11 @@ priv fn resume_owner(mut owner: Owner, move session: Session) -> Option<Progress
 /// RPC discards the local session and never triggers automatic recovery.
 pub fn Owner.turn(mut owner: Owner) -> Turn
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
+    provide { TurnHalt } { turn_owner(mut owner)? }
+}
+
+priv fn turn_owner(mut owner: Owner) -> Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
     if owner.next() == .Suspended { return .{ next: .Suspended } }
     let .Some(handle) = owner.handle() else { return .{ next: owner.next() } }
     if !Halt.requested() && !due_now(owner.next(), plasmaflow.api.Clock.now_ms()) { return .{ next: owner.next() } }
@@ -140,7 +145,7 @@ pub fn Owner.turn(mut owner: Owner) -> Turn
     let .Some(session) = move taken else { fail TurnError { cause: .Corrupt, handle: .Some(handle) } }
     let result = resume_owner(mut owner, move session) catch {
         cause => {
-            owner.work = if Halt.requested() { .Stopped } else { .Suspended }
+            owner.work = if owner.work == .Stopped || Halt.requested() { .Stopped } else { .Suspended }
             let error = TurnError { cause, handle: .Some(handle) }
             owner.failed = .Some(error)
             fail error

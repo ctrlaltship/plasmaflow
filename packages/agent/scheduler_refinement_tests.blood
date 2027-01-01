@@ -146,13 +146,13 @@ impl verify.Sut<PassState, ScanSignal> for ScanProbe {
     }
 }
 
-priv fn check_scan(defect: ScanDefect) -> verify.Proof<ScanSignal> needs { std.test.Asserts } {
+priv fn check_scan(defect: ScanDefect, budget: u64) -> verify.Proof<ScanSignal> needs { std.test.Asserts } {
     let spec = verify.spec<FairPass, PassState, ScanSignal>(FairPass {})
     let found = spec.try_explore(.{ name: "remote scheduler" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
     assert found.verdict is .Proved { stats: .Graph { states: 27, edges: 189, .. } }
-    let scheduler = Scheduler { config: binding(), policy: .{ queue_page_size: 2, poll_ms: .None, evidence: .Poll } }
+    let scheduler = Scheduler { config: binding(), policy: .{ queue_page_size: 2, budget, poll_ms: .None, evidence: .Poll } }
     let probe = ScanProbe { scheduler, defect }
     spec.try_refine_out(
         found.space, mut probe, .{ name: "remote page fairness" },
@@ -161,12 +161,16 @@ priv fn check_scan(defect: ScanDefect) -> verify.Proof<ScanSignal> needs { std.t
     )
 }
 
-test "every uninterrupted pass reaches the suffix after an unresolved operation and a stale claim" {
-    check_scan(.None).assert_proved()
+test "every uninterrupted pass reaches the suffix after an unresolved operation and a stale claim"
+    (_seed: u64, mut tape: std.Tape) {
+    let budget = 1 + tape.pick(MAX_TURN_BUDGET)
+    check_scan(.None, budget).assert_proved()
 }
 
-test "forgetting the cursor, retrying a loss and rechecking an idle offer forever all violate scheduling" {
-    verify.breaks("forgot-position", check_scan(.Restart), kind: .Some(.ConformDrift)).assert_caught()
-    verify.breaks("resumed-loss", check_scan(.Retry), kind: .Some(.ConformDrift)).assert_caught()
-    verify.breaks("repeated-recheck", check_scan(.Spin), kind: .Some(.ConformDrift)).assert_caught()
+test "forgetting the cursor, retrying a loss and rechecking an idle offer forever all violate scheduling"
+    (_seed: u64, mut tape: std.Tape) {
+    let budget = 1 + tape.pick(MAX_TURN_BUDGET)
+    verify.breaks("forgot-position", check_scan(.Restart, budget), kind: .Some(.ConformDrift)).assert_caught()
+    verify.breaks("resumed-loss", check_scan(.Retry, budget), kind: .Some(.ConformDrift)).assert_caught()
+    verify.breaks("repeated-recheck", check_scan(.Spin, budget), kind: .Some(.ConformDrift)).assert_caught()
 }

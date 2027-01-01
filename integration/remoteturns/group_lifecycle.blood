@@ -8,12 +8,12 @@ priv fn expect_loss(mut group: plasmaflow.agent.WorkerGroup, source: plasmaflow.
     require(group.last() == .Some(source), "group lost the source of a failed turn")?
 }
 
-/// A short halt starts after the outer loop's initial check. The real
+/// A short halt starts as the group samples the clock. The real
 /// dispatcher's successful release clears it before the turn returns.
 priv layer HaltOnSelection(probe: view std.sync.Mutex<Record>): plasmaflow.api.Clock {
     fn now_ms() -> u64 {
         probe.with({ mut record => {
-            if !record.fired { record.halted = true; record.fired = true }
+            if !record.signalled { record.signalled = true; record.halted = true }
             record.now_ms
         } })
     }
@@ -31,24 +31,30 @@ priv fn drain_group(probe: std.sync.Mutex<Record>)
     group_job(mut group, .Intake(1), 2, .Blocked)?
     require(group.queue() == .Now && group.next() == .At(START + HALF_LEASE), "full group spun on intake")?
     let trial = snapshot(probe).trial
-    if trial == .GroupPulse {
-        set_time(probe, START + HALF_LEASE)
-        provide { HaltOnSelection(probe) } { group_quiet(mut group, .Some(.Retained(0)), .Now)? }
+    let uncertain = trial is .GroupRelease | .GroupPulseLoss
+    if trial is .GroupPulse | .GroupPulseLoss | .GroupReadOnce {
+        if trial != .GroupReadOnce { set_time(probe, START + HALF_LEASE) }
+        provide { HaltOnSelection(probe) } {
+            if uncertain { expect_loss(mut group, .Retained(0), 1)? }
+            else if trial == .GroupReadOnce {
+                provide { ReadOnce(probe) } { group_quiet(mut group, .Some(.Retained(0)), .Now)? }
+            } else { group_quiet(mut group, .Some(.Retained(0)), .Now)? }
+        }
         require(!snapshot(probe).halted && group.queue() == .Stopped, "halt observed by one owner was lost")?
     } else {
         if trial == .GroupHalt { probe.with({ mut record => { record.halted = true } }) }
         else { group.stop() }
-        if trial == .GroupRelease { expect_loss(mut group, .Retained(0), 1)? }
+        if uncertain { expect_loss(mut group, .Retained(0), 1)? }
         else { group_quiet(mut group, .Some(.Retained(0)), .Now)? }
     }
     require(snapshot(probe).releases == 1, "shutdown released multiple leases in one turn")?
-    let next: plasmaflow.agent.Next = if trial == .GroupRelease { .Suspended } else { .Stopped }
+    let next: plasmaflow.agent.Next = if uncertain { .Suspended } else { .Stopped }
     group_quiet(mut group, .Some(.Retained(1)), next)?
     group.notify()
     group.resume()
     group_quiet(mut group, .None, next)?
     require(snapshot(probe).releases == 2, "shutdown repeated a release")?
-    if trial == .GroupRelease {
+    if uncertain {
         require(group.owner(0)?.failure().is_some(), "uncertain release was forgotten")?
         let failed = group.take(0)?
         failed.close()
@@ -124,4 +130,46 @@ priv fn suspended_owner(probe: std.sync.Mutex<Record>)
     let .Some(session) = move slot.take() else { fail Failure { rule: "missing protected session" } }
     provide { Settle } { finish_session(move session)? }
     require(group.next() == .Stopped && snapshot(probe).releases == 0, "suspended lease was released")?
+}
+
+/// The flag clears on the first observation. Selection still has to wake a
+/// quiet group and stop intake before the next owner can start work.
+priv layer ReadOnce(probe: view std.sync.Mutex<Record>): plasmaflow.agent.Halt {
+    fn requested() -> bool {
+        probe.with({ mut record => {
+            let halted = record.halted
+            record.halted = false
+            halted
+        } })
+    }
+}
+
+/// A typed handler can halt independently of the outer stop source.
+priv layer RequestHalt: plasmaflow.agent.TurnHandler {
+    fn run(mut _session: plasmaflow.agent.Session, _budget: u64) -> plasmaflow.agent.Progress
+        fails { plasmaflow.api.Error } {
+        .{ reason: .Halted, activations: 0, dispatches: 0 }
+    }
+}
+
+priv fn handler_stop(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt } fails { Failure, plasmaflow.api.Error } {
+    launch(1, .Return)?
+    launch(2, .Return)?
+    let group = plasmaflow.agent.WorkerGroup.new(config(), 2, policy())?
+    defer close_slots(move group)
+    provide { RequestHalt } {
+        expect_loss(mut group, .Intake(0), 1)?
+        require(group.queue() == .Stopped, "lost release hid a handler stop")?
+        let failed = group.owner(0)?.failure()
+        require(failed == .Some(.{ cause: .UnknownCommit, handle: .Some(handle(1)) }), "missing release failure")?
+        group.resume()
+        group.notify()
+        group_quiet(mut group, .None, .Suspended)?
+        let slot = group.take(0)?
+        slot.close()
+        group_quiet(mut group, .None, .Stopped)?
+    }
+    require(snapshot(probe).releases == 1, "halted handler admitted another run")?
 }

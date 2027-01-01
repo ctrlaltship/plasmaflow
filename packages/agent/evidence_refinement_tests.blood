@@ -125,23 +125,27 @@ impl verify.Sut<bool, Wake> for WaitingProbe {
     }
 }
 
-priv fn prove_waits(defect: WakeDefect) -> verify.Proof<Wake> needs { std.test.Asserts } {
+priv fn prove_waits(defect: WakeDefect, capacity: u64) -> verify.Proof<Wake> needs { std.test.Asserts } {
     let spec = verify.spec<WaitingModel, bool, Wake>(WaitingModel {})
     let found = spec.try_explore(.{ name: "acknowledged evidence wait" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
     assert found.verdict is .Proved { stats: .Graph { states: 2, edges: 14, .. } }
-    let scheduler = Scheduler { config: binding(), policy: .{ evidence: .Park(1) } }
+    let scheduler = Scheduler { config: binding(), policy: .{ evidence: .Park(capacity) } }
     let probe = WaitingProbe { scheduler, defect }
     spec.try_refine_out(found.space, mut probe, .{ name: "release fence and targeted wake" },
         { state => state }, { prior, event, sut => sut.result == expected_wake(prior, event) })
 }
 
-test "an unchanged released obligation survives ordinary notification and stale pages" {
-    prove_waits(.None).assert_proved()
+test "an unchanged released obligation survives ordinary notification and stale pages"
+    (_seed: u64, mut tape: std.Tape) {
+    let capacity = 1 + tape.pick(MAX_PARKED_EVIDENCE)
+    prove_waits(.None, capacity).assert_proved()
 }
 
-test "clearing every wait and ignoring a newer revision both violate evidence scheduling" {
-    verify.breaks("clear-every-wait", prove_waits(.ClearOnNotify), kind: .Some(.ConformDrift)).assert_caught()
-    verify.breaks("ignore-newer", prove_waits(.IgnoreReplacement), kind: .Some(.ConformDrift)).assert_caught()
+test "clearing every wait and ignoring a newer revision both violate evidence scheduling"
+    (_seed: u64, mut tape: std.Tape) {
+    let capacity = 1 + tape.pick(MAX_PARKED_EVIDENCE)
+    verify.breaks("clear-every-wait", prove_waits(.ClearOnNotify, capacity), kind: .Some(.ConformDrift)).assert_caught()
+    verify.breaks("ignore-newer", prove_waits(.IgnoreReplacement, capacity), kind: .Some(.ConformDrift)).assert_caught()
 }

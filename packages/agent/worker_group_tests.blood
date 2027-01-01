@@ -72,8 +72,10 @@ test "a suspended identity remains reserved until the host takes it, then teardo
     assert protected && suspended && count == 2 && retained
 }
 
-test "a failed queue seek cannot be retried by an ordinary group notification" {
-    let group = WorkerGroup.new(binding(), 2)?
+test "a failed queue seek cannot be retried by an ordinary group notification"
+    (_seed: u64, mut tape: std.Tape) {
+    let width = 1 + tape.pick(MAX_WORKER_SLOTS)
+    let group = WorkerGroup.new(binding(), width)?
     defer close_group(move group)
     provide { Lost, At(100), Unknown, Running, RunSlice } {
         assert (try group.turn()) == .Err(TurnError { cause: .UnknownCommit })

@@ -1,5 +1,19 @@
 namespace plasmaflow.agent
 
+/// Once a participant sees a stop it must stay stopped through the end
+/// of its turn, including cleanup and a lost acknowledgment. Each public
+/// turn installs one latch. It stores no state across unrelated workers.
+priv layer TurnHalt: Halt needs { Halt } {
+    let stopping: std.cell.Cell<bool> = std.cell.Cell.new(false)
+
+    fn requested() -> bool {
+        if stopping.get() { return true }
+        if !Halt.requested() { return false }
+        stopping.set(true)
+        true
+    }
+}
+
 /// Bind a typed workflow or an explicit evidence policy. The handler borrows
 /// one live session and must respect both activation and provider budgets.
 pub service TurnHandler {
@@ -122,7 +136,7 @@ priv fn Scheduler.suspend(mut scheduler: Scheduler) needs { Halt } {
 /// Its next wake belongs to the owner, independently of this queue cursor.
 pub fn Scheduler.turn(mut scheduler: Scheduler, mut owner: Owner) -> Turn
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
-    turn_queue(mut scheduler, mut owner, { _handle => false })?
+    provide { TurnHalt } { turn_queue(mut scheduler, mut owner, { _handle => false })? }
 }
 
 /// The group can exclude a run it already owns or must recover explicitly.
@@ -140,9 +154,15 @@ priv fn turn_queue(mut scheduler: Scheduler, mut owner: Owner, reserved: (plasma
     if reserved(handle) { return .{ next: scheduler.next() } }
     let result = attempt_claim(mut scheduler, mut owner, row) catch {
         cause => {
-            owner.work = .Idle
-            scheduler.suspend()
-            fail TurnError { cause, handle: .Some(handle) }
+            let error = TurnError { cause, handle: .Some(handle) }
+            if owner.work == .Stopped {
+                owner.failed = .Some(error)
+                scheduler.stop()
+            } else {
+                owner.work = .Idle
+                scheduler.suspend()
+            }
+            fail error
         },
     }
     if Halt.requested() || (result is .Some(progress) && progress.reason == .Halted) { scheduler.stop() }
