@@ -94,5 +94,13 @@ pub fn main() fails { Failure, std.sys.IoError } {
         }
         std.sys.Stdio.write_out(std.json.encode(timings))?
         std.sys.Stdio.write_out("\n")?
+        let owners = benchmark_owners() catch {
+            Failure { rule } => {
+                std.sys.Stdio.eprintln("Owner benchmark failed ($rule)")
+                fail Failure { rule }
+            },
+        }
+        std.sys.Stdio.write_out(std.json.encode(owners))?
+        std.sys.Stdio.write_out("\n")?
     }
 }

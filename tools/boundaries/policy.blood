@@ -1051,6 +1051,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.coordination",
                 "plasmaflow.dispatch",
                 "plasmaflow.durable",
+                "plasmaflow.history",
                 "plasmaflow.interrun",
                 "plasmaflow.memory",
                 "plasmaflow.runner",

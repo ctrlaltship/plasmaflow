@@ -13,6 +13,7 @@ Package {
         Dep { name: "plasmaflow.coordination" }
         Dep { name: "plasmaflow.dispatch" }
         Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.history" }
         Dep { name: "plasmaflow.interrun" }
         Dep { name: "plasmaflow.memory" }
         Dep { name: "plasmaflow.runner" }

@@ -1,0 +1,102 @@
+namespace remotecoordinationcheck
+
+priv const OWNER_CALLS: u64 = 32
+
+@derive(std.Json)
+priv struct OwnerSample {
+    priv depth: u64,
+    priv records_per_ancestor: u64,
+    priv warm_reads: OwnerReads,
+    priv cancelled_reads: OwnerReads,
+    priv elapsed_ns: u64,
+    priv allocations: u64,
+    priv heap_bytes: u64,
+}
+
+@derive(std.Json)
+priv struct OwnerMetrics {
+    priv checks_per_batch: u64 = OWNER_CALLS,
+    priv owner_checks: Vec<OwnerSample> = [],
+}
+
+/// Add real, passive workflow decisions after building the chain. No
+/// provider capability is available, and every frame must be a fresh CAS.
+priv fn extend_owner(handle: plasmaflow.api.Handle, records: u64)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error, Failure } {
+    let session = plasmaflow.durable.open(handle)?
+    defer session.close()
+    for occurrence in 0..(records - 1) {
+        let change = session.advance(NOW, .Propose(.Request(.{
+            name: "sample", occurrence, action: .Record("[${handle.run},$occurrence]"),
+        })))?
+        let receipt = plasmaflow.durable.Applied.passive(move change)?
+        require(receipt == .Fresh(session.fence()), "history append did not commit")?
+    }
+}
+
+priv fn verify_history(handle: plasmaflow.api.Handle, records: u64)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.durable.Error, Failure } {
+    let session = plasmaflow.durable.open(handle)?
+    defer session.close()
+    let fence = plasmaflow.types.Fence { run: handle.run, program: handle.program, revision: records }
+    require(session.fence() == fence && session.status() == .Ready && session.history().len() == records - 1
+        && session.pending().is_none() && session.active_tasks() == 0, "unexpected owner history")?
+    for occurrence in 0..(records - 1) {
+        let .Some(entry) = session.history().at(occurrence) else { fail Failure { rule: "missing sample" } }
+        require(entry.step == .{ name: "sample", occurrence, action: .Record("[${handle.run},$occurrence]") }
+            && entry.result == .Value("null"), "replayed sample changed")?
+    }
+}
+
+priv fn authorize_leaf(mut log: plasmaflow.coordination.Session, owner: plasmaflow.coordination.Owner)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.coordination.Error } {
+    log.assert_active(owner, NOW)?
+}
+
+/// Report exact totals across the batch. The separate read probes each
+/// cover one check on the same projection, before and after cancellation.
+priv fn measure_owners(depth: u64, records: u64) -> OwnerSample
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway }
+    fails { Failure, plasmaflow.api.Error, plasmaflow.coordination.Error, plasmaflow.durable.Error } {
+    lineage(depth, 0)?
+    for level in 0..depth { extend_owner(at_level(level), records)? }
+    let log = plasmaflow.coordination.open()?
+    let revision = log.revision()
+    let owner = plasmaflow.coordination.Owner { handle: at_level(depth), epoch: 0 }
+    authorize_leaf(mut log, owner)?
+    let heap = std.perf.heap_bytes()
+    let allocations = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    for _ in 0..OWNER_CALLS { authorize_leaf(mut log, owner)? }
+    let elapsed_ns = std.perf.now_ns() - start
+    let allocs = std.perf.heap_allocs() - allocations
+    let bytes = std.perf.heap_bytes() - heap
+    let warm_reads = trace_owner(mut log, owner, depth, records, false)?
+    for level in 0..depth { verify_history(at_level(level), records)? }
+    verify_history(owner.handle, 1)?
+    cancel()?
+    let root = plasmaflow.api.Gateway.inspect(at_level(0))?
+    require(root.status == .Cancelled && root.fence.revision == records + 1, "root cancellation missed its fence")?
+    let cancelled_reads = trace_owner(mut log, owner, depth, records, true)?
+    require(log.revision() == revision && coordinator()?.revision() == revision, "owner check changed coordinator")?
+    OwnerSample {
+        depth, records_per_ancestor: records, warm_reads, cancelled_reads, elapsed_ns,
+        allocations: allocs, heap_bytes: bytes,
+    }
+}
+
+priv fn benchmark_owners() -> OwnerMetrics fails { Failure } {
+    let metrics = OwnerMetrics {}
+    for depth in [1u64, 8u64, plasmaflow.coordination.MAX_DEPTH.to_u64()] {
+        for records in [1u64, 33u64, 129u64] {
+            provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway } {
+                let sample = measure_owners(depth, records) catch {
+                    Failure { rule } => fail Failure { rule: "owners $depth × $records ($rule)" },
+                    _ => fail Failure { rule: "owner fixture failed at $depth × $records" },
+                }
+                metrics.owner_checks.push(move sample)
+            }
+        }
+    }
+    move metrics
+}

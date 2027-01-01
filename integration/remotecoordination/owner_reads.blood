@@ -1,0 +1,81 @@
+namespace remotecoordinationcheck
+
+@derive(Copy, Eq, std.Json)
+priv struct OwnerReads {
+    priv coordinator_heads: u64 = 0,
+    priv ancestor_heads: u64 = 0,
+    priv pages: u64 = 0,
+    priv records: u64 = 0,
+}
+
+@derive(Copy)
+priv struct OwnerTrace {
+    priv reads: OwnerReads = .{},
+    priv visited: u64 = 0,
+}
+
+/// The fixture assigns IDs 1 through depth to ancestors. Verify every
+/// distinct head, so repeating one read cannot hide a skipped ancestor.
+priv layer OwnerJournal(trace: view std.sync.Mutex<OwnerTrace>, depth: u64): plasmaflow.store.Journal
+    needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        if run > depth { fail .InvalidData }
+        trace.with({ mut value =>
+            if run == plasmaflow.coordination.STREAM { value.reads.coordinator_heads += 1 }
+            else {
+                value.reads.ancestor_heads += 1
+                value.visited |= 1u64 << (run - 1)
+            }
+        })
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if run == plasmaflow.coordination.STREAM || run > depth { fail .InvalidData }
+        let rows = plasmaflow.store.Journal.page(run, after)?
+        trace.with({ mut value =>
+            value.reads.pages += 1
+            value.reads.records += rows.len()
+        })
+        move rows
+    }
+
+    fn lookup(_run: u64, _command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+
+    fn append(_change: plasmaflow.store.Change, _create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+}
+
+priv fn owner_pages(records: u64) -> u64 {
+    let size = plasmaflow.store.PAGE_SIZE.to_u64()
+    (records + size - 1) / size
+}
+
+priv fn expected_reads(depth: u64, records: u64, cancelled: bool) -> OwnerReads {
+    let root = if cancelled { records + 1 } else { records }
+    OwnerReads {
+        coordinator_heads: 1, ancestor_heads: depth,
+        pages: (depth - 1) * owner_pages(records) + owner_pages(root),
+        records: (depth - 1) * records + root,
+    }
+}
+
+/// Probe separately so mutex accounting stays outside the timed batch.
+priv fn trace_owner(mut log: plasmaflow.coordination.Session, owner: plasmaflow.coordination.Owner,
+    depth: u64, records: u64, cancelled: bool) -> OwnerReads needs { plasmaflow.store.Journal } fails { Failure } {
+    let trace = std.sync.Mutex.new(OwnerTrace {})
+    let result = provide { OwnerJournal(trace, depth) } { try authorize_leaf(mut log, owner) }
+    let observed = std.sync.Mutex.into_inner(move trace)
+    if cancelled { require(result is .Err(.Closed), "a cancelled root still authorized its leaf")? }
+    else { require(result.is_ok(), "an active chain rejected its leaf")? }
+    require(observed.visited == (1u64 << depth) - 1, "an ancestor was never checked")?
+    let expected = expected_reads(depth, records, cancelled)
+    if observed.reads != expected {
+        fail Failure { rule: "expected ${std.json.encode(expected)}, got ${std.json.encode(observed.reads)}" }
+    }
+    observed.reads
+}
