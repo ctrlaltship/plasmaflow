@@ -4,7 +4,7 @@ priv const INDEPENDENT: u64 = 6717
 
 @derive(Copy, Eq)
 priv enum Cut {
-    BeforeClaim, AfterClaim, BeforeObservation, Replacement, TransferBeforeClaim, SettleBeforeClaim(u64),
+    BeforeClaim, AfterClaim, BeforeObservation, Replacement, TransferBeforeClaim, SettleBeforeClaim(u64), SettleAfterClaim(u64),
 }
 
 /// Cancellation can win a claim or observation CAS. It can also arrive
@@ -33,8 +33,9 @@ priv layer InterruptClaim(target: u64, prior: u64, cut: Cut): plasmaflow.store.J
         }
         let reply = plasmaflow.store.Journal.append(change, create)?
         if selected && reply is .Fresh(grant) {
-            let _ = plasmaflow.durable.cancel_owned(grant, RECOVERY_MS) catch { _ => fail .InvalidData }
+            let cancelled = plasmaflow.durable.cancel_owned(grant, RECOVERY_MS) catch { _ => fail .InvalidData }
             if cut == .Replacement { replace_owner(grant)? }
+            if cut is .SettleAfterClaim(id) { settle_cancelled(cancelled.fence, id)? }
         }
         reply
     }

@@ -68,33 +68,6 @@ priv fn host_cancelled(mode: Scheduling) -> bool {
     mode is .External(.Some(stop)) && stop()
 }
 
-/// A permit belongs to one dispatch. Keep only the identity of a task
-/// granted to this supervised slice, never a permission to send again.
-priv fn supervised_task(mode: Scheduling, permit: Option<plasmaflow.activation.Permit>)
-    -> Option<plasmaflow.activation.Identity> {
-    if !(mode is .Inline(.ReportPending)) { return .None }
-    let .Some(work) = permit else { return .None }
-    if work.identity.step < plasmaflow.activation.TASK_BASE { return .None }
-    .Some(work.identity)
-}
-
-/// A later commit can lose its CAS while an earlier send still needs
-/// evidence. Each task's execution is the revision that granted its claim.
-priv fn pending_after_conflict(mut session: plasmaflow.durable.Session, epoch: u64,
-    claims: [plasmaflow.activation.Identity]) -> bool
-    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
-    for identity in claims {
-        if session.fence().epoch != epoch { return false }
-        if !session.owns_task(identity) { continue }
-        confirm_pending(mut session, epoch, identity.execution, identity) catch {
-            plasmaflow.api.Error.Stale => continue,
-            error => fail error,
-        }
-        return true
-    }
-    false
-}
-
 priv fn run_slice<I: std.Json, O: std.Json>(
     mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     binding: Binding, now_ms: u64, budget: u64, mode: Scheduling,
@@ -104,13 +77,24 @@ priv fn run_slice<I: std.Json, O: std.Json>(
     let input = plasmaflow.codec.decode<I>(session.start_request().input, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch {
         _ => fail .Invalid,
     }
+    let slice = Slice { mode, epoch: session.fence().epoch }
+    let reason = execute_slice<I, O>(mut slice, mut session, mut coordinator, now_ms, budget, input, workflow) catch {
+        plasmaflow.api.Error.Stale => {
+            if !needs_evidence(slice, mut session)? { fail .Stale }
+            Stop.NeedsEvidence
+        },
+        error => fail error,
+    }
+    Progress { reason, activations: slice.activations, dispatches: slice.dispatches }
+}
+
+priv fn execute_slice<I: std.Json, O: std.Json>(
+    mut slice: Slice, mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64, budget: u64, input: I, workflow: (mut plasmaflow.Context, I) -> Result<O, plasmaflow.Exit>,
+) -> Stop needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     let worker = plasmaflow.worker.Activator.new()
-    let epoch = session.fence().epoch
-    let claims: Vec<plasmaflow.activation.Identity> = []
-    let slices: u64 = 0
-    let sends: u64 = 0
-    while slices < budget && !session.paused() {
-        if host_cancelled(mode) { break }
+    while slice.activations < budget && !session.paused() {
+        if host_cancelled(slice.mode) { break }
         let next = if session.status() == .Ready {
             let snapshot = session.snapshot() catch { reason => fail plasmaflow.durable.public_error(reason) }
             let proposal = worker.activate_result<O>(move snapshot, { mut ctx => workflow(mut ctx, input) })
@@ -119,23 +103,12 @@ priv fn run_slice<I: std.Json, O: std.Json>(
             let .Some(event) = resume(session, mut coordinator, now_ms)? else { break }
             move event
         }
-        if mode is .External(_) && next is .Parallel(.Claim(_)) { break }
-        let permit = commit(mut session, mut coordinator, now_ms, move next) catch {
-            reason => {
-                if reason != .Stale || !pending_after_conflict(mut session, epoch, claims)? { fail reason }
-                return Progress { reason: .NeedsEvidence, activations: slices, dispatches: sends }
-            },
-        }
-        slices += 1
-        let claimed = supervised_task(mode, permit)
-        let delivery = dispatch(mut session, mut coordinator, now_ms, mode, move permit)?
-        sends += delivery.sends
-        if delivery.interrupted {
-            return Progress { reason: .NeedsEvidence, activations: slices, dispatches: sends }
-        }
-        if claimed is .Some(identity) && session.owns_task(identity) { claims.push(identity) }
+        if slice.mode is .External(_) && next is .Parallel(.Claim(_)) { break }
+        let permit = commit(mut session, mut coordinator, now_ms, move next)?
+        slice.activations += 1
+        dispatch(mut slice, mut session, mut coordinator, now_ms, move permit)?
     }
-    Progress { reason: stopped(session, slices == budget), activations: slices, dispatches: sends }
+    stopped(session, slice.activations == budget)
 }
 
 priv fn resume(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session, now_ms: u64)

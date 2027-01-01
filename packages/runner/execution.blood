@@ -27,43 +27,19 @@ priv fn recover(mut session: plasmaflow.durable.Session, now_ms: u64, request: p
     if result is .Inconclusive { return 0 }
     let coordinator = plasmaflow.coordination.Session.new()
     let next = commit(mut session, mut coordinator, now_ms, .Observe { identity: request.identity, outcome: move result })?
-    let delivery = dispatch(mut session, mut coordinator, now_ms, .Inline(.Reject), move next)?
-    delivery.sends
+    let slice = Slice { mode: .Inline(.Reject), epoch }
+    dispatch(mut slice, mut session, mut coordinator, now_ms, move next)?
+    slice.dispatches
 }
 
-@derive(Copy)
-priv struct Delivery {
-    priv sends: u64 = 0,
-    priv interrupted: bool = false,
-}
-
-/// Only a permit committed by this slice can produce a recovery notice.
-/// A replacement epoch, a new dispatch of a deferred call or a settled
-/// operation leaves the original owner stale.
-priv fn confirm_pending(mut session: plasmaflow.durable.Session, epoch: u64, revision: u64,
-    identity: plasmaflow.activation.Identity)
-    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
-    refresh_dispatch(mut session, epoch, revision, identity)?
-    if identity.step < plasmaflow.activation.TASK_BASE && session.deferral().is_some() { fail .Stale }
-}
-
-priv fn dispatch(mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
-    now_ms: u64, mode: Scheduling, move permit: Option<plasmaflow.activation.Permit>) -> Delivery
+priv fn dispatch(mut slice: Slice, mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64, move permit: Option<plasmaflow.activation.Permit>)
     needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
-    let delivery = Delivery {}
     while move permit is .Some(work) {
-        let identity = work.identity
-        let base = work.base
-        permit = attempt(mut session, mut coordinator, now_ms, mode, move work, mut delivery.sends) catch {
-            reason => {
-                if reason != .Stale || !(mode is .Inline(.ReportPending)) { fail reason }
-                confirm_pending(mut session, base.epoch, base.revision, identity)?
-                delivery.interrupted = true
-                return delivery
-            },
-        }
+        begin_dispatch(mut slice, work)
+        permit = attempt(mut session, mut coordinator, now_ms, slice.mode, move work, mut slice.dispatches)?
+        finish_dispatch(mut slice, session)
     }
-    delivery
 }
 
 priv fn attempt(mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
@@ -95,7 +71,7 @@ priv fn dispatch_revision(session: plasmaflow.durable.Session, identity: plasmaf
 priv fn refresh_dispatch(mut session: plasmaflow.durable.Session, epoch: u64, revision: u64,
     identity: plasmaflow.activation.Identity)
     needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
-    session.refresh() catch { reason => fail plasmaflow.durable.public_error(reason) }
+    refresh_session(mut session)?
     if session.fence().epoch != epoch || dispatch_revision(session, identity)? != revision { fail .Stale }
 }
 

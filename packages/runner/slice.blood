@@ -1,0 +1,58 @@
+namespace plasmaflow.runner
+
+/// A notice refers only to work committed by this slice. No permit or
+/// payload survives dispatch, even if a provider reply loses its fence.
+@derive(Copy)
+priv struct Claim {
+    priv identity: plasmaflow.activation.Identity,
+    priv revision: u64,
+}
+
+priv struct Slice {
+    priv mode: Scheduling,
+    priv epoch: u64,
+    priv activations: u64 = 0,
+    priv dispatches: u64 = 0,
+    priv current: Option<Claim> = .None,
+    priv tasks: Vec<plasmaflow.activation.Identity> = [],
+}
+
+priv fn begin_dispatch(mut slice: Slice, permit: plasmaflow.activation.Permit) {
+    if slice.mode is .Inline(.ReportPending) {
+        slice.current = .Some(Claim { identity: permit.identity, revision: permit.base.revision })
+    }
+}
+
+priv fn finish_dispatch(mut slice: Slice, session: plasmaflow.durable.Session) {
+    let .Some(claim) = slice.current else { return }
+    slice.current = .None
+    if session.owns_task(claim.identity) { slice.tasks.push(claim.identity) }
+}
+
+/// The interrupted claim and any earlier unresolved tasks must be checked
+/// at the same journal head. Another caller may have settled any subset.
+priv fn needs_evidence(slice: Slice, mut session: plasmaflow.durable.Session)
+    -> bool needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    if slice.current.is_none() && slice.tasks.is_empty() { return false }
+    refresh_session(mut session)?
+    if session.fence().epoch != slice.epoch { return false }
+    if slice.current is .Some(claim) && claim.pending(session)? { return true }
+    for task in slice.tasks {
+        if session.owns_task(task) { return true }
+    }
+    false
+}
+
+/// Resuming a deferred operation keeps its identity but changes the
+/// dispatch revision. A deferral still waiting for its timer needs no lookup.
+priv fn Claim.pending(claim: Claim, session: plasmaflow.durable.Session) -> bool fails { plasmaflow.api.Error } {
+    let revision = dispatch_revision(session, claim.identity) catch {
+        plasmaflow.api.Error.Stale => return false,
+        error => fail error,
+    }
+    revision == claim.revision && (claim.identity.step >= plasmaflow.activation.TASK_BASE || session.deferral().is_none())
+}
+
+priv fn refresh_session(mut session: plasmaflow.durable.Session) needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    session.refresh() catch { reason => fail plasmaflow.durable.public_error(reason) }
+}

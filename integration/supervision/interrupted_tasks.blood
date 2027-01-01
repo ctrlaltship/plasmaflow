@@ -66,8 +66,9 @@ priv fn interrupt_batch(trial: TaskTrial, binding: plasmaflow.runner.Binding, ha
         require(turn.run.is_none(), "notice without a live task owned by this turn for run ${trial.run}")?
         return
     }
+    let claims = if trial.cut is .SettleAfterClaim(_) { trial.sends + 1 } else { trial.sends }
     let expected = plasmaflow.runner.Progress {
-        reason: .NeedsEvidence, activations: 1 + trial.sends, dispatches: trial.sends,
+        reason: .NeedsEvidence, activations: 1 + claims, dispatches: trial.sends,
     }
     require(turn.run == .Some(.{ handle, progress: expected }), "missing or inaccurate task notice for run ${trial.run}")?
 }
@@ -126,6 +127,8 @@ priv fn interrupted_tasks() needs { plasmaflow.api.Gateway, plasmaflow.store.Jou
         .{ run: 6729, cut: .SettleBeforeClaim(2), width: 3, sends: 2, pending: .Some(3) },
         .{ run: 6730, driver: .Direct },
         .{ run: 6731, driver: .EarlierSlice },
+        .{ run: 6732, cut: .SettleAfterClaim(3) },
+        .{ run: 6733, sends: 0, cut: .SettleAfterClaim(2), pending: .None },
     ]
     for trial in trials { check_batch(trial)? }
 }
