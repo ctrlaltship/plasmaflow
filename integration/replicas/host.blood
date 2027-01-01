@@ -6,7 +6,7 @@ priv const CONNECTION_MS: u64 = 15000
 @derive(std.Json)
 priv struct Ready { priv port: u16, priv ca: str, priv at_ms: u64 }
 
-priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System } fails { Failure } {
+priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System, std.tasks.Tasks } fails { Failure } {
     try {
         match job.db {
             .SQLite(path) => {
@@ -30,8 +30,8 @@ priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System } fails { F
 }
 
 priv fn execute(job: Job, stop: std.tasks.CancelSource)
-    needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, tls.Tls }
-    fails { Failure, sql.Error, plasmaflow.api.Error, testidentity.Failure, std.sys.IoError } {
+    needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, tls.Tls }
+    fails { Failure, sql.Error, plasmaflow.api.Error, std.sys.IoError } {
     provide { plasmaflow.sql.Journal } {
         match job.role {
             .Listener(worker) => host(job.base, worker, stop)?,
@@ -68,12 +68,16 @@ priv fn host_clock(worker: u64) -> u64 needs { plasmaflow.store.Journal } fails 
 
 priv fn host(base: u64, worker: u64, stop: std.tasks.CancelSource)
     needs { sql.Db, plasmaflow.store.Journal, plasmaflow.store.Queue, std.sys.Net, std.sys.Poll, std.sys.Clock,
-        std.sys.Stdio, std.sys.Random, tls.Tls }
-    fails { sql.Error, plasmaflow.api.Error, testidentity.Failure, std.sys.IoError } {
+        std.sys.Stdio, std.sys.Random, std.tasks.Tasks, tls.Tls }
+    fails { sql.Error, plasmaflow.api.Error, std.sys.IoError } {
     if worker == PRIMARY { plasmaflow.sql.initialize()? }
     // The second pipe is filled only after the first listener is ready.
-    let registry = credentials(base, worker)?
-    defer registry.close()
+    let keys = std.sync.Channel.new<plasmaflow.transport.Registry>(1)
+    defer keys.close_drain({ move item => item.close() })
+    match keys.try_send(credentials(base, worker)?) {
+        .Ok(_) => (),
+        .Err(.Full(item)) | .Err(.Closed(item)) => { item.close(); fail .Unavailable },
+    }
     let now = host_clock(worker)?
     provide { Clock(now), plasmaflow.durable.TimedGateway } {
         if worker == PRIMARY {
@@ -83,18 +87,7 @@ priv fn host(base: u64, worker: u64, stop: std.tasks.CancelSource)
         }
         provide { Reader(stop), plasmaflow.dispatch.Registered(programs(base, worker)),
             plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: COORDINATOR_BYTES }) } {
-            let bundle = testidentity.issue(NAME)?
-            defer bundle.close()
-            let ca = std.text.from_utf8_slice(bundle.ca) catch { _ => fail .Invalid }
-            let listener = plasmaflow.tls.listen(std.sys.SocketAddr.localhost(0), bundle.identity()?,
-                .{ timeout_ms: CONNECTION_MS })?
-            let hello = Ready { port: listener.port(), ca, at_ms: now }
-            std.sys.Stdio.write_out("${std.json.encode(hello)}\n") catch {
-                reason => { listener.close()?; fail reason }
-            }
-            let stats = listener.serve(registry, stop)?
-            if !stop.is_cancelled() || stats.rejected != 0 || stats.interrupted != 0 { fail .Corrupt }
-            std.sys.Stdio.write_out("${stats.replies}\n")?
+            queued_host(keys, stop, now)?
         }
     }
 }

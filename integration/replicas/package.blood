@@ -11,6 +11,7 @@ Package {
         Dep { name: "plasmaflow.coordination" }
         Dep { name: "plasmaflow.dispatch" }
         Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.server" }
         Dep { name: "plasmaflow.sql", caps: [.Clock] }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.tasks" }

@@ -19,6 +19,26 @@ The service receives a zero-based lane index and an owned `plasmaflow.transport.
 
 The transport authenticates the frame, checks the role and scope, and decodes the request before invoking the service. Requests refused at this boundary bypass the service. A handler provides `plasmaflow.api.Gateway` and `plasmaflow.transport.Workers` and consumes the call with `call.dispatch()`. The transport retains the credential and signs the response. A reply for another request produces `.UnknownCommit` for a mutation or worker call and `.Unavailable` for inspection. No request is automatically retried.
 
+## Keep one journal owner
+
+For a single connection or dispatch cache, put the [bounded queue](../packages/server/queue.blood) between the listener and the task that owns the journal. Network lanes can authenticate other clients while a peer is stalled. Only the owner calls the gateway or worker service. The [TLS host](../integration/replicas/listener.blood) uses this pattern for SQLite and PostgreSQL.
+
+```blood
+let (owner, calls) = plasmaflow.server.bind(width)?
+defer calls.release()
+let replies = scope {
+    let listener = fork { serve_network(keys, stop, now, width, calls.share())? }
+    owner.run()
+    std.tasks.Task.join(move listener)?
+}
+```
+
+Inside `serve_network`, install `plasmaflow.server.Queued(move calls)` around listener setup and `serve_concurrent`. Exiting that layer closes admission and wakes the owner even when setup fails. Keep one listener per binding. Run the owner on the task that provides `plasmaflow.api.Gateway` and `plasmaflow.transport.Workers`. Use a task pool that can run the network lanes and the owner concurrently.
+
+`bind` accepts 1 through 64 waiting calls. A lane submits exactly one authenticated call and waits for its own reply. A full or closed queue returns a signed `.Unavailable` before dispatch. `owner.run()` processes accepted calls in channel order. `owner.close()` refuses calls left in an unstarted queue. Both consume the owner. Stop a running listener with `stop.cancel()` and join it before releasing its resources.
+
+The [reply channel](../packages/server/transfer.blood) is private to one request. A lost reply after transfer makes a worker request or mutation uncertain. An inspection can be retried. The connection deadline still bounds the reply write. A client timeout cannot withdraw an admitted call, and a slow database call delays everyone waiting for the owner. Bound the service's execution time separately.
+
 ## Resource limits and shutdown
 
 - Choose a width from 1 through `plasmaflow.network.MAX_LANES` (64). Any other value fails with `.Invalid`. A width above `std.tasks.Tasks.width()` fails with `.Unavailable`. Both failures consume the listener.
@@ -49,6 +69,8 @@ BLOOD_THREADS=4 blood run networkbench.main --release --frozen -- concurrent
 The [finite check](../adapters/network/lane_tests.blood) compares the lane claim operation to an independent arithmetic model for every occupied set at widths 1 through 8. It covers 510 sets and 4,096 transitions, including duplicate and out-of-range claims. Separate tests reach lane 63, reject partial groups and [return a different call's reply](../packages/transport/dispatch_tests.blood) deliberately. These checks cover lane assignment and reply routing. They do not prove scheduler fairness, network progress or handler safety.
 
 The [live check](../integration/ingress) holds one silent socket open with a 30-second budget on each adapter. Another peer disconnects immediately. The next client must receive a signed refusal and two worker replies with five-second client budgets. The final handler requests shutdown before sending its reply. A separate pair must enter both handlers before either can finish. Other checks cover invalid width, a pre-cancelled listener, a repeated lane index and cancelling the task scope during socket waits.
+
+The [single-owner check](../integration/ingress/queued.blood) repeats the stalled-peer case using a task-local counter. In the [pressure test](../integration/ingress/pressure.blood), two authenticated clients compete for a queue of one before the owner can start. One must receive a signed refusal. Draining the queue must invoke the handler once. Closing it instead must refuse the remaining call.
 
 ## Two-client measurement
 

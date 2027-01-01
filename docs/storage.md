@@ -101,7 +101,7 @@ The SQLite executable owns and deletes its temporary directory. For PostgreSQL, 
 
 Use a dedicated database or schema for this exercise. Repeating a completed exercise is safe. If a run is interrupted, use a fresh namespace. Each listener checks for pending intents and lock deadlines at startup. Each supervisor verifies the expected work before dispatch. The checks assume no other writers.
 
-The [replica exercise](../integration/replicas) starts two listeners in separate processes with distinct TLS identities, worker credentials, dispatch caches and database connections. The first clock stays fixed at the later of 1,000 ms and the last durable coordinator time. The second sees a 100 ms lease expire at its exact deadline. Both listeners remain up.
+The [replica exercise](../integration/replicas) starts two listeners in separate processes with distinct TLS identities, worker credentials, dispatch caches and database connections. The first clock stays fixed at the later of 1,000 ms and the last durable coordinator time. The second sees a 100 ms lease expire at its exact deadline. Both listeners remain up. Up to two network lanes on each host send authenticated calls to [one database owner](concurrent-ingress.md#keep-one-journal-owner).
 
 Two transfers change the owner on either side of the final authorization check. A fresh worker reads the pending operation without a send grant.
 

@@ -39,7 +39,19 @@ priv layer Echo: Workers {
 }
 
 @derive(Copy, Eq, Show, std.Variants)
-priv enum Delivery { Normal, Malformed, Future, WrongKey, DamagedRequest, DamagedReply }
+priv enum Delivery { Normal, Malformed, Future, WrongKey, DamagedRequest, DamagedReply, Forward, Busy, LostAfterForward }
+
+priv fn handoff(move call: Authenticated, delivery: Delivery) -> std.bytes.Bytes needs { plasmaflow.api.Gateway, Workers } {
+    if !(delivery is .Forward | .Busy | .LostAfterForward) { return call.dispatch() }
+    call.dispatch_with({ move action =>
+        action.forward({ move request =>
+            if delivery == .Busy { return .Some(request.refuse()) }
+            let reply = request.dispatch()
+            if delivery == .LostAfterForward { reply.close(); return .None }
+            .Some(move reply)
+        })
+    })
+}
 
 priv fn roundtrip(mut admitted: Option<Invocation>, registry: Registry, client: Credential, method: Method, payload: str, delivery: Delivery)
     -> str needs { plasmaflow.api.Gateway, Workers } fails { plasmaflow.api.Error } {
@@ -52,7 +64,7 @@ priv fn roundtrip(mut admitted: Option<Invocation>, registry: Registry, client: 
     if delivery == .DamagedRequest { pending.bytes.set(PREFIX_BYTES, 0) }
     let call = server.authenticate(pending.bytes().view_of()) catch { _ => fail pending.lost() }
     if call.invocation is .Ok(action) { admitted = .Some(action.clone()) }
-    let reply = call.dispatch()
+    let reply = handoff(move call, delivery)
     if delivery == .DamagedReply { reply.set(PREFIX_BYTES, 2) }
     pending.complete(reply)?
 }

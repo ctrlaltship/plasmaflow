@@ -310,7 +310,7 @@ priv fn policy() -> Vec<Rule> {
         .{
             name: "plasmaflow.server",
             path: "packages/server",
-            deps: ["plasmaflow.api", "plasmaflow.engine", "plasmaflow.wire"],
+            deps: ["plasmaflow.api", "plasmaflow.engine", "plasmaflow.network", "plasmaflow.transport", "plasmaflow.wire"],
         },
         .{
             name: "plasmaflow.sql",
@@ -878,6 +878,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.api",
                 "plasmaflow.loopback",
                 "plasmaflow.network",
+                "plasmaflow.server",
                 "plasmaflow.tls",
                 "plasmaflow.transport",
                 "testidentity",
@@ -1171,6 +1172,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.coordination",
                 "plasmaflow.dispatch",
                 "plasmaflow.durable",
+                "plasmaflow.server",
                 "plasmaflow.sql",
                 "plasmaflow.store",
                 "plasmaflow.tasks",

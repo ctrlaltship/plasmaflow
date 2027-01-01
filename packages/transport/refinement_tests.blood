@@ -61,18 +61,26 @@ priv fn body(input: Input) -> str {
     }
 }
 
-priv fn wire(mut admitted: Option<Invocation>, input: Input, elevate: bool) -> str
+@derive(Copy, Eq)
+priv enum Fault { None, Elevate, IgnoreCapacity, ForgetUncertainty }
+
+priv fn wire(mut admitted: Option<Invocation>, input: Input, fault: Fault) -> str
     needs { plasmaflow.api.Gateway, Workers } fails { plasmaflow.api.Error } {
     let registry = Registry.new()
     defer registry.close()
-    let role = if elevate && input.role is .Reader(scope) { Role.Client(scope) } else { input.role }
+    let role = if fault == .Elevate && input.role is .Reader(scope) { Role.Client(scope) } else { input.role }
     let access: Option<InboxAccess> = if role == .Messenger {
         .Some(.{ actor: "Ada", grants: [.{ target: handle(), route: .Decide("review") }] })
     } else { .None }
     registry.add(role, credential(ALICE, KEY_A)?, move access)?
     let client = credential(ALICE, if input.delivery == .WrongKey { KEY_B } else { KEY_A })?
     defer client.close()
-    roundtrip(mut admitted, registry, client, input.method, body(input), input.delivery)?
+    let delivery: Delivery = match (fault, input.delivery) {
+        (.IgnoreCapacity, .Busy) => .Forward,
+        (.ForgetUncertainty, .LostAfterForward) => .Busy,
+        _ => input.delivery,
+    }
+    roundtrip(mut admitted, registry, client, input.method, body(input), delivery)?
 }
 
 // Independent policy over local API methods. The generic worker port owns
@@ -120,24 +128,28 @@ priv struct Observation {
     priv reply: Result<str, plasmaflow.api.Error>,
 }
 
-priv fn observe(input: Input, direct: bool, elevate: bool) -> Observation {
+priv fn observe(input: Input, direct: bool, fault: Fault) -> Observation {
     let admitted: Option<Invocation> = .None
     let reply = provide { Fixture, Echo } {
-        if direct { try local(mut admitted, input) } else { try wire(mut admitted, input, elevate) }
+        if direct { try local(mut admitted, input) } else { try wire(mut admitted, input, fault) }
     }
     if direct && input.delivery == .DamagedReply { reply = .Err(disconnected(input.method)) }
+    if direct && admitted.is_some() {
+        if input.delivery == .Busy { reply = .Err(.Unavailable) }
+        if input.delivery == .LostAfterForward { reply = .Err(disconnected(input.method)) }
+    }
     Observation { admitted, reply }
 }
 
 priv struct Remote {
-    priv elevate: bool,
+    priv fault: Fault,
     priv last: Option<Observation> = .None,
 }
 
 impl verify.Sut<bool, Input> for Remote {
     fn reset(mut sut: Self) { sut.last = .None }
     fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
-        sut.last = .Some(observe(input, false, sut.elevate))
+        sut.last = .Some(observe(input, false, sut.fault))
     }
     fn observe(_sut: Self) -> bool { false }
 }
@@ -147,24 +159,29 @@ impl verify.Snapshot<bool> for Remote {
     fn restore(mut sut: Self, move _snap: bool) { sut.last = .None }
 }
 
-priv fn prove(elevate: bool) -> verify.Proof<Input> needs { std.test.Asserts } {
+priv fn prove(fault: Fault) -> verify.Proof<Input> needs { std.test.Asserts } {
     let spec = verify.spec<Contract, bool, Input>(Contract {})
     let found = spec.try_explore(.{ name: "transport" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
-    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 96, depth: 1, .. } }
-    let remote = Remote { elevate }
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 144, depth: 1, .. } }
+    let remote = Remote { fault }
     spec.try_refine_out(
         found.space, mut remote, .{ name: "authenticated RPC" },
         { state => state },
-        { _state, input, sut => sut.last == .Some(observe(input, true, false)) },
+        { _state, input, sut => sut.last == .Some(observe(input, true, .None)) },
     )
 }
 
 test "authenticated dispatch refines local API effects and replies for every transport class" {
-    prove(false).assert_proved()
+    prove(.None).assert_proved()
 }
 
 test "binding a reader key to write authority violates dispatch refinement" {
-    assert prove(true) is .Violated { .. }
+    assert prove(.Elevate) is .Violated { .. }
+}
+
+test "dispatching refused work or treating an interrupted handoff as never started changes a reply" {
+    assert prove(.IgnoreCapacity) is .Violated { .. }
+    assert prove(.ForgetUncertainty) is .Violated { .. }
 }

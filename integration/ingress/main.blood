@@ -24,7 +24,10 @@ pub fn main() fails { Failure, plasmaflow.api.Error, std.sys.IoError, testidenti
         plain_stall(registry, secret)?
         tls_stall(registry, secret, bundle)?
         overlap(registry, secret)?
-        std.sys.Stdio.write_out("Parallel ingress passed · two stalls, two disconnects and eight authenticated replies\n")?
+        queued_stall(secret)?
+        pressure(secret, .Drain)?
+        pressure(secret, .Close)?
+        std.sys.Stdio.write_out("Parallel ingress passed · three stalls, three disconnects and fifteen authenticated replies\n")?
     }
 }
 

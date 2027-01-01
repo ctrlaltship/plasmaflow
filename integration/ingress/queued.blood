@@ -1,0 +1,62 @@
+namespace ingresscheck
+
+/// No atomics or shared services. The same owner handles both admitted
+/// calls even if the listener selects different network lanes.
+priv layer Serial(stop: view std.tasks.CancelSource): plasmaflow.transport.Workers {
+    let count: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let ordinal = count.get() + 1
+        count.set(ordinal)
+        if payload == "drain" { stop.cancel() }
+        "$ordinal/$payload"
+    }
+}
+
+priv fn receive(secret: Vec<u8>, port: std.sync.Channel<u16>, stop: std.tasks.CancelSource)
+    -> plasmaflow.loopback.Stats needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll,
+        std.sys.Random, plasmaflow.network.Application } fails { plasmaflow.api.Error } {
+    defer port.close()
+    let registry = plasmaflow.transport.Registry.new()
+    defer registry.close()
+    registry.add(.Worker, plasmaflow.transport.Credential.new(WORKER, secret.clone())?)?
+    let listener = plasmaflow.loopback.listen(.{ timeout_ms: SERVER_MS })?
+    if port.try_send(listener.port()) is .Err(_) { listener.close()?; fail .Unavailable }
+    listener.serve_concurrent(registry, stop, WIDTH)?
+}
+
+priv fn queued_client(port: std.sync.Channel<u16>, secret: Vec<u8>, stop: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { Failure } {
+    defer stop.cancel()
+    let ready = port.recv() catch { _ => fail .Admission }
+    let address = std.sys.SocketAddr.localhost(ready)
+    let idle = stall(address) catch { _ => fail .Admission }
+    defer std.sys.Net.close_quiet(move idle)
+    plain(address, secret, stop)?
+}
+
+priv fn queued_stall(secret: Vec<u8>)
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random }
+    fails { Failure, plasmaflow.api.Error } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let port = std.sync.Channel.new<u16>(1)
+    defer port.release()
+    let (owner, calls) = plasmaflow.server.bind(WIDTH)?
+    defer calls.release()
+    scope {
+        let server = fork {
+            provide { plasmaflow.server.Queued(calls.share()) } {
+                receive(secret, port, stop)?
+            }
+        }
+        let client = fork { queued_client(port, secret, stop)? }
+        provide { Closed, Serial(stop) } { owner.run() }
+        let result = std.tasks.Task.join(move server)
+        let received = std.tasks.Task.join(move client)
+        let stats = result?
+        received?
+        check_counts(stats.replies, stats.interrupted, stats.rejected)?
+    }
+}

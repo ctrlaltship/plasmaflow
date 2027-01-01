@@ -1,0 +1,45 @@
+namespace plasmaflow.server
+
+/// Only the owner may invoke the gateway and worker services. A listener
+/// owns the sending endpoint until all its lanes have returned.
+pub linear struct Owner {
+    priv inbox: std.sync.Channel<Forwarded>,
+}
+
+pub fn bind(capacity: u64) -> (Owner, std.sync.Sink<Forwarded>) fails { plasmaflow.api.Error } {
+    if capacity == 0 || capacity > plasmaflow.network.MAX_LANES { fail .Invalid }
+    let inbox = std.sync.Channel.new<Forwarded>(capacity)
+    let calls = inbox.sink()
+    (Owner { inbox }, move calls)
+}
+
+priv fn finish(move calls: std.sync.Sink<Forwarded>) {
+    calls.close()
+    calls.release()
+}
+
+/// Install once around a single listener. Even setup failure ends admission
+/// and wakes the journal owner. No queue operation holds a database handle.
+pub layer Queued(move endpoint: std.sync.Sink<Forwarded>): plasmaflow.network.Application {
+    defer finish(move endpoint)
+
+    fn dispatch(_lane: u64, move call: plasmaflow.transport.Call) -> plasmaflow.transport.Reply {
+        call.forward({ move request => submit(endpoint, move request) })
+    }
+}
+
+/// Closing an unstarted or cancelled owner refuses every queued call.
+pub fn Owner.close(move owner: Owner) {
+    let Owner { inbox } = move owner
+    inbox.close_drain({ move request => refuse(move request) })
+}
+
+/// Run on the task that owns the database connection, dispatch cache and
+/// workflow services. No journal state crosses into a network task.
+pub fn Owner.run(move owner: Owner) needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers } {
+    defer owner.close()
+    while !std.tasks.scope_cancelled() {
+        let request = owner.inbox.recv() catch { std.sync.ChannelClosed {} => return }
+        dispatch_one(move request)
+    }
+}

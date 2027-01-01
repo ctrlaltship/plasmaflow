@@ -1,0 +1,43 @@
+namespace replicas
+
+priv const LANES: u64 = 2
+
+/// Build the listener in its own task. Only the public greeting goes to
+/// stdout. No network lane can reach the SQL connection or dispatch cache.
+priv fn serve_network(keys: std.sync.Channel<plasmaflow.transport.Registry>, stop: std.tasks.CancelSource,
+    now: u64, width: u64, move calls: std.sync.Sink<plasmaflow.server.Forwarded>)
+    -> u64 needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls }
+    fails { plasmaflow.api.Error } {
+    provide { plasmaflow.server.Queued(move calls) } {
+        let registry = keys.recv() catch { _ => fail .Unavailable }
+        defer registry.close()
+        let bundle = testidentity.issue(NAME) catch { _ => fail .Invalid }
+        defer bundle.close()
+        let ca = std.text.from_utf8_slice(bundle.ca) catch { _ => fail .Invalid }
+        let identity = bundle.identity() catch { _ => fail .Invalid }
+        let listener = plasmaflow.tls.listen(std.sys.SocketAddr.localhost(0), move identity,
+            .{ timeout_ms: CONNECTION_MS })?
+        let hello = Ready { port: listener.port(), ca, at_ms: now }
+        std.sys.Stdio.write_out("${std.json.encode(hello)}\n") catch {
+            _ => { listener.close()?; fail .Unavailable }
+        }
+        let stats = listener.serve_concurrent(registry, stop, width)?
+        if !stop.is_cancelled() || stats.rejected != 0 || stats.interrupted != 0 { fail .Corrupt }
+        stats.replies
+    }
+}
+
+priv fn queued_host(keys: std.sync.Channel<plasmaflow.transport.Registry>, stop: std.tasks.CancelSource, now: u64)
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls,
+        plasmaflow.api.Gateway, plasmaflow.transport.Workers }
+    fails { plasmaflow.api.Error, std.sys.IoError } {
+    let width = std.num.min(LANES, std.tasks.Tasks.width())
+    let (owner, calls) = plasmaflow.server.bind(width)?
+    defer calls.release()
+    let replies = scope {
+        let listener = fork { serve_network(keys, stop, now, width, calls.share())? }
+        owner.run()
+        std.tasks.Task.join(move listener)?
+    }
+    std.sys.Stdio.write_out("$replies\n")?
+}

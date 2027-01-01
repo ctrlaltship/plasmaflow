@@ -1,0 +1,21 @@
+namespace plasmaflow.transport
+
+/// A host may refuse a call before transferring it to a service.
+pub fn Call.refuse(move call: Call) -> Reply {
+    let Call { correlation, .. } = move call
+    Reply { outcome: .Err(.Unavailable), correlation }
+}
+
+/// Release a reply whose original recipient has disconnected.
+pub fn Reply.close(move reply: Reply) { let Reply { .. } = move reply }
+
+/// A missing reply after ownership transfer leaves the commit uncertain.
+/// The original transport owner still checks correlation before signing.
+pub fn Call.forward(move call: Call, submit: (move Call) -> Option<Reply>) -> Reply {
+    let correlation = call.correlation
+    let lost = uncertain(call.action is .Inspect(_))
+    let .Some(reply) = move submit(move call) else {
+        return Reply { outcome: .Err(lost), correlation }
+    }
+    move reply
+}

@@ -1,0 +1,39 @@
+namespace plasmaflow.server
+
+/// A private, single-use reply channel belongs to each admitted call. A
+/// late reply can never reach a later request on the same connection lane.
+pub linear struct Forwarded {
+    priv call: plasmaflow.transport.Call,
+    priv answer: std.sync.Sink<plasmaflow.transport.Reply>,
+}
+
+priv fn deliver(move answer: std.sync.Sink<plasmaflow.transport.Reply>, move reply: plasmaflow.transport.Reply) {
+    defer answer.release()
+    match answer.try_send(move reply) {
+        .Ok(_) => (),
+        .Err(.Full(item)) | .Err(.Closed(item)) => item.close(),
+    }
+}
+
+priv fn refuse(move request: Forwarded) {
+    let Forwarded { call, answer } = move request
+    deliver(move answer, call.refuse())
+}
+
+priv fn dispatch_one(move request: Forwarded) needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers } {
+    let Forwarded { call, answer } = move request
+    deliver(move answer, call.dispatch())
+}
+
+priv fn submit(calls: std.sync.Sink<Forwarded>, move call: plasmaflow.transport.Call)
+    -> Option<plasmaflow.transport.Reply> {
+    let answers = std.sync.Channel.new<plasmaflow.transport.Reply>(1)
+    defer answers.close_drain({ move item => item.close() })
+    let request = Forwarded { call, answer: answers.sink() }
+    match calls.try_send(move request) {
+        .Ok(_) => (),
+        .Err(.Full(item)) | .Err(.Closed(item)) => refuse(move item),
+    }
+    let reply = answers.recv() catch { std.sync.ChannelClosed {} => return .None }
+    .Some(move reply)
+}
