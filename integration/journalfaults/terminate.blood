@@ -1,0 +1,61 @@
+namespace journalfaults
+
+pub const EXIT_CODE: u8 = 86
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Side { Before, After }
+
+@derive(Copy, Eq)
+pub struct Boundary {
+    pub run: u64,
+    pub revision: u64,
+    pub side: Side,
+}
+
+priv fn matches(cut: Boundary, prior: plasmaflow.types.Fence) -> bool {
+    cut.run == prior.run && cut.revision != 0 && cut.revision - 1 == prior.revision
+}
+
+/// Terminate the *current test child* without running a single unwinding action.
+pub layer Terminate(cut: Option<Boundary>): plasmaflow.store.Journal
+    needs { plasmaflow.store.Journal, std.sys.Process } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        let .Some(boundary) = cut else {
+            return plasmaflow.store.Journal.append(change, create)?
+        }
+        let interrupt = matches(boundary, change.expected)
+        if interrupt && boundary.side == .Before { std.sys.Process.exit(EXIT_CODE) }
+        let reply = plasmaflow.store.Journal.append(change, create)?
+        if interrupt && boundary.side == .After && reply is .Fresh(_) { std.sys.Process.exit(EXIT_CODE) }
+        reply
+    }
+}
+
+test "a process interruption belongs to exactly one stream and one revision" {
+    let edge = Boundary { run: 2, revision: 3, side: .After }
+    let count = 0u64
+    for run in 0..4 {
+        for revision in 0..5 {
+            let prior = plasmaflow.types.Fence { run, program: 8, revision }
+            if matches(edge, prior) {
+                assert run == 2 && revision == 2
+                count += 1
+            }
+            assert !matches(.{ revision: 0, ..edge }, prior)
+        }
+    }
+    assert count == 1
+}

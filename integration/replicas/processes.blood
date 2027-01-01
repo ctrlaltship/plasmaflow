@@ -46,7 +46,8 @@ priv fn coordinate(fixture: Fixture, stage: Stage, at_ms: u64)
         _ => fail Failure { rule: "supervisor command" },
     }
     let out = std.sys.Process.run_status(cmd) catch { _ => fail Failure { rule: "supervisor process" } }
-    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) {
+    let exit: u8 = if stage is .Interrupt(_) { journalfaults.EXIT_CODE } else { 0 }
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: exit }) {
         let phase = std.json.encode(stage)
         fail Failure { rule: "supervisor failed during $phase" }
     }
@@ -105,7 +106,7 @@ priv fn finish(move child: std.sys.IoChild) -> u64 needs { std.sys.Process } fai
 }
 
 priv fn run(db: Database) needs { System, std.sys.Process } fails { Failure, std.sys.IoError } {
-    for supervision in [Supervision.Separate, .Attached] {
+    for supervision in [Supervision.Separate, .Attached, .Interrupted] {
         let fixture = Fixture { db: db.clone(), base: std.perf.now_ns(), supervision }
         test_pair(fixture)?
     }
@@ -125,7 +126,7 @@ priv fn test_pair(fixture: Fixture) needs { System, std.sys.Process } fails { Fa
     let b = try finish(move rival)
     let replies = a? + b?
     let family = match fixture.supervision {
-        .Separate => FAMILY_REPLIES,
+        .Separate | .Interrupted => FAMILY_REPLIES,
         .Attached => FAMILY_REPLIES - CHILD_CLAIM_REPLIES,
     }
     require(replies == HANDOFF_REPLIES + family, "unexpected worker RPC count $replies")?

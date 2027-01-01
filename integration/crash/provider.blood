@@ -29,7 +29,7 @@ priv layer Provider(stop_after_write: bool): plasmaflow.worker.Operations needs 
             },
         }
         if rows != 1 { return .Inconclusive }
-        if stop_after_write { std.sys.Process.exit(CUT_EXIT) }
+        if stop_after_write { std.sys.Process.exit(journalfaults.EXIT_CODE) }
         .Confirmed("43")
     }
 

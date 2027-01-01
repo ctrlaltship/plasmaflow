@@ -1,0 +1,107 @@
+namespace replicas
+
+/// The desired exit is the first fresh append at a specific journal head.
+/// Earlier revisions come from a different exercise in the same namespace.
+@derive(Copy, Eq, Show, std.Json)
+priv enum Cut { Authorization, Admission, Recovery, Observation }
+
+priv fn launch_owned(fixture: Fixture, at_ms: u64) needs { std.sys.Process } fails { Failure } {
+    if fixture.supervision == .Separate { return coordinate(fixture, .Launch, at_ms)? }
+    require(fixture.supervision == .Interrupted, "attached driver owns launch")?
+    for stage in [
+        Stage.Interrupt(.Authorization), .Withhold, .Interrupt(.Admission), .Interrupt(.Recovery), .CheckLaunch,
+    ] {
+        coordinate(fixture, stage, at_ms)?
+    }
+}
+
+priv fn observe_owned(fixture: Fixture, at_ms: u64) needs { std.sys.Process } fails { Failure } {
+    match fixture.supervision {
+        .Separate => coordinate(fixture, .Observe, at_ms)?,
+        .Attached => (),
+        .Interrupted => {
+            coordinate(fixture, .Interrupt(.Observation), at_ms)?
+            coordinate(fixture, .CheckResult, at_ms)?
+        },
+    }
+}
+
+priv fn prefix(base: u64, phase: plasmaflow.coordination.Phase, admitted: bool)
+    -> plasmaflow.coordination.Session needs { plasmaflow.store.Journal } fails { Failure } {
+    let child = handle(child_run(base))
+    let work: Vec<plasmaflow.coordination.Intent> = match phase {
+        .Ready | .Sending => [.Launch(child)],
+        .Running => [.Observe(child)],
+        .Terminal => [],
+        _ => fail Failure { rule: "unexpected child phase" },
+    }
+    let coordinator = fixture_coordinator(work) catch { _ => fail Failure { rule: "wrong pending intents" } }
+    let .Some(state) = coordinator.state_view(child) else { fail Failure { rule: "missing child link" } }
+    require(state.phase == phase && state.parent is .Some(link)
+        && link.parent == handle(batch_run(base)) && link.policy == .Owned, "wrong child prefix")?
+    let actual = plasmaflow.durable.find_start(child) catch { _ => fail Failure { rule: "child admission read" } }
+    let expected: Option<plasmaflow.api.Start> = if admitted { .Some(publish_start(child.run)) } else { .None }
+    require(actual == expected, "admission changed during interrupted launch")?
+    move coordinator
+}
+
+/// The child has a durable launch authorization, but no start. An empty
+/// registration snapshot must leave both heads unchanged until reauthorized.
+priv fn withheld(base: u64, at_ms: u64) needs { plasmaflow.store.Journal } fails { Failure } {
+    let before = prefix(base, .Sending, false)?
+    let turn = service_intent([], at_ms)?
+    let intent = plasmaflow.coordination.Intent.Launch(handle(child_run(base)))
+    require(turn.event == .Some(.Denied { intent, reason: .Denied }), "revoked grant launched child")?
+    let after = prefix(base, .Sending, false)?
+    require(before.revision() == after.revision(), "revocation discarded launch uncertainty")?
+}
+
+priv fn interrupt_child(base: u64, cut: Cut, at_ms: u64)
+    needs { plasmaflow.store.Journal, std.sys.Process } fails { Failure } {
+    let committed = match cut {
+        .Authorization => prefix(base, .Ready, false)?,
+        .Admission => prefix(base, .Sending, false)?,
+        .Recovery => prefix(base, .Sending, true)?,
+        .Observation => prefix(base, .Running, true)?,
+    }
+    let target: journalfaults.Boundary = if cut == .Admission {
+        .{ run: child_run(base), revision: 1, side: .After }
+    } else {
+        .{ run: plasmaflow.coordination.STREAM, revision: committed.revision() + 1, side: .After }
+    }
+    let routes = if cut is .Authorization | .Admission { programs(base, PRIMARY) } else { [] }
+    provide { journalfaults.Terminate(.Some(target)) } {
+        if cut == .Recovery {
+            // Even a duplicate start would return revision one. Refuse the
+            // attempt itself so only read-only admission recovery can pass.
+            provide { journalfaults.Interrupt(.Run(child_run(base)), .Before) } {
+                let _ = service_intent(routes, at_ms)?
+            }
+        } else {
+            let _ = service_intent(routes, at_ms)?
+        }
+    }
+    fail Failure { rule: "missing child interruption at $cut" }
+}
+
+priv fn resume_child(base: u64, stage: Stage, at_ms: u64)
+    needs { plasmaflow.store.Journal, std.sys.Process } fails { Failure } {
+    match stage {
+        .Interrupt(cut) => interrupt_child(base, cut, at_ms)?,
+        .Withhold => withheld(base, at_ms)?,
+        .CheckLaunch => {
+            let _ = prefix(base, .Running, true)?
+            let child = plasmaflow.store.Journal.head(child_run(base)) catch {
+                _ => fail Failure { rule: "child head" },
+            }
+            require(child is .Some(head) && head.revision == 1 && head.epoch == 0, "child already advanced")?
+        },
+        .CheckResult => {
+            let coordinator = prefix(base, .Terminal, true)?
+            let result = coordinator.outcome(handle(child_run(base)))
+            require(result is .Some(.Ended(view)) && view.status == .Complete && view.output == .Some("42"),
+                "interrupted observation lost the result")?
+        },
+        _ => fail Failure { rule: "invalid restart stage" },
+    }
+}

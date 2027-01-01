@@ -10,6 +10,9 @@ priv fn serve_calls(move owner: plasmaflow.server.Owner, stop: std.tasks.CancelS
     let .Some(routes) = policy else { owner.run(); return }
     let queue = move owner
     defer queue.close()
+    // The test clocks differ by exactly one lease. Wait for takeover
+    // before allowing the later clock to advance the coordinator.
+    if queue.turn() != .Served { return }
     let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
     defer driver.stop()
     loop {

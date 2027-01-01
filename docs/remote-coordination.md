@@ -106,6 +106,8 @@ Before committing a new launch authorization, the driver reads the current paren
 | `.Refused { handle, reason }` | The gateway declined a launch or a different immutable start occupied its ID. The coordinator saved the rejection. |
 | `.Recovered(handle)` | A previously authorized launch already committed. Recovery verified its original start without sending another request. |
 
+The [two-host contract](storage.md#two-active-hosts) tests both a running driver and replacement processes that exit at four distinct commits. Recovery reads a committed start under a withdrawn grant while a journal layer refuses writes to that child.
+
 If a turn fails, handle the reported error and retry from the same journal. The cursor moves ahead of a failing row. A lost reply can leave the launch in `.Sending`. With a live grant the gateway deduplicates an identical start. After revocation, [launch recovery](../packages/coordination/dispatch.blood) reads the immutable admission without issuing another launch. Observation and cancellation of an existing owned child can finish after grant withdrawal.
 
 `Session.recover_launch(handle, at_ms)` requires a current coordinator prefix and a child in `.Sending`. It returns a `LaunchRecovery` value or propagates a coordinator error.

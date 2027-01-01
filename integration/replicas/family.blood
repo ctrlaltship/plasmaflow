@@ -60,8 +60,8 @@ priv fn family(fixture: Fixture, first: Peer, second: Peer)
     provide { Provider(child_run(base), receipts), plasmaflow.agent.Running } {
         provide { Clock(first.at_ms), plasmaflow.tls.Workers(first.endpoint, first.credential) } {
             await_child(base, PRIMARY)?
-            if fixture.supervision == .Separate {
-                coordinate(fixture, .Launch, first.at_ms)?
+            if fixture.supervision != .Attached {
+                launch_owned(fixture, first.at_ms)?
                 let child = claim(child_run(base), PRIMARY)?
                 child.close()
             }
@@ -69,7 +69,7 @@ priv fn family(fixture: Fixture, first: Peer, second: Peer)
         provide { Clock(second.at_ms), plasmaflow.tls.Workers(second.endpoint, second.credential) } {
             await_child(base, SECONDARY)?
             publish_child(base)?
-            if fixture.supervision == .Separate { coordinate(fixture, .Observe, second.at_ms)? }
+            observe_owned(fixture, second.at_ms)?
             finish_batch(base)?
         }
     }

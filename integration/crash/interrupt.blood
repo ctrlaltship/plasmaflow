@@ -39,9 +39,9 @@ priv layer Interrupt(stage: Stage): plasmaflow.transport.Workers
     fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
         let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
         let stop = stop_at(stage, request.method)
-        if stop && stage == .BeforeClaim { std.sys.Process.exit(CUT_EXIT) }
+        if stop && stage == .BeforeClaim { std.sys.Process.exit(journalfaults.EXIT_CODE) }
         let answer = plasmaflow.transport.Workers.dispatch(worker, payload)?
-        if stop { std.sys.Process.exit(CUT_EXIT) }
+        if stop { std.sys.Process.exit(journalfaults.EXIT_CODE) }
         move answer
     }
 }

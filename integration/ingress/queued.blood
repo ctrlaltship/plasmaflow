@@ -80,30 +80,57 @@ priv fn deadlines() needs { std.sys.Clock } fails { Failure, plasmaflow.api.Erro
     }
 }
 
+/// This watchdog is outside the cancelled scope. If cancellation stops
+/// waking receivers, close the queue so the elapsed-time check can fail.
+priv fn guard_wait(pending: std.sync.Channel<std.sync.Sink<plasmaflow.server.Forwarded>>)
+    needs { std.tasks.Tasks } {
+    let calls = pending.recv() catch { std.sync.ChannelClosed {} => return }
+    defer calls.release()
+    std.tasks.sleep(std.time.Duration { ns: JOIN_LIMIT_NS.to_i64() }) catch { std.tasks.Cancelled {} => return }
+    calls.close()
+}
+
 /// Cancellation must release the journal owner even if the listener
 /// still owns a sending endpoint and no maintenance deadline is due.
 priv fn cancel_wait(wait: Option<u32>) needs { std.tasks.Tasks, std.sys.Clock }
     fails { Failure, plasmaflow.api.Error } {
+    let pending = std.sync.Channel.new<std.sync.Sink<plasmaflow.server.Forwarded>>(1)
+    defer pending.close_drain({ move item => item.release() })
     let closed = std.sync.Atomic.new(false)
     defer { let _ = std.sync.Atomic.into_inner(move closed) }
     let start = std.sys.Clock.now()
-    let cancelled = try {
+    let outcome = scope {
+        let watchdog = fork { guard_wait(pending) }
+        let result = try wait_for_stop(wait, pending, closed)
+        pending.close()
+        std.tasks.Task.cancel(move watchdog)
+        result
+    }
+    if !outcome? || !closed.load(.SeqCst) || std.sys.Clock.now() - start >= JOIN_LIMIT_NS { fail .Shutdown }
+}
+
+priv fn wait_for_stop(wait: Option<u32>, pending: std.sync.Channel<std.sync.Sink<plasmaflow.server.Forwarded>>,
+    closed: std.sync.Atomic<bool>) -> bool needs { std.tasks.Tasks } fails { plasmaflow.api.Error } {
+    try {
         with_timeout(std.time.Duration { ns: CANCEL_AFTER_NS }) {
-            closed.store(await_closure(wait)?, .SeqCst)
+            closed.store(await_closure(wait, pending)?, .SeqCst)
         }
         false
     } catch {
         std.tasks.Timeout {} => true,
         _ => ?,
     }
-    if !cancelled || !closed.load(.SeqCst) || std.sys.Clock.now() - start >= JOIN_LIMIT_NS { fail .Shutdown }
 }
 
-priv fn await_closure(wait: Option<u32>) -> bool fails { plasmaflow.api.Error } {
+priv fn await_closure(wait: Option<u32>, pending: std.sync.Channel<std.sync.Sink<plasmaflow.server.Forwarded>>)
+    -> bool fails { plasmaflow.api.Error } {
     let stop = std.tasks.CancelSource.new()
     defer stop.close()
     let (owner, calls) = plasmaflow.server.bind(1)?
     defer owner.close()
-    defer calls.release()
+    match pending.try_send(move calls) {
+        .Ok(_) => (),
+        .Err(.Full(item)) | .Err(.Closed(item)) => { item.release(); fail .Unavailable },
+    }
     provide { Closed, Serial(stop) } { owner.turn(wait) == .Closed }
 }

@@ -28,7 +28,11 @@ pub fn execute(job: Job) needs { sql.Db, std.sys.Process, std.sys.Stdio } fails 
 priv fn embedded(job: Job) needs { sql.Db, std.sys.Process, std.sys.Stdio, plasmaflow.store.Journal }
     fails { plasmaflow.api.Error } {
     let probe: Option<Probe> = if job.resume { .None } else { .Some(job.probe) }
-    provide { Cut(probe), plasmaflow.durable.Gateway, Provider(probe == .Some(.Provider)) } {
+    let boundary: Option<journalfaults.Boundary> = match probe {
+        .Some(.Journal { revision, point }) => .Some(.{ run: job.run, revision, side: point }),
+        _ => .None,
+    }
+    provide { journalfaults.Terminate(boundary), plasmaflow.durable.Gateway, Provider(probe == .Some(.Provider)) } {
         scenario(job.run)?
     }
 }

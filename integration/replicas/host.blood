@@ -6,7 +6,7 @@ priv const CONNECTION_MS: u64 = 15000
 @derive(std.Json)
 priv struct Ready { priv port: u16, priv ca: str, priv at_ms: u64 }
 
-priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System, std.tasks.Tasks } fails { Failure } {
+priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System, std.sys.Process, std.tasks.Tasks } fails { Failure } {
     try {
         match job.fixture.db {
             .SQLite(path) => {
@@ -30,7 +30,7 @@ priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System, std.tasks.
 }
 
 priv fn execute(job: Job, stop: std.tasks.CancelSource)
-    needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, tls.Tls }
+    needs { sql.Db, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, tls.Tls }
     fails { Failure, sql.Error, plasmaflow.api.Error, std.sys.IoError } {
     provide { plasmaflow.sql.Journal } {
         match job.role {

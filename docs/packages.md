@@ -116,7 +116,7 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`measure`](../tools/measure/package.blood) | Time checks, proofs and tests with cached verdicts disabled | Env, Process, Stdio |
 | [`profiles`](../integration/profiles/package.blood) | Run the shared behavior suite and [store refinement](store-refinement.md) in disjoint journal namespaces | None |
 | [`recovery`](../integration/recovery/package.blood) | Replace an owner during a call, timer and signal | None |
-| [`journalfaults`](../integration/journalfaults/package.blood) | Interrupt a real journal before or after a write, or race a competing writer | None |
+| [`journalfaults`](../integration/journalfaults/package.blood) | Interrupt a journal, exit a test process at a selected revision or race a competing writer | None |
 | [`catalogcheck`](../integration/catalog/package.blood) | Restore admission pins, recover approved requests and enforce hosted grants | None |
 | [`operationcheck`](../integration/operationcheck/package.blood) | Resume durable operations, receipts and deferrals | None |
 | [`settlementcheck`](../integration/settlement/package.blood) | Distinguish typed failure, exhaustion, backoff and cancellation | None |
@@ -132,7 +132,7 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`conformance`](../integration/conformance/package.blood) | Common SQL contract and acknowledged-write benchmark | Clock |
 | [`crash`](../integration/crash/package.blood) | Interrupt a process at write and provider boundaries | Clock, Env, Process, Stdio |
 | [`sqlitecheck`](../integration/sqlite/package.blood) | Reopen a temporary SQLite file and run the interruption matrix | Process, Clock, Fs, Random, Stdio, Env |
-| [`replicas`](../integration/replicas/package.blood) | Recover calls and children across TLS hosts with separate or attached supervision | Clock, Env, Fs, Net, Process, Random, Scheduler, Stdio |
+| [`replicas`](../integration/replicas/package.blood) | Recover calls and children across TLS hosts with separate, attached and interrupted supervisors | Clock, Env, Fs, Net, Process, Random, Scheduler, Stdio |
 | [`pgcheck`](../integration/postgres/package.blood) | Reconnect PostgreSQL pools and run the interruption matrix | Process, Clock, Fs, Random, Stdio, Net, Env |
 | [`powercut`](../integration/powercut/package.blood) | Simulate persistent writes, interrupted transactions and queue migration | Clock, Env, Fs, Random, Stdio |
 | [`contention`](../integration/contention/package.blood) | Compete across writer processes and page the resulting queue | Clock, Env, Fs, Net, Process, Random, Stdio |

@@ -826,6 +826,7 @@ priv fn policy() -> Vec<Rule> {
             name: "crash",
             path: "integration/crash",
             deps: [
+                "journalfaults",
                 "plasmaflow",
                 "plasmaflow.activation",
                 "plasmaflow.agent",
@@ -838,7 +839,6 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.store",
                 "plasmaflow.tasks",
                 "plasmaflow.transport",
-                "plasmaflow.types",
                 "plasmaflow.worker",
                 "sql",
             ],
@@ -1170,6 +1170,7 @@ priv fn policy() -> Vec<Rule> {
             name: "replicas",
             path: "integration/replicas",
             deps: [
+                "journalfaults",
                 "plasmaflow",
                 "plasmaflow.activation",
                 "plasmaflow.agent",

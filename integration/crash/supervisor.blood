@@ -1,7 +1,6 @@
 namespace crash
 
 priv const CHILD: str = "--restart-probe"
-priv const CUT_EXIT: u8 = 86
 priv const WRITE_COUNT: u64 = 8
 priv const TIMEOUT_NS: u64 = 30000000000
 
@@ -9,11 +8,8 @@ priv const TIMEOUT_NS: u64 = 30000000000
 pub struct Failure { pub rule: str }
 
 @derive(Copy, Eq, Show, std.Json)
-priv enum Point { Before, After }
-
-@derive(Copy, Eq, Show, std.Json)
 priv enum Probe {
-    Journal { revision: u64, point: Point },
+    Journal { revision: u64, point: journalfaults.Side },
     Provider,
     Leased(Stage),
 }
@@ -50,7 +46,7 @@ priv fn launch(job: Job, expected: u8) needs { std.sys.Process } fails { std.sys
 priv fn interrupt(path: str, run: u64, probe: Probe)
     needs { std.sys.Process } fails { std.sys.IoError, Failure } {
     let job = Job { path: path.clone(), run, probe }
-    launch(job, CUT_EXIT)?
+    launch(job, journalfaults.EXIT_CODE)?
     job.resume = true
     launch(job, 0)?
 }
@@ -58,7 +54,7 @@ priv fn interrupt(path: str, run: u64, probe: Probe)
 pub fn sweep(path: str, first: u64) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Failure } {
     let id = first
     for revision in 1..(WRITE_COUNT + 1) {
-        for point in [Point.Before, Point.After] {
+        for point in [journalfaults.Side.Before, .After] {
             interrupt(path, id, .Journal { revision, point })?
             id += 1
         }
