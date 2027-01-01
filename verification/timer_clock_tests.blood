@@ -1,0 +1,55 @@
+namespace plasmaflow.proofs.timers
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum TimerKind { Absolute, Milliseconds, Seconds, Minutes, Hours, Days }
+
+/// Count back one unit from the final SQL millisecond. These values
+/// are fixed independently of the engine's unit conversion.
+priv fn distance(kind: TimerKind) -> u64 {
+    match kind {
+        .Absolute | .Milliseconds => 1,
+        .Seconds => 1000,
+        .Minutes => 60000,
+        .Hours => 3600000,
+        .Days => 86400000,
+    }
+}
+
+priv fn last() -> u64 { std.i64.MAX.to_u64() }
+
+priv fn time(kind: TimerKind, event: Input) -> u64 {
+    match event {
+        .Rollback => 0,
+        .Due => last(),
+        .Early => last() - 1,
+        _ => last() - distance(kind),
+    }
+}
+
+priv fn timer(kind: TimerKind, input: Input) -> plasmaflow.definition.Step {
+    let count = match input { .Immediate => 0u32, .OutsideStorage => 2, _ => 1 }
+    let action: plasmaflow.definition.Action = match input {
+        .Overflow => .Sleep(.Milliseconds(std.u64.MAX)),
+        .Missed => .SleepUntil(time(kind, input) - 1),
+        _ => match kind {
+            .Absolute => .SleepUntil(time(kind, input) + count.to_u64()),
+            .Milliseconds => .Sleep(.Milliseconds(count.to_u64())),
+            .Seconds => .Sleep(.Seconds(count)),
+            .Minutes => .Sleep(.Minutes(count)),
+            .Hours => .Sleep(.Hours(count)),
+            .Days => .Sleep(.Days(count)),
+        },
+    }
+    .{ name: "release", action }
+}
+
+priv fn request(kind: TimerKind, input: Input) -> plasmaflow.engine.Event {
+    match input {
+        .Arm | .Immediate | .Missed | .OutsideStorage | .Overflow => .Propose(.Request(timer(kind, input))),
+        .Rollback | .Early | .Due => .Wake,
+        .Pause => .Control(.Pause),
+        .Resume => .Control(.Resume),
+        .Cancel => .Control(.Cancel),
+        .Transfer => .Handoff,
+    }
+}

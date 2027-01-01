@@ -1,0 +1,86 @@
+namespace plasmaflow.proofs.timers
+
+/// One scheduled step. A pause can happen once, as can an ownership
+/// transfer. Refusals are self-loops, so arbitrarily many can be retried.
+@derive(Copy, Eq, Hash)
+priv enum Phase { Ready, Waiting, Paused, Elapsed, Cancelled }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv phase: Phase = .Ready,
+    priv revision: u64 = 1,
+    priv epoch: u64 = 0,
+    priv steps: u64 = 0,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Input {
+    Arm, Immediate, Missed, OutsideStorage, Overflow,
+    Rollback, Early, Due, Pause, Resume, Transfer, Cancel,
+}
+
+priv fn refusal(state: State, input: Input) -> Option<plasmaflow.engine.Error> {
+    match input {
+        .OutsideStorage | .Overflow => .Some(.DeadlineOverflow),
+        .Rollback | .Early | .Due => {
+            if state.phase != .Waiting { return .Some(.WrongState) }
+            if input != .Due { return .Some(.NotDue) }
+            .None
+        },
+        .Cancel => if state.phase == .Cancelled { .Some(.WrongState) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn advance(prior: State, input: Input) -> State {
+    if refusal(prior, input).is_some() { return prior }
+    let next = State { revision: prior.revision + 1, ..prior }
+    match input {
+        .Arm | .Resume => next.phase = .Waiting,
+        .Immediate | .Missed | .Due => { next.phase = .Elapsed; next.steps += 1 },
+        .Pause => next.phase = .Paused,
+        .Transfer => next.epoch += 1,
+        .Cancel => next.phase = .Cancelled,
+        .Rollback | .Early | .OutsideStorage | .Overflow => return prior,
+    }
+    next
+}
+
+@derive(Copy)
+priv struct Lifecycle {}
+
+impl verify.Named<Input> for Lifecycle {
+    fn action_name(_model: Self, input: Input) -> str { "$input" }
+}
+
+impl verify.Model<State, Input> for Lifecycle {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Input>) {
+        if state.phase == .Ready {
+            out.push(.Arm)
+            out.push(.Immediate)
+            out.push(.Missed)
+            out.push(.OutsideStorage)
+            out.push(.Overflow)
+            return
+        }
+        out.push(.Due)
+        out.push(.Cancel)
+        if state.phase != .Waiting && state.phase != .Paused { return }
+        out.push(.Early)
+        if state.epoch == 0 { out.push(.Transfer) }
+        if state.phase == .Paused { out.push(.Resume); return }
+        out.push(.Rollback)
+        // The start and arm are the only non-transfer commits before a pause.
+        if state.revision == 2 + state.epoch { out.push(.Pause) }
+    }
+
+    fn step(_model: Self, prior: State, input: Input) -> Option<State> { .Some(advance(prior, input)) }
+
+    fn check(_model: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        if state.steps > 1 || state.epoch > 1 || (state.steps == 1 && !(state.phase is .Elapsed | .Cancelled)) {
+            broken.push(verify.FailureId.invariant("timer", .Custom("ownership or completion")))
+        }
+    }
+}

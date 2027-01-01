@@ -1,0 +1,145 @@
+namespace plasmaflow.proofs.timers
+
+@derive(Copy, Eq)
+priv struct Observation {
+    priv state: State = .{},
+    priv deadline: Option<u64> = .None,
+    priv wake: Option<u64> = .Some(0),
+}
+
+priv fn phase(run: plasmaflow.engine.Run) -> Phase fails { verify.Refused } {
+    match run.status() {
+        .Ready => if run.completed_steps() == 0 { .Ready } else { .Elapsed },
+        .Sleeping => if run.paused() { .Paused } else { .Waiting },
+        .Cancelled => .Cancelled,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn inspect(run: plasmaflow.engine.Run, kind: TimerKind, log: Vec<Input>)
+    -> Observation fails { verify.Refused } {
+    let current = phase(run)?
+    if run.paused() != (current == .Paused) || run.pending().is_some() { fail verify.Refused {} }
+    if run.completed_steps() > 0 {
+        let .Some(entry) = run.history().at(0) else { fail verify.Refused {} }
+        if log.is_empty() || entry.step != timer(kind, log[0]) || entry.result != .Elapsed { fail verify.Refused {} }
+    }
+    let fence = run.fence()
+    let state = State { phase: current, revision: fence.revision, epoch: fence.epoch, steps: run.completed_steps() }
+    Observation { state, wake: run.wake_at(), deadline: run.deadline() }
+}
+
+priv fn rebuild(kind: TimerKind, log: Vec<Input>) -> plasmaflow.engine.Run fails { verify.Refused } {
+    let run = plasmaflow.engine.Run.admitted(1, 1, .{})
+    errdefer run.close()
+    for input in log {
+        let update = run.prepare(run.fence(), time(kind, input), request(kind, input)) catch {
+            _ => fail verify.Refused {},
+        }
+        let target = update.target()
+        run.restore(move update, target) catch { _ => fail verify.Refused {} }
+    }
+    move run
+}
+
+@derive(Eq)
+priv struct Prefix {
+    priv log: Vec<Input> = [],
+    priv observation: Observation = .{},
+}
+
+/// Every accepted update must agree with the installed wake. Timers must
+/// never grant an execution permit, even at the exact due instant.
+priv fn apply(mut run: plasmaflow.engine.Run, kind: TimerKind, input: Input)
+    -> Option<plasmaflow.engine.Error> fails { verify.Refused } {
+    let update = run.prepare(run.fence(), time(kind, input), request(kind, input)) catch {
+        reason => return .Some(reason),
+    }
+    let target = update.target()
+    let wake = update.wake_at()
+    let permit = run.accept(move update, .Fresh(target)) catch { _ => fail verify.Refused {} }
+    if move permit is .Some(work) {
+        let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+        fail verify.Refused {}
+    }
+    if wake != run.wake_at() { fail verify.Refused {} }
+    .None
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Fault { None, HideOverflow, AcceptEarly, ForgetDeadline, WakePaused }
+
+priv struct Probe {
+    priv kind: TimerKind,
+    priv fault: Fault,
+    priv prefix: Prefix = .{},
+    priv error: Option<plasmaflow.engine.Error> = .None,
+}
+
+impl verify.Snapshot<Prefix> for Probe {
+    fn save(sut: Self) -> Prefix { sut.prefix.clone() }
+    fn restore(mut sut: Self, move saved: Prefix) { sut.prefix = move saved; sut.error = .None }
+}
+
+impl verify.Sut<State, Input> for Probe {
+    fn reset(mut sut: Self) { sut.prefix = Prefix {}; sut.error = .None }
+
+    fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
+        let run = rebuild(sut.kind, sut.prefix.log)?
+        defer run.close()
+        if inspect(run, sut.kind, sut.prefix.log)? != sut.prefix.observation { fail verify.Refused {} }
+        sut.error = apply(mut run, sut.kind, input)?
+        if sut.error.is_none() { sut.prefix.log.push(input) }
+        sut.prefix.observation = inspect(run, sut.kind, sut.prefix.log)?
+        let restored = rebuild(sut.kind, sut.prefix.log)?
+        defer restored.close()
+        if inspect(restored, sut.kind, sut.prefix.log)? != sut.prefix.observation { fail verify.Refused {} }
+        match sut.fault {
+            .None => (),
+            .HideOverflow => if input == .OutsideStorage { sut.error = .None },
+            .AcceptEarly => if input == .Early { sut.error = .None },
+            .ForgetDeadline => if input == .Transfer { sut.prefix.observation.deadline = .None },
+            .WakePaused => if input == .Pause { sut.prefix.observation.wake = .Some(last()) },
+        }
+    }
+
+    fn observe(sut: Self) -> State { sut.prefix.observation.state }
+}
+
+priv fn agrees(prior: State, input: Input, sut: Probe) -> bool {
+    if sut.error != refusal(prior, input) { return false }
+    let next = advance(prior, input)
+    let deadline: Option<u64> = if next.phase is .Paused | .Waiting { .Some(last()) } else { .None }
+    let wake: Option<u64> = match next.phase {
+        .Paused | .Cancelled => .None,
+        .Ready | .Elapsed => .Some(0),
+        .Waiting => .Some(last()),
+    }
+    sut.prefix.observation == Observation { state: next, deadline, wake }
+}
+
+test "timer admission, pause, handoff, cancellation and wake refine one portable lifecycle" {
+    let spec = verify.spec<Lifecycle, State, Input>(Lifecycle {})
+    let found = spec.try_explore(.{ name: "timer lifecycle" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 23, edges: 66, depth: 7, .. } }
+    for kind in TimerKind.values() {
+        for fault in Fault.values() {
+            if fault != .None && kind != .Absolute { continue }
+            let probe = Probe { kind, fault }
+            let proof = spec.try_refine_out(
+                found.space, mut probe, .{ name: "timer $kind" },
+                { prior => prior }, { prior, input, sut => agrees(prior, input, sut) },
+            )
+            if fault == .None {
+                proof.assert_proved()
+                // Distinct committed prefixes may have the same model state.
+                // Keep all of them so reconstruction runs on every ordering.
+                assert proof is .Proved { stats: .Graph { states: 35, edges: 96, depth: 6, .. } }
+            } else {
+                verify.breaks("$fault", proof, kind: .Some(.ConformOutput)).assert_caught()
+            }
+        }
+    }
+}
