@@ -1,0 +1,184 @@
+namespace plasmaflow.agent
+
+/// Three owner slots compete with one queue participant. Each event supplies
+/// a new layout, allowing all competing hints to change between turns.
+@derive(Copy, Eq, Show, std.Variants)
+priv enum SlotMode { Free, Ready, Due, Later, Held }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum IntakeMode { Ready, Due, Later, Idle, Suspended, Stopped }
+
+@derive(Copy, Eq)
+priv struct Layout {
+    priv queue: IntakeMode,
+    priv left: SlotMode,
+    priv right: SlotMode,
+    priv spare: bool,
+}
+
+priv fn mode(item: Layout, index: u64) -> SlotMode {
+    if index == 0 { return item.left }
+    if index == 1 { return item.right }
+    if item.spare { .Free } else { .Later }
+}
+
+priv fn vacant(item: Layout) -> Option<u64> {
+    for index in 0..3 {
+        if mode(item, index) == .Free { return .Some(index) }
+    }
+    .None
+}
+
+priv fn contender(item: Layout, place: u64) -> Option<TurnSource> {
+    if place == 0 {
+        if (item.queue is .Ready | .Due) && vacant(item) is .Some(index) { return .Some(.Intake(index)) }
+        return .None
+    }
+    let slot = mode(item, place - 1)
+    if slot is .Free | .Held { return .None }
+    if slot == .Later && item.queue != .Stopped { return .None }
+    .Some(.Retained(place - 1))
+}
+
+priv fn expected_source(first: u64, item: Layout) -> Option<TurnSource> {
+    for offset in 0..4 {
+        if contender(item, (first + offset) % 4) is .Some(source) { return .Some(source) }
+    }
+    .None
+}
+
+priv fn expected_hint(item: Layout) -> Next {
+    let open = vacant(item).is_some()
+    let suspended = item.left == .Held || item.right == .Held
+    if item.queue == .Stopped {
+        if expected_source(0, item).is_some() { return .Now }
+        return if suspended { .Suspended } else { .Stopped }
+    }
+    if item.left == .Ready || item.right == .Ready || (open && item.queue == .Ready) { return .Now }
+    if item.left == .Due || item.right == .Due { return .At(110) }
+    if open && item.queue == .Due { return .At(120) }
+    if item.left == .Later || item.right == .Later || !item.spare { return .At(130) }
+    if open && item.queue == .Later { return .At(140) }
+    if suspended || item.queue == .Suspended { return .Suspended }
+    .Idle
+}
+
+@derive(Copy)
+priv struct Rotation {}
+
+impl verify.Named<Layout> for Rotation {
+    fn action_name(_model: Self, item: Layout) -> str {
+        "${item.queue} ${item.left} ${item.right} spare=${item.spare}"
+    }
+}
+
+impl verify.Model<u64, Layout> for Rotation {
+    fn init(_model: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_model: Self, _prior: u64, mut out: Vec<Layout>) {
+        for queue in IntakeMode.values() {
+            for left in SlotMode.values() {
+                for right in SlotMode.values() {
+                    for spare in [false, true] { out.push(.{ queue, left, right, spare }) }
+                }
+            }
+        }
+    }
+    fn step(_model: Self, prior: u64, item: Layout) -> Option<u64> {
+        .Some(match expected_source(prior, item) {
+            .None => prior,
+            .Some(.Intake(_)) => 1,
+            .Some(.Retained(index)) => (index + 2) % 4,
+        })
+    }
+    fn check(_model: Self, first: u64, mut broken: Vec<verify.FailureId>) {
+        if first >= 4 { broken.push(verify.FailureId.invariant("worker rotation", .Custom("invalid start"))) }
+    }
+}
+
+/// For every continuously due participant, either this is its turn or its
+/// distance to the front of the ring strictly decreases on this transition.
+priv fn fair_step(prior: u64, item: Layout, probe: RotationProbe) -> bool {
+    if probe.source != expected_source(prior, item) || probe.hint != expected_hint(item) { return false }
+    for place in 0..4 {
+        let waiting = contender(item, place)
+        if waiting.is_none() || waiting == probe.source { continue }
+        if (place + 4 - probe.first) % 4 >= (place + 4 - prior) % 4 { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq)
+priv enum RotationDefect { None, PreferQueue, Overbook }
+
+@derive(Copy)
+priv struct RotationProbe {
+    priv first: u64 = 0,
+    priv source: Option<TurnSource> = .None,
+    priv hint: Next = .Idle,
+    priv defect: RotationDefect,
+}
+
+priv fn queue_wake(mode: IntakeMode) -> Next {
+    match mode {
+        .Ready => .Now, .Due => .At(120), .Later => .At(140),
+        .Idle => .Idle, .Suspended => .Suspended, .Stopped => .Stopped,
+    }
+}
+
+priv fn fixture_owner(kind: SlotMode, index: u64) -> Owner {
+    if kind == .Free { return Owner.new() }
+    let work: Next = match kind {
+        .Free => .Idle, .Ready => .Now, .Due => .At(110), .Later => .At(130), .Held => .Suspended,
+    }
+    let start = request()
+    let state = parked()
+    start.handle.run += index
+    state.view.fence.run = start.handle.run
+    let session = Session {
+        config: binding(), start, state, history: plasmaflow.history.History.new(),
+        high_water_ms: 100, needs_replay: false,
+    }
+    Owner { held: .Some(move session), work, renew_ms: HEARTBEAT }
+}
+
+impl verify.Snapshot<u64> for RotationProbe {
+    fn save(probe: Self) -> u64 { probe.first }
+    fn restore(mut probe: Self, move saved: u64) { probe.first = saved }
+}
+
+impl verify.Sut<u64, Layout> for RotationProbe {
+    fn reset(mut probe: Self) { probe.first = 0 }
+    fn observe(probe: Self) -> u64 { probe.first }
+    fn apply(mut probe: Self, item: Layout) fails { verify.Refused } {
+        let slots = Vec.with_capacity<Owner>(3)
+        for index in 0..3 { slots.push(fixture_owner(mode(item, index), index)) }
+        let scheduler = Scheduler { config: binding(), policy: .{}, scan: .{ next: queue_wake(item.queue) } }
+        let first = if probe.defect == .PreferQueue { 0u64 } else { probe.first }
+        let group = WorkerGroup { scheduler, slots, first }
+        defer close_group(move group)
+        probe.hint = select_source(mut group, 120)
+        probe.source = group.last()
+        probe.first = group.first
+        if probe.defect == .Overbook && item.queue == .Ready && vacant(item).is_none() { probe.hint = .Now }
+    }
+}
+
+priv fn prove_rotation(defect: RotationDefect) -> verify.Proof<Layout> needs { std.test.Asserts } {
+    let spec = verify.spec<Rotation, u64, Layout>(Rotation {})
+    let found = spec.try_explore(.{ name: "worker group rotation" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 4, edges: 1200, .. } }
+    let probe = RotationProbe { defect }
+    spec.try_refine_out(found.space, mut probe, .{ name: "worker selection and wake deadline" },
+        { state => state }, { prior, item, actual => fair_step(prior, item, actual) })
+}
+
+test "all three slots and intake rotate fairly under changing wake times and shutdown" {
+    prove_rotation(.None).assert_proved()
+}
+
+test "queue priority and an intake hint at full capacity violate worker rotation" {
+    verify.breaks("prefer-queue", prove_rotation(.PreferQueue), kind: .Some(.ConformDrift)).assert_caught()
+    verify.breaks("overbook", prove_rotation(.Overbook), kind: .Some(.ConformOutput)).assert_caught()
+}

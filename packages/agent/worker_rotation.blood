@@ -1,0 +1,68 @@
+namespace plasmaflow.agent
+
+/// Position zero represents the queue exactly once, regardless of how
+/// many slots are free. The other positions are stable slot indices plus one.
+priv fn ring_position(source: TurnSource) -> u64 {
+    match source { .Intake(_) => 0, .Retained(index) => index + 1 }
+}
+
+priv fn successor_position(source: TurnSource, width: u64) -> u64 {
+    let current = ring_position(source)
+    if current == width { 0 } else { current + 1 }
+}
+
+@derive(Copy)
+priv struct RotationPlan {
+    priv next: Next,
+    priv selected: Option<TurnSource> = .None,
+    priv distance: u64,
+}
+
+priv fn consider_source(mut plan: RotationPlan, source: TurnSource, hint: Next, now: u64, first: u64, width: u64) {
+    match hint {
+        .Idle | .Stopped => return,
+        .Suspended => {
+            if plan.next is .Idle | .Stopped { plan.next = .Suspended }
+            return
+        },
+        .At(at) => { plan.next = earlier(plan.next, at) },
+        .Now => { plan.next = .Now },
+    }
+    if !due_now(hint, now) { return }
+    let current = ring_position(source)
+    let distance = if current >= first { current - first } else { current + width + 1 - first }
+    if distance < plan.distance {
+        plan.distance = distance
+        plan.selected = .Some(source)
+    }
+}
+
+priv fn owner_wake(slot: Owner, stopping: bool) -> Next {
+    let hint = slot.next()
+    if slot.failure().is_some() || hint == .Suspended { return .Suspended }
+    if stopping && slot.handle().is_some() { return .Now }
+    hint
+}
+
+priv fn group_plan(group: WorkerGroup, now: u64) -> RotationPlan {
+    let width = group.width()
+    let queue = group.queue()
+    let stopping = queue == .Stopped
+    let plan = RotationPlan { distance: width + 1, next: if stopping { .Stopped } else { .Idle } }
+    let free: Option<u64> = .None
+    for index in 0..width {
+        let hint = owner_wake(group.slots[index], stopping)
+        if hint == .Idle && free.is_none() { free = .Some(index) }
+        consider_source(mut plan, .Retained(index), hint, now, group.first, width)
+    }
+    if free is .Some(index) { consider_source(mut plan, .Intake(index), queue, now, group.first, width) }
+    plan
+}
+
+/// Consume a fair turn before issuing any RPC, including on failure.
+priv fn select_source(mut group: WorkerGroup, now: u64) -> Next {
+    let plan = group_plan(group, now)
+    group.selected = plan.selected
+    if plan.selected is .Some(source) { group.first = successor_position(source, group.width()) }
+    plan.next
+}

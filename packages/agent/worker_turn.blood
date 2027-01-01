@@ -1,0 +1,53 @@
+namespace plasmaflow.agent
+
+priv layer Draining: Halt {
+    fn requested() -> bool { true }
+}
+
+priv fn reserved_run(slots: Vec<Owner>, handle: plasmaflow.api.Handle) -> bool {
+    for slot in slots {
+        if slot.handle() == .Some(handle) { return true }
+        if slot.failure() is .Some(failure) && failure.handle == .Some(handle) { return true }
+    }
+    false
+}
+
+/// Intake runs with an empty slot. The group retains every other owner for
+/// the duration of the claim, including any failed or suspended identities.
+priv fn admit(mut scheduler: Scheduler, mut slots: Vec<Owner>, index: u64) -> Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
+    let slot = Owner.new()
+    let result = try turn_queue(mut scheduler, mut slot, { handle => reserved_run(slots, handle) })
+    let empty = std.mem.replace(mut slots[index], move slot)
+    empty.close()
+    result?
+}
+
+priv fn service_source(mut group: WorkerGroup, source: TurnSource) -> Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
+    match source {
+        .Intake(index) => admit(mut group.scheduler, mut group.slots, index)?,
+        .Retained(index) => {
+            if group.queue() == .Stopped {
+                provide { Draining } { group.slots[index].turn()? }
+            } else { group.slots[index].turn()? }
+        },
+    }
+}
+
+/// Advance the rotation before issuing an RPC, including on failure. A
+/// returned hint covers all slots and intake together.
+pub fn WorkerGroup.turn(mut group: WorkerGroup) -> Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
+    if Halt.requested() && group.queue() != .Stopped { group.stop() }
+    let hint = select_source(mut group, plasmaflow.api.Clock.now_ms())
+    let .Some(source) = group.selected else { return .{ next: hint } }
+    let result = try service_source(mut group, source)
+    // A turn that observed a stop remains final even if the host's halt
+    // source was cleared before the worker returned.
+    if group.queue() != .Stopped && (Halt.requested() || group.slots[source.index()].next() == .Stopped) {
+        group.stop()
+    }
+    let turn = result?
+    Turn { next: group.next(), run: turn.run }
+}

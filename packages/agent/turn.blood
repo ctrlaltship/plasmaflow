@@ -122,6 +122,13 @@ priv fn Scheduler.suspend(mut scheduler: Scheduler) needs { Halt } {
 /// Its next wake belongs to the owner, independently of this queue cursor.
 pub fn Scheduler.turn(mut scheduler: Scheduler, mut owner: Owner) -> Turn
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
+    turn_queue(mut scheduler, mut owner, { _handle => false })?
+}
+
+/// The group can exclude a run it already owns or must recover explicitly.
+/// Consult it after consuming the queue position and before claiming.
+priv fn turn_queue(mut scheduler: Scheduler, mut owner: Owner, reserved: (plasmaflow.api.Handle) -> bool) -> Turn
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, TurnHandler, Halt } fails { TurnError } {
     if scheduler.next() == .Stopped { return .{ next: .Stopped } }
     if owner.next() != .Idle { fail TurnError { cause: .Conflict, handle: owner.handle() } }
     if Halt.requested() { scheduler.stop(); return .{ next: .Stopped } }
@@ -130,6 +137,7 @@ pub fn Scheduler.turn(mut scheduler: Scheduler, mut owner: Owner) -> Turn
     }
     let .Some(row) = selected else { return .{ next: scheduler.next() } }
     let handle = plasmaflow.api.Handle { run: row.fence.run, program: row.fence.program }
+    if reserved(handle) { return .{ next: scheduler.next() } }
     let result = attempt_claim(mut scheduler, mut owner, row) catch {
         cause => {
             owner.work = .Idle

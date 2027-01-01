@@ -1,0 +1,74 @@
+namespace plasmaflow.agent
+
+/// One bounded scan of the slot vector chooses a participant each turn.
+pub const MAX_WORKER_SLOTS: u64 = 64
+
+/// Intake reports the destination slot. Retained identifies an owner turn.
+@derive(Copy, Eq, Show)
+pub enum TurnSource { Intake(u64), Retained(u64) }
+
+pub fn TurnSource.index(source: TurnSource) -> u64 {
+    match source { .Intake(index) => index, .Retained(index) => index }
+}
+
+/// One pinned queue cursor and a fixed set of linear owners. Each invocation
+/// hands control to exactly one participant or returns a quiet hint.
+pub linear struct WorkerGroup {
+    priv scheduler: Scheduler,
+    priv slots: Vec<Owner>,
+    priv first: u64 = 0,
+    priv selected: Option<TurnSource> = .None,
+}
+
+pub fn WorkerGroup.new(move config: Config, width: u64, policy: Policy = .{})
+    -> WorkerGroup fails { plasmaflow.api.Error } {
+    if width == 0 || width > MAX_WORKER_SLOTS { fail .Limit }
+    let scheduler = Scheduler.new(move config, policy)?
+    let slots = Vec.with_capacity<Owner>(width)
+    for _ in 0..width { slots.push(Owner.new()) }
+    WorkerGroup { scheduler, slots }
+}
+
+pub fn WorkerGroup.width(group: WorkerGroup) -> u64 { group.slots.len() }
+
+pub fn WorkerGroup.last(group: WorkerGroup) -> Option<TurnSource> { group.selected }
+
+pub fn WorkerGroup.queue(group: WorkerGroup) -> Next { group.scheduler.next() }
+
+pub fn WorkerGroup.owner(group: WorkerGroup, index: u64) -> view Owner fails { plasmaflow.api.Error } {
+    if index >= group.width() { fail .Invalid }
+    group.slots[index]
+}
+
+/// Consume an owner only after deciding how to handle its lease or failure.
+/// The caller receives the original slot, including any suspended session.
+pub fn WorkerGroup.take(mut group: WorkerGroup, index: u64) -> Owner fails { plasmaflow.api.Error } {
+    if index >= group.width() { fail .Invalid }
+    std.mem.replace(mut group.slots[index], Owner.new())
+}
+
+/// No implicit releases or local abandonment during teardown.
+pub fn WorkerGroup.into_owners(move group: WorkerGroup) -> Vec<Owner> {
+    let WorkerGroup { slots, .. } = move group
+    move slots
+}
+
+pub fn WorkerGroup.notify(mut group: WorkerGroup) { group.scheduler.notify() }
+
+pub fn WorkerGroup.notify_owner(mut group: WorkerGroup, index: u64) fails { plasmaflow.api.Error } {
+    if index >= group.width() { fail .Invalid }
+    group.slots[index].notify()
+}
+
+pub fn WorkerGroup.notify_evidence(mut group: WorkerGroup, handle: plasmaflow.api.Handle) -> bool {
+    group.scheduler.notify_evidence(handle)
+}
+
+/// Restart intake only after handling a failed queue turn.
+pub fn WorkerGroup.resume(mut group: WorkerGroup) { group.scheduler.resume() }
+
+/// Stop intake and let subsequent turns release one live owner at a time.
+/// Suspended owners remain under explicit caller control.
+pub fn WorkerGroup.stop(mut group: WorkerGroup) { group.scheduler.stop() }
+
+pub fn WorkerGroup.next(group: WorkerGroup) -> Next { group_plan(group, 0).next }

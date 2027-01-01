@@ -7,6 +7,7 @@ pub linear struct Owner {
     priv policy: Policy = .{},
     priv work: Next = .Idle,
     priv renew_ms: u64 = 0,
+    priv failed: Option<TurnError> = .None,
 }
 
 pub fn Owner.new() -> Owner { Owner { held: .None } }
@@ -15,6 +16,10 @@ pub fn Owner.handle(owner: Owner) -> Option<plasmaflow.api.Handle> {
     let .Some(session) = owner.held else { return .None }
     .Some(session.start.handle)
 }
+
+/// A failed owner has discarded its authority. Keep its identity until the
+/// caller has decided how to recover and consumes the slot.
+pub fn Owner.failure(owner: Owner) -> Option<TurnError> { owner.failed }
 
 /// Transfer the actual session without changing its epoch.
 pub fn Owner.take(move owner: Owner) -> Option<Session> {
@@ -136,7 +141,9 @@ pub fn Owner.turn(mut owner: Owner) -> Turn
     let result = resume_owner(mut owner, move session) catch {
         cause => {
             owner.work = if Halt.requested() { .Stopped } else { .Suspended }
-            fail TurnError { cause, handle: .Some(handle) }
+            let error = TurnError { cause, handle: .Some(handle) }
+            owner.failed = .Some(error)
+            fail error
         },
     }
     let run: Option<Activity> = if result is .Some(progress) { .Some(.{ handle, progress }) } else { .None }

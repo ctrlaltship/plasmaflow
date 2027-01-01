@@ -1,0 +1,89 @@
+namespace plasmaflow.agent
+
+priv fn close_group(move group: WorkerGroup) {
+    for slot in move group.into_owners() { slot.close() }
+}
+
+test "worker slots are bounded and access to a missing owner cannot change the cursor" {
+    for width in [0u64, MAX_WORKER_SLOTS + 1] {
+        let attempt = try WorkerGroup.new(binding(), width)
+        match move attempt {
+            .Ok(group) => { close_group(move group); assert false },
+            .Err(error) => { assert error == .Limit },
+        }
+    }
+    let group = WorkerGroup.new(binding(), MAX_WORKER_SLOTS)?
+    defer close_group(move group)
+    let count = group.width()
+    assert count == MAX_WORKER_SLOTS
+    assert (try group.owner(count)) is .Err(.Invalid)
+    assert (try group.notify_owner(count)) is .Err(.Invalid)
+    let taken = try group.take(count)
+    match move taken {
+        .Ok(slot) => { slot.close(); assert false },
+        .Err(error) => { assert error == .Invalid },
+    }
+    assert group.last().is_none() && group.next() == .Now
+    for index in 0..count {
+        assert group.owner(index)?.next() == .Idle && group.owner(index)?.handle().is_none()
+    }
+    group.stop()
+    assert group.next() == .Stopped
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn rotate_prepared(mut group: WorkerGroup, expected: TurnSource) -> bool {
+    let next = select_source(mut group, HEARTBEAT)
+    next == .Now && group.last() == .Some(expected) && group.next() == next
+}
+
+test "a full round at the slot bound never allocates or counts intake twice" {
+    let group = WorkerGroup.new(binding(), MAX_WORKER_SLOTS)?
+    defer close_group(move group)
+    provide { At(100) } {
+        for index in 1..group.width() {
+            retain_owner(mut group.slots[index], owner(parked())?)?
+            group.notify_owner(index)?
+        }
+    }
+    for _ in 0..2 {
+        assert rotate_prepared(mut group, .Intake(0))
+        for index in 1..group.width() { assert rotate_prepared(mut group, .Retained(index)) }
+    }
+}
+
+test "a suspended identity remains reserved until the host takes it, then teardown returns every slot" {
+    let group = WorkerGroup.new(binding(), 2)?
+    provide { At(100) } {
+        let current = owner(parked()) catch { error => { close_group(move group); fail error } }
+        group.slots[0].work = .Suspended
+        retain_owner(mut group.slots[0], move current) catch { error => { close_group(move group); fail error } }
+    }
+    let protected = reserved_run(group.slots, target())
+    group.stop()
+    let suspended = group.next() == .Suspended
+    let count: u64 = 0
+    let retained = false
+    for slot in move group.into_owners() {
+        count += 1
+        if slot.handle() == .Some(target()) { retained = slot.next() == .Suspended }
+        slot.close()
+    }
+    assert protected && suspended && count == 2 && retained
+}
+
+test "a failed queue seek cannot be retried by an ordinary group notification" {
+    let group = WorkerGroup.new(binding(), 2)?
+    defer close_group(move group)
+    provide { Lost, At(100), Unknown, Running, RunSlice } {
+        assert (try group.turn()) == .Err(TurnError { cause: .UnknownCommit })
+        assert group.last() == .Some(.Intake(0))
+        group.notify()
+        assert group.turn()? == Turn { next: .Suspended }
+        assert group.last().is_none()
+        group.resume()
+        assert group.next() == .Now
+        group.stop()
+        assert group.turn()? == Turn { next: .Stopped }
+    }
+}
