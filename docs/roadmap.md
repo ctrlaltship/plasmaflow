@@ -16,7 +16,7 @@ The first target is a durable executor that can stop after **any** committed tra
 - A [worker group](remote-scheduling.md) rotates intake and renewal across up to 64 slots. [Bounded listeners](concurrent-ingress.md) can hand authenticated calls to one task that owns the journal.
 - [Store histories](store-refinement.md) check stale commands, missing replies and queue fences across reopen. [Two live hosts](storage.md#two-active-hosts) recover the parent and child across four supervisor exits on each SQL backend.
 - The [host driver](remote-coordination.md#drive-the-host) can launch owned children and collect results under a trusted registration list. The [process example](distributed-example.md) resumes a committed timer on a replacement worker after restarting an encrypted SQLite host.
-- The [handoff proof](remote-recovery.md) connects two competing workers and a delayed provider request to the real journal replay path. The [SQL recovery checks](storage.md#process-interruptions) interrupt both embedded and leased execution on SQLite and PostgreSQL.
+- The [handoff proof](remote-recovery.md) checks one or two worker transfers and a delayed provider request against journal replay, including the original worker returning at a new epoch. The [SQL recovery checks](storage.md#process-interruptions) interrupt both embedded and leased execution on SQLite and PostgreSQL.
 - [Protocol models](proofs/index.md), [package checks](packages.md#enforcement), [power-loss simulation](powercut.md) and [performance measurements](performance.md) cover distinct parts of the implementation.
 
 ## 1 · Persist and resume one run
