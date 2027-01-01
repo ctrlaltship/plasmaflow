@@ -1,5 +1,13 @@
 namespace plasmaflow.wire
 
+test "version one preserves the exact pause frame" {
+    let frame = r#"{"version":1,"request":{"expected":{"run":7,"program":11,"revision":1,"epoch":0},"command":"Pause"}}"#
+    let request = plasmaflow.api.Request { expected: .{ run: 7, program: 11, revision: 1 }, command: .Pause }
+    assert frame.len() == 100
+    assert decode(frame)? == request
+    assert encode(move request)? == frame
+}
+
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn preflight(move request: plasmaflow.api.Request) -> bool {
     (try encode(move request)) is .Err(.TooLarge)

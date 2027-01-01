@@ -1,0 +1,28 @@
+namespace plasmaflow.wire
+
+pub fn bench_pause_roundtrip(mut b: std.perf.Bencher) -> u64 {
+    let request = plasmaflow.api.Request { expected: .{ run: 7, program: 11, revision: 1 }, command: .Pause }
+    let bytes: u64 = 0
+    while b.step() {
+        let .Ok(frame) = try encode(request.clone()) else { assert false; return 0 }
+        let .Ok(restored) = try decode(frame) else { assert false; return 0 }
+        assert restored == request
+        bytes = bytes.wrapping_add(frame.len().black_box())
+    }
+    bytes
+}
+
+/// The timed input copy supplies the owned string consumed by each encode.
+pub fn bench_reject_escaped_signal(mut b: std.perf.Bencher) -> u64 {
+    let request = plasmaflow.api.Request {
+        expected: .{ run: 7, program: 11, revision: 1 },
+        command: .Signal { channel: "vote", payload: std.text.repeat("\n", MAX_FRAME_BYTES / 2) },
+    }
+    let refused: u64 = 0
+    while b.step() {
+        let result = try encode(request.clone())
+        assert result is .Err(.TooLarge)
+        if result.is_err().black_box() { refused = refused.wrapping_add(1) }
+    }
+    refused
+}
