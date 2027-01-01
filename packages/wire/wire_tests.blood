@@ -1,0 +1,39 @@
+namespace plasmaflow.wire
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn preflight(move request: plasmaflow.api.Request) -> bool {
+    (try encode(move request)) is .Err(.TooLarge)
+}
+
+test "escaping can exceed the frame limit without allocating an output buffer" {
+    let payload = std.text.repeat("\n", MAX_FRAME_BYTES / 2)
+    assert payload.len() < MAX_FRAME_BYTES
+    assert preflight(.{ expected: .{ run: 1, program: 2 }, command: .Signal { channel: "vote", payload } })
+}
+
+test "oversize malformed input fails the byte bound before parsing" {
+    let oversized = std.text.repeat("[", MAX_FRAME_BYTES + 1)
+    assert (try decode(oversized)) is .Err(.TooLarge)
+    assert (try decode(oversized[0..MAX_FRAME_BYTES])) is .Err(.Malformed)
+}
+
+test "unknown fields cannot bypass the nesting limit" {
+    let frame = encode(.{ expected: .{ run: 1, program: 2 }, command: .Cancel })?
+    let prefix = r#""version":1"#
+    let nested = "0"
+    for _ in 0..plasmaflow.codec.MAX_DEPTH { nested = "[$nested]" }
+    let deep = frame.replace(prefix, r#""version":1,"extra":null"#.replace("null", nested))
+    assert (try decode(deep)) is .Err(.Malformed)
+}
+
+test "known fields require their original order and canonical string spelling" {
+    let frame = encode(.{
+        expected: .{ run: 1, program: 2 },
+        command: .Signal { channel: "vote", payload: "true" },
+    })?
+    let reordered = frame.replace(r#""run":1,"program":2"#, r#""program":2,"run":1"#)
+    assert (try decode(reordered)) is .Err(.Malformed)
+    for changed in [r#"vo\u0074e"#, r#"\uD800"#] {
+        assert (try decode(frame.replace("vote", changed))) is .Err(.Malformed)
+    }
+}

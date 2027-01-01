@@ -1,0 +1,121 @@
+namespace suites.frames
+
+priv fn waiting(paused: bool) -> plasmaflow.engine.Run fails { verify.Refused } {
+    let run = plasmaflow.engine.Run.new(RUN, PROGRAM)
+    errdefer run.close()
+    let update = run.prepare(run.fence(), 0, .Propose(.Request(.{
+        name: "review", action: .Signal("approved"),
+    }))) catch { _ => fail verify.Refused {} }
+    let target = update.target()
+    run.restore(move update, target) catch { _ => fail verify.Refused {} }
+    if paused {
+        let request = plasmaflow.client.pause(run.fence())
+        run.control(move request) catch { _ => fail verify.Refused {} }
+    }
+    move run
+}
+
+priv fn phase(run: plasmaflow.engine.Run, request: plasmaflow.api.Request) -> Phase {
+    let fence = run.fence()
+    if fence.run != RUN || fence.program != PROGRAM || fence.epoch != 0 { return .Invalid }
+    let runnable = run.status() == .Ready && !run.paused()
+    if run.wake_at() != (if runnable { .Some(0u64) } else { .None }) { return .Invalid }
+    let receipt = run.delivery("followup")
+    if run.status() == .Ready {
+        if receipt.is_some() || run.completed_steps() != 1 { return .Invalid }
+        let .Some(entry) = run.history().at(0) else { return .Invalid }
+        let .Signal { payload, .. } = request.command else { return .Invalid }
+        if entry.step.name == "review" && entry.result is .Value(value) && value == payload { return .Delivered }
+        return .Invalid
+    }
+    if run.completed_steps() != 0 { return .Invalid }
+    if run.status() == .Cancelled && receipt.is_none() { return .Cancelled }
+    if run.status() != .Waiting { return .Invalid }
+    // A refusal must leave the original channel able to accept its signal.
+    let signal = plasmaflow.client.signal(fence, "approved", true)
+    if (try run.prepare(fence, 0, .Control(move signal.command))).is_err() { return .Invalid }
+    match receipt { .None => .Waiting, .Some(.Queued) => .Queued, _ => .Invalid }
+}
+
+priv fn project(run: plasmaflow.engine.Run, request: plasmaflow.api.Request) -> State {
+    .{ phase: phase(run, request), revision: run.fence().revision, paused: run.paused() }
+}
+
+@derive(Copy, Eq)
+priv enum Defect { None, AlterRefusal, MisclassifyVersion, ExclusiveLimit }
+
+@derive(Copy)
+priv struct Endpoint {
+    priv defect: Defect,
+    priv state: State = .{},
+    priv output: Reply = .Invalid,
+}
+
+impl verify.Snapshot<State> for Endpoint {
+    fn save(sut: Self) -> State { sut.state }
+    fn restore(mut sut: Self, move saved: State) { sut.state = saved; sut.output = .Invalid }
+}
+
+priv fn send(mut run: plasmaflow.engine.Run, bytes: str) -> Reply {
+    match try plasmaflow.server.dispatch(mut run, bytes) {
+        .Ok(status) => .Accepted(status),
+        .Err(reason) => .Rejected(reason),
+    }
+}
+
+priv fn encoded(request: plasmaflow.api.Request, bytes: str, defect: Defect) -> bool {
+    let result: Result<str, plasmaflow.wire.Error> = if defect == .ExclusiveLimit && bytes.len() >= LIMIT {
+        .Err(.TooLarge)
+    } else { try plasmaflow.wire.encode(request.clone()) }
+    if bytes.len() > LIMIT { return result is .Err(.TooLarge) }
+    let .Ok(frame) = move result else { return false }
+    let .Ok(decoded) = try plasmaflow.wire.decode(frame) else { return false }
+    frame == bytes && decoded == request
+}
+
+impl verify.Sut<State, Frame> for Endpoint {
+    fn reset(mut sut: Self) { sut.state = .{}; sut.output = .Invalid }
+    fn observe(sut: Self) -> State { sut.state }
+
+    fn apply(mut sut: Self, frame: Frame) fails { verify.Refused } {
+        let run = waiting(sut.state.paused)?
+        defer run.close()
+        let request = request_for(run, frame)
+        if project(run, request) != sut.state { fail verify.Refused {} }
+        let bytes = canonical(request)
+        if width(frame) is .Some(target) && bytes.len() != target { fail verify.Refused {} }
+        let raw = transmit(bytes, frame)
+        sut.output = send(mut run, raw)
+        if sut.defect == .AlterRefusal && frame == .DuplicateRun { let _ = send(mut run, bytes) }
+        if sut.defect == .MisclassifyVersion && frame == .FutureVersion { sut.output = .Rejected(.Frame(.Malformed)) }
+        if !encoded(request, bytes, sut.defect) { sut.output = .Invalid }
+        sut.state = project(run, request)
+    }
+}
+
+priv fn check_frames(defect: Defect) -> verify.Proof<Frame> needs { std.test.Asserts } {
+    let spec = verify.spec<Contract, State, Frame>(Contract {})
+    let found = spec.try_explore(.{ name: "control frames" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 9, edges: 48, depth: 2, .. } }
+    let endpoint = Endpoint { defect }
+    spec.try_refine_out(
+        found.space, mut endpoint, .{ name: "authorized control dispatch" },
+        { state => state },
+        { state, frame, sut => sut.output == expected(state, frame) },
+    )
+}
+
+test "active and paused waits refine the control envelope and refusal contract" {
+    assert plasmaflow.wire.VERSION == 1 && plasmaflow.wire.MAX_FRAME_BYTES == LIMIT
+    let proof = check_frames(.None)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 9, edges: 48, depth: 2, .. } }
+}
+
+test "the control contract detects a changed run, a misclassified version and a rejected exact fit" {
+    verify.breaks("mutate on refusal", check_frames(.AlterRefusal), kind: .Some(.ConformDrift)).assert_caught()
+    verify.breaks("version", check_frames(.MisclassifyVersion), kind: .Some(.ConformOutput)).assert_caught()
+    verify.breaks("frame limit", check_frames(.ExclusiveLimit), kind: .Some(.ConformOutput)).assert_caught()
+}

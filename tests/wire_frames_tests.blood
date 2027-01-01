@@ -1,0 +1,74 @@
+namespace suites.frames
+
+priv const RUN: u64 = 7
+priv const PROGRAM: u64 = 11
+priv const LIMIT: u64 = 65536
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Frame {
+    Pause, Resume, Cancel, Signal, Inbox,
+    WrongChannel, WrongRun, WrongProgram, StaleEpoch, StaleRevision,
+    Truncated, UnknownField, UnknownFenceField, DuplicateVersion, DuplicateRun, MissingEpoch,
+    Whitespace, VersionZero, FutureVersion, FutureWithExtra, WrongType,
+    Below, Exact, Above,
+}
+
+/// Spell the v1 envelope independently of the wire encoder and its size counter.
+priv fn canonical(request: plasmaflow.api.Request) -> str {
+    r#"{"version":1,"request":null}"#.replace("null", std.json.encode(request))
+}
+
+priv fn width(frame: Frame) -> Option<u64> {
+    match frame {
+        .Below => .Some(LIMIT - 1),
+        .Exact => .Some(LIMIT),
+        .Above => .Some(LIMIT + 1),
+        _ => .None,
+    }
+}
+
+/// The payload includes multibyte text and control bytes escaped twice,
+/// once by the caller and once by the outer request.
+priv fn sized(run: plasmaflow.engine.Run, bytes: u64) -> plasmaflow.api.Request {
+    let prefix = "λ\n\\\""
+    let base = plasmaflow.client.signal(run.fence(), "approved", prefix)
+    let padding = std.text.repeat("x", bytes - canonical(base).len())
+    plasmaflow.client.signal(run.fence(), "approved", "$prefix$padding")
+}
+
+priv fn request_for(run: plasmaflow.engine.Run, frame: Frame) -> plasmaflow.api.Request {
+    if width(frame) is .Some(bytes) { return sized(run, bytes) }
+    let expected = run.fence()
+    match frame {
+        .Pause => return plasmaflow.client.pause(expected),
+        .Resume => return plasmaflow.client.resume(expected),
+        .Signal => return plasmaflow.client.signal(expected, "approved", true),
+        .Inbox => return .{ expected, command: .Inbox(.Signal(.{ id: "followup", channel: "later", payload: "true" })) },
+        .WrongChannel => return plasmaflow.client.signal(expected, "other", true),
+        .WrongRun => { expected.run += 1 },
+        .WrongProgram => { expected.program += 1 },
+        .StaleEpoch => { expected.epoch += 1 },
+        .StaleRevision => { expected.revision -= 1 },
+        _ => (),
+    }
+    plasmaflow.client.cancel(expected)
+}
+
+priv fn transmit(bytes: str, frame: Frame) -> str {
+    let version = r#""version":1"#
+    let run = r#""run":7"#
+    match frame {
+        .Truncated => bytes[0..bytes.len() - 1].clone(),
+        .UnknownField => bytes.replace(version, r#""version":1,"other":0"#),
+        .UnknownFenceField => bytes.replace(run, r#""run":7,"other":0"#),
+        .DuplicateVersion => bytes.replace(version, r#""version":1,"version":1"#),
+        .DuplicateRun => bytes.replace(run, r#""run":7,"run":7"#),
+        .MissingEpoch => bytes.replace(r#","epoch":0"#, ""),
+        .Whitespace => " $bytes",
+        .VersionZero => bytes.replace(version, r#""version":0"#),
+        .FutureVersion => bytes.replace(version, r#""version":4294967295"#),
+        .FutureWithExtra => bytes.replace(version, r#""version":2,"other":0"#),
+        .WrongType => bytes.replace(version, r#""version":"1""#),
+        _ => bytes.clone(),
+    }
+}

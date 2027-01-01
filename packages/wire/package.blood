@@ -4,5 +4,6 @@ Package {
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.codec" }
     ]
 }

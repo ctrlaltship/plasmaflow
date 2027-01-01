@@ -1,0 +1,70 @@
+namespace suites.frames
+
+@derive(Copy, Eq, Hash)
+priv enum Phase { Waiting, Queued, Delivered, Cancelled, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv phase: Phase = .Waiting,
+    priv paused: bool = false,
+    priv revision: u64 = 1,
+}
+
+@derive(Copy, Eq)
+priv enum Reply { Accepted(plasmaflow.api.Status), Rejected(plasmaflow.server.Error), Invalid }
+
+priv fn expected(state: State, frame: Frame) -> Reply {
+    match frame {
+        .Pause | .Resume => if (frame == .Pause) == state.paused {
+            Reply.Rejected(.Refused(.WrongState))
+        } else { Reply.Accepted(.Waiting) },
+        .Cancel => .Accepted(.Cancelled),
+        .Signal | .Below | .Exact => .Accepted(.Ready),
+        .Inbox => .Accepted(.Waiting),
+        .WrongChannel => .Rejected(.Refused(.WrongChannel)),
+        .WrongRun => .Rejected(.Refused(.Conflict(.WrongRun))),
+        .WrongProgram => .Rejected(.Refused(.Conflict(.WrongProgram))),
+        .StaleEpoch => .Rejected(.Refused(.Conflict(.StaleEpoch))),
+        .StaleRevision => .Rejected(.Refused(.Conflict(.StaleRevision))),
+        .VersionZero | .FutureVersion => .Rejected(.Frame(.UnsupportedVersion)),
+        .Above => .Rejected(.Frame(.TooLarge)),
+        _ => .Rejected(.Frame(.Malformed)),
+    }
+}
+
+@derive(Copy)
+priv struct Contract {}
+
+impl verify.Named<Frame> for Contract {
+    fn action_name(_spec: Self, frame: Frame) -> str { frame.name().clone() }
+}
+
+impl verify.Model<State, Frame> for Contract {
+    fn init(_spec: Self, mut out: Vec<State>) { out.push(.{}) }
+
+    /// One frame at the initial wait, then another if the first paused it.
+    fn actions(_spec: Self, state: State, mut out: Vec<Frame>) {
+        if state.phase != .Waiting || state.revision > 2 { return }
+        for frame in Frame.values() { out.push(frame) }
+    }
+
+    fn step(_spec: Self, state: State, frame: Frame) -> Option<State> {
+        if expected(state, frame) is .Rejected(_) { return .Some(state) }
+        let next = state
+        next.revision += 1
+        match frame {
+            .Pause | .Resume => { next.paused = frame == .Pause },
+            .Cancel => { next.phase = .Cancelled; next.paused = false },
+            .Inbox => { next.phase = .Queued },
+            .Signal | .Below | .Exact => { next.phase = .Delivered },
+            _ => { next.phase = .Invalid },
+        }
+        .Some(next)
+    }
+
+    fn check(_spec: Self, state: State, mut violations: Vec<verify.FailureId>) {
+        if state.phase == .Invalid || state.revision > 3 || (state.phase == .Cancelled && state.paused) {
+            violations.push(verify.FailureId.invariant("control", .Custom("invalid-state")))
+        }
+    }
+}

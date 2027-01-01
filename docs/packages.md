@@ -87,7 +87,7 @@ The SQL adapter depends on the first-party `sql` package. Only a host that opens
 
 | Package | Owns | Direct dependencies |
 | :--- | :--- | :--- |
-| [`wire`](../packages/wire/package.blood) | Bounded versioned control envelope for a selected in-process run | api |
+| [`wire`](../packages/wire/package.blood) | [Canonical, size-limited control frames](control-frames.md) for a selected in-process run | api, codec |
 | [`server`](../packages/server/package.blood) | Route authenticated calls to one journal owner and decode control frames for an authorized run | api, engine, network, transport, wire |
 | [`transport`](../packages/transport/package.blood) | Authenticated client and worker calls over finite byte streams | api, codec, inbox |
 | [`network`](../adapters/network/package.blood) | Listener lifetime, socket readiness, shared deadlines and authenticated RPC admission | api, transport |

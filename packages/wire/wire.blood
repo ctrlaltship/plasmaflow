@@ -12,15 +12,19 @@ priv struct Envelope {
 @derive(Copy, Eq)
 pub enum Error { TooLarge, Malformed, UnsupportedVersion }
 
+/// Count the complete escaped frame before allocating the output string.
 pub fn encode(move request: plasmaflow.api.Request) -> str fails { Error } {
-    let encoded = std.json.encode(Envelope { version: VERSION, request })
-    if encoded.len() > MAX_FRAME_BYTES { fail .TooLarge }
-    move encoded
+    let envelope = Envelope { version: VERSION, request }
+    if plasmaflow.codec.encoded_size(envelope) > MAX_FRAME_BYTES { fail .TooLarge }
+    std.json.encode(envelope)
 }
 
+/// Check shape and canonical bytes before interpreting the version.
 pub fn decode(frame: str) -> plasmaflow.api.Request fails { Error } {
-    if frame.len() > MAX_FRAME_BYTES { fail .TooLarge }
-    let envelope = std.json.decode<Envelope>(frame) catch { _ => fail .Malformed }
+    let envelope = plasmaflow.codec.decode<Envelope>(frame, MAX_FRAME_BYTES) catch {
+        plasmaflow.codec.Error.TooLarge => fail .TooLarge,
+        _ => fail .Malformed,
+    }
     if envelope.version != VERSION { fail .UnsupportedVersion }
     move envelope.request
 }

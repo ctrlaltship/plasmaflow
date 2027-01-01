@@ -217,7 +217,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.local",
             ],
         },
-        .{ name: "plasmaflow.wire", path: "packages/wire", deps: ["plasmaflow.api"] },
+        .{ name: "plasmaflow.wire", path: "packages/wire", deps: ["plasmaflow.api", "plasmaflow.codec"] },
         .{
             name: "plasmaflow.transport",
             path: "packages/transport",
@@ -1123,12 +1123,14 @@ priv fn policy() -> Vec<Rule> {
             test_deps: [
                 "plasmaflow",
                 "plasmaflow.activation",
+                "plasmaflow.api",
                 "plasmaflow.client",
                 "plasmaflow.engine",
                 "plasmaflow.local",
                 "plasmaflow.server",
                 "plasmaflow.wire",
                 "plasmaflow.worker",
+                "verify",
             ],
         },
         .{

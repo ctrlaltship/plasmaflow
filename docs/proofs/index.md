@@ -20,6 +20,8 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 
 | Subject | Exact domain | States | Edges | Maximum search depth |
 | :--- | :--- | ---: | ---: | ---: |
+| [Authorized control frames](../control-frames.md#verification-scope) | 24 frames at an active signal wait and the same 24 after pause, including invalid fences and refusal without mutation | 9 | 48 | 2 |
+| [Authenticated RPC](../transport.md#verification-scope) | Four roles, four methods and nine delivery classes, including forwarding and a lost reply | 1 | 144 | 1 |
 | [Leased operation](../remote-recovery.md) | Two workers, one transfer, a delayed provider packet and up to two attempts | 134 | 978 | 8 |
 | [Worker handoff](../../integration/handoffproof) | Distinct committed prefixes per host with the real worker, direct and cached dispatch and memory journal | 231 | 1,408 | 7 |
 | [Checked provider access](../remote-admission.md#verify-the-boundary) | Two calls, four authority sources, twelve request conditions and six provider replies | 1 | 576 | 1 |
