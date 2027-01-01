@@ -45,6 +45,7 @@ plasmaflow.parallel.bench_restore_128	384
 plasmaflow.parallel.bench_settle_1024	1574400
 plasmaflow.reports.bench_artifact_pages_64	1344
 plasmaflow.reports.bench_report_revisions_1000	5997
+plasmaflow.scenarios.bench_claim_in_batch_64	9
 plasmaflow.scenarios.bench_rehearsal_distinct_64	192
 plasmaflow.scenarios.bench_rehearsal_interleaved_64	192
 plasmaflow.scenarios.bench_rehearsal_replay_64	192

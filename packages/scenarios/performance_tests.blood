@@ -1,0 +1,16 @@
+namespace plasmaflow.scenarios
+
+test "the claim workload stages the first member without advancing the batch" {
+    let run = parked_batch()?
+    defer run.close()
+    let initial = run.fence()
+    let .Some(id) = run.next_claim() else { assert false; return }
+    let proposed = prepare_claim(run, id)?
+    let target = proposed.target()
+    assert target.revision == initial.revision + 1 && proposed.wake_at() == .Some(0)
+    assert run.next_claim() == .Some(id) && run.fence() == initial
+    assert run.claim_ids().len() == 0 && run.completed_steps() == 0
+    run.restore(move proposed, target)?
+    assert run.next_claim() != .Some(id) && run.claim_ids().len() == 1
+    assert run.wake_at() == .Some(0) && run.completed_steps() == 0
+}

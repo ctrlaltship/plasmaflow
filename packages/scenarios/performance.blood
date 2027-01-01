@@ -120,3 +120,36 @@ pub fn bench_rehearse_batch_64(mut b: std.perf.Bencher) -> u64 {
     }
     sum
 }
+
+/// Build the same pending batch once. The measurement below excludes
+/// workflow activation, encoding and the initial scheduling decision.
+priv fn parked_batch() -> plasmaflow.engine.Run fails { plasmaflow.engine.Error } {
+    let run = plasmaflow.engine.Run.admitted(1, 1, .{})
+    errdefer run.close()
+    let proposal = plasmaflow.worker.activate_result<u64>(run.snapshot()?, {
+        mut ctx => batch_workflow(mut ctx, REPLAY_STEPS)
+    })
+    let request = run.prepare(proposal.base, 0, .Propose(move proposal.decision))?
+    let target = request.target()
+    run.restore(move request, target)?
+    move run
+}
+
+priv fn prepare_claim(run: plasmaflow.engine.Run, id: u64) -> plasmaflow.engine.Update fails { plasmaflow.engine.Error } {
+    run.prepare(run.fence(), 1, .Parallel(.Claim(id)))?
+}
+
+/// The engine prepares a fenced claim and its next wake. No proposal is
+/// committed here, so each iteration starts at the same queue position.
+pub fn bench_claim_in_batch_64(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(run) = try parked_batch() else { return 0 }
+    defer run.close()
+    let .Some(id) = run.next_claim() else { return 0 }
+    let sum = 0u64
+    while b.step() {
+        let .Ok(update) = try prepare_claim(run, id.black_box()) else { return 0 }
+        if update.wake_at() != .Some(0) { return 0 }
+        sum = sum.wrapping_add(update.target().revision.black_box())
+    }
+    sum
+}
