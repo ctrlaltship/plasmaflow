@@ -101,10 +101,21 @@ Before committing a new launch authorization, the driver reads the current paren
 | `.None` | No intent selected. `turn.expired` separately records lock expiry. |
 | `.Serviced(intent)` | The gateway handled one authorized launch, cancellation or observation. The child can still be active. |
 | `.Denied { intent, reason }` | The host withheld the request. The intent stays pending for a later authorized turn. |
-| `.Refused { handle, reason }` | The gateway declined a launch conclusively. The coordinator saved the rejection. |
+| `.Refused { handle, reason }` | The gateway declined a launch or a different immutable start occupied its ID. The coordinator saved the rejection. |
 | `.Recovered(handle)` | A previously authorized launch already committed. Recovery verified its original start without sending another request. |
 
-If a turn fails, handle the reported error and retry from the same journal. The cursor moves ahead of a failing row. A lost reply can leave the launch in `.Sending`. With a live grant the gateway deduplicates an identical start. After revocation, recovery reads the original admission and checks every field against the coordinator request. A missing or mismatched start does not authorize creation or acknowledgment. The launch remains pending because an earlier request could still arrive. Registered authority can resolve it on a later pass. Observation and cancellation of an existing owned child can finish after grant withdrawal.
+If a turn fails, handle the reported error and retry from the same journal. The cursor moves ahead of a failing row. A lost reply can leave the launch in `.Sending`. With a live grant the gateway deduplicates an identical start. After revocation, [launch recovery](../packages/coordination/dispatch.blood) reads the immutable admission without issuing another launch. Observation and cancellation of an existing owned child can finish after grant withdrawal.
+
+`Session.recover_launch(handle, at_ms)` requires a current coordinator prefix and a child in `.Sending`. It returns a `LaunchRecovery` value or propagates a coordinator error.
+
+| Admission at the child run ID | Result | Effect after revocation |
+| --- | --- | --- |
+| Missing | `.Pending` | Keep the launch pending. An earlier request can still arrive. |
+| Identical | `.Recovered` | Record the original launch and resume observation or cancellation. |
+| Valid but different | `.Conflict` | Record `.Rejected(.Conflict)` and release the parent's wait. The immutable admission prevents any delayed request from replacing it. |
+| Damaged or unreadable | Error | Keep the launch pending. The stored program pin is validated before comparison. |
+
+A refused or withdrawn reservation retains its outcome for the original parent. It cannot grant ownership of an independent run at that ID. The [collision checks](../integration/remotecoordination/collisions.blood) exercise different inputs and programs, cancellation, damaged admissions and an independent run that acquires its own lock across worker restart. A persisted parent binding still requires the matching live owner.
 
 ## Admit an owned child
 
@@ -145,7 +156,7 @@ blood bench packages/dispatch --frozen --samples 9 --warmup-ms 100 --min-ms 100
 | --- | --- | --- |
 | [Host grants](../packages/dispatch/grant_proof_tests.blood) | 8 prepared history or policy contexts × 21 proposals, 168 edges | Transfer a ticket, resurrect a released ticket, substitute child input, ignore revocation |
 | [Worker acknowledgments](../packages/agent/coordination_proof_tests.blood) | 3 wait phases × 11 responses, 33 edges | Trust a grant, accept changed ownership, assume a lost response succeeded |
-| [Child ownership](../packages/coordination/child_refinement_tests.blood) | 14 states, 30 edges, depth 6 | Close early, admit before launch, ignore cancellation, lose the known parent |
+| [Child ownership](../packages/coordination/child_refinement_tests.blood) | 14 states, 30 edges, depth 6 | Close early, admit before launch, ignore cancellation, lose the known parent or block independent work after refusal |
 | [Child driver](../integration/remotecoordination/driver_proof.blood) | 14 states, 70 edges, exploration depth 7 | Lose position on notification, ignore revocation, ignore shutdown, forget a child on restart |
 | [Provider handoff](../integration/handoffproof) | 231 states, 1,408 edges, depth 7 | Send twice, replay a read, send after replacement, guess absence, ignore provider fencing |
 

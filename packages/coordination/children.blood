@@ -5,7 +5,7 @@ pub const MAX_DESCENDANTS: u64 = 4096
 
 priv fn check_start(session: Session, start: plasmaflow.api.Start) fails { Error } {
     check_handle(start.handle)?
-    if session.runs.contains(start.handle.run) { fail .RunInUse }
+    if session.runs.contains(start.handle.run) || session.unlaunched.contains(start.handle.run) { fail .RunInUse }
     // A settled child or subject may already have released a different run.
     if !start.valid() || start.limits.manual_retries.is_some() { fail .Invalid }
     plasmaflow.codec.validate(start.input) catch { _ => fail .Invalid }
@@ -72,6 +72,7 @@ priv fn spawn_child(mut session: Session, child: Child) {
 
 priv fn join_child(mut session: Session, parent: Owner, address: str) {
     let .Some(child) = session.child(parent.handle, address) else { return }
+    if retired_launch(session, child).is_some() { return }
     let .Some(target) = session.runs.get_view(child.run) else { return }
     if target.state.phase != .Terminal {
         let _ = session.runs.modify(parent.handle.run, { mut run => run.state.joining = .Some(child) })
@@ -118,6 +119,11 @@ priv fn finish_run(mut session: Session, id: u64, result: Outcome) {
         run.request = .None
     })
     close_if_drained(mut session, id)
+    if result is .Ended(_) { return }
+    // A withdrawn, superseded or refused start never became an execution.
+    // Keep its outcome addressable without reserving any execution rights.
+    let .Some(saved) = session.runs.remove(id) else { return }
+    session.unlaunched.insert(id, Unlaunched { state: move saved.state, outcome: result.clone() })
 }
 
 priv fn close_if_drained(mut session: Session, id: u64) {

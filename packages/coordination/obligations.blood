@@ -51,8 +51,11 @@ priv fn owned_action(session: Session, call: Invocation) -> bool {
         .Spawn(child) => child.parent == owner,
         .Join { parent, .. } => parent == owner,
         .Cancel(handle) => {
+            if retired_launch(session, handle) is .Some(saved) {
+                return saved.state.parent is .Some(link) && link.parent == owner.handle
+            }
             let .Some(run) = session.runs.get_view(handle.run) else { return false }
-            run.state.parent is .Some(link) && link.parent == owner.handle
+            run.state.owner.handle == handle && run.state.parent is .Some(link) && link.parent == owner.handle
         },
         .Admit { .. } => true,
         .Deliver(_) | .Revoke(_) | .Advance => false,

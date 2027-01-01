@@ -90,9 +90,6 @@ priv fn refused_driver() needs { plasmaflow.transport.Workers, plasmaflow.api.Cl
     cut_driver(mut driver, .Before, .Unavailable)?
     let _ = plasmaflow.api.Gateway.launch(.{ input: "41", ..start.clone() })?
     driver = plasmaflow.dispatch.ChildDriver.new(.None)?
-    expect_child_turn(mut driver, [], .Denied { intent: .Launch(start.handle), reason: .Denied })?
-    require(coordinator()?.pending() == [.Launch(start.handle)], "mismatched admission acknowledged as a child")?
-    driver.notify()
     expect_child_turn(mut driver, programs(), .Refused { handle: start.handle, reason: .Conflict })?
     require(plasmaflow.api.Gateway.inspect(start.handle)?.fence.revision == 1, "refusal mutated another start")?
     finish_parent("0")?

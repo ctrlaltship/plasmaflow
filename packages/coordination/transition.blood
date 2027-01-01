@@ -33,6 +33,7 @@ priv fn check_acquire(session: Session, claim: Claim, at_ms: u64) fails { Error 
 
 priv fn check_cancel(session: Session, handle: plasmaflow.api.Handle) fails { Error } {
     check_handle(handle)?
+    if retired_launch(session, handle).is_some() { return }
     if session.runs.get_view(handle.run) is .Some(run) && run.state.owner.handle != handle {
         fail .WrongOwner
     }
@@ -76,6 +77,7 @@ priv fn apply_action(mut session: Session, action: Action, key: u64, decision: O
         .Advance => (),
         .Revoke(owner) => revoke(mut session, owner),
         .Cancel(handle) => {
+            if retired_launch(session, handle).is_some() { return }
             register(mut session, .{ handle, epoch: 0 })
             cancel(mut session, handle.run)
         },

@@ -107,3 +107,40 @@ test "cancelling a draining parent releases a detached join without cancelling t
     assert session.outcome(owner(2).handle) == .Some(.Ended(outcome(2, .Complete)))
     assert session.pending() == [Intent.Launch(owner(3).handle)]
 }
+
+test "an unlaunched child keeps its outcome without acquiring authority over an independent owner" {
+    let parent = owner(1)
+    let target = owner(2).handle
+    for declined in [true, false] {
+        for program in [target.program, target.program + 1] {
+            let session = empty()
+            invoke(mut session, parent, 0, .Spawn(child_of(1, 2, .Owned)))?
+            if declined {
+                observed(mut session, .Authorize(target))?
+                observed(mut session, .Refused { handle: target, reason: .Conflict })?
+            } else {
+                invoke(mut session, parent, 1, .Cancel(target))?
+            }
+            let expected: Outcome = if declined { .Rejected(.Conflict) } else { .Withdrawn }
+            let actor = Owner { handle: .{ run: target.run, program }, epoch: 1 }
+            assert readiness_for(session, actor.handle, .Ready, .None) == .Absent
+            assert readiness_for(session, actor.handle, .Ready, .Some(parent.handle)) == .Blocked
+            let lock = claim(target.run)
+            lock.owner = actor
+            invoke(mut session, actor, 0, .Acquire(move lock))?
+            let ticket = Token { owner: actor, ticket: session.revision() }
+            invoke(mut session, parent, 2, .Join { parent, address: "child-2" })?
+            assert session.drained(parent.handle)
+            invoke(mut session, parent, 3, .Cancel(target))?
+            observed(mut session, .Close { owner: parent, reason: .Cancel })?
+            assert session.position(ticket) == .Some(.Held)
+            assert session.outcome(target) == .Some(expected.clone())
+            assert session.state(actor.handle) is .Some(current) && current.root == actor.handle
+                && current.depth == 0 && current.parent.is_none() && current.cancellation_ms.is_none()
+            assert readiness_for(session, actor.handle, .Ready, .None) == .Managed(.None)
+            assert readiness_for(session, actor.handle, .Ready, .Some(parent.handle)) == .Blocked
+            invoke(mut session, actor, 1, .Release(ticket))?
+            assert session.drained(actor.handle)
+        }
+    }
+}

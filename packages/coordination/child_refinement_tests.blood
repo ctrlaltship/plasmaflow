@@ -87,12 +87,16 @@ priv fn drive_child(mut session: Session, event: ChildEvent) fails { verify.Refu
 }
 
 priv fn stage(session: Session) -> Stage fails { verify.Refused } {
-    let .Some(child) = session.runs.get_view(2) else { return .Empty }
-    match child.state.phase {
+    let target = owner(2).handle
+    let .Some(child) = session.state_view(target) else { return .Empty }
+    match child.phase {
         .Ready => .Planned,
         .Sending => .Authorized,
-        .Running => if child.stopping { .Stopping } else { .Active },
-        .Terminal => match child.result {
+        .Running => {
+            let .Some(run) = session.runs.get_view(target.run) else { fail verify.Refused {} }
+            if run.stopping { .Stopping } else { .Active }
+        },
+        .Terminal => match session.outcome(target) {
             .Some(.Withdrawn) => .Withdrawn,
             .Some(.Rejected(.Conflict)) => .Rejected,
             .Some(.Ended(view)) => {
@@ -125,7 +129,7 @@ priv fn expected_work(state: Lineage) -> Vec<Intent> {
 priv struct Trace { priv log: Vec<ChildEvent> = [], priv state: Lineage = .{} }
 
 @derive(Copy, Eq)
-priv enum ChildFault { None, ClosedEarly, BeforeLaunch, AfterCancellation, LostParent }
+priv enum ChildFault { None, ClosedEarly, BeforeLaunch, AfterCancellation, LostParent, ReserveForever }
 
 /// Compare the real registry projection to the protocol's expected claim,
 /// existing lease and drain rights, including after reconstruction.
@@ -141,7 +145,8 @@ priv fn admission_agrees(session: Session, state: Lineage, fault: ChildFault) ->
     if fault == .BeforeLaunch && state.stage == .Authorized { fresh = expected }
     if fault == .AfterCancellation && state.stage == .Active && state.parent_closed { held = expected }
     if fault == .LostParent && state.stage == .Empty { held = .Absent }
-    let unbound = if state.stage == .Empty { Readiness.Absent } else { Readiness.Blocked }
+    if fault == .ReserveForever && state.stage is .Withdrawn | .Rejected { fresh = .Blocked }
+    let unbound = if state.stage is .Empty | .Withdrawn | .Rejected { Readiness.Absent } else { Readiness.Blocked }
     let other = plasmaflow.api.Handle { program: target.program + 1, ..target }
     fresh == (if open { expected } else { unbound })
         && held == (if open { expected } else { .Blocked })
@@ -212,8 +217,8 @@ test "attachment and outbox agree after every child transition and rebuilt prefi
     child_proof(.None).assert_proved()
 }
 
-test "early closure, unacknowledged starts, ignored cancellation and missing parents violate ownership" {
-    for fault in [ChildFault.ClosedEarly, .BeforeLaunch, .AfterCancellation, .LostParent] {
+test "admission rejects lost parents, early launches and reservations that fence an unrelated run" {
+    for fault in [ChildFault.ClosedEarly, .BeforeLaunch, .AfterCancellation, .LostParent, .ReserveForever] {
         verify.breaks("child admission", child_proof(fault), kind: .Some(.ConformOutput)).assert_caught()
     }
 }

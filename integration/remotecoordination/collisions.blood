@@ -1,0 +1,137 @@
+namespace remotecoordinationcheck
+
+@derive(Copy, Eq)
+priv enum Collision { Input, Program, Withdrawn }
+
+/// A damaged program pin must fail validation even when the requested
+/// program already differs from the admission's stored program.
+priv layer DamagedAdmission: plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        let found = plasmaflow.store.Journal.lookup(run, command)?
+        let .Some(row) = move found else { return .None }
+        if run == shipment().handle.run && command == 0 {
+            row.prior.program += 1
+            row.committed.program += 1
+        }
+        .Some(move row)
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(_change: plasmaflow.store.Change, _create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        fail .Unavailable
+    }
+}
+
+priv fn recover_conflict() needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error, Failure } {
+    let child = shipment().handle
+    let before = coordinator()?.revision()
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    provide { DamagedAdmission } {
+        require((try driver.turn(NOW, [])) is .Err(.Corrupt), "invalid start treated as a definitive conflict")?
+    }
+    let unchanged = coordinator()?
+    require(unchanged.revision() == before && unchanged.pending() == [.Launch(child)],
+        "bad admission changed an outstanding launch")?
+    // No registration survives. Even a duplicate gateway launch would fail.
+    provide { journalfaults.Interrupt(.Run(child.run), .Before) } {
+        expect_child_turn(mut driver, [], .Refused { handle: child, reason: .Conflict })?
+    }
+    let settled = coordinator()?
+    require(settled.outcome(child) == .Some(.Rejected(.Conflict)) && settled.drained(parent()),
+        "rejected child retained its parent")?
+}
+
+priv fn independent_work(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    let ticket = ctx.acquire("open", .{ name: INVENTORY, expires_ms: INITIAL_MS })?
+    ctx.release("close", ticket)?
+    input + 1
+}
+
+priv fn independent_turn(mut session: plasmaflow.agent.Session, budget: u64) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<u64, u64>(mut session, budget, { mut ctx, input =>
+        try independent_work(mut ctx, input)
+    })?
+}
+
+/// An independent owner can acquire a lease, coordinate across a restart
+/// and finish without inheriting the old parent's cancellation or lineage.
+priv fn run_independent(target: plasmaflow.api.Handle)
+    needs { plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations,
+        plasmaflow.store.Journal, plasmaflow.store.Queue }
+    fails { plasmaflow.api.Error, Failure } {
+    let entry = child_config()
+    entry.program = target.program
+    let worker = child_program(FIRST)
+    worker.program = target.program
+    worker.coordination = [.{ parent: target.run, locks: [.{ name: INVENTORY, until_ms: INITIAL_MS }] }]
+    provide { plasmaflow.dispatch.Registered([worker]), plasmaflow.dispatch.Host } {
+        let session = claim(entry)?
+        let first = try independent_turn(mut session, 2)
+        session.close()
+        require(first?.reason == .Yielded && coordinator()?.deadline() == .Some(INITIAL_MS),
+            "independent owner could not take its own lock")?
+        let restored = plasmaflow.agent.read(entry, target)?
+        defer restored.close()
+        let final = independent_turn(mut restored, 8)?
+        require(final.reason == .Terminal && restored.state().view.output == .Some("42"),
+            "independent owner failed to close")?
+    }
+    let run = plasmaflow.durable.open(target) catch { error => fail plasmaflow.durable.public_error(error) }
+    defer run.close()
+    let log = coordinator()?
+    require(run.parent().is_none() && log.drained(target) && log.state(target) is .Some(state)
+        && state.root == target && state.parent.is_none() && state.sealed, "independent root adopted old lineage")?
+}
+
+priv fn collision(kind: Collision) needs { plasmaflow.transport.Workers, plasmaflow.api.Clock,
+    plasmaflow.agent.Halt, plasmaflow.worker.Operations, plasmaflow.api.Gateway,
+    plasmaflow.store.Journal, plasmaflow.store.Queue } fails { plasmaflow.api.Error, Failure } {
+    if kind == .Withdrawn { withdraw()? }
+    else {
+        launch_family()?
+        let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+        cut_driver(mut driver, .Before, .Unavailable)?
+    }
+    let independent = shipment()
+    independent.input = "41"
+    if kind == .Program { independent.handle.program += 1 }
+    let _ = plasmaflow.api.Gateway.launch(independent)?
+    if kind == .Program {
+        cancel()?
+        let owner = plasmaflow.agent.read(config(), parent())?
+        defer owner.close()
+        require(drive(mut owner)?.reason == .Blocked, "parent skipped unresolved launch")?
+        recover_conflict()?
+        require(drive(mut owner)?.reason == .Terminal && owner.state().view.status == .Cancelled,
+            "revoked launch retained a cancelled parent")?
+    } else if kind == .Input { recover_conflict()? }
+    require(plasmaflow.api.Gateway.inspect(independent.handle)?.fence.revision == 1, "other run was modified")?
+    run_independent(independent.handle)?
+    if kind == .Input { finish_parent("0")? }
+    let prior = coordinator()?.outcome(shipment().handle)
+    require(if kind == .Withdrawn { prior == .Some(.Withdrawn) } else { prior == .Some(.Rejected(.Conflict)) },
+        "independent work overwrote the child outcome")?
+}
+
+priv fn check_collisions() fails { plasmaflow.api.Error, Failure } {
+    for kind in [Collision.Input, Collision.Program, Collision.Withdrawn] {
+        let counts = std.sync.Mutex.new(Counts {})
+        defer { let _ = std.sync.Mutex.into_inner(move counts) }
+        provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway,
+            plasmaflow.dispatch.Registered(programs()), plasmaflow.agent.Running, Packing(counts),
+            plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: CACHE_BYTES }) } {
+            collision(kind)?
+            require(totals(counts) == Counts {}, "collision authorized a provider call")?
+        }
+    }
+}

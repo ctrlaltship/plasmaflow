@@ -40,12 +40,16 @@ priv fn page(id: u64, after: u64) -> Vec<plasmaflow.store.Record>
     move records
 }
 
-/// Validate just the immutable admission row, without replaying later changes.
+/// Check the immutable admission against its own committed pin first. A
+/// different program is a conflict only when the stored row is itself valid.
 pub fn find_start(handle: plasmaflow.api.Handle) -> Option<plasmaflow.api.Start>
     needs { plasmaflow.store.Journal } fails { Error } {
     let found = plasmaflow.store.Journal.lookup(handle.run, 0) catch { reason => fail .Storage(reason) }
     let .Some(row) = found else { return .None }
-    .Some(admission_for(handle, row)?)
+    let stored = plasmaflow.api.Handle { run: handle.run, program: row.committed.program }
+    let start = admission_for(stored, row)?
+    if stored != handle { fail .WrongProgram }
+    .Some(move start)
 }
 
 priv fn admission_for(handle: plasmaflow.api.Handle, row: plasmaflow.store.Record)

@@ -42,6 +42,13 @@ priv struct Run {
     priv reservations: Vec<u64> = [],
 }
 
+/// An intent that never launched retains lineage and an answer for its
+/// original caller. It has no authority over a durable run with that ID.
+priv struct Unlaunched {
+    priv state: State,
+    priv outcome: Outcome,
+}
+
 @derive(Copy, Eq, std.Json)
 pub enum Intent {
     Launch(plasmaflow.api.Handle),
@@ -85,13 +92,15 @@ pub struct Session {
     priv calls: Map<Address, u64>,
     priv locks: Locks,
     priv runs: Map<u64, Run>,
+    priv unlaunched: Map<u64, Unlaunched>,
     priv active: std.BTreeMap<u64, bool>,
     priv deliveries: Deliveries,
 }
 
 priv fn empty() -> Session {
     Session {
-        commands: Map.new(), calls: Map.new(), locks: empty_locks(), runs: Map.new(), active: std.BTreeMap.new(),
+        commands: Map.new(), calls: Map.new(), locks: empty_locks(), runs: Map.new(),
+        unlaunched: Map.new(), active: std.BTreeMap.new(),
         deliveries: Deliveries {
             pins: Map.new(), ticks: Map.new(), receipts: Map.new(), subjects: Map.new(),
         },
@@ -121,10 +130,18 @@ pub fn Session.state(session: Session, handle: plasmaflow.api.Handle) -> Option<
     .Some(state.to_owned())
 }
 
+priv fn retired_launch(session: Session, handle: plasmaflow.api.Handle) -> Option<view Unlaunched> {
+    let .Some(saved) = session.unlaunched.get_view(handle.run) else { return .None }
+    if saved.state.owner.handle != handle { return .None }
+    .Some(saved)
+}
+
 pub fn Session.state_view(session: Session, handle: plasmaflow.api.Handle) -> Option<view State> {
-    let .Some(run) = session.runs.get_view(handle.run) else { return .None }
-    if run.state.owner.handle != handle { return .None }
-    .Some(run.state)
+    if session.runs.get_view(handle.run) is .Some(run) && run.state.owner.handle == handle {
+        return .Some(run.state)
+    }
+    let .Some(saved) = retired_launch(session, handle) else { return .None }
+    .Some(saved.state)
 }
 
 pub fn Session.child(session: Session, parent: plasmaflow.api.Handle, address: str) -> Option<plasmaflow.api.Handle> {
@@ -134,6 +151,7 @@ pub fn Session.child(session: Session, parent: plasmaflow.api.Handle, address: s
 }
 
 pub fn Session.outcome(session: Session, handle: plasmaflow.api.Handle) -> Option<Outcome> {
+    if retired_launch(session, handle) is .Some(saved) { return .Some(saved.outcome.clone()) }
     let .Some(run) = session.runs.get_view(handle.run) else { return .None }
     if run.state.owner.handle != handle || run.state.phase != .Terminal { return .None }
     run.result.clone()
@@ -141,9 +159,10 @@ pub fn Session.outcome(session: Session, handle: plasmaflow.api.Handle) -> Optio
 
 /// An external parent must satisfy this check before acknowledging terminal ownership.
 pub fn Session.drained(session: Session, parent: plasmaflow.api.Handle) -> bool {
-    let .Some(run) = session.runs.get_view(parent.run) else { return false }
-    run.state.owner.handle == parent && run.state.owned == 0 && run.state.joining.is_none()
-        && !session.locks.tickets.contains(parent.run)
+    if session.runs.get_view(parent.run) is .Some(run) && run.state.owner.handle == parent {
+        return run.state.owned == 0 && run.state.joining.is_none() && !session.locks.tickets.contains(parent.run)
+    }
+    retired_launch(session, parent).is_some()
 }
 
 pub fn Session.receipt(session: Session, id: plasmaflow.triggers.Identity) -> Option<Receipt> {

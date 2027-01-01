@@ -41,7 +41,11 @@ priv fn refuse_launch(mut coordinator: plasmaflow.coordination.Session, handle: 
         let recovered = coordinator.recover_launch(handle, now_ms) catch {
             error => fail plasmaflow.bridge.coordination_error(error),
         }
-        if recovered { return .Recovered(handle) }
+        match recovered {
+            .Recovered => return .Recovered(handle),
+            .Conflict => return .Refused { handle, reason: .Conflict },
+            .Pending => (),
+        }
     }
     .Denied { intent: .Launch(handle), reason }
 }

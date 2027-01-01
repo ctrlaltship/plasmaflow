@@ -51,6 +51,7 @@ priv fn observe(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64,
 pub fn Session.dispatch(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64) -> Option<Intent>
     needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Error } {
     check_prefix(session, at_ms)?
+    if retired_launch(session, handle).is_some() { return .None }
     let .Some(run) = session.runs.get_view(handle.run) else { fail .Missing }
     if run.state.owner.handle != handle { fail .WrongOwner }
     let task = intent(run)
@@ -60,24 +61,36 @@ pub fn Session.dispatch(mut session: Session, handle: plasmaflow.api.Handle, at_
         .Some(.Observe(_)) => observe(mut session, handle, at_ms, false)?,
         .None => return .None,
     }
-    let .Some(current) = session.runs.get_view(handle.run) else { fail .Corrupt }
-    intent(current)
+    active_intent(session, handle.run)
 }
 
-/// Reconcile a lost launch acknowledgment using only a committed, validated
-/// first row. No caller-supplied receipt or gateway can create a run here.
-pub fn Session.recover_launch(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64) -> bool
+@derive(Copy, Eq)
+pub enum LaunchRecovery { Pending, Recovered, Conflict }
+
+priv fn compare_admission(expected: plasmaflow.api.Start) -> LaunchRecovery
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let found = plasmaflow.durable.find_start(expected.handle) catch {
+        plasmaflow.durable.Error.WrongProgram => return .Conflict,
+        error => fail .Gateway(plasmaflow.durable.public_error(error)),
+    }
+    let .Some(start) = found else { return .Pending }
+    if start == expected { .Recovered } else { .Conflict }
+}
+
+/// A delayed launch can still fill an empty slot. An immutable conflicting
+/// admission rules it out permanently. Neither recovery path creates a run.
+pub fn Session.recover_launch(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64) -> LaunchRecovery
     needs { plasmaflow.store.Journal } fails { Error } {
     check_prefix(session, at_ms)?
     require_phase(session, handle, .Sending)?
     let .Some(run) = session.runs.get_view(handle.run) else { fail .Missing }
     let .Some(expected) = run.request else { fail .Corrupt }
-    let found = plasmaflow.durable.find_start(handle) catch {
-        error => fail .Gateway(plasmaflow.durable.public_error(error)),
+    let result = compare_admission(expected)?
+    let fact: Fact = match result {
+        .Pending => return .Pending,
+        .Conflict => .Refused { handle, reason: .Conflict },
+        .Recovered => .Launched(.{ run: handle.run, program: handle.program, revision: 1 }),
     }
-    let .Some(start) = found else { return false }
-    if start != expected { return false }
-    let fence = plasmaflow.types.Fence { run: handle.run, program: handle.program, revision: 1 }
-    record(mut session, at_ms, .Launched(fence))?
-    true
+    record(mut session, at_ms, move fact)?
+    result
 }
