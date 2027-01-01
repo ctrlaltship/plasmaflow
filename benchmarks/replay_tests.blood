@@ -2,7 +2,7 @@ namespace performance
 
 test "replay workloads consume the complete prefix" {
     assert replay_all(run_history(10)) == 10
-    assert replay_report(saved_report()) == 4
+    assert replay_report(report_history(1)) == 4
     assert replay_all(run_history(1000)) == 1000
     assert replay_growing() == HISTORY_STEPS * (HISTORY_STEPS + 1) / 2
 }
@@ -22,5 +22,15 @@ test "matching a thousand timers and borrowing a large result allocate nothing" 
 priv fn check_report(history: plasmaflow.history.History) -> bool { replay_report(history) == 4 }
 
 test "a matching scoped report does not allocate its address again" {
-    assert check_report(saved_report())
+    assert check_report(report_history(1))
+}
+
+test "the publication workload preserves the scope and occurrence at every position" {
+    let history = report_history(HISTORY_STEPS)
+    assert history.len() == HISTORY_STEPS && history.valid_step_prefix() == HISTORY_STEPS
+    for occurrence in 0..HISTORY_STEPS {
+        let expected = report()
+        expected.occurrence = occurrence
+        assert history.at(occurrence) is .Some(entry) && entry.step == expected && entry.result == .Value("null")
+    }
 }

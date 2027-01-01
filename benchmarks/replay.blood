@@ -74,13 +74,17 @@ priv const HISTORY_STEPS: u64 = 64
 
 /// Measure the cost paid once as a history is built, independently
 /// of the number of times a worker will consume its entries.
-pub fn bench_history_append_64(mut b: std.perf.Bencher) -> u64 {
+priv fn measure_appends(mut b: std.perf.Bencher, build: (u64) -> plasmaflow.history.History) -> u64 {
     let bytes = 0u64
     while b.step() {
-        let history = run_history(HISTORY_STEPS)
+        let history = build(HISTORY_STEPS)
         bytes = bytes.wrapping_add(history.bytes_through(history.len()).black_box())
     }
     bytes
+}
+
+pub fn bench_history_append_64(mut b: std.perf.Bencher) -> u64 {
+    measure_appends(mut b, run_history)
 }
 
 /// One activation after each append consumes 1 + 2 + ... + 64 entries.
@@ -107,10 +111,18 @@ priv fn report() -> plasmaflow.definition.Step {
     }
 }
 
-priv fn saved_report() -> plasmaflow.history.History {
+priv fn report_history(size: u64) -> plasmaflow.history.History {
     let history = plasmaflow.history.History.new()
-    history.append(.{ step: report(), result: .Value("null") })
+    for occurrence in 0..size {
+        let step = report()
+        step.occurrence = occurrence
+        history.append(.{ step: move step, result: .Value("null") })
+    }
     move history
+}
+
+pub fn bench_history_reports_64(mut b: std.perf.Bencher) -> u64 {
+    measure_appends(mut b, report_history)
 }
 
 /// Replaying the same scoped publication must still match its address
@@ -124,7 +136,7 @@ priv fn replay_report(history: plasmaflow.history.History) -> u64 {
 }
 
 pub fn bench_replay_report(mut b: std.perf.Bencher) -> u64 {
-    let history = saved_report()
+    let history = report_history(1)
     let bytes = 0u64
     while b.step() { bytes = bytes.wrapping_add(replay_report(history).black_box()) }
     bytes
