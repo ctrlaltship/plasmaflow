@@ -8,23 +8,29 @@ priv struct Prefix {
 }
 
 priv struct Machine {
+    priv route: Route,
     priv host: HostMode,
     priv fault: Fault,
     priv prefix: Prefix = .{},
     priv last: Option<Evidence> = .None,
 }
 
-priv fn execute(before: State, action: Action, fault: Fault, log: std.sync.Mutex<Probe>) -> u64
+priv fn execute(trial: Trial, log: std.sync.Mutex<Probe>) -> u64
     needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock,
+        plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access,
         plasmaflow.agent.Halt, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    let before = trial.before
+    let action = trial.action
+    let fault = if trial.fault == .LateDelivery && before.epoch == 3 { Fault.IgnoreFence } else { trial.fault }
     match action {
         .Start => {
             let _ = plasmaflow.api.Gateway.launch(.{
                 handle: handle(), workflow: WORKFLOW, version: VERSION, input: "21",
             })?
         },
-        .Claim | .LoseClaim => claim(before, action == .LoseClaim)?,
-        .Compete => compete(before)?,
+        .Claim | .LoseClaim => claim(trial.route, before, action == .LoseClaim)?,
+        .HoldSession => hold_session(trial, log)?,
+        .Compete => compete(trial.route, before)?,
         .Cancel => cancel(fence(before))?,
         .DeliverFirst => log.with({ mut probe => deliver(mut probe.ledger.first, fault) }),
         .DeliverSecond => log.with({ mut probe => deliver(mut probe.ledger.second, fault) }),
@@ -35,6 +41,7 @@ priv fn execute(before: State, action: Action, fault: Fault, log: std.sync.Mutex
 
 @derive(Copy)
 priv struct Trial {
+    priv route: Route,
     priv before: State,
     priv action: Action,
     priv fault: Fault,
@@ -47,12 +54,12 @@ priv fn serve(trial: Trial, log: std.sync.Mutex<Probe>) -> u64
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.api.Clock,
         plasmaflow.api.Gateway, plasmaflow.agent.Halt, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     if trial.host == .Cached {
-        provide { plasmaflow.dispatch.CachedHost(.{ slots: 1 }), Wire(log, trial.action, trial.fault) } {
-            return execute(trial.before, trial.action, trial.fault, log)?
+        provide { plasmaflow.dispatch.CachedHost(.{ slots: 1 }), Wire(log, trial) } {
+            return execute(trial, log)?
         }
     }
-    provide { plasmaflow.dispatch.Host, Wire(log, trial.action, trial.fault) } {
-        execute(trial.before, trial.action, trial.fault, log)?
+    provide { plasmaflow.dispatch.Host, Wire(log, trial) } {
+        execute(trial, log)?
     }
 }
 
@@ -70,10 +77,11 @@ priv fn run(trial: Trial, ledger: Ledger) -> (Ledger, Evidence)
     defer { let _ = std.sync.Mutex.into_inner(move log) }
     let before = trial.before
     let action = trial.action
-    let transfer = before.epoch == 1 && (action == .Claim || action == .LoseClaim)
-    let now = if before.epoch == 2 || transfer { EXPIRY } else { START }
+    let now = if before.epoch == 0 || action is .Claim | .LoseClaim {
+        expiry(before.epoch)
+    } else { expiry(before.epoch - 1) }
     let count = provide { Time(now), plasmaflow.durable.TimedGateway, plasmaflow.agent.Running,
-        plasmaflow.dispatch.Registered([registration(FIRST), registration(SECOND)]),
+        plasmaflow.dispatch.Registered(registrations(trial.route)),
         Provider(log, before, action, trial.fault) } {
         interruptible(trial, log) catch { _ => fail verify.Refused {} }
     }
@@ -91,10 +99,10 @@ impl verify.Sut<State, Action> for Machine {
     fn reset(mut sut: Self) { sut.prefix = Prefix {}; sut.last = .None }
 
     fn apply(mut sut: Self, action: Action) fails { verify.Refused } {
-        if !scheduled(sut.prefix.state, action) { fail verify.Refused {} }
+        if !scheduled(sut.route, sut.prefix.state, action) { fail verify.Refused {} }
         provide { plasmaflow.memory.Journal } {
             journalfaults.thaw(sut.prefix.rows) catch { _ => fail verify.Refused {} }
-            let trial = Trial { before: sut.prefix.state, action, fault: sut.fault, host: sut.host }
+            let trial = Trial { route: sut.route, before: sut.prefix.state, action, fault: sut.fault, host: sut.host }
             let (ledger, observed) = run(trial, sut.prefix.ledger)?
             let rows = journalfaults.freeze([RUN]) catch { _ => fail verify.Refused {} }
             if rows.is_empty() { fail verify.Refused {} }
@@ -109,8 +117,8 @@ impl verify.Sut<State, Action> for Machine {
 
 priv fn justified(before: State, action: Action, evidence: Option<Evidence>) -> bool {
     let .Some(actual) = evidence else { return false }
-    let completed = action is .Drive | .Resolve | .LoseObservation | .CancelAfterCheck | .TransferAfterCheck
-    let advancing = completed || action is .CancelBeforeCheck | .TransferBeforeCheck | .LoseReply
+    let completed = action is .Drive | .Resolve | .LoseObservation | .CancelAfterCheck | .TransferAfterCheck | .TransferTwiceAfterCheck
+    let advancing = completed || action is .CancelBeforeCheck | .TransferBeforeCheck | .TransferTwiceBeforeCheck | .LoseReply
     let grant = advancing && grants(before)
     let send = grant && completed
     let consulted = advancing || action is .BeforeAppend | .AfterAppend | .Inconclusive

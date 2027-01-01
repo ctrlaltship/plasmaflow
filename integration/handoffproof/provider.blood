@@ -78,7 +78,7 @@ priv fn receive(mut probe: Probe, worker: u64, method: plasmaflow.tasks.Method, 
 
 priv fn send(mut slot: Slot, action: Action) -> plasmaflow.activation.Outcome {
     slot.sent = true
-    if action is .LoseObservation | .CancelAfterCheck | .TransferAfterCheck {
+    if action is .LoseObservation | .CancelAfterCheck | .TransferAfterCheck | .TransferTwiceAfterCheck {
         deliver(mut slot, .None)
         return .Confirmed("42")
     }

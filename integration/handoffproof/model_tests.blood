@@ -1,13 +1,13 @@
 namespace handoffproof
 
 test "leased recovery exhausts the graph and needs both worker and evidence fairness" {
-    assert (try prove_graph()).is_ok()
+    for route in Route.values() { assert (try prove_graph(route)).is_ok() }
 }
 
-priv fn follow(schedule: Vec<Action>) -> State needs { std.test.Asserts } {
+priv fn follow(schedule: Vec<Action>, route: Route = .Pair) -> State needs { std.test.Asserts } {
     let state = State {}
     for action in schedule {
-        let assert .Some(next) = verify.Model.step(Contract {}, state, action)
+        let assert .Some(next) = verify.Model.step(Contract { route }, state, action)
         state = next
     }
     state
@@ -34,4 +34,43 @@ test "cancellation after a dispatch must retain its evidence and cannot authoriz
     let assert .Some(closed) = verify.Model.step(Contract {}, pending, Action.Resolve)
     assert closed.phase == .Cancelled && closed.provider.first == .Applied
     assert verify.Model.step(Contract {}, closed, Action.Resolve).is_none()
+}
+
+test "the third lease can belong to a new worker or the first worker without reviving an old grant" {
+    for route in [Route.Distinct, .Returning] {
+        let early = follow([.Start, .Claim, .TransferTwiceBeforeCheck], route)
+        let late = follow([.Start, .Claim, .TransferTwiceAfterCheck], route)
+        let worker = if route == .Returning { FIRST } else { THIRD }
+        assert early.worker == .Some(worker) && early.epoch == 3 && early.revision == 5
+        assert early.phase == .Pending && early.execution == 3 && early.provider.first == .Unsent
+        assert late == State { provider: .{ first: .Applied }, ..early }
+        assert !grants(late)
+        let held = follow([.Start, .Claim, .HoldSession], route)
+        assert held.epoch == 3 && held.worker == .Some(worker) && held.revision == 4
+        for action in [Action.Claim, .LoseClaim, .TransferBeforeCheck, .TransferAfterCheck, .HoldSession] {
+            assert verify.Model.step(Contract { route }, held, action).is_none()
+        }
+    }
+}
+
+test "a delayed packet can win after two transfers and a lost claim response" {
+    for route in [Route.Distinct, .Returning] {
+        let done = follow([.Start, .Claim, .Drive, .Claim, .LoseClaim, .DeliverFirst, .Resolve, .Drive], route)
+        assert done.phase == .Complete && done.worker.is_none() && done.epoch == 3
+        assert done.provider == ProviderState { first: .Applied }
+    }
+}
+
+test "two transfers cannot release a delayed packet after exclusion, retry or cancellation" {
+    for route in [Route.Distinct, .Returning] {
+        let closed = follow([
+            .Start, .Claim, .Drive, .BeforeAppend, .HoldSession, .DeliverFirst, .Resolve,
+            .Cancel, .Resolve, .DeliverSecond, .DeliverFirst,
+        ], route)
+        assert closed.epoch == 3 && closed.phase == .Cancelled && closed.worker.is_none()
+        assert closed.provider == ProviderState { first: .Quarantined, second: .Quarantined }
+        let taken = follow([.Start, .Claim, .Drive, .Claim, .TransferAfterCheck, .DeliverFirst], route)
+        assert taken.epoch == 3 && taken.attempt == 2 && taken.execution == 5
+        assert taken.provider == ProviderState { first: .Quarantined, second: .Applied }
+    }
 }

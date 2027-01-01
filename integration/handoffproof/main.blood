@@ -1,10 +1,21 @@
 namespace handoffproof
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 priv enum HostMode { Replay, Cached }
 
 @derive(Copy, Eq, std.Name, std.Variants)
-priv enum Fault { None, DuplicateSend, ReplayRead, StaleSend, GuessAbsent, IgnoreFence }
+priv enum Fault {
+    None, DuplicateSend, ReplayRead, StaleSend, GuessAbsent, IgnoreFence,
+    TwiceStale, LateDelivery, ReviveSession,
+}
+
+priv fn Fault.applies(fault: Fault, route: Route) -> bool {
+    match fault {
+        .TwiceStale | .LateDelivery => route != .Pair,
+        .ReviveSession => route == .Returning,
+        _ => true,
+    }
+}
 
 @derive(Show)
 pub enum Failure { IncompleteGraph, NoProgress, MissedStall, Refinement(str), IncompleteRefinement, Missed(str) }
@@ -15,37 +26,48 @@ priv fn check_control(fault: Fault, proof: verify.Proof<Action>) fails { Failure
         .ReplayRead => (Action.Restart, verify.FailureKind.ConformOutput),
         .StaleSend => (Action.TransferBeforeCheck, verify.FailureKind.ConformDrift),
         .GuessAbsent => (Action.Inconclusive, verify.FailureKind.ConformDrift),
-        .IgnoreFence => (Action.DeliverFirst, verify.FailureKind.ConformDrift),
+        .IgnoreFence | .LateDelivery => (Action.DeliverFirst, verify.FailureKind.ConformDrift),
+        .TwiceStale => (Action.TransferTwiceBeforeCheck, verify.FailureKind.ConformDrift),
+        .ReviveSession => (Action.HoldSession, verify.FailureKind.ConformRefused),
         .None => fail .IncompleteRefinement,
     }
     let verdict = verify.breaks(fault.name(), proof, op: .Some(action.name().clone()), kind: .Some(kind))
     if !(verdict is .Caught { .. }) { fail .Missed(fault.name().clone()) }
 }
 
-priv fn verify_recovery(host: HostMode) -> u64 fails { Failure } {
-    let graph = prove_graph()?
-    let model = verify.spec<Contract, State, Action>(Contract {})
+priv fn verify_recovery(host: HostMode, route: Route) -> u64 fails { Failure } {
+    let graph = prove_graph(route)?
+    let model = verify.spec<Contract, State, Action>(Contract { route })
     let checked: u64 = 0
+    let controls: u64 = 0
     for fault in Fault.values() {
-        let machine = Machine { fault, host }
+        if !fault.applies(route) { continue }
+        let machine = Machine { route, fault, host }
         let proof = model.try_refine_out(
-            graph, mut machine, .{ name: "competing worker identities" },
+            graph, mut machine, .{ name: "handoff $route $host" },
             { state => state },
             { before, action, sut => justified(before, action, sut.last) },
         )
         if fault != .None {
             check_control(fault, proof)?
+            controls += 1
             continue
         }
         if proof is .Violated { detail, .. } { fail .Refinement(detail.clone()) }
-        let .Proved { stats: .Graph { states: 231, edges, depth: 7, .. } } = proof else { fail .IncompleteRefinement }
-        if edges != 1408 { fail .IncompleteRefinement }
+        let .Proved { stats: .Graph { states, edges, depth, .. } } = proof else { fail .IncompleteRefinement }
+        if route == .Pair {
+            if states != 231 || edges != 1408 || depth != 7 { fail .IncompleteRefinement }
+        } else if states != 618 || edges != 3849 || depth != 8 { fail .IncompleteRefinement }
         checked = edges
     }
+    let expected: u64 = match route { .Pair => 5, .Distinct => 7, .Returning => 8 }
+    if controls != expected { fail .IncompleteRefinement }
     checked
 }
 
 pub fn main() fails { Failure } {
-    let _ = verify_recovery(.Replay)?
-    let _ = verify_recovery(.Cached)?
+    for route in Route.values() {
+        let _ = verify_recovery(.Replay, route)?
+        let _ = verify_recovery(.Cached, route)?
+    }
 }

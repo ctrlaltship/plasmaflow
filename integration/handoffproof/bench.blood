@@ -1,26 +1,34 @@
 namespace handoffproof
 
 /// Includes the safety walk, liveness analysis and both missing-fairness controls.
-pub fn bench_handoff_model(mut b: std.perf.Bencher) -> u64 {
+priv fn model_cost(mut b: std.perf.Bencher, route: Route) -> u64 {
     let count: u64 = 0
     while b.step() {
-        let .Ok(graph) = try prove_graph() else { assert false; return 0 }
+        let .Ok(graph) = try prove_graph(route) else { assert false; return 0 }
         count = count.wrapping_add(graph.generated_edges().black_box())
     }
     count
 }
 
-/// Rebuild the graph and check each concrete prefix, including all mutation gates.
-pub fn bench_handoff_recovery(mut b: std.perf.Bencher) -> u64 { measure(mut b, .Replay) }
-
-/// Each transition gets a fresh cache. Reuse occurs across its RPCs.
-pub fn bench_handoff_cached(mut b: std.perf.Bencher) -> u64 { measure(mut b, .Cached) }
-
-priv fn measure(mut b: std.perf.Bencher, host: HostMode) -> u64 {
+/// Each iteration rebuilds the graph and checks all concrete prefixes and
+/// mutation gates. The cached host retains entries across RPCs in one edge.
+priv fn recovery_cost(mut b: std.perf.Bencher, host: HostMode, route: Route) -> u64 {
     let count: u64 = 0
     while b.step() {
-        let .Ok(edges) = try verify_recovery(host) else { assert false; return 0 }
+        let .Ok(edges) = try verify_recovery(host, route) else { assert false; return 0 }
         count = count.wrapping_add(edges.black_box())
     }
     count
 }
+
+pub fn bench_handoff_model(mut b: std.perf.Bencher) -> u64 { model_cost(mut b, .Pair) }
+pub fn bench_handoff_recovery(mut b: std.perf.Bencher) -> u64 { recovery_cost(mut b, .Replay, .Pair) }
+pub fn bench_handoff_cached(mut b: std.perf.Bencher) -> u64 { recovery_cost(mut b, .Cached, .Pair) }
+
+pub fn bench_distinct_model(mut b: std.perf.Bencher) -> u64 { model_cost(mut b, .Distinct) }
+pub fn bench_distinct_recovery(mut b: std.perf.Bencher) -> u64 { recovery_cost(mut b, .Replay, .Distinct) }
+pub fn bench_distinct_cached(mut b: std.perf.Bencher) -> u64 { recovery_cost(mut b, .Cached, .Distinct) }
+
+pub fn bench_returning_model(mut b: std.perf.Bencher) -> u64 { model_cost(mut b, .Returning) }
+pub fn bench_returning_recovery(mut b: std.perf.Bencher) -> u64 { recovery_cost(mut b, .Replay, .Returning) }
+pub fn bench_returning_cached(mut b: std.perf.Bencher) -> u64 { recovery_cost(mut b, .Cached, .Returning) }

@@ -24,13 +24,14 @@ impl verify.Temporal<State, Action, Goal, Fair> for Contract {
 
 /// Weak fairness here includes a successful append. Permanent reply loss or
 /// a provider permanently unable to furnish evidence can prevent closure.
-priv fn prove_graph() -> verify.Space<State, Action, verify.Exact<Contract, State>> fails { Failure } {
-    let model = verify.spec<Contract, State, Action>(Contract {})
+priv fn prove_graph(route: Route) -> verify.Space<State, Action, verify.Exact<Contract, State>> fails { Failure } {
+    let model = verify.spec<Contract, State, Action>(Contract { route })
     let found = model.try_explore(.{ name: "leased handoff" })
-    if !found.space.is_exhausted()
-        || !(found.verdict is .Proved { stats: .Graph { states: 134, edges: 978, depth: 8, .. } }) {
-        fail .IncompleteGraph
-    }
+    if !found.space.is_exhausted() { fail .IncompleteGraph }
+    let .Proved { stats: .Graph { states, edges, depth, .. } } = found.verdict else { fail .IncompleteGraph }
+    if route == .Pair {
+        if states != 134 || edges != 978 || depth != 8 { fail .IncompleteGraph }
+    } else if states != 245 || edges != 2005 || depth != 9 { fail .IncompleteGraph }
     let goal: Vec<verify.Property<Goal>> = [.Eventually { pred: .Closed }]
     let fair: Vec<verify.Fairness<Fair>> = [.Weak { law: .Worker }, .Weak { law: .Evidence }]
     let result = model.try_liveness_of(found.space, goal, fair, .{ name: "eventual recovery" })

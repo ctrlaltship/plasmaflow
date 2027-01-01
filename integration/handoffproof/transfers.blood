@@ -1,0 +1,60 @@
+namespace handoffproof
+
+/// Each claim uses another host at the exact expiry. The original host,
+/// its clock, its cache and the first worker's session remain untouched.
+priv fn replace(route: Route, base: plasmaflow.types.Fence, count: u64) -> plasmaflow.types.Fence
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.agent.Halt }
+    fails { plasmaflow.api.Error } {
+    let current = base
+    for _ in 0u64..count {
+        let next = holder(route, current.epoch + 1)
+        current = provide { Time(expiry(current.epoch)), plasmaflow.dispatch.Host } {
+            acquire(next, current)?
+        }
+    }
+    current
+}
+
+priv fn calls(log: std.sync.Mutex<Probe>) -> u64 { log.with({ mut probe => probe.calls }) }
+
+priv fn discarded(mut session: plasmaflow.agent.Session, log: std.sync.Mutex<Probe>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    let sent = calls(log)
+    if !((try drive(mut session)) is .Err(.Stale)) { fail .Corrupt }
+    if !((try session.renew(TTL * 2)) is .Err(.Stale)) { fail .Corrupt }
+    if calls(log) != sent { fail .Corrupt }
+}
+
+/// Keep the revision current to isolate the epoch check. In the returning
+/// route even the authenticated worker matches. Only the epoch differs.
+priv fn reject_old_epoch(worker: u64, old: u64, target: plasmaflow.types.Fence, fault: Fault)
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let previous = plasmaflow.types.Fence { epoch: old, ..target }
+    if !((try plasmaflow.tasks.call(worker, .Confirm(previous))) is .Err(.Stale)) { fail .Corrupt }
+    let expected = if fault == .ReviveSession { target } else { previous }
+    let renew = plasmaflow.tasks.Method.Act { expected, action: .Lease(.Renew(TTL * 2)) }
+    if !((try plasmaflow.tasks.call(worker, move renew)) is .Err(.Stale)) { fail .Corrupt }
+}
+
+priv fn hold_session(trial: Trial, log: std.sync.Mutex<Probe>)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access,
+        plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    let .Some(worker) = trial.before.worker else { fail .Corrupt }
+    let session = plasmaflow.agent.read(config(worker), handle())?
+    defer session.close()
+    let old = session.state().view.fence
+    if old != fence(trial.before) { fail .Corrupt }
+    let current = replace(trial.route, old, 2)?
+    let sent = calls(log)
+    if !((try session.renew(TTL * 2)) is .Err(.Stale)) || calls(log) != sent + 1 { fail .Corrupt }
+    discarded(mut session, log)?
+    reject_old_epoch(worker, old.epoch, current, trial.fault)?
+    let next = holder(trial.route, current.epoch)
+    if next != worker { expect_stale(try plasmaflow.agent.read(config(worker), handle()))? }
+    let recovered = plasmaflow.agent.read(config(next), handle())?
+    defer recovered.close()
+    if recovered.state().view.fence != current { fail .Corrupt }
+    discarded(mut session, log)?
+}

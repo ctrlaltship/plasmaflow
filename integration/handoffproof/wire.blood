@@ -22,12 +22,15 @@ priv fn forward(worker: u64, payload: str) -> str
 
 /// Hold the grant response or its confirmation while a competing actor changes
 /// the journal. The old worker's local clock deliberately stays behind.
-priv fn interleave(action: Action, target: plasmaflow.types.Fence)
+priv fn interleave(route: Route, action: Action, target: plasmaflow.types.Fence)
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.agent.Halt,
         plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
     if action is .CancelBeforeCheck | .CancelAfterCheck { cancel(target)? }
     if action is .TransferBeforeCheck | .TransferAfterCheck {
-        provide { Time(EXPIRY), plasmaflow.dispatch.Host } { acquire(SECOND, target, EXPIRY)? }
+        let _ = replace(route, target, 1)?
+    }
+    if action is .TransferTwiceBeforeCheck | .TransferTwiceAfterCheck {
+        let _ = replace(route, target, 2)?
     }
 }
 
@@ -38,27 +41,30 @@ priv fn drop_reply(action: Action, method: plasmaflow.tasks.Method) -> bool {
 }
 
 priv fn interrupt_receipt(worker: u64, method: plasmaflow.tasks.Method, receipt: plasmaflow.tasks.Receipt,
-    action: Action, fault: Fault, log: std.sync.Mutex<Probe>)
+    trial: Trial, log: std.sync.Mutex<Probe>)
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.agent.Halt,
         plasmaflow.api.Gateway, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     let checked = log.with({ mut probe =>
         receive(mut probe, worker, method, receipt)
         probe.checked
     })
-    let stop_before = receipt.fresh.is_some() && action is .CancelBeforeCheck | .TransferBeforeCheck
-    let stop_after = checked && action is .CancelAfterCheck | .TransferAfterCheck
-    if stop_before || stop_after { interleave(action, receipt.state.view.fence)? }
-    if fault == .StaleSend && action == .TransferBeforeCheck && receipt.fresh is .Some(work) {
+    let action = trial.action
+    let stop_before = receipt.fresh.is_some() && action is .CancelBeforeCheck | .TransferBeforeCheck | .TransferTwiceBeforeCheck
+    let stop_after = checked && action is .CancelAfterCheck | .TransferAfterCheck | .TransferTwiceAfterCheck
+    if stop_before || stop_after { interleave(trial.route, action, receipt.state.view.fence)? }
+    let stale = (trial.fault == .StaleSend && action == .TransferBeforeCheck)
+        || (trial.fault == .TwiceStale && action == .TransferTwiceBeforeCheck)
+    if stale && receipt.fresh is .Some(work) {
         let _ = plasmaflow.worker.Operations.execute(work)
     }
-    if fault == .ReplayRead && action == .Restart && receipt.state.pending is .Some(work) {
+    if trial.fault == .ReplayRead && action == .Restart && receipt.state.pending is .Some(work) {
         let _ = plasmaflow.worker.Operations.execute(work)
     }
 }
 
 /// Observe real task messages outside both the host and agent. The fixture
 /// never synthesizes a successful response or a dispatch permission.
-priv layer Wire(log: view std.sync.Mutex<Probe>, action: Action, fault: Fault): plasmaflow.transport.Workers
+priv layer Wire(log: view std.sync.Mutex<Probe>, trial: Trial): plasmaflow.transport.Workers
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.api.Clock,
         plasmaflow.agent.Halt, plasmaflow.api.Gateway, plasmaflow.worker.Operations, plasmaflow.transport.Workers } {
     fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
@@ -67,9 +73,9 @@ priv layer Wire(log: view std.sync.Mutex<Probe>, action: Action, fault: Fault): 
         let encoded = forward(worker, payload)?
         let response = std.json.decode<plasmaflow.tasks.Response>(encoded) catch { _ => fail .Corrupt }
         if response is .Receipt(receipt) {
-            interrupt_receipt(worker, request.method, receipt, action, fault, log)?
+            interrupt_receipt(worker, request.method, receipt, trial, log)?
         }
-        if drop_reply(action, request.method) { lost_commit(worker, payload)? }
+        if drop_reply(trial.action, request.method) { lost_commit(worker, payload)? }
         move encoded
     }
 }

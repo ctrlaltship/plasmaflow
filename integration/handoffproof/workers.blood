@@ -4,15 +4,21 @@ priv const RUN: u64 = 123
 priv const PROGRAM: u64 = 77
 priv const FIRST: u64 = 11
 priv const SECOND: u64 = 22
+priv const THIRD: u64 = 33
 priv const START: u64 = 100
 priv const TTL: u64 = 30
-priv const EXPIRY: u64 = START + TTL
 priv const WORKFLOW: str = "calculate"
 priv const VERSION: str = "v1"
 priv const OPERATION: str = "double"
 
 priv fn handle() -> plasmaflow.api.Handle { .{ run: RUN, program: PROGRAM } }
-priv fn owner(epoch: u64) -> u64 { if epoch == 1 { FIRST } else { SECOND } }
+priv fn expiry(epoch: u64) -> u64 { START + epoch * TTL }
+
+priv fn registrations(route: Route) -> Vec<plasmaflow.dispatch.Program> {
+    let list: Vec<plasmaflow.dispatch.Program> = [registration(FIRST), registration(SECOND)]
+    if route == .Distinct { list.push(registration(THIRD)) }
+    move list
+}
 
 priv fn fence(state: State) -> plasmaflow.types.Fence {
     .{ run: RUN, program: PROGRAM, revision: state.revision, epoch: state.epoch }
@@ -38,13 +44,17 @@ priv fn cancel(expected: plasmaflow.types.Fence) needs { plasmaflow.api.Gateway 
     if ack.duplicate { fail .Corrupt }
 }
 
-priv fn acquire(worker: u64, expected: plasmaflow.types.Fence, at_ms: u64)
+priv fn acquire(worker: u64, expected: plasmaflow.types.Fence) -> plasmaflow.types.Fence
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt } fails { plasmaflow.api.Error } {
     let agent = config(worker)
     let due = plasmaflow.agent.poll(agent, 1)?
+    let at_ms = if expected.epoch == 0 { 0u64 } else { expiry(expected.epoch) }
     if due.len() != 1 || due[0].fence != expected || due[0].at_ms != at_ms { fail .Corrupt }
     let session = plasmaflow.agent.claim(agent, due[0], TTL)?
-    session.close()
+    defer session.close()
+    let target = session.state().view.fence
+    if session.state().lease != .Some(.{ worker, expires_ms: expiry(target.epoch) }) { fail .Corrupt }
+    target
 }
 
 priv fn expect_stale(move result: Result<plasmaflow.agent.Session, plasmaflow.api.Error>)
@@ -55,21 +65,28 @@ priv fn expect_stale(move result: Result<plasmaflow.agent.Session, plasmaflow.ap
     }
 }
 
-priv fn claim(before: State, lost: bool)
+priv fn claim(route: Route, before: State, lost: bool)
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt } fails { plasmaflow.api.Error } {
-    if before.epoch == 1 { expect_stale(try plasmaflow.agent.read(config(FIRST), handle()))? }
-    let due = if before.epoch == 0 { 0u64 } else { EXPIRY }
-    let result = try acquire(owner(before.epoch + 1), fence(before), due)
+    if before.worker is .Some(worker) { expect_stale(try plasmaflow.agent.read(config(worker), handle()))? }
+    let result = try acquire(holder(route, before.epoch + 1), fence(before))
     if lost {
         if !(result is .Err(.UnknownCommit)) { fail .Corrupt }
-    } else { result? }
+    } else { let _ = result? }
 }
 
 /// Supply the competing identity with even the latest fence. A refusal based
 /// only on an obsolete revision would miss a missing owner check.
-priv fn compete(before: State)
+priv fn compete(route: Route, before: State)
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt } fails { plasmaflow.api.Error } {
-    let rival = config(if before.epoch == 1 { SECOND } else { FIRST })
+    let current = holder(route, before.epoch)
+    if current != FIRST { challenge(before, FIRST)? }
+    if current != SECOND { challenge(before, SECOND)? }
+    if route == .Distinct && current != THIRD { challenge(before, THIRD)? }
+}
+
+priv fn challenge(before: State, worker: u64)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt } fails { plasmaflow.api.Error } {
+    let rival = config(worker)
     if !plasmaflow.agent.poll(rival, 1)?.is_empty() { fail .Corrupt }
     let expected = fence(before)
     expect_stale(try plasmaflow.agent.claim(rival, .{ fence: expected, at_ms: 0 }, TTL))?
@@ -95,7 +112,8 @@ priv fn expected_failure(action: Action) -> Option<plasmaflow.api.Error> {
     match action {
         .BeforeAppend => .Some(.Unavailable),
         .AfterAppend | .LoseReply | .LoseObservation => .Some(.UnknownCommit),
-        .CancelBeforeCheck | .TransferBeforeCheck | .CancelAfterCheck | .TransferAfterCheck => .Some(.Stale),
+        .CancelBeforeCheck | .TransferBeforeCheck | .TransferTwiceBeforeCheck
+        | .CancelAfterCheck | .TransferAfterCheck | .TransferTwiceAfterCheck => .Some(.Stale),
         _ => .None,
     }
 }
@@ -103,7 +121,8 @@ priv fn expected_failure(action: Action) -> Option<plasmaflow.api.Error> {
 priv fn work(before: State, action: Action, log: std.sync.Mutex<Probe>) -> u64
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
     fails { plasmaflow.api.Error } {
-    let session = plasmaflow.agent.read(config(owner(before.epoch)), handle())?
+    let .Some(worker) = before.worker else { fail .Corrupt }
+    let session = plasmaflow.agent.read(config(worker), handle())?
     defer session.close()
     if session.state().view.fence != fence(before) { fail .Corrupt }
     if action == .Restart {
@@ -118,10 +137,7 @@ priv fn work(before: State, action: Action, log: std.sync.Mutex<Probe>) -> u64
     } else { try { drive(mut session)?.dispatches } }
     if expected_failure(action) is .Some(expected) {
         if !(result is .Err(reason) && reason == expected) { fail .Corrupt }
-        let sent = log.with({ mut probe => probe.calls })
-        if !((try drive(mut session)) is .Err(.Stale)) { fail .Corrupt }
-        if !((try session.renew(TTL * 2)) is .Err(.Stale)) { fail .Corrupt }
-        if log.with({ mut probe => probe.calls }) != sent { fail .Corrupt }
+        discarded(mut session, log)?
         return 0
     }
     result?
