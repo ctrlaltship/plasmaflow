@@ -17,16 +17,39 @@ priv fn loop_workflow(mut ctx: plasmaflow.Context, count: u64) -> Result<(), pla
 }
 
 /// Rebuild a fresh run and rerun the workflow at every proposal boundary.
-pub fn bench_rehearsal_replay_64(mut b: std.perf.Bencher) -> u64 {
+priv fn measure_replay(mut b: std.perf.Bencher,
+    workflow: (mut plasmaflow.Context, u64) -> Result<(), plasmaflow.Exit>) -> u64 {
     let scenario = workload()
     let .Ok(script) = try Script.new(scenario) else { return 0 }
-    let .Ok(trace) = try script.rehearse<u64>(loop_workflow) else { return 0 }
+    let .Ok(trace) = try script.rehearse<u64>(workflow) else { return 0 }
     let sum: u64 = 0
     while b.step() {
-        let .Ok(_) = try trace.replay<u64>(loop_workflow) else { return 0 }
+        let .Ok(_) = try trace.replay<u64>(workflow) else { return 0 }
         sum = sum.wrapping_add(trace.summary().steps.black_box())
     }
     sum
+}
+
+pub fn bench_rehearsal_replay_64(mut b: std.perf.Bencher) -> u64 {
+    measure_replay(mut b, loop_workflow)
+}
+
+/// Prepare names outside the timed loop. All three profiles replay 64
+/// timer decisions, varying the number of independent occurrence counters.
+priv fn named_replay(mut b: std.perf.Bencher, distinct: u64) -> u64 {
+    let names: Vec<str> = Vec.with_capacity(REPLAY_STEPS)
+    for index in 0..REPLAY_STEPS { names.push("timer-${index % distinct}") }
+    measure_replay(mut b, { mut ctx, count => try {
+        for index in 0..count { ctx.sleep_until(names[index], index)? }
+    } })
+}
+
+pub fn bench_rehearsal_interleaved_64(mut b: std.perf.Bencher) -> u64 {
+    named_replay(mut b, 2)
+}
+
+pub fn bench_rehearsal_distinct_64(mut b: std.perf.Bencher) -> u64 {
+    named_replay(mut b, REPLAY_STEPS)
 }
 
 priv fn scripted_calls() -> Scenario {
