@@ -99,3 +99,33 @@ pub fn bench_replay_growing_64(mut b: std.perf.Bencher) -> u64 {
     while b.step() { steps = steps.wrapping_add(replay_growing().black_box()) }
     steps
 }
+
+priv fn report() -> plasmaflow.definition.Step {
+    .{
+        name: "supplier-acknowledgement", action: .Publish(.Explain { scope: "order", text: "Shipment received" }),
+        scope: "c8:delivery@0/", depth: 1,
+    }
+}
+
+priv fn saved_report() -> plasmaflow.history.History {
+    let history = plasmaflow.history.History.new()
+    history.append(.{ step: report(), result: .Value("null") })
+    move history
+}
+
+/// Replaying the same scoped publication must still match its address
+/// and complete content before consuming the acknowledgment.
+priv fn replay_report(history: plasmaflow.history.History) -> u64 {
+    let cursor = plasmaflow.runtime.Replay.new(history)
+    let .Some(.Value(body)) = cursor.next(report()) else { return 0 }
+    let bytes = body.len()
+    if plasmaflow.runtime.Replay.finish(move cursor, false) != .Complete { return 0 }
+    bytes
+}
+
+pub fn bench_replay_report(mut b: std.perf.Bencher) -> u64 {
+    let history = saved_report()
+    let bytes = 0u64
+    while b.step() { bytes = bytes.wrapping_add(replay_report(history).black_box()) }
+    bytes
+}
