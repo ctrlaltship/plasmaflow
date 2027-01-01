@@ -1,0 +1,272 @@
+{
+  "command": "blood build remoteturncheck.main --release --frozen -o /tmp/remoteturncheck",
+  "procedure": "Five consecutive runs of the release executable. Two lock contenders, four renewals and 32 independent arrivals per sample. Median and p95 in nanoseconds per arrival. Allocation totals are recorded before division.",
+  "environment": {
+    "blood": "0.0.28",
+    "platform": "macOS arm64",
+    "cpu": "Apple M4 Pro",
+    "shared": true
+  },
+  "sources": {
+    "integration/remoteturns/benchmark.blood": "d274377174525572666c40f0bc262dd610ad1107b6774f1d7887988ddd0f7547",
+    "integration/remoteturns/benchmark_tests.blood": "c8e77cee1f67393389c47d0c8dfd3789b96a581938c21c5b38bebce54ab8cd04",
+    "integration/remoteturns/child.blood": "ca6ecb4ed105841973c18c6e1ea88cf840b7f1cf9757360e86e5b452f389c7cd",
+    "integration/remoteturns/denied.blood": "3e2e0e7b3c7d668dfc894b43ff38191c57293a2b03408b82dd56d685f0c1796f",
+    "integration/remoteturns/evidence.blood": "c63b4b5e04d66bbb6af70fec65dce4d9c766e779b23bc9721dc77b0ac1398571",
+    "integration/remoteturns/fairness.blood": "b1abe84157b1a19fa6d201758bf6d6be9f9f5647cffe926eb8d2f3b096a2d38d",
+    "integration/remoteturns/group.blood": "02fe543b7fcef10e258a0a4dba25a34ed4c4f39b092c839b7c6ae77c81a0cfa9",
+    "integration/remoteturns/group_lifecycle.blood": "3c43dbbf52cf10dc933fffd455efbf6fe9806ed7873b54461d5c784f1ce6206d",
+    "integration/remoteturns/group_recovery.blood": "478f2d8ec7fb0a1522d8ea906106ce2b8840cbe879661809a814b04e663287b0",
+    "integration/remoteturns/main.blood": "b280e3ec7d297dabe92bc343af81b50f73215b7a44617e97dcae5b91b73f92a6",
+    "integration/remoteturns/owner_lifecycle.blood": "144117223ba440cbbff8b84665aee49b40f947f53245d29877909aa40457115c",
+    "integration/remoteturns/owners.blood": "c1754e683a4f1688610402b8d5722c9bd730b655fbbfb6578fa8cb968ec1deee",
+    "integration/remoteturns/package.blood": "c2ad9add9bfd9741ae28958b1519066dafe84d1a1665e3b3b9102fef630d2b92",
+    "integration/remoteturns/probes.blood": "47ba13dd335b4aef0bde507ff228ceca44f30a8227981737fd1ad3850d7c2801",
+    "integration/remoteturns/recovery.blood": "b989420efd586cad61992cfbb81940f553721a08c326b11558fe09a8c21bd700",
+    "integration/remoteturns/rotation_benchmark.blood": "1ea9f784db370b863bc3980d6299fd1c50bb19ad6b94fabe4c6c20b2f5ca8ecd",
+    "integration/remoteturns/siblings.blood": "d21e93d0b4710d29610f4e9647e50e89198285c1c617be49f4e5b1d348df047f",
+    "integration/remoteturns/workflow.blood": "bb4e7c0de53fad31881264c6d3c247892fe4b1633cc95c560df56456fa0c3a60"
+  },
+  "runs": [
+    [
+      {
+        "queue_page_size": 1,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 16048,
+        "p95_ns": 16279,
+        "median_heap_allocs": 37,
+        "median_heap_bytes": 13728,
+        "median_batch_heap_allocs": 1187,
+        "median_batch_heap_bytes": 439299
+      },
+      {
+        "queue_page_size": 16,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 14933,
+        "p95_ns": 21779,
+        "median_heap_allocs": 32,
+        "median_heap_bytes": 12545,
+        "median_batch_heap_allocs": 1043,
+        "median_batch_heap_bytes": 401453
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Manual",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 24920,
+        "p95_ns": 25028,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Group",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 25272,
+        "p95_ns": 25450,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      }
+    ],
+    [
+      {
+        "queue_page_size": 1,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 16065,
+        "p95_ns": 16313,
+        "median_heap_allocs": 37,
+        "median_heap_bytes": 13728,
+        "median_batch_heap_allocs": 1187,
+        "median_batch_heap_bytes": 439299
+      },
+      {
+        "queue_page_size": 16,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 14958,
+        "p95_ns": 15342,
+        "median_heap_allocs": 32,
+        "median_heap_bytes": 12545,
+        "median_batch_heap_allocs": 1043,
+        "median_batch_heap_bytes": 401453
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Manual",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 25126,
+        "p95_ns": 26243,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Group",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 25445,
+        "p95_ns": 31490,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      }
+    ],
+    [
+      {
+        "queue_page_size": 1,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 16217,
+        "p95_ns": 21354,
+        "median_heap_allocs": 37,
+        "median_heap_bytes": 13728,
+        "median_batch_heap_allocs": 1187,
+        "median_batch_heap_bytes": 439299
+      },
+      {
+        "queue_page_size": 16,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 15261,
+        "p95_ns": 18696,
+        "median_heap_allocs": 32,
+        "median_heap_bytes": 12545,
+        "median_batch_heap_allocs": 1043,
+        "median_batch_heap_bytes": 401453
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Manual",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 25054,
+        "p95_ns": 33851,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Group",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 25417,
+        "p95_ns": 30334,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      }
+    ],
+    [
+      {
+        "queue_page_size": 1,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 16036,
+        "p95_ns": 16252,
+        "median_heap_allocs": 37,
+        "median_heap_bytes": 13728,
+        "median_batch_heap_allocs": 1187,
+        "median_batch_heap_bytes": 439299
+      },
+      {
+        "queue_page_size": 16,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 14972,
+        "p95_ns": 19018,
+        "median_heap_allocs": 32,
+        "median_heap_bytes": 12545,
+        "median_batch_heap_allocs": 1043,
+        "median_batch_heap_bytes": 401453
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Manual",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 25016,
+        "p95_ns": 25152,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Group",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 25335,
+        "p95_ns": 25437,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      }
+    ],
+    [
+      {
+        "queue_page_size": 1,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 16369,
+        "p95_ns": 30356,
+        "median_heap_allocs": 37,
+        "median_heap_bytes": 13728,
+        "median_batch_heap_allocs": 1187,
+        "median_batch_heap_bytes": 439299
+      },
+      {
+        "queue_page_size": 16,
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 15337,
+        "p95_ns": 24207,
+        "median_heap_allocs": 32,
+        "median_heap_bytes": 12545,
+        "median_batch_heap_allocs": 1043,
+        "median_batch_heap_bytes": 401453
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Manual",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 25161,
+        "p95_ns": 27130,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      },
+      {
+        "queue_page_size": 16,
+        "two_owner_driver": "Group",
+        "samples": 21,
+        "runs_per_sample": 32,
+        "median_ns": 25520,
+        "p95_ns": 35096,
+        "median_heap_allocs": 157,
+        "median_heap_bytes": 67172,
+        "median_batch_heap_allocs": 5038,
+        "median_batch_heap_bytes": 2149516
+      }
+    ]
+  ]
+}

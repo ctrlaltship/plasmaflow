@@ -62,6 +62,8 @@ A turn remembers a stop signal once it sees one. A short pulse can stop intake e
 
 The [group scenarios](../integration/remoteturns/group.blood) exercise two lock contenders, four renewals and independent arrivals. The [lifecycle checks](../integration/remoteturns/group_lifecycle.blood) cover full capacity, a single-read stop, lost release replies during shutdown, handler-directed shutdown and transfer of suspended evidence.
 
+The [callback recovery cases](../integration/remoteturns/group_recovery.blood) discard a protected write proposal reply and a committed provider observation reply in separate runs. Each lost reply suspends the affected slot. The waiting lock contender still renews. A fresh read at the existing epoch finishes the protected workflow without repeating an effect.
+
 ## Schedule individual slots
 
 For an application with its own rotation policy, keep a `Scheduler` and separate `Owner.new()` slots.
@@ -204,11 +206,11 @@ The [mixed workload](../integration/remoteturns/rotation_benchmark.blood) uses t
 
 The last two rows printed by `remoteturncheck.main` identify the `two_owner_driver`. Each result includes 21 alternating samples after warmup. Timing includes the four renewals and is divided by the 32 independent arrivals. Outside the timed interval, the test checks both lease epochs and revisions, reopens all results and finishes both protected workflows.
 
-Three consecutive runs after compilation on the same macOS arm64 host with Blood 0.0.28 gave the following ranges per arrival. Group selection added 225 to 297 ns to the paired medians with the same median allocation counts and bytes.
+[Five consecutive release runs](results/worker-rotation.json) on the same macOS arm64 host with Blood 0.0.28 gave the following ranges per arrival. Group selection added 319 to 363 ns to the paired medians, or about 1.3 to 1.5%. Both drivers recorded the same medians **before rounding** in all five runs, with 5,038 allocations and 2,149,516 bytes per batch. Per-arrival allocation counts and bytes below use integer division.
 
 | Driver | Median (ns) | p95 (ns) | Median heap allocations | Median allocated bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Fixed manual order | 23,147–23,386 | 23,285–30,630 | 157 | 67,172 |
-| Worker group | 23,444–23,648 | 23,597–24,444 | 157 | 67,172 |
+| Fixed manual order | 24,920–25,161 | 25,028–33,851 | 157 | 67,172 |
+| Worker group | 25,272–25,520 | 25,437–35,096 | 157 | 67,172 |
 
 Tail latency on the shared host varied with load. A separate run during concurrent builds recorded a group p95 of 807,860 ns per arrival. Measure the full rotation with your own transport and callbacks before choosing a lease duration.
