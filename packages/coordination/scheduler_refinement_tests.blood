@@ -1,0 +1,111 @@
+namespace plasmaflow.coordination
+
+priv fn exact_calendar(calendar: Calendar, proof: verify.Proof<ScheduleEvent>) -> bool {
+    if calendar.gap != .Filtered && calendar.overlap == .Latest {
+        return proof is .Proved { stats: .Graph { states: 20, edges: 151, depth: 7, .. } }
+    }
+    if calendar.gap != .Filtered && calendar.overlap == .Replace {
+        return proof is .Proved { stats: .Graph { states: 18, edges: 136, depth: 7, .. } }
+    }
+    proof is .Proved { stats: .Graph { states: 13, edges: 101, depth: 6, .. } }
+}
+
+/// An explored calendar is small, but a subject can reach the same
+/// observable state by several orders of delivery, withdrawal and closure.
+/// Save the journal as well as the projection so restore keeps that order.
+@derive(Eq)
+priv struct CommittedSchedule {
+    priv stream: ScheduleStream,
+    priv state: Agenda = .{},
+}
+
+priv struct ScheduledHost {
+    priv calendar: Calendar,
+    priv fault: ScheduleFault,
+    priv saved: CommittedSchedule,
+    priv reply_matches: bool = true,
+}
+
+impl verify.Snapshot<CommittedSchedule> for ScheduledHost {
+    fn save(host: Self) -> CommittedSchedule { host.saved.clone() }
+    fn restore(mut host: Self, move saved: CommittedSchedule) { host.saved = move saved }
+}
+
+priv fn inject_schedule_fault(mut session: Session, event: ScheduleEvent, fault: ScheduleFault) {
+    if fault == .ReplayGap && event == .Reopen {
+        session.deliveries.ticks = Map.new()
+    }
+    if fault == .PromoteEarly && event == .Deliver {
+        let _ = session.deliveries.subjects.modify(.Trigger("timer"), { mut subject =>
+            if subject.queued.is_some() {
+                subject.active = subject.queued
+                subject.queued = .None
+            }
+        })
+    }
+}
+
+impl verify.Sut<Agenda, ScheduleEvent> for ScheduledHost {
+    fn reset(mut host: Self) {
+        host.saved = .{ stream: .{ calendar: host.calendar } }
+        host.reply_matches = true
+    }
+
+    fn apply(mut host: Self, event: ScheduleEvent) fails { verify.Refused } {
+        if !in_schedule(host.saved.state, event) { fail verify.Refused {} }
+        let stream = host.saved.stream
+        let session = reconstruct_schedule(stream)?
+        let prior = read_agenda(session, host.calendar)?
+        if prior != host.saved.state || !schedule_agrees(session, stream, prior) { fail verify.Refused {} }
+        let reply = schedule_turn(mut session, mut stream, prior, event, host.fault)?
+        inject_schedule_fault(mut session, event, host.fault)
+        let actual = read_agenda(session, host.calendar)?
+        host.reply_matches = reply && schedule_agrees(session, stream, actual)
+        host.saved = .{ stream, state: actual }
+    }
+
+    fn observe(host: Self) -> Agenda { host.saved.state }
+}
+
+priv fn prove_calendar(calendar: Calendar, fault: ScheduleFault) -> verify.Proof<ScheduleEvent>
+    needs { std.test.Asserts } {
+    let spec = verify.spec<Calendar, Agenda, ScheduleEvent>(calendar)
+    let found = spec.try_explore(.{ name: "scheduled deliveries" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert exact_calendar(calendar, found.verdict)
+    let host = ScheduledHost { calendar, fault, saved: .{ stream: .{ calendar } } }
+    spec.try_refine_out(
+        found.space, mut host, .{ name: "schedule receipts, cursor and pending runs" },
+        { state => state },
+        { _prior, _event, machine => machine.reply_matches },
+    )
+}
+
+priv fn prove_gap(gap: Gap) needs { std.test.Asserts } {
+    for overlap in plasmaflow.triggers.Overlap.values() {
+        let calendar = Calendar { gap, overlap }
+        let result = prove_calendar(calendar, .None)
+        result.assert_proved()
+    }
+}
+
+test "schedule histories preserve individual missed ticks and overlap" {
+    prove_gap(.CatchUp)
+}
+
+test "schedule histories preserve coalesced ticks and overlap" {
+    prove_gap(.Coalesce)
+}
+
+test "schedule histories preserve filtered receipts and advance the cursor" {
+    prove_gap(.Filtered)
+}
+
+test "schedule refinement detects lost cursors, duplicate starts, premature promotion and competing writers" {
+    let calendar = Calendar { gap: .CatchUp, overlap: .Latest }
+    for fault in [ScheduleFault.IgnoreFence, .ChangeRun, .Reissue, .ReplayGap, .PromoteEarly] {
+        let proof = prove_calendar(calendar, fault)
+        verify.breaks(fault.name(), proof, kind: .Some(.ConformOutput)).assert_caught()
+    }
+}

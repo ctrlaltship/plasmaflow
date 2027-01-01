@@ -1,0 +1,166 @@
+namespace plasmaflow.coordination
+
+/// Three scheduled writes, launch authorization and acknowledgment, one
+/// waiter withdrawal and one terminal observation fit in seven journal rows.
+@derive(Copy, Eq)
+priv enum TickFact { First, Second, Third, Authorize, Launched, Completed, Withdraw }
+
+@derive(Copy, Eq)
+priv struct ScheduleStream {
+    priv calendar: Calendar,
+    priv count: u64 = 0,
+    priv facts: [TickFact; 7] = [.First, .First, .First, .First, .First, .First, .First],
+}
+
+priv fn add_fact(mut stream: ScheduleStream, fact: TickFact) fails { verify.Refused } {
+    if stream.count == stream.facts.len() { fail verify.Refused {} }
+    stream.facts[stream.count] = fact
+    stream.count += 1
+}
+
+/// Promotion can move behind a caller's intent cursor.
+priv fn scheduled_run(index: u64) -> plasmaflow.api.Handle {
+    let ids = [30u64, 10, 20]
+    owner(ids[index]).handle
+}
+
+priv fn schedule_trigger(calendar: Calendar) -> plasmaflow.triggers.Trigger {
+    let missed: plasmaflow.triggers.Missed = if calendar.gap == .CatchUp { .CatchUp } else { .Coalesce }
+    let trigger = plasmaflow.triggers.Trigger {
+        id: "timer", overlap: calendar.overlap, target: .{ program: 8, workflow: "audit", version: "v1" },
+        source: .Schedule(.{ first_ms: 10, interval_ms: 10, missed }),
+        picks: [.{ from: ["due_ms"], to: "at", kind: .Unsigned }],
+    }
+    if calendar.gap == .Filtered { trigger.filters.push(.{ path: ["omitted"], equals: "0" }) }
+    move trigger
+}
+
+/// Fixed calendar, independent of next_tick. At time 30 there are two due
+/// ticks. CatchUp must process both, Coalesce must account for the older one.
+priv fn expected_tick(calendar: Calendar, index: u64) -> plasmaflow.triggers.Tick {
+    if index == 0 { return .{ due_ms: 10 } }
+    if calendar.gap == .CatchUp { return .{ due_ms: if index == 1 { 20 } else { 30 } } }
+    if index == 1 { return .{ due_ms: 30, omitted: 1 } }
+    .{ due_ms: 40 }
+}
+
+priv fn observed_at(calendar: Calendar, index: u64) -> u64 {
+    if index == 0 { return 10 }
+    if index == 1 || calendar.gap == .CatchUp { return 30 }
+    40
+}
+
+priv fn tick_request(calendar: Calendar, index: u64) -> Command {
+    let delivery = plasmaflow.triggers.Delivery {
+        trigger: schedule_trigger(calendar), event: .Tick(expected_tick(calendar, index)),
+        run: scheduled_run(index).run,
+    }
+    .{ key: index + 1, at_ms: observed_at(calendar, index), action: .Deliver(move delivery) }
+}
+
+priv fn schedule_clock(stream: ScheduleStream, count: u64) -> u64 {
+    let at = 0u64
+    for index in 0..count {
+        match stream.facts[index] {
+            .First => at = 10,
+            .Second => at = 30,
+            .Third => at = observed_at(stream.calendar, 2),
+            _ => (),
+        }
+    }
+    at
+}
+
+priv const WITHDRAW_KEY: u64 = 4
+priv const PEER_KEY: u64 = 5
+
+priv fn schedule_entry(stream: ScheduleStream, prior: u64) -> Entry {
+    let at_ms = schedule_clock(stream, prior + 1)
+    let key = plasmaflow.api.RUNNER_KEY_BASE + prior
+    let first = scheduled_run(0)
+    let fact: Fact = match stream.facts[prior] {
+        .First | .Second | .Third => {
+            let index = match stream.facts[prior] { .First => 0u64, .Second => 1, _ => 2 }
+            let request = tick_request(stream.calendar, index)
+            key = request.key
+            .Submit(move request.action)
+        },
+        .Withdraw => {
+            key = WITHDRAW_KEY
+            .Submit(.Cancel(scheduled_run(1)))
+        },
+        .Authorize => .Authorize(first),
+        .Launched => .Launched(.{ run: first.run, program: first.program, revision: 1 }),
+        .Completed => .Observed(outcome(first.run, .Complete)),
+    }
+    .{ prior, key, at_ms, fact }
+}
+
+priv fn schedule_row(stream: ScheduleStream, prior: u64) -> plasmaflow.store.Record
+    fails { plasmaflow.store.Fault } {
+    row(schedule_entry(stream, prior)) catch { _ => fail .InvalidData }
+}
+
+@derive(Copy, Eq)
+priv enum CommitCut { None, BeforeAppend, AfterCommit, IgnoreFence }
+
+/// A serialized journal lends the committed prefix for reads. Only the
+/// proposed suffix may commit, with exact command, framing and fences.
+priv layer ScheduleJournal(stream: ScheduleStream, prefix: u64, cut: CommitCut): plasmaflow.store.Journal {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        if run != STREAM { fail .InvalidData }
+        if prefix == 0 { .None } else { .Some(fence(prefix)) }
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if run != STREAM || after >= prefix { fail .InvalidData }
+        let rows: Vec<plasmaflow.store.Record> = []
+        for prior in after..prefix { rows.push(schedule_row(stream, prior)?) }
+        move rows
+    }
+
+    fn lookup(run: u64, key: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if run != STREAM { fail .InvalidData }
+        for prior in 0..prefix {
+            if schedule_entry(stream, prior).key == key { return .Some(schedule_row(stream, prior)?) }
+        }
+        .None
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        plasmaflow.store.validate(change, create)?
+        let prior = change.expected.revision
+        if create != (prior == 0) { fail .InvalidData }
+        if prior < prefix {
+            if cut == .IgnoreFence { return .Fresh(fence(prior + 1)) }
+            return .Refused(.StaleRevision)
+        }
+        if prior >= stream.count { fail .InvalidData }
+        let target = fence(prior + 1)
+        let expected = schedule_row(stream, prior)?
+        if expected.receipt().replay(change) != .Duplicate(target) { fail .InvalidData }
+        match cut {
+            .None | .IgnoreFence => .Fresh(target),
+            .BeforeAppend => fail .Unavailable,
+            .AfterCommit => fail .AmbiguousCommit,
+        }
+    }
+}
+
+priv layer FirstLaunch(): plasmaflow.api.Gateway {
+    fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        let handle = scheduled_run(0)
+        if request.handle != handle || request.input != "{\"at\":10}" { fail .Invalid }
+        .{ fence: .{ run: handle.run, program: handle.program, revision: 1 }, duplicate: false }
+    }
+
+    fn inspect(handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+        if handle != scheduled_run(0) { fail .Invalid }
+        outcome(handle.run, .Complete)
+    }
+
+    fn send(_control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        fail .Invalid
+    }
+}

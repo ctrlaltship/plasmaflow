@@ -1,0 +1,158 @@
+namespace plasmaflow.coordination
+
+/// The first run may launch before a two-tick outage. It can finish on
+/// either side of either later delivery. Only the middle waiter may withdraw.
+@derive(Copy, Eq)
+priv enum Gap { CatchUp, Coalesce, Filtered }
+
+@derive(Copy, Eq)
+priv struct Calendar {
+    priv gap: Gap,
+    priv overlap: plasmaflow.triggers.Overlap,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Ticket { Missing, Filtered, Skipped, Launch, Queue, Replace }
+
+@derive(Copy, Eq, Hash)
+priv enum Life { Absent, Ready, Running, Cancelling, Complete, Waiting, Superseded, Withdrawn }
+
+@derive(Copy, Eq, Hash)
+priv struct Occurrence {
+    priv ticket: Ticket = .Missing,
+    priv revision: u64 = 0,
+    priv life: Life = .Absent,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Agenda {
+    priv ticks: [Occurrence; 3] = [.{}, .{}, .{}],
+    priv revision: u64 = 0,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum ScheduleEvent {
+    Deliver, Launch, Finish, Withdraw, Reopen, Early, WrongTick, ChangedPolicy,
+    Retry, Redeliver, ChangedRun, BeforeAppend, LoseReply, Compete,
+}
+
+priv fn delivered(state: Agenda) -> u64 {
+    for index in 0..state.ticks.len() {
+        if state.ticks[index].ticket == .Missing { return index }
+    }
+    state.ticks.len()
+}
+
+priv fn occupies(life: Life) -> bool { life is .Ready | .Running | .Cancelling }
+
+/// Admission is defined by the previous outcomes. No subject map, cursor
+/// arithmetic or production overlap selector is involved in this table.
+priv fn next_ticket(calendar: Calendar, state: Agenda) -> Ticket {
+    if calendar.gap == .Filtered && delivered(state) == 1 { return .Filtered }
+    for tick in state.ticks {
+        if !occupies(tick.life) { continue }
+        return match calendar.overlap {
+            .Allow => .Launch,
+            .Skip => .Skipped,
+            .Latest => .Queue,
+            .Replace => .Replace,
+        }
+    }
+    .Launch
+}
+
+priv fn delivery_step(calendar: Calendar, state: Agenda) -> Agenda {
+    let next = state
+    let index = delivered(state)
+    let ticket = next_ticket(calendar, state)
+    let life: Life = match ticket {
+        .Launch => .Ready,
+        .Queue | .Replace => .Waiting,
+        _ => .Absent,
+    }
+    for prior in 0..index {
+        let earlier = state.ticks[prior].life
+        if earlier == .Waiting && (ticket is .Queue | .Replace) { next.ticks[prior].life = .Superseded }
+        if ticket != .Replace { continue }
+        if earlier == .Ready {
+            next.ticks[prior].life = .Withdrawn
+            life = .Ready
+        }
+        if earlier == .Running { next.ticks[prior].life = .Cancelling }
+    }
+    next.revision += 1
+    next.ticks[index] = .{ ticket, revision: next.revision, life }
+    next
+}
+
+priv fn scheduled_step(calendar: Calendar, state: Agenda, event: ScheduleEvent) -> Agenda {
+    let next = state
+    match event {
+        .Deliver | .LoseReply | .Compete => return delivery_step(calendar, state),
+        .Launch => {
+            next.revision += 2
+            next.ticks[0].life = .Running
+        },
+        .Finish => {
+            next.revision += 1
+            next.ticks[0].life = .Complete
+            for index in 1..3 {
+                if state.ticks[index].life == .Waiting { next.ticks[index].life = .Ready }
+            }
+        },
+        .Withdraw => {
+            next.revision += 1
+            next.ticks[1].life = .Withdrawn
+        },
+        _ => (),
+    }
+    next
+}
+
+/// This is the workload envelope. In-scope refusals (early and malformed
+/// ticks, changed policies, lost replies and stale writers) still go through
+/// the coordinator. A fourth tick or a second external launch is out of scope.
+priv fn in_schedule(state: Agenda, event: ScheduleEvent) -> bool {
+    let count = delivered(state)
+    match event {
+        .Reopen => true,
+        .Early => count == 0,
+        .Deliver | .WrongTick | .BeforeAppend | .LoseReply | .Compete => count < 3,
+        .ChangedPolicy => count > 0 && count < 3,
+        .Retry | .Redeliver | .ChangedRun => count > 0,
+        .Launch => count == 1 && state.ticks[0].life == .Ready,
+        .Finish => state.ticks[0].life is .Running | .Cancelling,
+        .Withdraw => count == 2 && state.ticks[1].life == .Waiting,
+    }
+}
+
+impl verify.Named<ScheduleEvent> for Calendar {
+    fn action_name(_model: Self, event: ScheduleEvent) -> str { event.name().clone() }
+}
+
+impl verify.Model<Agenda, ScheduleEvent> for Calendar {
+    fn init(_model: Self, mut out: Vec<Agenda>) { out.push(.{}) }
+
+    fn actions(_model: Self, state: Agenda, mut out: Vec<ScheduleEvent>) {
+        for event in ScheduleEvent.values() {
+            if in_schedule(state, event) { out.push(event) }
+        }
+    }
+
+    fn step(model: Self, state: Agenda, event: ScheduleEvent) -> Option<Agenda> {
+        if !in_schedule(state, event) { return .None }
+        .Some(scheduled_step(model, state, event))
+    }
+
+    fn check(model: Self, state: Agenda, mut broken: Vec<verify.FailureId>) {
+        let active = 0u64
+        let waiting = 0u64
+        for tick in state.ticks {
+            if occupies(tick.life) { active += 1 }
+            if tick.life == .Waiting { waiting += 1 }
+        }
+        if (model.overlap != .Allow && active > 1) || waiting > 1 || (waiting > 0 && active != 1) {
+            broken.push(verify.FailureId.invariant("schedule", .Custom("overlap")))
+        }
+    }
+}

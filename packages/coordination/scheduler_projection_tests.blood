@@ -1,0 +1,106 @@
+namespace plasmaflow.coordination
+
+priv fn read_ticket(receipt: Receipt, index: u64) -> Ticket fails { verify.Refused } {
+    if receipt.key != index + 1 { fail verify.Refused {} }
+    match receipt.disposition {
+        .Rejected(.Filtered) => .Filtered,
+        .Skipped => .Skipped,
+        .Accepted { handle, decision } => {
+            if handle != scheduled_run(index) { fail verify.Refused {} }
+            match decision {
+                .Launch => .Launch, .Queue => .Queue, .Replace => .Replace,
+                .Skip => fail verify.Refused {},
+            }
+        },
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn read_life(session: Session, index: u64) -> Life fails { verify.Refused } {
+    let handle = scheduled_run(index)
+    let .Some(state) = session.state_view(handle) else { return .Absent }
+    match state.phase {
+        .Ready => .Ready,
+        .Queued => .Waiting,
+        .Running => if state.cancellation_ms.is_some() { .Cancelling } else { .Running },
+        .Terminal => match session.outcome(handle) {
+            .Some(.Ended(view)) if view == outcome(handle.run, .Complete) => .Complete,
+            .Some(.Superseded(next)) if next == scheduled_run(2) => .Superseded,
+            .Some(.Withdrawn) => .Withdrawn,
+            _ => fail verify.Refused {},
+        },
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn read_agenda(session: Session, calendar: Calendar) -> Agenda fails { verify.Refused } {
+    let actual = Agenda { revision: session.revision() }
+    for index in 0..3 {
+        let due = expected_tick(calendar, index).due_ms
+        if session.receipt(.{ trigger: "timer", key: "$due" }) is .Some(saved) {
+            actual.ticks[index].ticket = read_ticket(saved, index)?
+            actual.ticks[index].revision = saved.revision
+        }
+        actual.ticks[index].life = read_life(session, index)?
+    }
+    actual
+}
+
+priv fn retained_input(session: Session, calendar: Calendar, index: u64, life: Life) -> bool {
+    let handle = scheduled_run(index)
+    let retained = session.start_view(handle)
+    if !(life is .Ready | .Waiting) { return retained.is_none() }
+    let due = expected_tick(calendar, index).due_ms
+    let expected = plasmaflow.api.Start {
+        handle, input: "{\"at\":$due}", workflow: "audit", version: "v1",
+    }
+    retained is .Some(request) && request == expected
+}
+
+priv fn schedule_queue(state: Agenda) -> Vec<Intent> {
+    let pending: Vec<Intent> = []
+    for index in [1u64, 2, 0] {
+        let handle = scheduled_run(index)
+        match state.ticks[index].life {
+            .Ready => pending.push(.Launch(handle)),
+            .Running => pending.push(.Observe(handle)),
+            .Cancelling => pending.push(.Cancel(handle)),
+            _ => (),
+        }
+    }
+    move pending
+}
+
+priv fn expected_subject(calendar: Calendar, state: Agenda) -> Option<Subject> {
+    if delivered(state) == 0 { return .None }
+    let subject = Subject { overlap: calendar.overlap }
+    for index in 0..3 {
+        let life = state.ticks[index].life
+        if calendar.overlap != .Allow && occupies(life) { subject.active = .Some(scheduled_run(index)) }
+        if life == .Waiting { subject.queued = .Some(scheduled_run(index)) }
+    }
+    .Some(subject)
+}
+
+/// A filtered or skipped receipt still consumes the occurrence. Test the
+/// exclusive cursor at the last committed instant and the next boundary.
+priv fn cursor_current(session: Session, calendar: Calendar, state: Agenda) -> bool {
+    let count = delivered(state)
+    let last = if count == 0 { 0u64 } else { expected_tick(calendar, count - 1).due_ms }
+    let trigger = schedule_trigger(calendar)
+    let idle = try session.next_tick(trigger, last + 9)
+    let due = try session.next_tick(trigger, last + 10)
+    idle == .Ok(.None) && due == .Ok(.Some(.{ due_ms: last + 10 }))
+}
+
+priv fn schedule_agrees(session: Session, stream: ScheduleStream, state: Agenda) -> bool {
+    if session.now() != schedule_clock(stream, stream.count) || session.revision() != stream.count
+        || session.deliveries.receipts.len() != delivered(state) { return false }
+    for index in 0..3 {
+        if !retained_input(session, stream.calendar, index, state.ticks[index].life) { return false }
+    }
+    let queue = schedule_queue(state)
+    session.subject(.Trigger("timer")) == expected_subject(stream.calendar, state)
+        && session.pending() == queue && cursor_agrees(session, queue)
+        && cursor_current(session, stream.calendar, state)
+}

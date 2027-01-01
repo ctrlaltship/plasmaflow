@@ -1,0 +1,153 @@
+namespace plasmaflow.coordination
+
+@derive(Copy, Eq, std.Name)
+priv enum ScheduleFault { None, IgnoreFence, ChangeRun, Reissue, ReplayGap, PromoteEarly }
+
+/// Routine steps rebuild typed committed entries. Reopen, reply loss and
+/// a stale writer's refresh additionally exercise the wire encoding.
+priv fn reconstruct_schedule(stream: ScheduleStream) -> Session fails { verify.Refused } {
+    let session = empty()
+    for prior in 0..stream.count {
+        let entry = schedule_entry(stream, prior)
+        let decision = prepare(session, entry) catch { _ => fail verify.Refused {} }
+        install(mut session, entry, decision)
+    }
+    move session
+}
+
+priv fn reopen_schedule(stream: ScheduleStream) -> Session fails { verify.Refused } {
+    provide { ScheduleJournal(stream, stream.count, .None) } {
+        open() catch { _ => fail verify.Refused {} }
+    }
+}
+
+priv fn submit_tick(mut session: Session, stream: ScheduleStream, prefix: u64,
+    request: Command, cut: CommitCut) -> Result<Ack, Error> {
+    provide { ScheduleJournal(stream, prefix, cut) } { try session.submit(request) }
+}
+
+priv fn rival_request(calendar: Calendar, index: u64) -> Command {
+    let request = tick_request(calendar, index)
+    request.key = PEER_KEY
+    if request.action is .Deliver(delivery) {
+        let rival = delivery.clone()
+        rival.run = 90
+        request.action = .Deliver(move rival)
+    }
+    move request
+}
+
+/// Both writers opened the same revision. The second proposes the same
+/// delivery identity with a different run. Refresh turns stale into key reuse.
+priv fn check_rival(prior: ScheduleStream, committed: ScheduleStream, index: u64,
+    fault: ScheduleFault) -> bool fails { verify.Refused } {
+    let peer = reconstruct_schedule(prior)?
+    let request = rival_request(prior.calendar, index)
+    let cut: CommitCut = if fault == .IgnoreFence { .IgnoreFence } else { .None }
+    let reply = submit_tick(mut peer, committed, committed.count, request, cut)
+    if reply != .Err(.Stale) || peer.revision() != prior.count { return false }
+    provide { ScheduleJournal(committed, committed.count, .None) } {
+        peer.refresh() catch { _ => fail verify.Refused {} }
+        if (try peer.submit(request)) != .Err(.KeyReuse) { return false }
+    }
+    let actual = read_agenda(peer, committed.calendar)?
+    schedule_agrees(peer, committed, actual)
+}
+
+priv fn deliver_tick(mut session: Session, mut stream: ScheduleStream, state: Agenda,
+    event: ScheduleEvent, fault: ScheduleFault) -> bool fails { verify.Refused } {
+    let index = delivered(state)
+    let prior = stream
+    let expected = expected_tick(prior.calendar, index)
+    let request = tick_request(prior.calendar, index)
+    let due = session.next_tick(schedule_trigger(prior.calendar), request.at_ms) catch { _ => fail verify.Refused {} }
+    if due != .Some(expected) { return false }
+    let planned = prior
+    add_fact(mut planned, match index { 0 => .First, 1 => .Second, _ => .Third })?
+    let cut: CommitCut = match event {
+        .LoseReply => .AfterCommit, .BeforeAppend => .BeforeAppend, _ => .None,
+    }
+    let issued = submit_tick(mut session, planned, prior.count, request, cut)
+    if event == .BeforeAppend { return issued == .Err(.Storage(.Unavailable)) }
+    stream = planned
+    if event == .LoseReply {
+        if issued != .Err(.Storage(.AmbiguousCommit)) || read_agenda(session, prior.calendar)? != state
+            || !schedule_agrees(session, prior, state) { return false }
+        session = reopen_schedule(planned)?
+        let retry = submit_tick(mut session, planned, planned.count, request, .None)
+        if fault == .Reissue && retry is .Ok(ack) { retry = .Ok(.{ duplicate: false, ..ack }) }
+        return retry == .Ok(.{ revision: planned.count, duplicate: true })
+    }
+    if issued != .Ok(.{ revision: planned.count, duplicate: false }) { return false }
+    if event != .Compete { return true }
+    check_rival(prior, planned, index, fault)?
+}
+
+priv fn invalid_tick(mut session: Session, stream: ScheduleStream, index: u64,
+    event: ScheduleEvent) -> bool {
+    let request = tick_request(stream.calendar, index)
+    let reason = Error.NotDue
+    if event == .Early { request.at_ms -= 1 }
+    else if request.action is .Deliver(delivery) {
+        let changed = delivery.clone()
+        if event == .ChangedPolicy {
+            changed.trigger.target.version = "v2"
+            reason = .IncompatiblePolicy
+        } else {
+            let tick = expected_tick(stream.calendar, index)
+            tick.omitted += 1
+            changed.event = .Tick(tick)
+            reason = .Trigger(.InvalidTick)
+        }
+        request.action = .Deliver(move changed)
+    }
+    submit_tick(mut session, stream, stream.count, request, .None) == .Err(reason)
+}
+
+priv fn repeat_tick(mut session: Session, stream: ScheduleStream, state: Agenda,
+    event: ScheduleEvent, fault: ScheduleFault) -> bool {
+    let index = if event == .Redeliver { 0u64 } else { delivered(state) - 1 }
+    let request = tick_request(stream.calendar, index)
+    if event == .Redeliver {
+        request.key = PEER_KEY
+        request.at_ms = 50
+    }
+    if event == .ChangedRun && fault != .ChangeRun { request = rival_request(stream.calendar, index) }
+    let reply = submit_tick(mut session, stream, stream.count, request, .None)
+    if event == .ChangedRun { return reply == .Err(.KeyReuse) }
+    reply == .Ok(.{ revision: state.ticks[index].revision, duplicate: true })
+}
+
+priv fn dispatch_first(mut session: Session, mut stream: ScheduleStream, launch: bool)
+    -> bool fails { verify.Refused } {
+    let prefix = stream.count
+    if launch {
+        add_fact(mut stream, .Authorize)?
+        add_fact(mut stream, .Launched)?
+    } else { add_fact(mut stream, .Completed)? }
+    let first = scheduled_run(0)
+    let at = session.now()
+    provide { ScheduleJournal(stream, prefix, .None), FirstLaunch() } {
+        let next = session.dispatch(first, at) catch { _ => fail verify.Refused {} }
+        if launch { next == .Some(.Observe(first)) } else { next.is_none() }
+    }
+}
+
+priv fn withdraw_middle(mut session: Session, mut stream: ScheduleStream) -> bool fails { verify.Refused } {
+    let request = Command { key: WITHDRAW_KEY, at_ms: session.now(), action: .Cancel(scheduled_run(1)) }
+    let prefix = stream.count
+    add_fact(mut stream, .Withdraw)?
+    submit_tick(mut session, stream, prefix, request, .None) == .Ok(.{ revision: stream.count, duplicate: false })
+}
+
+priv fn schedule_turn(mut session: Session, mut stream: ScheduleStream, state: Agenda,
+    event: ScheduleEvent, fault: ScheduleFault) -> bool fails { verify.Refused } {
+    match event {
+        .Reopen => { session = reopen_schedule(stream)?; true },
+        .Launch | .Finish => dispatch_first(mut session, mut stream, event == .Launch)?,
+        .Withdraw => withdraw_middle(mut session, mut stream)?,
+        .Deliver | .BeforeAppend | .LoseReply | .Compete => deliver_tick(mut session, mut stream, state, event, fault)?,
+        .Early | .WrongTick | .ChangedPolicy => invalid_tick(mut session, stream, delivered(state), event),
+        .Retry | .Redeliver | .ChangedRun => repeat_tick(mut session, stream, state, event, fault),
+    }
+}
