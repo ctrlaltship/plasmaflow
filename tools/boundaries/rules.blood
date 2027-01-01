@@ -10,6 +10,19 @@ priv struct Rule {
 
 priv struct Violation { priv message: str }
 
+/// Only the workflow SDK owns the root namespace. Application packages
+/// may use names such as client and types alongside the libraries.
+priv fn check_library_name(rule: Rule) fails { Violation } {
+    if rule.path == "packages/sdk" {
+        if rule.name == "plasmaflow" { return }
+        fail Violation { message: "The SDK must use the plasmaflow package name" }
+    }
+    if !rule.path.starts_with("packages/") && !rule.path.starts_with("adapters/") { return }
+    if !rule.name.starts_with("plasmaflow.") || rule.name == "plasmaflow." {
+        fail Violation { message: "Library ${rule.name} must use a name under plasmaflow." }
+    }
+}
+
 /// An edge to a strictly smaller index cannot belong to a cycle.
 priv fn check_order(rules: Vec<Rule>, leaves: Vec<str>) fails { Violation } {
     let seen: Set<str> = Set.new()

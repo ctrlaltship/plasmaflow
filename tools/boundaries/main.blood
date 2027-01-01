@@ -15,7 +15,10 @@ priv fn validate() -> u64 needs { std.sys.Fs, std.sys.Process } fails { Violatio
     let rules = policy()
     check_order(rules, external_packages())?
     let expected: Vec<str> = []
-    for rule in rules { expected.push(rule.path.clone()) }
+    for rule in rules {
+        check_library_name(rule)?
+        expected.push(rule.path.clone())
+    }
     let found: Vec<str> = []
     collect(".", mut found) catch { _ => fail Violation { message: "Could not enumerate package manifests" } }
     check_set("Workspace", "packages", expected, found)?

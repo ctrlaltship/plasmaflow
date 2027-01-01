@@ -28,3 +28,15 @@ test "an added capability or unused dependency fails the same exact-set check" {
     assert (try check_set("core", "dependencies", ["a", "b"], ["a"])).is_err()
     check_set("core", "dependencies", ["a", "b"], ["b", "a"])?
 }
+
+test "public libraries keep application namespaces available" {
+    for rule in policy() { check_library_name(rule)? }
+    check_library_name(.{ name: "plasmaflow", path: "packages/sdk" })?
+    check_library_name(.{ name: "plasmaflow.loopback", path: "adapters/transport" })?
+    check_library_name(.{ name: "onboarding", path: "examples/onboarding" })?
+    assert (try check_library_name(.{ name: "plasmaflow.sdk", path: "packages/sdk" })).is_err()
+    for name in ["client", "plasmaflow", "plasmaflow.", "plasmaflowx.client"] {
+        assert (try check_library_name(.{ name: name.clone(), path: "packages/client" })).is_err()
+    }
+    assert (try check_library_name(.{ name: "sql", path: "adapters/sql" })).is_err()
+}
