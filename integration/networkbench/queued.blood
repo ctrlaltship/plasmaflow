@@ -1,0 +1,97 @@
+namespace networkbench
+
+@derive(Copy, Eq)
+priv enum Route { Direct, Queued }
+
+/// Only this layer can touch the owner's local counter. Every accepted
+/// call runs the same echo operation as the direct listener.
+priv layer Counted(count: view std.cell.Cell<u64>): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let reply = echo(worker, payload)?
+        count.set(count.get() + 1)
+        move reply
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct OwnerSample {
+    priv calls: u64,
+    priv allocations: u64,
+    priv allocated_bytes: u64,
+    priv buffer_copies: u64,
+}
+
+/// Thread totals span the complete owner loop, including the warmups.
+/// Network lane allocations are outside this measurement.
+priv fn serve_owner(move owner: plasmaflow.server.Owner) -> OwnerSample {
+    let count = std.cell.Cell.new(0u64)
+    provide { Closed, Counted(count) } {
+        let allocations = std.perf.heap_allocs()
+        let bytes = std.perf.heap_bytes()
+        let copies = std.perf.buffer_copies()
+        owner.run()
+        OwnerSample {
+            calls: count.get(),
+            allocations: std.perf.heap_allocs() - allocations,
+            allocated_bytes: std.perf.heap_bytes() - bytes,
+            buffer_copies: std.perf.buffer_copies() - copies,
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct QueueTrial {
+    priv route: str,
+    priv queue_capacity: u64,
+    priv verified_replies: u64,
+    priv owner: Option<OwnerSample>,
+    priv trial: Trial,
+}
+
+priv fn queue_trial(move trial: Trial, owner: Option<OwnerSample>) -> QueueTrial fails { Failure } {
+    if trial.lanes != CLIENTS || trial.clients != CLIENTS { fail .WrongCounts }
+    let verified_replies = VERIFIED_PER_TRIAL
+    if owner is .Some(sample) {
+        if sample.calls != verified_replies { fail .WrongCounts }
+        return QueueTrial { route: "queued", queue_capacity: CLIENTS, verified_replies, owner, trial }
+    }
+    QueueTrial { route: "direct", queue_capacity: 0, verified_replies, owner, trial }
+}
+
+/// Both routes run the listener and clients in a child task. The queued
+/// route closes admission when its listener exits, even on setup failure.
+priv fn compare_route(profile: Profile, pair: u64, route: Route) -> QueueTrial
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls }
+    fails { Failure, plasmaflow.api.Error } {
+    if route == .Direct {
+        return scope {
+            let listener = fork {
+                provide { Concurrent } { measure_pair(profile, .TwoLanes, pair)? }
+            }
+            queue_trial(std.tasks.Task.join(move listener)?, .None)?
+        }
+    }
+    let (owner, calls) = plasmaflow.server.bind(CLIENTS)?
+    defer calls.release()
+    scope {
+        let listener = fork {
+            provide { plasmaflow.server.Queued(calls.share()) } { measure_pair(profile, .TwoLanes, pair)? }
+        }
+        let sample = serve_owner(move owner)
+        queue_trial(std.tasks.Task.join(move listener)?, .Some(sample))?
+    }
+}
+
+priv fn queued() -> Vec<QueueTrial>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls }
+    fails { Failure, plasmaflow.api.Error } {
+    if std.tasks.Tasks.width() < CLIENTS { fail .Unavailable }
+    let results: Vec<QueueTrial> = []
+    for pair in 0..PAIRS {
+        let order = pair_order(pair, Route.Direct, Route.Queued)
+        for profile in [Profile.Loopback, .Tls] {
+            for route in order { results.push(compare_route(profile, pair, route)?) }
+        }
+    }
+    move results
+}

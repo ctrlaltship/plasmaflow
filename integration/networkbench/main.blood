@@ -5,7 +5,8 @@ priv const TIMEOUT_MS: u64 = 10000
 
 @derive(Copy, Show)
 priv enum Failure {
-    Usage, KeyTransfer, Request(plasmaflow.api.Error), InvalidPayload, WrongReply, WrongCounts, NoOverlap, EmptyInterval,
+    Usage, KeyTransfer, Request(plasmaflow.api.Error), Identity(testidentity.Failure),
+    InvalidPayload, WrongReply, WrongCounts, NoOverlap, EmptyInterval,
 }
 
 pub fn main() fails { Failure, plasmaflow.api.Error, std.sys.IoError, testidentity.Failure } {
@@ -16,6 +17,8 @@ pub fn main() fails { Failure, plasmaflow.api.Error, std.sys.IoError, testidenti
             std.sys.Stdio.write_out(std.json.encode(reports))?
         } else if args.len() == 1 && args[0] == "concurrent" {
             std.sys.Stdio.write_out(std.json.encode(concurrent()?))?
+        } else if args.len() == 1 && args[0] == "queued" {
+            std.sys.Stdio.write_out(std.json.encode(queued()?))?
         } else {
             fail .Usage
         }
@@ -43,13 +46,18 @@ priv fn run(profile: Profile) -> Report
     }
 }
 
+priv fn credential(material: Vec<u8>) -> plasmaflow.transport.Credential fails { Failure } {
+    plasmaflow.transport.Credential.new(WORKER, material.clone()) catch { reason => fail .Request(reason) }
+}
+
 priv fn enroll(mut registry: plasmaflow.transport.Registry, keys: std.sync.Channel<plasmaflow.transport.Credential>,
-    count: u64 = 1) needs { std.sys.Random } fails { Failure, plasmaflow.api.Error } {
-    let material = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch { _ => fail .Unavailable }
+    count: u64 = 1) needs { std.sys.Random } fails { Failure } {
+    let material = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch { _ => fail .Request(.Unavailable) }
     defer std.crypto.Wipe.wipe_in_place(mut material)
-    registry.add(.Worker, plasmaflow.transport.Credential.new(WORKER, material.clone())?)?
+    let server_key = credential(material)?
+    registry.add(.Worker, move server_key) catch { reason => fail .Request(reason) }
     for _i in 0..count {
-        let key = plasmaflow.transport.Credential.new(WORKER, material.clone())?
+        let key = credential(material)?
         match keys.try_send(move key) {
             .Ok(_) => (),
             .Err(.Full(item)) | .Err(.Closed(item)) => { item.close(); fail .KeyTransfer },
@@ -87,9 +95,11 @@ priv layer Closed: plasmaflow.api.Gateway {
     fn send(_control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } { fail .Denied }
 }
 
+priv fn echo(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+    if worker != WORKER { fail .Denied }
+    payload.clone()
+}
+
 priv layer Echo: plasmaflow.transport.Workers {
-    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
-        if worker != WORKER { fail .Denied }
-        payload.clone()
-    }
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } { echo(worker, payload)? }
 }

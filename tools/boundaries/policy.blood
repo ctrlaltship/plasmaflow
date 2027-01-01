@@ -893,6 +893,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.api",
                 "plasmaflow.loopback",
                 "plasmaflow.network",
+                "plasmaflow.server",
                 "plasmaflow.tls",
                 "plasmaflow.transport",
                 "testidentity",

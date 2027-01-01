@@ -2,6 +2,7 @@ namespace networkbench
 
 priv const CLIENTS: u64 = 2
 priv const PAIRS: u64 = 6
+priv const VERIFIED_PER_TRIAL: u64 = CLIENTS * (WARMUP + SAMPLES)
 priv const BODY_BYTES: u64 = 4096
 priv const WATCHDOG_SECONDS: i64 = 10
 priv const NS_PER_SECOND: u64 = 1000000000
@@ -46,7 +47,7 @@ priv struct Trial {
 /// throughput includes reply checks. Per-RPC times use the single-client timer.
 priv fn trial(profile: Profile, ingress: Ingress, pair: u64, a: Interval, b: Interval, counts: Counts)
     -> Trial fails { Failure } {
-    if counts.replies != CLIENTS * (WARMUP + SAMPLES) || counts.rejected != 0 || counts.interrupted != 0 {
+    if counts.replies != VERIFIED_PER_TRIAL || counts.rejected != 0 || counts.interrupted != 0 {
         fail .WrongCounts
     }
     if a.finish <= a.start || b.finish <= b.start { fail .EmptyInterval }
@@ -65,8 +66,9 @@ priv fn finish(remaining: std.sync.Atomic<u64>, stop: std.tasks.CancelSource) {
 }
 
 priv fn measure_pair(profile: Profile, ingress: Ingress, pair: u64) -> Trial
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls }
-    fails { Failure, plasmaflow.api.Error, testidentity.Failure } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls,
+        plasmaflow.network.Application }
+    fails { Failure } {
     let registry = plasmaflow.transport.Registry.new()
     defer registry.close()
     let keys = std.sync.Channel.new<plasmaflow.transport.Credential>(CLIENTS)
@@ -76,7 +78,11 @@ priv fn measure_pair(profile: Profile, ingress: Ingress, pair: u64) -> Trial
     defer stop.close()
     let ready = std.sync.Latch.new(CLIENTS)
     let remaining = std.sync.Atomic.new(CLIENTS)
-    let (listener, destination) = bind(profile)?
+    let (listener, destination) = bind(profile) catch {
+        testidentity.Failure.Entropy => fail .Identity(.Entropy),
+        testidentity.Failure.Provision => fail .Identity(.Provision),
+        error => fail .Request(error),
+    }
     scope {
         let left = fork {
             defer finish(remaining, stop)
@@ -86,24 +92,33 @@ priv fn measure_pair(profile: Profile, ingress: Ingress, pair: u64) -> Trial
             defer finish(remaining, stop)
             client<Interval>(destination, keys, { call => try sample_client(1, ready, call) })?
         }
-        let counts = provide { Closed, Echo, Concurrent } { try serve(move listener, registry, stop, ingress) }
+        let counts = provide { Closed, Echo } { try serve(move listener, registry, stop, ingress) }
         let a = std.tasks.Task.join(move left)
         let b = std.tasks.Task.join(move right)
-        trial(profile, ingress, pair, a?, b?, counts?)?
+        let result = match counts {
+            .Ok(result) => result,
+            .Err(error) => fail .Request(error),
+        }
+        trial(profile, ingress, pair, a?, b?, result)?
     }
 }
 
+priv fn pair_order<T: Copy>(pair: u64, baseline: T, candidate: T) -> [T; 2] {
+    if pair % 2 == 0 { [baseline, candidate] } else { [candidate, baseline] }
+}
+
 /// Compare one listener and two lanes using exactly two simultaneous clients.
-/// Alternate the first server mode in each paired repetition.
 priv fn concurrent() -> Vec<Trial>
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls }
-    fails { Failure, plasmaflow.api.Error, testidentity.Failure } {
+    fails { Failure, plasmaflow.api.Error } {
     if std.tasks.Tasks.width() < CLIENTS { fail .Unavailable }
     let results: Vec<Trial> = []
-    for pair in 0..PAIRS {
-        let order: [Ingress; 2] = if pair % 2 == 0 { [.Serial, .TwoLanes] } else { [.TwoLanes, .Serial] }
-        for profile in [Profile.Loopback, .Tls] {
-            for ingress in order { results.push(measure_pair(profile, ingress, pair)?) }
+    provide { Concurrent } {
+        for pair in 0..PAIRS {
+            let order = pair_order(pair, Ingress.Serial, Ingress.TwoLanes)
+            for profile in [Profile.Loopback, .Tls] {
+                for ingress in order { results.push(measure_pair(profile, ingress, pair)?) }
+            }
         }
     }
     move results

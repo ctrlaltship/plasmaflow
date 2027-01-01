@@ -1,0 +1,37 @@
+namespace networkbench
+
+priv fn completed_trial(ingress: Ingress) -> Trial fails { Failure } {
+    let interval = Interval { start: 10, finish: 210, summary: summarize(BODY_BYTES, descending())? }
+    trial(.Loopback, ingress, 0, interval, interval, complete())?
+}
+
+test "both routes keep two lanes and alternate which runs first" {
+    let direct = queue_trial(completed_trial(.TwoLanes)?, .None)?
+    assert direct.route == "direct" && direct.queue_capacity == 0
+    assert direct.owner is .None && direct.verified_replies == 220
+    assert (try queue_trial(completed_trial(.Serial)?, .None)) is .Err(.WrongCounts)
+    let first = 0u64
+    for pair in 0..PAIRS {
+        let order = pair_order(pair, Route.Direct, Route.Queued)
+        assert order[0] != order[1]
+        assert (order[0] == .Direct) == (pair % 2 == 0)
+        if order[0] == .Direct { first += 1 }
+    }
+    assert first * 2 == PAIRS
+}
+
+test "queued results require exactly one owner dispatch for each verified reply" {
+    let sample = OwnerSample { calls: 220, allocations: 220, allocated_bytes: 4096 * 220, buffer_copies: 0 }
+    let result = queue_trial(completed_trial(.TwoLanes)?, .Some(sample))?
+    assert result.route == "queued" && result.queue_capacity == 2 && result.verified_replies == 220
+    for count in [0u64, 200, 219, 221] {
+        sample.calls = count
+        assert (try queue_trial(completed_trial(.TwoLanes)?, .Some(sample))) is .Err(.WrongCounts)
+    }
+}
+
+test "the common echo accepts only the configured worker and preserves the whole payload" {
+    let body = payload(BODY_BYTES, WARMUP)?
+    assert (try echo(WORKER + 1, body)) is .Err(.Denied)
+    verify_echo(body, echo(WORKER, body)?)?
+}
