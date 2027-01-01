@@ -1,0 +1,39 @@
+namespace plasmaflow.network
+
+priv fn prefix(size: u64) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_be(size.to_u32())
+    move bytes
+}
+
+test "all splits of each fixed message stop at the exact leg boundary" {
+    for packet in [Packet.Greeting, .Challenge] {
+        let size = packet.minimum()
+        let bytes = Vec.filled<u8>(size + 1, 0)
+        for split in 0..=size {
+            assert packet.needed(bytes[0..split])? == size - split
+        }
+        assert (try packet.needed(bytes)) is .Err(.Invalid)
+    }
+}
+
+test "a frame delivered in partial or coalesced records is bounded before reserving its body" {
+    let packet = Packet.Frame
+    let min_size = plasmaflow.transport.MAX_FRAME_BYTES - plasmaflow.transport.MAX_PAYLOAD_BYTES
+    let max_size = plasmaflow.transport.MAX_FRAME_BYTES
+    for size in [0u64, 1, min_size - 1, min_size, max_size, max_size + 1, std.u32.MAX.to_u64()] {
+        let header = prefix(size)
+        for split in 0..packet.minimum() {
+            assert packet.needed(header.view_of()[0..split])? == packet.minimum() - split
+        }
+        if size < min_size { assert (try packet.needed(header)) is .Err(.Invalid) }
+        else if size > max_size { assert (try packet.needed(header)) is .Err(.Limit) }
+        else { assert packet.needed(header)? == size - packet.minimum() }
+    }
+    let bytes = prefix(min_size)
+    for count in packet.minimum()..=min_size {
+        assert packet.needed(bytes)? == min_size - count
+        bytes.push_byte(0)
+    }
+    assert (try packet.needed(bytes)) is .Err(.Invalid)
+}

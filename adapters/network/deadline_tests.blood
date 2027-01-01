@@ -1,13 +1,13 @@
-namespace plasmaflow.loopback
+namespace plasmaflow.network
 
 test "zero and unbounded backlog and timeout requests never reach the host" {
-    validate_options(.{ backlog: 1, timeout_ms: 1 })?
-    validate_options(.{ backlog: MAX_BACKLOG, timeout_ms: MAX_TIMEOUT_MS })?
+    validate_options(1, 1)?
+    validate_options(MAX_BACKLOG, MAX_TIMEOUT_MS)?
     for backlog in [-1i32, 0, MAX_BACKLOG + 1] {
-        assert (try validate_options(.{ backlog })) is .Err(.Invalid)
+        assert (try validate_options(backlog, DEFAULT_TIMEOUT_MS)) is .Err(.Invalid)
     }
     for timeout_ms in [0u64, MAX_TIMEOUT_MS + 1, std.u64.MAX] {
-        assert (try validate_options(.{ timeout_ms })) is .Err(.Invalid)
+        assert (try validate_options(1, timeout_ms)) is .Err(.Invalid)
     }
 }
 

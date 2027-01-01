@@ -1,0 +1,24 @@
+namespace plasmaflow.network
+
+/// Each protocol leg finishes before the next starts. TCP may fragment a
+/// header. A record transport may deliver the header and body together.
+@derive(Copy)
+pub enum Packet { Greeting, Challenge, Frame }
+
+pub fn Packet.minimum(packet: Packet) -> u64 {
+    match packet {
+        .Greeting => plasmaflow.transport.GREETING_BYTES,
+        .Challenge => plasmaflow.transport.CHALLENGE_BYTES,
+        .Frame => plasmaflow.transport.PREFIX_BYTES,
+    }
+}
+
+/// A positive result requests the rest of the header or validated body.
+/// Never reserve space for a frame before validating the advertised size.
+pub fn Packet.needed(packet: Packet, bytes: [u8]) -> u64 fails { plasmaflow.api.Error } {
+    let first = packet.minimum()
+    if bytes.len < first { return first - bytes.len }
+    let size = if packet is .Frame { plasmaflow.transport.frame_size(bytes[0..first])? } else { first }
+    if bytes.len > size { fail .Invalid }
+    size - bytes.len
+}

@@ -261,9 +261,14 @@ priv fn policy() -> Vec<Rule> {
             ],
         },
         .{
+            name: "plasmaflow.network",
+            path: "adapters/network",
+            deps: ["plasmaflow.api", "plasmaflow.transport"],
+        },
+        .{
             name: "plasmaflow.loopback",
             path: "adapters/transport",
-            deps: ["plasmaflow.api", "plasmaflow.transport"],
+            deps: ["plasmaflow.api", "plasmaflow.network", "plasmaflow.transport"],
         },
         .{
             name: "plasmaflow.agent",

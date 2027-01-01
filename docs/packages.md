@@ -86,7 +86,8 @@ The SQL adapter depends on the first-party `sql` package. Only a host that opens
 | [`wire`](../packages/wire/package.blood) | Bounded versioned control envelope for a selected in-process run | api |
 | [`server`](../packages/server/package.blood) | Decode a control envelope for an already authorized engine instance | api, engine, wire |
 | [`transport`](../packages/transport/package.blood) | Authenticated client and worker calls over finite byte streams | api, codec, inbox |
-| [`loopback`](../adapters/transport/package.blood) | Listener lifetime, socket deadlines, request admission and shutdown on loopback TCP | api, transport |
+| [`network`](../adapters/network/package.blood) | Listener lifetime, socket readiness, shared deadlines and authenticated RPC admission | api, transport |
+| [`loopback`](../adapters/transport/package.blood) | Loopback-only TCP client, worker and listener | api, network, transport |
 | [`tasks`](../packages/tasks/package.blood) | Worker protocol, execution references, pages and lease requests | activation, api, codec, definition, history, leases, store, transport, types |
 | [`dispatch`](../packages/dispatch/package.blood) | Authorize worker messages, check operation policies and commit against the journal | activation, api, codec, definition, durable, engine, history, operations, store, tasks, transport, types |
 | [`agent`](../packages/agent/package.blood) | Lease, replay, submit decisions, execute fresh operations and reconcile after a lost reply | plasmaflow, activation, api, codec, definition, history, leases, store, tasks, transport, types, worker |

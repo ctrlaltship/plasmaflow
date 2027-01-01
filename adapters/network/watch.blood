@@ -1,0 +1,48 @@
+namespace plasmaflow.network
+
+/// One poller for the complete lifetime of a nonblocking descriptor.
+/// The caller keeps the descriptor, even as a handshake becomes a stream.
+pub linear struct Watch {
+    priv poller: std.sys.Poller,
+    priv events: Vec<std.sys.PollEvent> = [],
+    priv interest: std.sys.Interest,
+}
+
+pub fn Watch.open(fd: std.os.Fd) -> Watch
+    needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail .Unavailable }
+    let poller = std.sys.Poll.open() catch { _ => fail .Unavailable }
+    let interest = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), .{ raw: 1 }, interest) catch {
+        _ => { close_poller(mut poller)?; fail .Unavailable }
+    }
+    Watch { poller, interest }
+}
+
+priv fn close_poller(mut poller: std.sys.Poller) needs { std.sys.Poll } fails { plasmaflow.api.Error } {
+    std.sys.Poll.close(mut poller) catch { _ => fail .Unavailable }
+}
+
+pub fn Watch.close(move watch: Watch) needs { std.sys.Poll } fails { plasmaflow.api.Error } {
+    let Watch { poller, .. } = move watch
+    close_poller(mut poller)?
+}
+
+pub fn Watch.wait(mut watch: Watch, fd: std.os.BorrowedFd, interest: std.sys.Interest, limit: Deadline)
+    needs { std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
+    let _ = ready(mut watch, fd, interest, limit.remaining()?)?
+}
+
+priv fn ready(mut watch: Watch, fd: std.os.BorrowedFd, interest: std.sys.Interest, timeout_ns: u64)
+    -> bool needs { std.sys.Poll } fails { plasmaflow.api.Error } {
+    if watch.interest != interest {
+        std.sys.Poll.modify_fd(mut watch.poller, fd, .{ raw: 1 }, interest) catch {
+            _ => fail .Unavailable
+        }
+        watch.interest = interest
+    }
+    let count = std.sys.Poll.wait(mut watch.poller, mut watch.events, .Some(timeout_ns)) catch {
+        _ => fail .Unavailable
+    }
+    count > 0
+}

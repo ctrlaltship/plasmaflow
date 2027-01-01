@@ -1,0 +1,30 @@
+namespace plasmaflow.network
+
+/// Channel adapters own connection setup. Method selection, wire encoding
+/// and the worker's local identity check stay identical across adapters.
+pub fn launch(request: plasmaflow.api.Start,
+    invoke: (plasmaflow.transport.Method, str) -> Result<str, plasmaflow.api.Error>)
+    -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+    let result = invoke(.Launch, plasmaflow.transport.encode_payload(request)?)?
+    plasmaflow.transport.decode_response<plasmaflow.api.Ack>(result)?
+}
+
+pub fn inspect(handle: plasmaflow.api.Handle,
+    invoke: (plasmaflow.transport.Method, str) -> Result<str, plasmaflow.api.Error>)
+    -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+    let result = invoke(.Inspect, plasmaflow.transport.encode_payload(handle)?)?
+    plasmaflow.transport.decode_response<plasmaflow.api.View>(result)?
+}
+
+pub fn send(control: plasmaflow.api.Control,
+    invoke: (plasmaflow.transport.Method, str) -> Result<str, plasmaflow.api.Error>)
+    -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+    let result = invoke(.Send, plasmaflow.transport.encode_payload(control)?)?
+    plasmaflow.transport.decode_response<plasmaflow.api.Ack>(result)?
+}
+
+pub fn worker_method(key: plasmaflow.transport.Credential, worker: u64)
+    -> plasmaflow.transport.Method fails { plasmaflow.api.Error } {
+    if worker != key.identity() { fail .Denied }
+    .Worker
+}

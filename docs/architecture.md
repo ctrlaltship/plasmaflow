@@ -121,7 +121,7 @@ The engine chooses transitions. The store enforces their atomic preconditions. M
 
 ### One core, separate adapters
 
-Local and remote control calls enter the same gateway. The transport owns authenticated framing. The loopback adapter owns listener lifetime, deadlines and backpressure. The smaller `wire` and `server` packages handle a control envelope for an already authorized run. Application-specific systems attach through operations, triggers and projection consumers. The engine has no dependency on a particular user interface or provider.
+Local and remote control calls enter the same gateway. The transport owns authenticated framing. The network package owns listener lifetime, deadlines and backpressure. The loopback adapter limits the TCP path to a local address. The smaller `wire` and `server` packages handle a control envelope for an already authorized run. Application-specific systems attach through operations, triggers and projection consumers. The engine has no dependency on a particular user interface or provider.
 
 ### Verification follows the boundary
 

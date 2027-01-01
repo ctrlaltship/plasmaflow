@@ -1,0 +1,25 @@
+namespace plasmaflow.network
+
+/// Every channel must authenticate exactly one request before handing it to
+/// the application. Shutdown interrupts pending input and drains admitted work.
+pub fn answer<S: ?Discard + std.Storable>(mut stream: S, limit: Deadline, registry: plasmaflow.transport.Registry,
+    send: (mut S, std.bytes.Bytes, Deadline) -> Result<(), plasmaflow.api.Error>,
+    receive: (mut S, Packet, Deadline) -> Result<std.bytes.Bytes, plasmaflow.api.Error>)
+    needs { std.sys.Clock, std.sys.Random, plasmaflow.api.Gateway, plasmaflow.transport.Workers }
+    fails { plasmaflow.api.Error } {
+    let hello = receive(mut stream, .Greeting, limit)?
+    let challenge = plasmaflow.transport.challenge(registry, hello, nonce()?)?
+    if send(mut stream, challenge.bytes(), limit) is .Err(reason) {
+        challenge.close()
+        fail reason
+    }
+    if !challenge.compatible() { challenge.close(); fail .WrongVersion }
+    let request = match receive(mut stream, .Frame, limit) {
+        .Ok(bytes) => bytes,
+        .Err(reason) => { challenge.close(); fail reason },
+    }
+    let call = challenge.authenticate(request)?
+    let _ = limit.remaining() catch { reason => { call.close(); fail reason } }
+    let reply = call.dispatch()
+    send(mut stream, reply, draining(limit))?
+}

@@ -1,0 +1,52 @@
+namespace plasmaflow.network
+
+priv struct Cut {
+    priv challenge: std.bytes.Bytes,
+    priv at: u64,
+    priv reason: plasmaflow.api.Error,
+    priv attempts: u64 = 0,
+}
+
+priv fn attempt(mut cut: Cut) -> Result<(), plasmaflow.api.Error> {
+    cut.attempts += 1
+    if cut.attempts == cut.at { .Err(cut.reason) } else { .Ok(()) }
+}
+
+priv fn read(mut cut: Cut, packet: Packet) -> Result<std.bytes.Bytes, plasmaflow.api.Error> {
+    attempt(mut cut)?
+    if packet is .Challenge { return .Ok(cut.challenge.clone()) }
+    .Err(.Corrupt)
+}
+
+priv fn credential() -> plasmaflow.transport.Credential fails { plasmaflow.api.Error } {
+    plasmaflow.transport.Credential.new(3, Vec.filled<u8>(plasmaflow.transport.KEY_BYTES, 7))?
+}
+
+priv fn expected(method: plasmaflow.transport.Method, cut: Cut) -> plasmaflow.api.Error {
+    if cut.at <= 2 { return cut.reason }
+    if method == .Inspect { .Unavailable } else { .UnknownCommit }
+}
+
+test "each method preserves write uncertainty without retrying any failed I/O step" {
+    let registry = plasmaflow.transport.Registry.new()
+    defer registry.close()
+    registry.add(.Worker, credential()?)?
+    let key = credential()?
+    defer key.close()
+    let greeting = plasmaflow.transport.greet(key, .{}, [1u8; 32])?
+    let challenge = plasmaflow.transport.challenge(registry, greeting.bytes().view_of(), [2u8; 32])?
+    defer challenge.close()
+    let limit = Deadline { start: 0, budget: 1, stop: .None }
+    for method in [plasmaflow.transport.Method.Launch, .Inspect, .Send, .Worker] {
+        for reason in [plasmaflow.api.Error.Unavailable, .Invalid, .Limit] {
+            for at in 1u64..=4 {
+                let cut = Cut { at, reason, challenge: challenge.bytes().to_owned() }
+                let result = try exchange(mut cut, limit, greeting, method, "request",
+                    { mut peer, _bytes, _budget => attempt(mut peer) },
+                    { mut peer, packet, _budget => read(mut peer, packet) })
+                assert result == .Err(expected(method, cut))
+                assert cut.attempts == at
+            }
+        }
+    }
+}

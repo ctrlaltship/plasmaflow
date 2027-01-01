@@ -1,0 +1,35 @@
+namespace plasmaflow.network
+
+priv fn nonce() -> Vec<u8> needs { std.sys.Random } fails { plasmaflow.api.Error } {
+    std.sys.Random.bytes(plasmaflow.transport.NONCE_BYTES) catch { _ => fail .Unavailable }
+}
+
+/// Validate the local request before opening a socket. The adapter decides
+/// which channels may carry the greeting and owns the returned descriptor.
+pub fn connect(address: std.sys.SocketAddr, timeout_ms: u64, versions: plasmaflow.transport.Versions,
+    key: plasmaflow.transport.Credential, payload: str)
+    -> (std.os.Fd, Deadline, plasmaflow.transport.Greeting) from { key }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { plasmaflow.api.Error } {
+    if address.port() == 0 { fail .Invalid }
+    if payload.len() > plasmaflow.transport.MAX_PAYLOAD_BYTES { fail .Limit }
+    let limit = deadline(timeout_ms, .None)?
+    let greeting = plasmaflow.transport.greet(key, versions, nonce()?)?
+    let timeout = std.sys.poll_timespec(.Some(limit.remaining()?))
+    let peer = std.sys.Net.connect(address, timeout) catch { _ => fail .Unavailable }
+    (peer, limit, greeting)
+}
+
+/// The first attempted request write is the uncertainty boundary. A channel
+/// failure after that point can never recreate the one-shot request.
+pub fn exchange<S: ?Discard + std.Storable>(mut stream: S, limit: Deadline, greeting: plasmaflow.transport.Greeting,
+    method: plasmaflow.transport.Method, payload: str,
+    send: (mut S, std.bytes.Bytes, Deadline) -> Result<(), plasmaflow.api.Error>,
+    receive: (mut S, Packet, Deadline) -> Result<std.bytes.Bytes, plasmaflow.api.Error>)
+    -> str fails { plasmaflow.api.Error } {
+    send(mut stream, greeting.bytes(), limit)?
+    let challenge = receive(mut stream, .Challenge, limit)?
+    let pending = plasmaflow.transport.request(greeting, challenge, method, payload)?
+    if send(mut stream, pending.bytes(), limit) is .Err(_) { fail pending.lost() }
+    let .Ok(reply) = receive(mut stream, .Frame, limit) else { fail pending.lost() }
+    pending.complete(reply)?
+}

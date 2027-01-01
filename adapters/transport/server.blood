@@ -1,16 +1,16 @@
 namespace plasmaflow.loopback
 
-pub const MAX_BACKLOG: i32 = 128
+pub const MAX_BACKLOG: i32 = plasmaflow.network.MAX_BACKLOG
+pub const DEFAULT_TIMEOUT_MS: u64 = plasmaflow.network.DEFAULT_TIMEOUT_MS
+pub const MAX_TIMEOUT_MS: u64 = plasmaflow.network.MAX_TIMEOUT_MS
 
 @derive(Copy)
 pub struct Options {
     pub port: u16 = 0,
-    pub backlog: i32 = 16,
+    pub backlog: i32 = plasmaflow.network.DEFAULT_BACKLOG,
     pub timeout_ms: u64 = DEFAULT_TIMEOUT_MS,
 }
 
-/// Counts only completed replies and connections closed without one.
-/// Application refusals are ordinary authenticated replies.
 @derive(Copy, Eq)
 pub struct Stats {
     pub replies: u64 = 0,
@@ -18,86 +18,35 @@ pub struct Stats {
     pub interrupted: u64 = 0,
 }
 
-pub linear struct Listener {
-    priv socket: Socket,
-    priv port: u16,
-    priv timeout_ms: u64,
-}
-
-priv fn validate_options(options: Options) fails { plasmaflow.api.Error } {
-    if options.backlog < 1 || options.backlog > MAX_BACKLOG { fail .Invalid }
-    validate_timeout(options.timeout_ms)?
-}
+pub linear struct Listener { priv inner: plasmaflow.network.Listener }
 
 pub fn listen(options: Options) -> Listener needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
-    validate_options(options)?
-    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(options.port), .{
-        backlog: options.backlog, reuse_addr: false,
-    }) catch { _ => fail .Unavailable }
-    let port = std.sys.Net.local_port(fd) catch {
-        _ => { std.sys.Net.close_quiet(move fd); fail .Unavailable }
-    }
-    Listener { socket: socket(move fd)?, port, timeout_ms: options.timeout_ms }
+    let address = std.sys.SocketAddr.localhost(options.port)
+    Listener { inner: plasmaflow.network.listen(address, options.backlog, options.timeout_ms)? }
 }
 
-pub fn Listener.port(listener: Listener) -> u16 { listener.port }
+pub fn Listener.port(listener: Listener) -> u16 { listener.inner.port() }
 
 pub fn Listener.close(move listener: Listener) needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
-    let Listener { socket, .. } = move listener
-    close_socket(move socket)?
+    let Listener { inner } = move listener
+    inner.close()?
 }
 
-/// Serial admission keeps one live application call per owner. The kernel
-/// backlog is the only waiting queue. No accepted socket outlives this call.
 pub fn Listener.serve(move listener: Listener, registry: plasmaflow.transport.Registry,
     stop: std.tasks.CancelSource) -> Stats
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
         plasmaflow.api.Gateway, plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
-    let Listener { socket, timeout_ms, .. } = move listener
-    defer close_socket(move socket)?
-    let stats = Stats {}
-    while !stop.is_cancelled() && !std.tasks.scope_cancelled() {
-        if !ready(mut socket, .Readable, STOP_CHECK_NS)? { continue }
-        if stop.is_cancelled() || std.tasks.scope_cancelled() { break }
-        let fd = std.sys.Net.accept_nonblocking(socket.fd) catch {
-            std.sys.IoError { kind: .WouldBlock, .. } => continue,
-            _ => fail .Unavailable,
-        }
-        let limit = deadline(timeout_ms, .Some(stop))
-        let result = try handle(move fd, registry, limit)
-        count(mut stats, result)
-    }
-    stats
+    let Listener { inner } = move listener
+    let stats = inner.serve(stop, { move fd, limit => try handle(move fd, registry, limit) })?
+    Stats { replies: stats.replies, interrupted: stats.interrupted, rejected: stats.rejected }
 }
 
-priv fn count(mut stats: Stats, result: Result<(), plasmaflow.api.Error>) {
-    match result {
-        .Ok(_) => stats.replies = stats.replies.saturating_add(1),
-        .Err(.Unavailable) => stats.interrupted = stats.interrupted.saturating_add(1),
-        .Err(_) => stats.rejected = stats.rejected.saturating_add(1),
-    }
-}
-
-priv fn handle(move fd: std.os.Fd, registry: plasmaflow.transport.Registry, limit: Deadline)
+priv fn handle(move fd: std.os.Fd, registry: plasmaflow.transport.Registry, limit: plasmaflow.network.Deadline)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
         plasmaflow.api.Gateway, plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
     let stream = socket(move fd)?
     defer close_socket(move stream)?
-    let hello = receive(mut stream, plasmaflow.transport.GREETING_BYTES, limit)?
-    let challenge = plasmaflow.transport.challenge(registry, hello, nonce()?)?
-    let request = read_request(mut stream, challenge, limit) catch {
-        reason => { challenge.close(); fail reason }
-    }
-    let call = challenge.authenticate(request)?
-    let _ = remaining(limit) catch { reason => { call.close(); fail reason } }
-    let reply = call.dispatch()
-    // Gracefully drain the one admitted call even when the owner requested stop.
-    send(mut stream, reply, Deadline { stop: .None, ..limit })?
-}
-
-priv fn read_request(mut stream: Socket, challenge: plasmaflow.transport.Challenge, limit: Deadline)
-    -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
-    send(mut stream, challenge.bytes(), limit)?
-    if !challenge.compatible() { fail .WrongVersion }
-    receive_frame(mut stream, limit)?
+    plasmaflow.network.answer(mut stream, limit, registry,
+        { mut peer, bytes, budget => try send(mut peer, bytes, budget) },
+        { mut peer, packet, budget => try receive(mut peer, packet, budget) })?
 }

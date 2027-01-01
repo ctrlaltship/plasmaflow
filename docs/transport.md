@@ -2,16 +2,18 @@
 
 [Protocol](protocol.md) · [SDK](sdk.md) · [Remote worker](agent.md) · [Live contract](../integration/transport)
 
-The [transport package](../packages/transport) implements one authenticated RPC over a pair of finite byte streams. The [loopback adapter](../adapters/transport) owns real TCP sockets. A remote control call enters the same `plasmaflow.api.Gateway` service as a local call. A worker enters `plasmaflow.transport.Workers.dispatch` with an authenticated numeric identity and an opaque UTF-8 payload.
+The [transport package](../packages/transport) implements one authenticated RPC over a pair of finite byte streams. The [network package](../adapters/network) owns connection deadlines, readiness, admission and the exchange of authenticated messages. The [loopback adapter](../adapters/transport) restricts TCP to a local address and owns the byte stream. A remote control call enters the same `plasmaflow.api.Gateway` service as a local call. A worker enters `plasmaflow.transport.Workers.dispatch` with an authenticated numeric identity and an opaque UTF-8 payload.
 
 ## Run the checks
 
 ```sh
-blood test packages/transport adapters/transport --engine vm --frozen
-blood test packages/transport adapters/transport --engine native --release --frozen
+blood test packages/transport adapters/network adapters/transport --engine vm --frozen
+blood test packages/transport adapters/network adapters/transport --engine native --release --frozen
 blood run transportcheck.main --release --frozen
 blood bench integration/transport --frozen --samples 21 --warmup-ms 100 --min-ms 200
 ```
+
+The [failure tests](../adapters/network/exchange_tests.blood) check all four methods at each of the four I/O boundaries with three errors. They count attempted operations and check that loss after a request write cannot cause a retry. The [frame tests](../adapters/network/packet_tests.blood) split fixed messages and prefixes at every byte and include a header coalesced with the body.
 
 The executable binds a kernel-assigned port on IPv4 loopback. Scoped client tasks receive fresh credentials through a bounded channel. The server owns the listener, memory journal, timed gateway and a worker probe. The exercise covers duplicate start and cancellation, pause and resume, an out-of-scope program, unauthorized inbox writes, forged reviewer and author names, a valid publication, stale commands, a stalled peer, incompatible versions, a wrong secret, a 256 KiB worker message, oversized requests and replies, a pre-cancelled listener, shutdown while reading a request and graceful drain of an admitted call. An unresolved provider operation survives the listener lifetime and completes under the [recovery contract](../integration/recovery).
 
