@@ -28,6 +28,8 @@ plasmaflow.coordination.bench_grants_256	192
 plasmaflow.coordination.bench_pool_96	288
 plasmaflow.dispatch.bench_registered_locks_256	384
 plasmaflow.dispatch.bench_registered_tasks_64	3
+plasmaflow.engine.bench_confirm_64k	9
+plasmaflow.engine.bench_confirm_small	9
 plasmaflow.extensions.bench_claim_release_64	385
 plasmaflow.extensions.bench_compare_256	768
 plasmaflow.inbox.measure.bench_inbox_match_1024	45

@@ -1,0 +1,49 @@
+namespace plasmaflow.engine
+
+priv const LARGE_INPUT_BYTES: u64 = 65536
+
+priv fn large_argument() -> str {
+    // Two quotes enclose the ASCII body in the encoded argument.
+    std.json.encode(std.text.repeat("x", LARGE_INPUT_BYTES - 2))
+}
+
+priv fn lookup_step(move input: str) -> plasmaflow.definition.Step {
+    .{ name: "lookup", action: .Call(.{ name: "read", input, recovery: .Reconcile }) }
+}
+
+priv fn awaiting_lookup(move input: str) -> Run fails { Error } {
+    let run = Run.admitted(1, 1, .{})
+    errdefer run.close()
+    let event = Event.Propose(.Request(lookup_step(move input)))
+    let update = run.prepare(run.fence(), 0, move event)?
+    let target = update.target()
+    run.restore(move update, target)?
+    move run
+}
+
+priv fn confirm_lookup(run: Run, identity: plasmaflow.activation.Identity) -> Update fails { Error } {
+    run.prepare(run.fence(), 1, .Observe { identity, outcome: .Confirmed("true") })?
+}
+
+/// The provider returns a fixed Boolean. Only the size of the original
+/// request varies. Preparation must leave the live call untouched.
+priv fn measure_confirmation(mut b: std.perf.Bencher, move input: str) -> u64 {
+    let .Ok(run) = try awaiting_lookup(move input) else { return 0 }
+    defer run.close()
+    let .Ok(identity) = try identity_for(run) else { return 0 }
+    let sum = 0u64
+    while b.step() {
+        let .Ok(update) = try confirm_lookup(run, identity) else { return 0 }
+        if update.wake_at() != .Some(0) { return 0 }
+        sum = sum.wrapping_add(update.target().revision.black_box())
+    }
+    sum
+}
+
+pub fn bench_confirm_small(mut b: std.perf.Bencher) -> u64 {
+    measure_confirmation(mut b, "1")
+}
+
+pub fn bench_confirm_64k(mut b: std.perf.Bencher) -> u64 {
+    measure_confirmation(mut b, large_argument())
+}

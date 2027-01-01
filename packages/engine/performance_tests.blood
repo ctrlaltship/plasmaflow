@@ -1,0 +1,19 @@
+namespace plasmaflow.engine
+
+test "a confirmed lookup retains the exact request until its commit is installed" {
+    let expected = lookup_step(large_argument())
+    let .Call(op) = expected.action else { assert false; return }
+    assert op.input.len() == LARGE_INPUT_BYTES
+    let run = awaiting_lookup(op.input.clone())?
+    defer run.close()
+    let base = run.fence()
+    let identity = identity_for(run)?
+    let confirmed = confirm_lookup(run, identity)?
+    let target = confirmed.target()
+    assert target.revision == base.revision + 1 && confirmed.wake_at() == .Some(0)
+    assert run.fence() == base && run.completed_steps() == 0 && identity_for(run)? == identity
+    run.restore(move confirmed, target)?
+    assert run.completed_steps() == 1 && run.pending().is_none()
+    let assert .Some(entry) = run.history().at(0)
+    assert entry.step == expected && entry.result == .Value("true")
+}
