@@ -1,0 +1,33 @@
+namespace plasmaflow
+
+/// A scope owns separate sequences for step and child names. Keep the
+/// first counter inline so a one-name loop never needs a hash table.
+priv struct Occurrences {
+    priv first: str = "",
+    priv next: u64 = 0,
+    priv others: Map<str, u64>,
+}
+
+priv fn new_occurrences() -> Occurrences { Occurrences { others: Map.new() } }
+
+priv fn next_occurrence(mut counts: Occurrences, name: str) -> u64 {
+    if counts.next == 0 { counts.first = name.clone() }
+    if counts.first == name {
+        let ordinal = counts.next
+        counts.next += 1
+        return ordinal
+    }
+    let index = counts.others.ensure_str(name, 0)
+    let ordinal = 0u64
+    counts.others.with_value_mut(index, { mut count =>
+        ordinal = count
+        count += 1
+    })
+    ordinal
+}
+
+priv fn clear_occurrences(mut counts: Occurrences) {
+    counts.first = ""
+    counts.next = 0
+    counts.others.clear()
+}

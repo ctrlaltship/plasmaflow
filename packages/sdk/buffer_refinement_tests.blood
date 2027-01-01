@@ -104,6 +104,10 @@ impl verify.Snapshot<bool> for ReuseSut {
     fn restore(mut sut: Self, move _saved: bool) { sut.decisions = [] }
 }
 
+priv fn empty(counts: Occurrences) -> bool {
+    counts.next == 0 && counts.first.is_empty() && counts.others.is_empty()
+}
+
 impl verify.Sut<bool, ReplayPair> for ReuseSut {
     fn reset(mut sut: Self) { sut.decisions = [] }
 
@@ -113,7 +117,7 @@ impl verify.Sut<bool, ReplayPair> for ReuseSut {
         if sut.leak == .Step && pair.first == .Swallowed { let _ = next_occurrence(mut buffers.steps, "check") }
         if sut.leak == .Scope && pair.first == .NextScope { let _ = next_occurrence(mut buffers.children, "group") }
         let second = evaluate_case(mut buffers, pair.second)
-        if !buffers.steps.is_empty() || !buffers.children.is_empty() { fail verify.Refused {} }
+        if !empty(buffers.steps) || !empty(buffers.children) { fail verify.Refused {} }
         sut.decisions = [move first, move second]
     }
 

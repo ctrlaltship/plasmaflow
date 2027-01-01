@@ -12,16 +12,6 @@ priv fn root_location() -> Location {
     Location { path: "", depth: 0, counters: ReplayBuffers.new() }
 }
 
-priv fn next_occurrence(mut counts: Map<str, u64>, name: str) -> u64 {
-    let index = counts.ensure_str(name, 0)
-    let occurrence: u64 = 0
-    counts.with_value_mut(index, { mut count =>
-        occurrence = count
-        count += 1
-    })
-    occurrence
-}
-
 priv fn consume(mut ctx: Context, move step: plasmaflow.definition.Step)
     -> view plasmaflow.definition.Reply from { ctx } fails { Exit } {
     step.occurrence = next_occurrence(mut ctx.location.counters.steps, step.name)
