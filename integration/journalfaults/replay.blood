@@ -1,14 +1,21 @@
 namespace journalfaults
 
-/// Capture complete streams that fit in a single page each. Volatile sessions
-/// and permissions never cross a restart boundary.
+/// A stale epoch can have the right revision. Require the exact reported
+/// head before using these records to reconstruct the next store.
+priv fn matches_head(run: u64, head: plasmaflow.types.Fence, page: Vec<plasmaflow.store.Record>) -> bool {
+    if head.run != run || page.is_empty() || page.len() != head.revision { return false }
+    page[page.len() - 1].committed == head
+}
+
+/// Capture quiescent streams that fit in a single page each. Volatile
+/// sessions and permissions never cross a restart boundary.
 pub fn freeze(streams: Vec<u64>) -> Vec<plasmaflow.store.Record>
     needs { plasmaflow.store.Journal } fails { plasmaflow.store.Fault } {
     let rows: Vec<plasmaflow.store.Record> = []
     for id in streams {
         let .Some(head) = plasmaflow.store.Journal.head(id)? else { continue }
         let page = plasmaflow.store.Journal.page(id, 0)?
-        if head.revision != page.len() { fail .InvalidData }
+        if !matches_head(id, head, page) { fail .InvalidData }
         if rows.is_empty() {
             rows = move page
             continue
@@ -29,4 +36,20 @@ pub fn thaw(rows: Vec<plasmaflow.store.Record>) needs { plasmaflow.store.Journal
         let commit = plasmaflow.store.Journal.append(change, row.prior.revision == 0)?
         if commit != .Fresh(row.committed) { fail .InvalidData }
     }
+}
+
+test "a journal snapshot requires the exact terminal fence of the requested stream" {
+    let origin = plasmaflow.types.Fence { run: 1, program: 8 }
+    let opened = plasmaflow.types.Fence { revision: 1, ..origin }
+    let transferred = plasmaflow.types.Fence { revision: 2, epoch: 1, ..origin }
+    let rows: Vec<plasmaflow.store.Record> = [
+        .{ prior: origin, committed: opened, command: 1, event: "open", wake_at: .Some(20) },
+        .{ prior: opened, committed: transferred, command: 2, event: "transfer", wake_at: .Some(20) },
+    ]
+    assert matches_head(1, transferred, rows)
+    assert !matches_head(1, .{ epoch: 0, ..transferred }, rows)
+    assert !matches_head(1, .{ program: 9, ..transferred }, rows)
+    assert !matches_head(2, transferred, rows)
+    assert !matches_head(1, transferred, rows.slice(0, 1))
+    assert !matches_head(1, origin, [])
 }
