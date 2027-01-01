@@ -26,7 +26,7 @@ priv fn finish_wait(move step: plasmaflow.definition.Step, move update: plasmafl
     let change = if update.reply() is .Some(reply) {
         record(move step, .Value(std.json.encode(reply.to_owned())), .Ready)
     } else {
-        Change { phase: .Waiting(move step) }
+        enter(.Waiting(move step))
     }
     change.inbox = .Some(move update)
     move change
@@ -45,5 +45,5 @@ priv fn inbox_event(run: Run, at: u64, move event: plasmaflow.inbox.Event) -> Ch
         return finish_wait(step.clone(), move update)
     }
     if update.reply().is_some() { fail .InvalidCommit }
-    Change { phase: run.phase.clone(), inbox: .Some(move update) }
+    Change { replacement: .None, inbox: .Some(move update) }
 }

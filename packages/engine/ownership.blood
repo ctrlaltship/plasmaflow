@@ -53,7 +53,7 @@ priv fn availability(phase: Phase, state: plasmaflow.leases.State, due: Option<u
 }
 
 priv fn next_deferral(run: Run, change: Change) -> Option<plasmaflow.operations.Wait> {
-    let .Calling { identity, .. } = change.phase else { return .None }
+    let .Calling { identity, .. } = phase_after(run, change) else { return .None }
     if change.dispatch { return .None }
     if change.operation is .Some(update) { return run.operations.waiting_after(identity, update) }
     run.operations.waiting(identity)

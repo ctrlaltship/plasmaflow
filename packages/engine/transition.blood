@@ -18,13 +18,25 @@ pub enum Event {
 }
 
 priv struct Change {
-    priv phase: Phase,
+    // None keeps the phase owned by the run, including its pending request.
+    priv replacement: Option<Phase>,
     priv append: Option<plasmaflow.history.Entry> = .None,
     priv dispatch: bool = false,
     priv branch: Option<Branch> = .None,
     priv operation: Option<plasmaflow.operations.Update> = .None,
     priv parallel: Option<plasmaflow.parallel.Update> = .None,
     priv inbox: Option<plasmaflow.inbox.Update> = .None,
+}
+
+priv fn enter(move phase: Phase) -> Change {
+    Change { replacement: .Some(move phase) }
+}
+
+/// The candidate may inspect the existing phase but cannot hold a borrow
+/// across journal I/O. Installation checks the base fence before using it.
+priv fn phase_after(run: Run, change: Change) -> view Phase from { run, change } {
+    if change.replacement is .Some(next) { return next }
+    run.phase
 }
 
 /// A candidate owns the change only. It never clones the history or borrows the run.
@@ -40,7 +52,7 @@ pub struct Update {
 
 priv fn record(move step: plasmaflow.definition.Step, move result: plasmaflow.definition.Reply,
     move phase: Phase) -> Change {
-    Change { phase, append: .Some(.{ step, result }) }
+    Change { replacement: .Some(move phase), append: .Some(.{ step, result }) }
 }
 
 pub fn Update.target(update: Update) -> plasmaflow.types.Fence { update.target }
@@ -70,17 +82,17 @@ priv fn immediate_work(run: Run, change: Change, distributed: bool) -> bool {
         run.group.wake() || (distributed && run.group.active_count() > 0)
     }
     if ready { return true }
-    if !run.coordinated || !(change.phase is .Finishing(_)) { return false }
+    if !run.coordinated || !(phase_after(run, change) is .Finishing(_)) { return false }
     if change.parallel is .Some(next) { next.drained() } else { run.group.drained() }
 }
 
 priv fn step_due(run: Run, change: Change, deferral: Option<plasmaflow.operations.Wait>) -> Option<u64> {
-    if change.phase is .Waiting(_) {
+    if phase_after(run, change) is .Waiting(_) {
         if change.inbox is .Some(delivery) { return delivery.deadline() }
         return run.inbox.deadline()
     }
     if deferral is .Some(wait) { return wait.wake_at() }
-    wake_time(change.phase)
+    wake_time(phase_after(run, change))
 }
 
 /// A pause or a runnable task can temporarily hide the step's deadline.
@@ -93,7 +105,7 @@ priv fn next_wake(run: Run, change: Change, owner: plasmaflow.leases.State, paus
     if due is .Some(at) && !plasmaflow.store.valid_time_ms(at) { fail .DeadlineOverflow }
     if paused { return .None }
     let queue: Option<u64> = if immediate_work(run, change, distributed) { .Some(0) } else { due }
-    availability(change.phase, owner, queue, distributed && deferral.is_none())
+    availability(phase_after(run, change), owner, queue, distributed && deferral.is_none())
 }
 
 priv fn wake_time(phase: Phase) -> Option<u64> {
@@ -127,7 +139,7 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
         .Wake => wake(run, target, at)?,
         .Handoff | .Lease(_) => {
             if terminal(run.phase) { fail .WrongState }
-            Change { phase: run.phase.clone() }
+            Change { replacement: .None }
         },
     }
     finish_transition(run, target, mut change)?
@@ -145,37 +157,41 @@ priv fn propose(run: Run, target: plasmaflow.types.Fence, at: u64, move decision
         fail .InvalidStep
     }
     match move decision {
-        .Fail(failure) => Change { phase: .Finishing(.Failed(move failure)) },
+        .Fail(failure) => enter(.Finishing(.Failed(move failure))),
         .Request(step) => schedule(run, target, move step, at)?,
-        .Return(value) => Change { phase: .Finishing(.Complete(move value)) },
-        .Complete => Change { phase: .Finishing(.Complete("null")) },
-        .Reject(reason) => Change { phase: .Finishing(.Rejected(reason)) },
+        .Return(value) => enter(.Finishing(.Complete(move value))),
+        .Complete => enter(.Finishing(.Complete("null"))),
+        .Reject(reason) => enter(.Finishing(.Rejected(reason))),
     }
 }
 
 priv fn install(mut run: Run, move update: Update) fails { Error } {
     if run.fence != update.base { fail .InvalidCommit }
     retain_cause(mut run, update.change)
-    let Change { phase, append, operation, parallel, inbox, dispatch, branch } = move update.change
+    let Change { replacement, append, operation, parallel, inbox, dispatch, branch } = move update.change
     if move branch is .Some(link) { install_branch(mut run, move link)? }
     if move parallel is .Some(group) {
         run.group.apply(move group) catch { _ => fail .InvalidCommit }
     }
-    if phase is .Coordinating(_) { run.coordinated = true }
     if move inbox is .Some(delivery) {
         run.inbox.apply(move delivery) catch { _ => fail .InvalidCommit }
     }
     if move operation is .Some(prepared) { run.operations.apply(move prepared) }
-    if !(phase is .Calling { .. }) && run.phase is .Calling { identity, .. } {
-        run.operations.clear_wait(identity)
-    }
+    if move replacement is .Some(next) { install_phase(mut run, move next) }
     if move append is .Some(entry) { run.history.append(move entry) }
     if dispatch { run.dispatch_revision = update.target.revision }
     run.distributed = update.distributed
     run.paused = update.paused
     run.authority = update.authority
     run.fence = update.target
-    run.phase = move phase
+}
+
+priv fn install_phase(mut run: Run, move next: Phase) {
+    if next is .Coordinating(_) { run.coordinated = true }
+    if !(next is .Calling { .. }) && run.phase is .Calling { identity, .. } {
+        run.operations.clear_wait(identity)
+    }
+    run.phase = move next
 }
 
 /// Replay deliberately has no code path returning a permit.

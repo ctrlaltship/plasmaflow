@@ -39,7 +39,7 @@ priv fn operation_change(run: Run, at: u64, move request: plasmaflow.operations.
         reason => fail .Operation(reason),
     }
     let dispatch = prepared.resumes()
-    Change { phase: run.phase.clone(), dispatch, operation: .Some(move prepared) }
+    Change { replacement: .None, dispatch, operation: .Some(move prepared) }
 }
 
 /// Reissuing a deferred invocation preserves its operation identity but

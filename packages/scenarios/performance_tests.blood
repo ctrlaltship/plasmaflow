@@ -1,11 +1,24 @@
 namespace plasmaflow.scenarios
 
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn checked_claim(run: plasmaflow.engine.Run, id: u64) -> plasmaflow.engine.Update fails { plasmaflow.engine.Error } {
+    prepare_claim(run, id)?
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn preserve_batch(mut run: plasmaflow.engine.Run, move event: plasmaflow.engine.Event)
+    fails { plasmaflow.engine.Error } {
+    let candidate = run.prepare(run.fence(), 1, move event)?
+    let target = candidate.target()
+    run.restore(move candidate, target)?
+}
+
 test "the claim workload stages the first member without advancing the batch" {
     let run = parked_batch()?
     defer run.close()
     let initial = run.fence()
     let .Some(id) = run.next_claim() else { assert false; return }
-    let proposed = prepare_claim(run, id)?
+    let proposed = checked_claim(run, id)?
     let target = proposed.target()
     assert target.revision == initial.revision + 1 && proposed.wake_at() == .Some(0)
     assert run.next_claim() == .Some(id) && run.fence() == initial
@@ -13,4 +26,41 @@ test "the claim workload stages the first member without advancing the batch" {
     run.restore(move proposed, target)?
     assert run.next_claim() != .Some(id) && run.claim_ids().len() == 1
     assert run.wake_at() == .Some(0) && run.completed_steps() == 0
+}
+
+test "a paused batch retains its work but rejects the pre-pause claim after transfer" {
+    let run = parked_batch()?
+    defer run.close()
+    let .Some(id) = run.next_claim() else { assert false; return }
+    let stale = checked_claim(run, id)?
+    let target = stale.target()
+    preserve_batch(mut run, .Control(.Pause))?
+    assert run.paused() && run.wake_at().is_none() && run.next_claim().is_none()
+    preserve_batch(mut run, .Handoff)?
+    assert run.paused() && run.wake_at().is_none() && run.fence().epoch == 1
+    preserve_batch(mut run, .Control(.Resume))?
+    let resumed = run.fence()
+    assert (try run.restore(move stale, target)) is .Err(.InvalidCommit)
+    assert run.fence() == resumed && run.next_claim() == .Some(id)
+    assert run.active_tasks() == BATCH_WIDTH && run.wake_at() == .Some(0)
+}
+
+test "a preserved phase can finish cancellation when its last live claim settles" {
+    let run = parked_batch()?
+    defer run.close()
+    let .Some(id) = run.next_claim() else { assert false; return }
+    let claim = checked_claim(run, id)?
+    let granted = claim.target()
+    run.restore(move claim, granted)?
+    let .Some(identity) = run.task_identity(id) else { assert false; return }
+    let cancel = run.prepare(granted, 2, .Control(.Cancel))?
+    let stopping = cancel.target()
+    run.restore(move cancel, stopping)?
+    assert run.status() == .Cancelling && run.claim_ids().len() == 1
+    assert run.owns_task(identity) && run.next_claim().is_none()
+    let settled = run.prepare(stopping, 3, .Observe { identity, outcome: .FencedAbsent })?
+    let closed = settled.target()
+    run.restore(move settled, closed)?
+    assert run.status() == .Cancelled && run.wake_at().is_none()
+    assert run.active_tasks() == 0 && run.claim_ids().len() == 0 && run.completed_steps() == 0
 }

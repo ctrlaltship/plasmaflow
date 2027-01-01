@@ -63,7 +63,7 @@ priv fn retain_cause(mut run: Run, change: Change) {
     let .Call(operation) = step.action else { return }
     if operation.settles() { return }
     let unhandled = change.append is .Some(entry) && entry.result is .Failed(_)
-    if unhandled || change.phase is .Terminal(.Failed(_)) | .Finishing(.Failed(_)) {
+    if unhandled || phase_after(run, change) is .Terminal(.Failed(_)) | .Finishing(.Failed(_)) {
         run.lineage.cause = .Some(.{ step: step.clone(), identity })
     }
 }
@@ -87,7 +87,7 @@ priv fn reattempt(run: Run, at: u64, move link: Branch) -> Change fails { Error 
     let .Some(cause) = run.lineage.cause else { fail .WrongState }
     if cause.identity.attempt == std.u32.MAX { fail .StepLimit }
     Change {
-        phase: .Retrying { step: cause.step.clone(), identity: cause.identity, due_ms: at },
+        replacement: .Some(.Retrying { step: cause.step.clone(), identity: cause.identity, due_ms: at }),
         branch: .Some(move link),
     }
 }

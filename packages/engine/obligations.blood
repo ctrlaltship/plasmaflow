@@ -32,7 +32,7 @@ priv fn request_for(bytes: str) -> plasmaflow.interrun.Request fails { Error } {
 priv fn coordinate(move step: plasmaflow.definition.Step) -> Change fails { Error } {
     let .Coordinate(request) = step.action else { fail .InvalidStep }
     let _ = request_for(request)?
-    Change { phase: .Coordinating(move step) }
+    enter(.Coordinating(move step))
 }
 
 priv fn coordinate_result(run: Run, move encoded: str) -> Change fails { Error } {
@@ -49,7 +49,7 @@ priv fn coordinate_result(run: Run, move encoded: str) -> Change fails { Error }
 priv fn closed(run: Run) -> Change fails { Error } {
     if run.closing().is_none() { fail .WrongState }
     let .Finishing(end) = run.phase else { fail .WrongState }
-    Change { phase: .Terminal(end.clone()) }
+    enter(.Terminal(end.clone()))
 }
 
 priv fn withdraw(phase: Phase) -> bool {
@@ -63,11 +63,12 @@ priv fn withdraw(phase: Phase) -> bool {
 /// A returned result remains private until every claim and owned child has
 /// settled. Cancellation can withdraw queued work, never an issued permission.
 priv fn finish_transition(run: Run, target: plasmaflow.types.Fence, mut change: Change) fails { Error } {
-    if withdraw(change.phase) && !run.group.drained() && !run.group.cancelled() {
+    if withdraw(phase_after(run, change)) && !run.group.drained() && !run.group.cancelled() {
         if change.parallel.is_some() { fail .InvalidCommit }
         change.parallel = .Some(prepare_group(run, target, .Cancel)?)
     }
-    if run.coordinated || !(change.phase is .Finishing(_)) { return }
+    if run.coordinated { return }
+    let .Finishing(end) = phase_after(run, change) else { return }
     let drained = if change.parallel is .Some(next) { next.drained() } else { run.group.drained() }
-    if drained && change.phase is .Finishing(end) { change.phase = .Terminal(end.clone()) }
+    if drained { change.replacement = .Some(.Terminal(end.clone())) }
 }

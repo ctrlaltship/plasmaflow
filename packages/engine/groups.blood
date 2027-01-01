@@ -55,7 +55,7 @@ priv fn group_result(move step: plasmaflow.definition.Step, move update: plasmaf
     let change = if update.answer() is .Some(reply) {
         record(move step, .Value(std.json.encode(reply)), .Ready)
     } else {
-        Change { phase: .Group(move step) }
+        enter(.Group(move step))
     }
     change.parallel = .Some(move update)
     move change
@@ -69,7 +69,7 @@ priv fn group_event(run: Run, target: plasmaflow.types.Fence, move request: plas
         return group_result(step.clone(), prepare_group(run, target, .Drive)?)
     }
     let update = prepare_group(run, target, move request)?
-    Change { phase: run.phase.clone(), parallel: .Some(move update) }
+    Change { replacement: .None, parallel: .Some(move update) }
 }
 
 priv fn observe_task(run: Run, target: plasmaflow.types.Fence, identity: plasmaflow.activation.Identity,
@@ -81,7 +81,7 @@ priv fn observe_task(run: Run, target: plasmaflow.types.Fence, identity: plasmaf
     let outcome: plasmaflow.parallel.Outcome = match move evidence {
         .Confirmed(value) => .Value(move value),
         .Failed(cause) => .Failed { reason: move cause.reason, partial: move cause.partial },
-        .Inconclusive => return Change { phase: run.phase.clone() },
+        .Inconclusive => return Change { replacement: .None },
         .FencedAbsent => if task.cancelling { .Stopped(.None) } else {
             .Failed { reason: "fenced absence", partial: .None }
         },

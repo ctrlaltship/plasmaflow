@@ -1,7 +1,7 @@
 namespace plasmaflow.engine
 
 priv fn authorize(move step: plasmaflow.definition.Step, identity: plasmaflow.activation.Identity) -> Change {
-    Change { phase: .Calling { step, identity, cancelling: false }, dispatch: true }
+    Change { replacement: .Some(.Calling { step, identity, cancelling: false }), dispatch: true }
 }
 
 priv fn identity_for(run: Run) -> plasmaflow.activation.Identity fails { Error } {
@@ -45,9 +45,9 @@ priv fn observe(run: Run, target: plasmaflow.types.Fence, at: u64,
     let policy = plasmaflow.effects.Policy { cancelling, retry_available: identity.attempt < limit }
     let decision = plasmaflow.effects.resolve(evidence(outcome), policy)
     match decision {
-        .Wait => Change { phase: run.phase.clone() },
+        .Wait => Change { replacement: .None },
         .Retry => retry_or_wait(run, target, at, operation.retry, limit)?,
-        .Cancel => Change { phase: .Finishing(.Cancelled) },
+        .Cancel => enter(.Finishing(.Cancelled)),
         .Exhausted => exhausted(step, identity.step, operation.settles(), move outcome),
         .Complete | .CancelWithReceipt => {
             let .Confirmed(value) = move outcome else { fail .WrongState }
@@ -73,7 +73,7 @@ priv fn exhausted(step: plasmaflow.definition.Step, ordinal: u64, settles: bool,
     let cause = plasmaflow.definition.Cause { disposition: .Exhausted, reason: "fenced absence" }
     if settles { return record_failure(step, ordinal, move cause, false) }
     let failure = plasmaflow.definition.Failure { ordinal, address: step.address(), cause }
-    Change { phase: .Finishing(.Failed(move failure)) }
+    enter(.Finishing(.Failed(move failure)))
 }
 
 priv fn retry_or_wait(run: Run, target: plasmaflow.types.Fence, at: u64,
@@ -92,7 +92,7 @@ priv fn retry_or_wait(run: Run, target: plasmaflow.types.Fence, at: u64,
         due_ms = due
     }
     if run.paused || retry_policy.is_some() {
-        return Change { phase: .Retrying { step: step.clone(), identity, due_ms } }
+        return enter(.Retrying { step: step.clone(), identity, due_ms })
     }
     retry(step.clone(), identity, target)
 }
