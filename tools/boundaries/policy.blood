@@ -797,6 +797,7 @@ priv fn policy() -> Vec<Rule> {
                 "coordinationcheck",
                 "dispatchcheck",
                 "fanoutcheck",
+                "journalfaults",
                 "lineagecheck",
                 "operationcheck",
                 "plasmaflow.store",
@@ -807,6 +808,7 @@ priv fn policy() -> Vec<Rule> {
                 "settlementcheck",
                 "supervisioncheck",
             ],
+            test_deps: ["plasmaflow.memory", "verify"],
         },
         .{
             name: "memorycheck",

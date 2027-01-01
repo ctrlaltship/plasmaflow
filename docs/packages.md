@@ -114,7 +114,7 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`performance`](../benchmarks/package.blood) | Decision, allocation and replay workloads | None |
 | [`boundaries`](../tools/boundaries/package.blood) | Compare package manifests and compiler edges with the reviewed policy | Process, Fs, Stdio |
 | [`measure`](../tools/measure/package.blood) | Time checks, proofs and tests with cached verdicts disabled | Env, Process, Stdio |
-| [`profiles`](../integration/profiles/package.blood) | Run the shared behavior suite with disjoint journal namespaces | None |
+| [`profiles`](../integration/profiles/package.blood) | Run the shared behavior suite and [store refinement](store-refinement.md) in disjoint journal namespaces | None |
 | [`recovery`](../integration/recovery/package.blood) | Replace an owner during a call, timer and signal | None |
 | [`journalfaults`](../integration/journalfaults/package.blood) | Interrupt a real journal before or after a write, or race a competing writer | None |
 | [`catalogcheck`](../integration/catalog/package.blood) | Restore admission pins, recover approved requests and enforce hosted grants | None |

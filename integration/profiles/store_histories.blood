@@ -1,0 +1,66 @@
+namespace profiles
+
+@derive(Copy, Eq)
+priv enum Connection { Initial, Reopened }
+
+/// Retry exactly one fresh command on the second connection. The other
+/// contender keeps the original fence, whichever writer won.
+priv fn history(winner: Writer, cut: Command, delivery: Delivery) -> Vec<Call> {
+    let loser = if winner == .Transfer { Writer.Defer } else { Writer.Transfer }
+    let commands: Vec<Command> = [
+        .Missing, .Open, .Race(winner), .Race(loser), .WrongProgram, .ChangedWake, .Close,
+        .Race(winner), .Open,
+    ]
+    let calls: Vec<Call> = []
+    let interrupted = false
+    for command in commands {
+        if command == cut && !interrupted {
+            calls.push(.{ command, delivery })
+            calls.push(.{ command: .Reopen })
+            interrupted = true
+        }
+        calls.push(.{ command })
+    }
+    move calls
+}
+
+priv fn histories() -> Vec<Vec<Call>> {
+    let traces: Vec<Vec<Call>> = []
+    for winner in Writer.values() {
+        for cut in [Command.Open, .Race(winner), .Close] {
+            for delivery in Delivery.values() { traces.push(history(winner, cut, delivery)) }
+        }
+    }
+    move traces
+}
+
+priv fn check_call(run: u64, prior: Prefix, call: Call, expected: Decision)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let reply = issue(run, prior, call)
+    let actual = observe_store(run, reply) catch {
+        error => fail Failure { rule: "store $run read failed after $call ($error)" },
+    }
+    if disagreement(run, expected, actual) is .Some(field) {
+        fail Failure { rule: "store $run disagrees on $field after $call" }
+    }
+}
+
+/// Recompute the expected prefix from the trace. No observed row, reply or
+/// volatile adapter state is carried into the second half of a contract.
+priv fn check_store(base: u64, connection: Connection)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let run = base
+    for trace in histories() {
+        run += 1
+        let prefix = Prefix.Empty
+        let phase = Connection.Initial
+        for call in trace {
+            if call.command == .Reopen { phase = .Reopened }
+            let .Some(expected) = decide(run, prefix, call) else {
+                fail Failure { rule: "illegal store trace for $run at $call" }
+            }
+            if phase == connection { check_call(run, prefix, call, expected)? }
+            prefix = expected.prefix
+        }
+    }
+}

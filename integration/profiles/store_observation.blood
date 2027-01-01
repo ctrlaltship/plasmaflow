@@ -1,0 +1,101 @@
+namespace profiles
+
+/// Both contenders use the same pre-read fence, even when the other has
+/// already committed. A retry preserves the original bytes and preconditions.
+priv fn request(run: u64, prefix: Prefix, command: Command) -> Option<plasmaflow.store.Change> {
+    let origin = fence(run, .Empty)
+    let opened = fence(run, .Open)
+    match command {
+        .Missing | .Open | .ChangedWake => .Some(.{
+            expected: origin, command: OPEN_KEY, event: "open",
+            wake_at: .Some(if command == .ChangedWake { LATER_WAKE } else { INITIAL_WAKE }),
+        }),
+        .Race(.Defer) => .Some(.{
+            expected: opened, command: DEFER_KEY, event: "defer", wake_at: .Some(LATER_WAKE),
+        }),
+        .Race(.Transfer) => .Some(.{
+            expected: opened, command: TRANSFER_KEY, event: "transfer", wake_at: .Some(INITIAL_WAKE), replace_worker: true,
+        }),
+        .WrongProgram => .Some(.{
+            expected: .{ program: origin.program + 1, ..fence(run, prefix) }, command: CLOSE_KEY, event: "close",
+        }),
+        .Close => {
+            let from = if prefix is .Closed(writer) { Prefix.Won(writer) } else { prefix }
+            .Some(.{ expected: fence(run, from), command: CLOSE_KEY, event: "close" })
+        },
+        .Reopen => .None,
+    }
+}
+
+priv fn submit(change: plasmaflow.store.Change, create: bool, delivery: Delivery) -> plasmaflow.store.Commit
+    needs { plasmaflow.store.Journal } fails { plasmaflow.store.Fault } {
+    if delivery == .Normal { return plasmaflow.store.Journal.append(change, create)? }
+    let point = if delivery == .Before { journalfaults.Point.Before } else { journalfaults.Point.After }
+    provide { journalfaults.Interrupt(.Run(change.expected.run), move point) } {
+        plasmaflow.store.Journal.append(change, create)?
+    }
+}
+
+priv fn issue(run: u64, prior: Prefix, call: Call) -> Reply needs { plasmaflow.store.Journal } {
+    let .Some(change) = request(run, prior, call.command) else { return .Reopened }
+    let outcome = try submit(change, call.command == .Open, call.delivery)
+    match outcome {
+        .Ok(reply) => .Commit(reply),
+        .Err(error) => .Fault(error),
+    }
+}
+
+priv struct Observation {
+    priv reply: Reply,
+    priv head: Option<plasmaflow.types.Fence>,
+    priv page: Vec<plasmaflow.store.Record>,
+    priv lookups: Vec<Option<plasmaflow.store.Record>>,
+    priv due: Vec<plasmaflow.store.Due>,
+    priv boundary: bool,
+}
+
+/// An isolated program has at most one eligible run. Check the deadline
+/// on both sides, then consume its exact cursor without seeing it again.
+priv fn visible_once(program: u64, row: plasmaflow.store.Due) -> bool
+    needs { plasmaflow.store.Queue } fails { plasmaflow.store.Fault } {
+    if row.at_ms == 0 { return false }
+    if !plasmaflow.store.Queue.due(program, row.at_ms - 1, 1)?.is_empty() { return false }
+    if plasmaflow.store.Queue.due(program, row.at_ms, 1)? != [row] { return false }
+    plasmaflow.store.Queue.after(program, std.i64.MAX.to_u64(), .Some(row), 1)?.is_empty()
+}
+
+priv fn observe_store(run: u64, reply: Reply) -> Observation
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { plasmaflow.store.Fault } {
+    let head = plasmaflow.store.Journal.head(run)?
+    let page = plasmaflow.store.Journal.page(run, 0)?
+    let lookups: Vec<Option<plasmaflow.store.Record>> = []
+    for key in OPEN_KEY..=CLOSE_KEY { lookups.push(plasmaflow.store.Journal.lookup(run, key)?) }
+    let program = fence(run, .Empty).program
+    let due = plasmaflow.store.Queue.due(program, std.i64.MAX.to_u64(), 2)?
+    let boundary = due.is_empty() || visible_once(program, due[0])?
+    .{ reply, head, page, lookups, due, boundary }
+}
+
+priv fn keyed(rows: Vec<plasmaflow.store.Record>, key: u64) -> Option<plasmaflow.store.Record> {
+    for row in rows {
+        if row.command == key { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn disagreement(run: u64, expected: Decision, actual: Observation) -> Option<str> {
+    if actual.reply != expected.reply { return .Some("commit reply") }
+    let head: Option<plasmaflow.types.Fence> = if expected.prefix == .Empty { .None } else { .Some(fence(run, expected.prefix)) }
+    if actual.head != head { return .Some("head") }
+    let rows = prefix_rows(run, expected.prefix)
+    if actual.page != rows { return .Some("journal prefix") }
+    if actual.lookups.len() != CLOSE_KEY - OPEN_KEY + 1 { return .Some("receipt count") }
+    for key in OPEN_KEY..=CLOSE_KEY {
+        if actual.lookups[key - OPEN_KEY] != keyed(rows, key) { return .Some("receipt lookup") }
+    }
+    let due: Vec<plasmaflow.store.Due> = []
+    if registration(run, expected.prefix) is .Some(row) { due.push(row) }
+    if actual.due != due { return .Some("wake registration") }
+    if !actual.boundary { return .Some("queue boundary") }
+    .None
+}

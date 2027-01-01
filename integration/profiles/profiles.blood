@@ -10,15 +10,17 @@ priv const DISPATCH_OFFSET: u64 = 8001
 priv struct Namespaces {
     priv relations: u64,
     priv supervision: u64,
+    priv store: u64,
 }
 
 priv fn namespaces(base: u64) -> Namespaces fails { Failure } {
-    if base > std.i64.MAX.to_u64() - 3 * RANGE_SIZE { fail Failure { rule: "invalid profile namespace" } }
-    .{ relations: base + RANGE_SIZE, supervision: base + 2 * RANGE_SIZE }
+    if base > std.i64.MAX.to_u64() - 4 * RANGE_SIZE { fail Failure { rule: "invalid profile namespace" } }
+    .{ relations: base + RANGE_SIZE, supervision: base + 2 * RANGE_SIZE, store: base + 3 * RANGE_SIZE }
 }
 
 pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
     let scope = namespaces(base)?
+    check_store(scope.store, .Initial)?
     dispatchcheck.before_reopen(base + DISPATCH_OFFSET) catch { dispatchcheck.Failure { rule } => fail Failure { rule } }
     provide { Range(base) } {
         recovery.before_reopen(RECOVERY_RUN) catch { recovery.Failure { rule } => fail Failure { rule } }
@@ -41,6 +43,7 @@ pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.sto
 
 pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
     let scope = namespaces(base)?
+    check_store(scope.store, .Reopened)?
     dispatchcheck.after_reopen(base + DISPATCH_OFFSET) catch { dispatchcheck.Failure { rule } => fail Failure { rule } }
     provide { Range(base) } {
         recovery.after_reopen(RECOVERY_RUN) catch { recovery.Failure { rule } => fail Failure { rule } }

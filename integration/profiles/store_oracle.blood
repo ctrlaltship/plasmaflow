@@ -1,0 +1,124 @@
+namespace profiles
+
+/// The only two contenders both read revision one. Exactly one can advance
+/// it. Transfer keeps the original wake but must replace its fence.
+@derive(Copy, Eq, Hash, Show, std.Variants)
+priv enum Writer { Defer, Transfer }
+
+@derive(Copy, Eq, Hash)
+priv enum Prefix { Empty, Open, Won(Writer), Closed(Writer) }
+
+@derive(Copy, Eq, Show)
+priv enum Command { Missing, Open, Race(Writer), WrongProgram, ChangedWake, Close, Reopen }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Delivery { Normal, Before, After }
+
+@derive(Copy, Eq, Show)
+priv struct Call { priv command: Command, priv delivery: Delivery = .Normal }
+
+@derive(Copy, Eq)
+priv enum Reply { Commit(plasmaflow.store.Commit), Fault(plasmaflow.store.Fault), Reopened }
+
+@derive(Copy)
+priv struct Decision { priv prefix: Prefix, priv reply: Reply }
+
+priv const OPEN_KEY: u64 = 1
+priv const DEFER_KEY: u64 = 2
+priv const TRANSFER_KEY: u64 = 3
+priv const CLOSE_KEY: u64 = 4
+priv const INITIAL_WAKE: u64 = 20
+priv const LATER_WAKE: u64 = 30
+
+priv fn Writer.epoch(writer: Writer) -> u64 { if writer == .Transfer { 1 } else { 0 } }
+priv fn Writer.wake(writer: Writer) -> u64 { if writer == .Transfer { INITIAL_WAKE } else { LATER_WAKE } }
+
+priv fn fence(run: u64, prefix: Prefix) -> plasmaflow.types.Fence {
+    let origin = plasmaflow.types.Fence { run, program: run + RANGE_SIZE / 2 }
+    match prefix {
+        .Empty => origin,
+        .Open => .{ revision: 1, ..origin },
+        .Won(writer) => .{ revision: 2, epoch: writer.epoch(), ..origin },
+        .Closed(writer) => .{ revision: 3, epoch: writer.epoch(), ..origin },
+    }
+}
+
+priv fn fresh(run: u64, before: Prefix, after: Prefix, delivery: Delivery) -> Decision {
+    match delivery {
+        .Normal => .{ prefix: after, reply: .Commit(.Fresh(fence(run, after))) },
+        .Before => .{ prefix: before, reply: .Fault(.Unavailable) },
+        .After => .{ prefix: after, reply: .Fault(.AmbiguousCommit) },
+    }
+}
+
+/// A table of permitted transitions, independent of validation, fence
+/// advancement, receipt comparison and adapter code.
+priv fn decide(run: u64, prior: Prefix, call: Call) -> Option<Decision> {
+    let command = call.command
+    if prior == .Empty && command == .Open { return .Some(fresh(run, prior, .Open, call.delivery)) }
+    if prior == .Open && command is .Race(writer) {
+        return .Some(fresh(run, prior, .Won(writer), call.delivery))
+    }
+    if prior is .Won(writer) && command == .Close {
+        return .Some(fresh(run, prior, .Closed(writer), call.delivery))
+    }
+    if call.delivery != .Normal { return .None }
+    if command == .Reopen { return .Some(.{ prefix: prior, reply: .Reopened }) }
+    let unchanged = probe(run, prior, command)
+    if unchanged is .Some(receipt) { return .Some(.{ prefix: prior, reply: .Commit(receipt) }) }
+    .None
+}
+
+priv fn probe(run: u64, prior: Prefix, command: Command) -> Option<plasmaflow.store.Commit> {
+    match prior {
+        .Empty => if command == .Missing { .Some(.UnknownRun) } else { .None },
+        .Open => if command == .Open { .Some(.Duplicate(fence(run, .Open))) } else { .None },
+        .Won(writer) => match command {
+            .WrongProgram => .Some(.Refused(.WrongProgram)),
+            .ChangedWake => .Some(.KeyReuse),
+            .Race(candidate) => {
+                if writer == candidate { return .Some(.Duplicate(fence(run, prior))) }
+                if writer == .Transfer { .Some(.Refused(.StaleEpoch)) } else { .Some(.Refused(.StaleRevision)) }
+            },
+            _ => .None,
+        },
+        .Closed(writer) => {
+            if command == .Open { return .Some(.Duplicate(fence(run, .Open))) }
+            if command == .Race(writer) { return .Some(.Duplicate(fence(run, .Won(writer)))) }
+            if command == .Close { return .Some(.Duplicate(fence(run, prior))) }
+            .None
+        },
+    }
+}
+
+priv fn prefix_rows(run: u64, prefix: Prefix) -> Vec<plasmaflow.store.Record> {
+    if prefix == .Empty { return [] }
+    let rows: Vec<plasmaflow.store.Record> = [
+        .{ prior: fence(run, .Empty), committed: fence(run, .Open),
+            command: OPEN_KEY, event: "open", wake_at: .Some(INITIAL_WAKE) },
+    ]
+    let writer = match prefix {
+        .Won(winner) | .Closed(winner) => winner,
+        _ => return move rows,
+    }
+    let committed = fence(run, .Won(writer))
+    rows.push(.{
+        prior: fence(run, .Open), committed,
+        command: if writer == .Transfer { TRANSFER_KEY } else { DEFER_KEY },
+        event: if writer == .Transfer { "transfer" } else { "defer" },
+        wake_at: .Some(writer.wake()),
+    })
+    if prefix is .Closed(_) {
+        rows.push(.{ prior: committed, committed: fence(run, prefix), command: CLOSE_KEY, event: "close", wake_at: .None })
+    }
+    move rows
+}
+
+priv fn registration(run: u64, prefix: Prefix) -> Option<plasmaflow.store.Due> {
+    let at_ms = match prefix {
+        .Open => INITIAL_WAKE,
+        .Won(writer) => writer.wake(),
+        _ => return .None,
+    }
+    .Some(.{ fence: fence(run, prefix), at_ms })
+}

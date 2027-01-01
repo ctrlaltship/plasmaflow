@@ -1,0 +1,195 @@
+namespace profiles
+
+@derive(Copy)
+priv struct StoreModel { priv run: u64 }
+
+impl verify.Named<Call> for StoreModel {
+    fn action_name(_model: Self, call: Call) -> str { "$call" }
+}
+
+priv fn legal_calls(run: u64, prefix: Prefix) -> Vec<Call> {
+    let alphabet: Vec<Command> = [
+        .Missing, .Open, .Race(.Defer), .Race(.Transfer), .WrongProgram, .ChangedWake, .Close, .Reopen,
+    ]
+    let calls: Vec<Call> = []
+    for command in alphabet {
+        for delivery in Delivery.values() {
+            let call = Call { command, delivery }
+            if decide(run, prefix, call).is_some() { calls.push(call) }
+        }
+    }
+    move calls
+}
+
+impl verify.Model<Prefix, Call> for StoreModel {
+    fn init(_model: Self, mut out: Vec<Prefix>) { out.push(.Empty) }
+    fn actions(model: Self, prefix: Prefix, mut out: Vec<Call>) {
+        for call in legal_calls(model.run, prefix) { out.push(call) }
+    }
+    fn step(model: Self, prefix: Prefix, call: Call) -> Option<Prefix> {
+        let .Some(target) = decide(model.run, prefix, call) else { return .None }
+        .Some(target.prefix)
+    }
+    fn check(model: Self, prefix: Prefix, mut broken: Vec<verify.FailureId>) {
+        let rows = prefix_rows(model.run, prefix)
+        let head = fence(model.run, prefix)
+        if rows.len() != head.revision {
+            broken.push(verify.FailureId.invariant("store", .Custom("head length")))
+        }
+        let due = registration(model.run, prefix)
+        let wake: Option<u64> = if rows.is_empty() { .None } else { rows[rows.len() - 1].wake_at }
+        if wake.is_some() != due.is_some() || (due is .Some(row) && (row.fence != head || wake != .Some(row.at_ms))) {
+            broken.push(verify.FailureId.invariant("store", .Custom("wake projection")))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv struct Edge { priv prior: Prefix, priv call: Call }
+
+test "live histories cover all legal store edges and retry on the second connection" {
+    let traces = histories()
+    assert traces.len() == 18
+    let edges: Vec<Edge> = []
+    for trace in traces {
+        let prefix = Prefix.Empty
+        let cuts: u64 = 0
+        for index in 0u64..trace.len() {
+            let call = trace[index]
+            if call.command == .Reopen {
+                cuts += 1
+                assert index > 0 && index + 1 < trace.len()
+                assert trace[index - 1].command == trace[index + 1].command
+                assert trace[index + 1].delivery == .Normal
+            }
+            edges.push(.{ prior: prefix, call })
+            let target = decide(1, prefix, call)
+            assert target.is_some()
+            if target is .Some(decision) { prefix = decision.prefix }
+        }
+        assert cuts == 1 && prefix is .Closed(_)
+    }
+    let states: Vec<Prefix> = [.Empty, .Open, .Won(.Transfer), .Won(.Defer), .Closed(.Transfer), .Closed(.Defer)]
+    for prior in states {
+        for call in legal_calls(1, prior) { assert edges.contains(Edge { prior, call }) }
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Defect { None, LostWrite, FreshDuplicate, StaleAccepted, LostReceipt, StaleWake, ReusedKey }
+
+priv struct StoreMachine {
+    priv run: u64,
+    priv defect: Defect,
+    priv rows: Vec<plasmaflow.store.Record> = [],
+    priv output: Option<Observation> = .None,
+}
+
+/// Only observed records survive restoration. The command at revision two
+/// identifies the winner. The output check compares every field of every row.
+priv fn project(rows: Vec<plasmaflow.store.Record>) -> Prefix {
+    if rows.is_empty() { return .Empty }
+    if rows.len() == 1 { return .Open }
+    let winner = if rows[1].command == TRANSFER_KEY { Writer.Transfer } else { Writer.Defer }
+    if rows.len() == 2 { .Won(winner) } else { .Closed(winner) }
+}
+
+impl verify.Snapshot<Vec<plasmaflow.store.Record>> for StoreMachine {
+    fn save(sut: Self) -> Vec<plasmaflow.store.Record> { sut.rows.clone() }
+    fn restore(mut sut: Self, move saved: Vec<plasmaflow.store.Record>) {
+        sut.rows = move saved
+        sut.output = .None
+    }
+}
+
+priv fn inject(mut observed: Observation, defect: Defect) {
+    match defect {
+        .None => (),
+        .LostWrite => if observed.reply == .Fault(.AmbiguousCommit) { observed.page.clear() },
+        .FreshDuplicate => if observed.reply is .Commit(.Duplicate(receipt)) {
+            observed.reply = .Commit(.Fresh(receipt))
+        },
+        .StaleAccepted => if observed.reply == .Commit(.Refused(.StaleEpoch)) {
+            observed.reply = .Commit(.Fresh(observed.page[1].committed))
+        },
+        .LostReceipt => if observed.reply == .Reopened { observed.lookups[0] = .None },
+        .StaleWake => if observed.due.len() == 1 && observed.due[0].fence.epoch == 1 {
+            observed.due[0].fence.epoch = 0
+        },
+        .ReusedKey => if observed.reply == .Commit(.KeyReuse) {
+            observed.reply = .Commit(.Duplicate(observed.page[0].committed))
+        },
+    }
+}
+
+priv fn exercise_store(mut sut: StoreMachine, call: Call)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { plasmaflow.store.Fault } {
+    journalfaults.thaw(sut.rows)?
+    let reply = issue(sut.run, project(sut.rows), call)
+    let observed = observe_store(sut.run, reply)?
+    inject(mut observed, sut.defect)
+    sut.rows = observed.page.clone()
+    sut.output = .Some(move observed)
+}
+
+/// Restrict the harness to calls made by the two writers in the profile.
+/// Off-profile calls are not journal refusals. Every modeled store refusal
+/// must reach the real adapter and return the exact reason.
+priv fn in_profile(rows: Vec<plasmaflow.store.Record>, call: Call) -> bool {
+    let count = rows.len()
+    let normal = call.delivery == .Normal
+    match call.command {
+        .Missing => normal && count == 0,
+        .Open => count == 0 || (normal && (count == 1 || count == 3)),
+        .Race(writer) => count == 1 || (normal && (count == 2 || project(rows) == .Closed(writer))),
+        .WrongProgram | .ChangedWake => normal && count == 2,
+        .Close => count == 2 || (normal && count == 3),
+        .Reopen => normal,
+    }
+}
+
+impl verify.Sut<Prefix, Call> for StoreMachine {
+    fn reset(mut sut: Self) {
+        sut.rows.clear()
+        sut.output = .None
+    }
+    fn apply(mut sut: Self, call: Call) fails { verify.Refused } {
+        if !in_profile(sut.rows, call) { fail verify.Refused {} }
+        provide { plasmaflow.memory.Journal } {
+            exercise_store(mut sut, call) catch { _ => fail verify.Refused {} }
+        }
+    }
+    fn observe(sut: Self) -> Prefix { project(sut.rows) }
+}
+
+priv fn agrees(run: u64, prefix: Prefix, call: Call, sut: StoreMachine) -> bool {
+    let .Some(expected) = decide(run, prefix, call) else { return false }
+    let .Some(observed) = sut.output else { return false }
+    disagreement(run, expected, observed).is_none()
+}
+
+test "store refinement detects lost commits, changed replies, missing receipts and stale wakes"
+    (seed: u64, mut tape: std.Tape) {
+    let offset = tape.pick(32)
+    let run = if seed % 2 == 0 { 1 + offset } else { std.i64.MAX.to_u64() - RANGE_SIZE - offset }
+    let spec = verify.spec<StoreModel, Prefix, Call>(StoreModel { run })
+    let found = spec.try_explore(.{ name: "store prefixes" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 6, edges: 37, depth: 4, .. } }
+    for defect in [Defect.None, .LostWrite, .FreshDuplicate, .StaleAccepted, .LostReceipt, .StaleWake, .ReusedKey] {
+        let adapter = StoreMachine { run, defect }
+        let proof = spec.try_refine_out(
+            found.space, mut adapter, .{ name: "journal and queue" },
+            { state => state },
+            { prefix, call, sut => agrees(sut.run, prefix, call, sut) },
+        )
+        if defect == .None {
+            proof.assert_proved()
+            assert proof is .Proved { stats: .Graph { states: 6, edges: 37, depth: 3, .. } }
+        } else {
+            let kind = if defect == .LostWrite { verify.FailureKind.ConformDrift } else { verify.FailureKind.ConformOutput }
+            verify.breaks("$defect", proof, kind: .Some(kind)).assert_caught()
+        }
+    }
+}
