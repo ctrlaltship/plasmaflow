@@ -1,6 +1,6 @@
 import { parse, serialize } from 'parse5'
 
-const standalone = /^[\d\s.,+%#•·/–→×≤<>=:()[\]―−—-]*$/
+const standalone = /^[\d\s.,+%#•·/–↑↓→×≤<>=:()[\]―−—-]*$/
 const literals = /^(?:(?:[\w-]+\/)*[\w-]+\.(?:blood|json)|plasmaflow(?:\.\w+)*|Shell|PostgreSQL|SQLite|SQL|GitHub|Blood|Plasmaflow|SDK|TLS|JSON|CLI|HTTP|CPU|stdin|stdout|MIT)$/i
 const inline = new Set(['a', 'strong', 'em', 'small'])
 const hidden = new Set(['svg', 'br', 'wbr', 'code'])

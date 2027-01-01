@@ -103,3 +103,50 @@ test('translations preserve inline elements and reject broken placeholders', () 
     assert.throws(() => translatedHTML(snippet, () => value), /placeholder|Unbalanced/)
   }
 })
+
+test('the sitemap lists exactly the published canonical routes', () => {
+  const robots = readFileSync(join(output, 'robots.txt'), 'utf8')
+  assert(robots.includes(`Sitemap: ${origin}/sitemap.xml`))
+  const xml = readFileSync(join(output, 'sitemap.xml'), 'utf8')
+  const locations = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1])
+  assert.deepEqual(locations.sort(), [...pages.keys()].map(path => origin + path).sort())
+})
+
+test('both deployment modes use the same journal and storage backends', () => {
+  for (const locale of Object.keys(languages)) {
+    const prefix = locale === 'en' ? '' : locale.toLowerCase() + '/'
+    for (const route of ['architecture/', 'docs/architecture/']) {
+      const file = prefix + route + 'index.html'
+      const nodes = [...elements(html(file))]
+      const journals = nodes.filter(node => node.attrs.some(attr =>
+        attr.name === 'class' && attr.value.split(' ').includes('database')))
+      assert.equal(journals.length, 2, file)
+      const [service, embedded] = journals
+      const title = node => text([...elements(node)].find(item => item.tagName === 'strong'))
+      assert.equal(title(service), title(embedded), file)
+      for (const journal of journals) {
+        const link = journal.attrs.find(attr => attr.name === 'href').value
+        const target = new URL(link, origin + '/' + file)
+        assert.equal(target.pathname, '/' + prefix + 'packages/')
+        assert.equal(target.hash, '#plasmaflow.store')
+        assert.equal(text([...elements(journal)].find(item => item.tagName === 'small')), 'SQLite · PostgreSQL')
+      }
+    }
+  }
+})
+
+test('catalogs share the same phrases and preserve code, link and count markers', () => {
+  const markers = value => (value.match(/\{(?:n|\d+)\}|\[\/?\d+\]/g) ?? []).sort()
+  let sources
+  for (const locale of Object.keys(languages)) {
+    if (locale === 'en') continue
+    const entries = JSON.parse(read(`site/locales/${locale}.json`))
+    const keys = new Set(Object.keys(entries))
+    sources ??= keys
+    assert.deepEqual(keys, sources, `${locale} has a different set of phrases`)
+    for (const [source, translation] of Object.entries(entries)) {
+      assert(translation.trim(), `${locale} has no translation for ${source}`)
+      assert.deepEqual(markers(translation), markers(source), `${locale} changed markers in ${source}`)
+    }
+  }
+})

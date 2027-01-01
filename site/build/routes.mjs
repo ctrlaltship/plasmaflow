@@ -1,5 +1,6 @@
+import { readdirSync } from 'node:fs'
 import { relative } from 'node:path/posix'
-import { emit, escape, read } from './io.mjs'
+import { emit, escape, output, read } from './io.mjs'
 import { languages, interfaceMessages } from './locales.mjs'
 import { translatedHTML } from './messages.mjs'
 import { picker } from './picker.mjs'
@@ -71,4 +72,20 @@ export function publish(file, template) {
       .replace('<!-- vocabulary -->', () => vocabulary(translate))
     emit(route(file, locale) + 'index.html', html)
   }
+}
+
+export function sitemap() {
+  const urls = readdirSync(output, { recursive: true })
+    .map(name => name.replaceAll('\\', '/'))
+    .filter(name => /(^|\/)index\.html$/.test(name))
+    .sort()
+    .map(name => `  <url><loc>${escape(domain + name.replace(/index\.html$/, ''))}</loc></url>`)
+  emit('sitemap.xml', [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...urls,
+    '</urlset>',
+    '',
+  ].join('\n'))
+  emit('robots.txt', `User-agent: *\nAllow: /\nSitemap: ${domain}sitemap.xml\n`)
 }

@@ -7,6 +7,7 @@ import { cleanOutput, escape, read, staticAssets } from './build/io.mjs'
 import { page } from './build/layout.mjs'
 import { packagePage } from './build/packages.mjs'
 import { replays } from './build/replays.mjs'
+import { sitemap } from './build/routes.mjs'
 import { sdkPage } from './build/sdk.mjs'
 
 function licensePage() {
@@ -34,6 +35,7 @@ function build() {
   packagePage(packages)
   guides(packages)
   licensePage()
+  sitemap()
 }
 
 build()
