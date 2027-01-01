@@ -53,34 +53,33 @@ priv fn exercise(scenario: Scenario) fails { plasmaflow.api.Error, Failure } {
     }
 }
 
+priv fn contracts() fails { Failure } {
+    verify_driver()?
+    for scenario in Scenario.values() {
+        exercise(scenario) catch {
+            Failure { rule } => fail Failure { rule: "$scenario failed ($rule)" },
+            reason => fail Failure { rule: "$scenario failed ($reason)" },
+        }
+    }
+    check_nested()?
+    check_owner_chains()?
+    check_collisions() catch {
+        Failure { rule } => fail Failure { rule },
+        error => fail Failure { rule: "child admission collision ($error)" },
+    }
+    check_join_sizes() catch {
+        Failure { rule } => fail Failure { rule },
+        error => fail Failure { rule: "child result boundary ($error)" },
+    }
+}
+
 pub fn main() fails { Failure, std.sys.IoError } {
     provide { std.sys.Host } {
-        verify_driver() catch {
+        contracts() catch {
             Failure { rule } => {
-                std.sys.Stdio.eprintln("Child driver check failed ($rule)")
+                std.sys.Stdio.eprintln("Remote coordination check failed ($rule)")
                 fail Failure { rule }
             },
-        }
-        for scenario in Scenario.values() {
-            exercise(scenario) catch {
-                Failure { rule } => {
-                    std.sys.Stdio.eprintln("$scenario failed ($rule)")
-                    fail Failure { rule }
-                },
-                reason => {
-                    std.sys.Stdio.eprintln("$scenario failed ($reason)")
-                    fail Failure { rule: "$scenario failed ($reason)" }
-                },
-            }
-        }
-        check_nested()?
-        check_collisions() catch {
-            Failure { rule } => fail Failure { rule },
-            error => fail Failure { rule: "child admission collision ($error)" },
-        }
-        check_join_sizes() catch {
-            Failure { rule } => fail Failure { rule },
-            error => fail Failure { rule: "child result boundary ($error)" },
         }
         std.sys.Stdio.write_out("Remote lock, child ownership, cancellation and recovery checks passed\n")?
         let result = benchmark() catch {

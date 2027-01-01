@@ -32,7 +32,8 @@ pub fn drive<I: std.Json, O: std.Json>(
 }
 
 /// The caller retains the coordinator projection for subsequent runs or slices.
-/// A serial workflow performs no coordinator journal reads.
+/// Even a serial workflow may be a child. New work checks the coordinator
+/// head, retaining the already validated prefix between turns.
 pub fn drive_with<I: std.Json, O: std.Json>(
     mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     binding: Binding, now_ms: u64, budget: u64,
@@ -83,10 +84,7 @@ priv fn run_slice<I: std.Json, O: std.Json>(
             move event
         }
         if mode is .External(_) && next is .Parallel(.Claim(_)) { break }
-        if session.coordinated() && plasmaflow.bridge.requires_authority(next) {
-            plasmaflow.bridge.confirm_authority(session, mut coordinator, now_ms)?
-        }
-        let permit = commit(mut session, now_ms, move next)?
+        let permit = commit(mut session, mut coordinator, now_ms, move next)?
         sends += dispatch(mut session, mut coordinator, now_ms, mode, move permit)?
         slices += 1
     }

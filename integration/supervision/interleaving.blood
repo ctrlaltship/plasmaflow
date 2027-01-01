@@ -1,0 +1,64 @@
+namespace supervisioncheck
+
+priv const INDEPENDENT: u64 = 6717
+
+/// The caller sees the successful claim only after another owner has
+/// committed cancellation. The run has no coordinator registration.
+priv layer CancelAfterClaim: plasmaflow.store.Journal needs { plasmaflow.store.Journal } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.head(run)?
+    }
+
+    fn lookup(run: u64, command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.lookup(run, command)?
+    }
+
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        plasmaflow.store.Journal.page(run, after)?
+    }
+
+    fn append(change: plasmaflow.store.Change, create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        let reply = plasmaflow.store.Journal.append(change, create)?
+        if change.expected.run == INDEPENDENT && change.expected.revision == 1 && reply is .Fresh(grant) {
+            let _ = plasmaflow.durable.cancel_owned(grant, RECOVERY_MS) catch { _ => fail .InvalidData }
+        }
+        reply
+    }
+}
+
+priv layer CountSends(count: view std.sync.Mutex<u64>): plasmaflow.worker.Operations
+    needs { plasmaflow.worker.Operations } {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        count.with({ mut sends => sends += 1 })
+        plasmaflow.worker.Operations.execute(request)
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        plasmaflow.worker.Operations.reconcile(request)
+    }
+}
+
+priv fn interrupt_independent() needs { plasmaflow.api.Gateway, plasmaflow.store.Journal } fails { Failure } {
+    let target = plasmaflow.api.Handle { run: INDEPENDENT, program: POST }
+    let route = sender()
+    launch(plasmaflow.client.start(target, route.workflow, route.version, 7u64))?
+    let session = plasmaflow.durable.open(target) catch { error => fail Failure { rule: "open $error" } }
+    defer session.close()
+    let count = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move count) }
+    provide { Mail, CountSends(count) } {
+        provide { CancelAfterClaim } {
+            let result = try drive_mail(mut session)
+            require(count.with({ mut sends => sends }) == 0, "dispatch ignored cancellation after the claim")?
+            require(result is .Err(.Stale), "changed run head did not fence the fresh attempt")?
+        }
+        session.refresh() catch { error => fail Failure { rule: "refresh $error" } }
+        require(session.status() == .Cancelling && session.pending().is_some(), "unsettled claim was lost")?
+        let sends = plasmaflow.runner.reconcile(mut session, route, RECOVERY_MS) catch {
+            error => fail Failure { rule: "reconcile $error" },
+        }
+        require(sends == 0 && session.status() == .Cancelled && count.with({ mut total => total }) == 0,
+            "cancelled receipt did not settle without a send")?
+    }
+}

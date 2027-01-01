@@ -24,9 +24,12 @@ priv fn drive(mut writer: plasmaflow.durable.Session, at: u64, expected: plasmaf
     let sample = elapsed(span)
     expect(outcome? == expected, "wrong runner stop, activation or dispatch count")?
     let after = Measurements.counts()
-    // The operation host refreshes once after dispatch, with no pending suffix.
+    // This serial fixture only activates proposals and wakes. Each checks
+    // ownership, as does each fresh send. Each send checks its run
+    // head before dispatch and refreshes it afterwards, with no pending suffix.
     let wanted = Counts {
-        heads: before.heads + expected.dispatches,
+        heads: before.heads + 2 * expected.dispatches,
+        coordinator_heads: before.coordinator_heads + expected.activations + expected.dispatches,
         appends: before.appends + expected.activations + expected.dispatches,
         bytes: writer.usage().work,
         ..before

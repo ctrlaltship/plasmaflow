@@ -1,14 +1,5 @@
 namespace plasmaflow.dispatch
 
-/// One negative observation can also authorize a new provider execution.
-/// The queue and the coordinator must agree on which commits create work.
-priv fn immediate_retry(session: plasmaflow.durable.Session, action: plasmaflow.tasks.Action) -> bool {
-    let .Observe { identity, outcome } = action else { return false }
-    if identity.step >= plasmaflow.activation.TASK_BASE || !outcome.retryable() { return false }
-    let .Some(work) = session.pending() else { return false }
-    work.identity == identity && work.replacement(session.start_request().limits.attempts, session.paused()) == .Immediate
-}
-
 priv fn translate(session: plasmaflow.durable.Session, worker: u64, move action: plasmaflow.tasks.Action)
     -> plasmaflow.engine.Event needs { Access } fails { plasmaflow.api.Error } {
     match move action {
@@ -48,7 +39,7 @@ priv fn act(mut session: plasmaflow.durable.Session, worker: u64, move action: p
     fails { plasmaflow.api.Error } {
     let claim = action is .Lease(.Claim(_))
     if !claim { let _ = authorize(session, worker)? }
-    let retry = immediate_retry(session, action)
+    let retry = action is .Observe { identity, outcome } && session.immediate_retry(identity, outcome)
     admit_action(session, worker, action, retry)?
     let event = translate(session, worker, move action)?
     let transfer = event.replaces()

@@ -27,9 +27,16 @@ priv fn prepare_child(mut session: plasmaflow.coordination.Session)
     let child = plasmaflow.coordination.Child { parent: owner(PARENT), address: "build", start }
     let _ = session.submit(.{ key: 201, at_ms: 5, action: .Spawn(move child) })?
     let _ = session.submit(.{ key: 202, at_ms: 5, action: .Join { parent: owner(PARENT), address: "build" } })?
+    let prior = session.revision()
+    let parent = provide { plasmaflow.durable.Gateway } {
+        require((try session.dispatch(handle(CHILD), 6)) is .Err(.Missing) && session.revision() == prior,
+            "a missing parent authorized an owned child")?
+        plasmaflow.api.Gateway.launch(root(PARENT)) catch { reason => fail .Gateway(reason) }
+    }
     provide { plasmaflow.durable.Gateway, LostReply } {
         require((try session.dispatch(handle(CHILD), 6)) is .Err(.Gateway(.UnknownCommit)), "lost reply disappeared")?
     }
+    let _ = plasmaflow.durable.cancel_owned(parent.fence, 7) catch { reason => fail .Gateway(reason) }
     let _ = session.submit(.{ key: 203, at_ms: 7, action: .Cancel(handle(PARENT)) })?
     require(!session.drained(handle(PARENT)), "parent closed before child reconciliation")?
 }

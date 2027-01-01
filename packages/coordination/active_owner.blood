@@ -1,0 +1,38 @@
+namespace plasmaflow.coordination
+
+priv fn require_live_run(handle: plasmaflow.api.Handle)
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let owner = plasmaflow.durable.open(handle) catch {
+        plasmaflow.durable.Error.UnknownRun => fail .Missing,
+        plasmaflow.durable.Error.Storage(reason) => fail .Storage(reason),
+        reason => fail .Gateway(plasmaflow.durable.public_error(reason)),
+    }
+    defer owner.close()
+    match owner.status() {
+        .Cancelling | .Cancelled | .Complete | .Failed => fail .Closed,
+        .Ready | .Executing | .Sleeping | .Waiting => (),
+    }
+}
+
+/// Cancellation may already be durable on an ancestor while the coordinator
+/// has not yet observed it. Each owned edge requires a live parent. A
+/// detached edge stops propagation, including through deeper descendants.
+priv fn check_owners(session: Session, handle: plasmaflow.api.Handle)
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let current = handle
+    for level in 0..(MAX_DEPTH.to_u64() + 1) {
+        let .Some(run) = session.runs.get_view(current.run) else {
+            // A withdrawn or rejected start can share an ID with an
+            // independent run. Never grant ownership from a retired entry.
+            if level == 0 { return }
+            fail .Corrupt
+        }
+        if run.state.owner.handle != current { fail .WrongOwner }
+        if run.state.cancellation_ms.is_some() { fail .Closed }
+        let .Some(link) = run.state.parent else { return }
+        if link.policy == .Detached { return }
+        if level == MAX_DEPTH.to_u64() { fail .Corrupt }
+        current = link.parent
+        require_live_run(current)?
+    }
+}

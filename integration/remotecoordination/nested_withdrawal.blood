@@ -1,0 +1,59 @@
+namespace remotecoordinationcheck
+
+/// A root cancellation has committed, but the coordinator has not yet
+/// heard from the root. The immediate parent still reports a live join.
+priv fn revoke_root(mut driver: plasmaflow.dispatch.ChildDriver)
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal } fails { plasmaflow.api.Error, Failure } {
+    let child = shipment().handle
+    let leaf = packing_start().handle
+    let before = coordinator()?.revision()
+    cancel()?
+    require(plasmaflow.api.Gateway.inspect(parent())?.status == .Cancelling
+        && plasmaflow.api.Gateway.inspect(child)?.status == .Waiting, "missed cancellation window")?
+    let raw = coordinator()?
+    require((try raw.dispatch(leaf, NOW)) is .Err(.Closed), "raw dispatch ignored a cancelled ancestor")?
+    expect_child_turn(mut driver, nested_programs(), .Denied { intent: .Launch(leaf), reason: .Stale })?
+    require(coordinator()?.revision() == before && (try plasmaflow.api.Gateway.inspect(leaf)) is .Err(.Missing),
+        "driver authorized a grandchild after root cancellation")?
+}
+
+priv fn withdraw_grandchild()
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal, plasmaflow.transport.Workers, plasmaflow.api.Clock,
+        plasmaflow.agent.Halt, plasmaflow.worker.Operations } fails { plasmaflow.api.Error, Failure } {
+    let root = plasmaflow.agent.read(config(), parent())?
+    defer root.close()
+    let child = shipment().handle
+    let leaf = packing_start().handle
+    require(drive(mut root)?.reason == .Blocked && coordinator()?.outcome(leaf) == .Some(.Withdrawn),
+        "root did not withdraw its unsent descendant")?
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    defer driver.stop()
+    expect_child_turn(mut driver, [], .Serviced(.Cancel(child)))?
+    let middle = plasmaflow.agent.read(child_config(SECOND), child)?
+    defer middle.close()
+    require(drive_shipment(mut middle)?.reason == .Terminal && middle.state().view.status == .Cancelled,
+        "shipment did not drain after withdrawal")?
+    driver.notify()
+    expect_child_turn(mut driver, [], .Serviced(.Observe(child)))?
+    require(drive(mut root)?.reason == .Terminal && root.state().view.status == .Cancelled,
+        "root retained cancelled shipment")?
+    let log = coordinator()?
+    require(log.drained(parent()) && log.drained(child) && log.pending().is_empty()
+        && (try plasmaflow.api.Gateway.inspect(leaf)) is .Err(.Missing), "withdrawn descendant resurfaced")?
+}
+
+priv fn stop_unsent_grandchild() fails { plasmaflow.api.Error, Failure } {
+    let counts = std.sync.Mutex.new(Counts {})
+    defer { let _ = std.sync.Mutex.into_inner(move counts) }
+    provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway,
+        plasmaflow.dispatch.Registered(nested_programs()), plasmaflow.agent.Running, Packing(counts) } {
+        provide { plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: CACHE_BYTES }) } {
+            let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+            defer driver.stop()
+            request_packing(mut driver)?
+            revoke_root(mut driver)?
+        }
+        provide { plasmaflow.dispatch.Host } { withdraw_grandchild()? }
+    }
+    require(totals(counts) == Counts {}, "withdrawn grandchild reached a provider")?
+}

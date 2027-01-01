@@ -2,3 +2,12 @@ namespace plasmaflow.durable
 
 /// A replayed retry is a scheduled deadline with an immutable predecessor.
 pub fn Session.retry(session: Session) -> Option<plasmaflow.activation.Pending> { session.run.retry() }
+
+/// A negative observation can also authorize a new serial provider attempt
+/// in this same commit. Task observations never allocate another attempt.
+pub fn Session.immediate_retry(session: Session, identity: plasmaflow.activation.Identity,
+    outcome: plasmaflow.activation.Outcome) -> bool {
+    if identity.step >= plasmaflow.activation.TASK_BASE || !outcome.retryable() { return false }
+    let .Some(work) = session.pending() else { return false }
+    work.identity == identity && work.replacement(session.start_request().limits.attempts, session.paused()) == .Immediate
+}

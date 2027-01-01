@@ -24,8 +24,7 @@ priv fn discover_parent(session: plasmaflow.durable.Session, event: plasmaflow.e
     fails { plasmaflow.api.Error } {
     let parent = if event is .Lease(.Claim(_)) | .Lease(.Renew(_)) {
         check_registry(session, .Lease)?
-    } else if plasmaflow.bridge.requires_authority(event) || retry
-        || (event is .Parallel(.Drive) && session.status() != .Cancelling) {
+    } else if retry || plasmaflow.bridge.requires_authority(event, session.status()) {
         check_registry(session, .Work)?
     } else { return .None }
     if session.parent().is_some() { return .None }

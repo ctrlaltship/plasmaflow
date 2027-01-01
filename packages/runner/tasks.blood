@@ -15,8 +15,7 @@ pub fn claim_task(mut session: plasmaflow.durable.Session, mut coordinator: plas
     now_ms: u64, id: u64) -> plasmaflow.activation.Permit
     needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     if coordinating(session) { fail .Conflict }
-    if session.coordinated() { plasmaflow.bridge.confirm_authority(session, mut coordinator, now_ms)? }
-    let permit = commit(mut session, now_ms, .Parallel(.Claim(id)))?
+    let permit = commit(mut session, mut coordinator, now_ms, .Parallel(.Claim(id)))?
     let .Some(work) = move permit else { fail .Corrupt }
     guarded(session, mut coordinator, now_ms, move work)?
 }

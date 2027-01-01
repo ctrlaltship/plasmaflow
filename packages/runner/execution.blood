@@ -24,8 +24,8 @@ priv fn recover(mut session: plasmaflow.durable.Session, now_ms: u64, request: p
     let result = plasmaflow.worker.Operations.reconcile(request)
     refresh(mut session, base.epoch, request.identity)?
     if result is .Inconclusive { return 0 }
-    let next = commit(mut session, now_ms, .Observe { identity: request.identity, outcome: move result })?
     let coordinator = plasmaflow.coordination.Session.new()
+    let next = commit(mut session, mut coordinator, now_ms, .Observe { identity: request.identity, outcome: move result })?
     dispatch(mut session, mut coordinator, now_ms, .Inline, move next)?
 }
 
@@ -46,7 +46,7 @@ priv fn dispatch(mut session: plasmaflow.durable.Session, mut coordinator: plasm
         count += 1
         refresh(mut session, observation.base.epoch, identity)?
         if observation.outcome is .Inconclusive { return count }
-        permit = commit(mut session, now_ms, .Observe { identity, outcome: move observation.outcome })?
+        permit = commit(mut session, mut coordinator, now_ms, .Observe { identity, outcome: move observation.outcome })?
     }
     count
 }
@@ -58,8 +58,13 @@ priv fn refresh(mut session: plasmaflow.durable.Session, epoch: u64, identity: p
     let _ = session.cancellation(identity) catch { reason => fail plasmaflow.durable.public_error(reason) }
 }
 
-priv fn commit(mut session: plasmaflow.durable.Session, now_ms: u64, move event: plasmaflow.engine.Event)
+priv fn commit(mut session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
+    now_ms: u64, move event: plasmaflow.engine.Event)
     -> Option<plasmaflow.activation.Permit> needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let retry = event is .Observe { identity, outcome } && session.immediate_retry(identity, outcome)
+    if retry || plasmaflow.bridge.requires_authority(event, session.status()) {
+        plasmaflow.bridge.confirm_authority(session, mut coordinator, now_ms, .Commit)?
+    }
     let applied = session.advance(now_ms, move event) catch { reason => fail plasmaflow.durable.public_error(reason) }
     plasmaflow.durable.Applied.take(move applied)
 }
@@ -71,13 +76,11 @@ priv fn leave_pending(move permit: plasmaflow.activation.Permit) {
 priv fn guarded(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     now_ms: u64, move permit: plasmaflow.activation.Permit)
     -> plasmaflow.activation.Permit needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
-    if session.coordinated() {
-        plasmaflow.bridge.confirm_authority(session, mut coordinator, now_ms) catch {
-            reason => {
-                leave_pending(move permit)
-                fail reason
-            },
-        }
+    plasmaflow.bridge.confirm_authority(session, mut coordinator, now_ms) catch {
+        reason => {
+            leave_pending(move permit)
+            fail reason
+        },
     }
     move permit
 }

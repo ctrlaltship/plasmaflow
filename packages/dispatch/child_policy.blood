@@ -60,7 +60,7 @@ priv fn dispatch_child(mut coordinator: plasmaflow.coordination.Session, program
     if intent is .Launch(_) {
         let phase = child.phase
         let .Some(start) = coordinator.start_view(handle) else { fail .Corrupt }
-        if (try authorize_launch(programs, link.parent, phase, start)) is .Err(reason) {
+        if (try authorize_launch(programs, link.parent, start)) is .Err(reason) {
             if reason == .Missing { return .Denied { intent, reason } }
             if reason != .Denied && reason != .Conflict && reason != .Stale { fail reason }
             return refuse_launch(mut coordinator, handle, phase, now_ms, reason)?
@@ -68,7 +68,13 @@ priv fn dispatch_child(mut coordinator: plasmaflow.coordination.Session, program
     }
     provide { plasmaflow.durable.Gateway } {
         let _ = coordinator.dispatch(handle, now_ms) catch {
-            error => fail plasmaflow.bridge.coordination_error(error),
+            error => {
+                let reason = plasmaflow.bridge.coordination_error(error)
+                if intent is .Launch(_) && (error == .Closed || error == .Missing) {
+                    return .Denied { intent, reason }
+                }
+                fail reason
+            },
         }
     }
     if intent is .Launch(_) && coordinator.outcome(handle) is .Some(.Rejected(reason)) {
@@ -77,24 +83,13 @@ priv fn dispatch_child(mut coordinator: plasmaflow.coordination.Session, program
     .Serviced(intent)
 }
 
-/// Consult the live parent before authorizing an unsent start. A request
-/// already in flight must still settle, including during cancellation.
-priv fn authorize_launch(programs: Vec<Program>, parent: plasmaflow.api.Handle,
-    phase: plasmaflow.coordination.Phase, start: plasmaflow.api.Start)
+/// Placement uses the immutable start. The coordinator checks the live
+/// ownership chain only when issuing a new authorization.
+priv fn authorize_launch(programs: Vec<Program>, parent: plasmaflow.api.Handle, start: plasmaflow.api.Start)
     needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
-    if phase == .Sending {
-        let found = plasmaflow.durable.find_start(parent) catch {
-            error => fail plasmaflow.durable.public_error(error),
-        }
-        let .Some(original) = found else { fail .Missing }
-        return permits_child(programs, original, start)?
-    }
-    let current = plasmaflow.durable.open(parent) catch {
+    let found = plasmaflow.durable.find_start(parent) catch {
         error => fail plasmaflow.durable.public_error(error),
     }
-    defer current.close()
-    match current.status() {
-        .Cancelling | .Cancelled | .Complete | .Failed => fail .Stale,
-        .Ready | .Executing | .Sleeping | .Waiting => permits_child(programs, current.start_request(), start)?,
-    }
+    let .Some(original) = found else { fail .Missing }
+    permits_child(programs, original, start)?
 }

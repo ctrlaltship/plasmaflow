@@ -44,18 +44,25 @@ priv fn drive_shipment(mut session: plasmaflow.agent.Session) -> plasmaflow.agen
     plasmaflow.agent.drive<u64, u64>(mut session, SHIPMENT_BUDGET, { mut ctx, input => try ship_order(mut ctx, input) })?
 }
 
-priv fn interrupt_packing_launch(side: journalfaults.Side)
+priv fn request_packing(mut driver: plasmaflow.dispatch.ChildDriver)
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
         plasmaflow.agent.Halt, plasmaflow.api.Gateway, plasmaflow.store.Journal }
     fails { plasmaflow.api.Error, Failure } {
     launch_family()?
-    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
-    defer driver.stop()
     expect_child_turn(mut driver, nested_programs(), .Serviced(.Launch(shipment().handle)))?
     let middle = claim(child_config(SECOND))?
     defer middle.close()
     require(drive_shipment(mut middle)?.reason == .Blocked, "shipment skipped the packing join")?
     driver.notify()
+}
+
+priv fn interrupt_packing_launch(side: journalfaults.Side)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.api.Gateway, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, Failure } {
+    let driver = plasmaflow.dispatch.ChildDriver.new(.None)?
+    defer driver.stop()
+    request_packing(mut driver)?
     let leaf = packing_start().handle
     let point: journalfaults.Point = if side == .Before { .Before } else { .After }
     let expected: plasmaflow.api.Error = if side == .Before { .Unavailable } else { .UnknownCommit }

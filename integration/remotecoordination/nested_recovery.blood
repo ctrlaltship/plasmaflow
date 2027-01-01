@@ -183,6 +183,10 @@ priv fn nested_case(side: journalfaults.Side, cut: LostReply) fails { plasmaflow
 }
 
 priv fn check_nested() fails { Failure } {
+    stop_unsent_grandchild() catch {
+        Failure { rule } => fail Failure { rule },
+        error => fail Failure { rule: "nested cancellation before authorization ($error)" },
+    }
     for side in [journalfaults.Side.Before, .After] {
         for cut in LostReply.values() {
             nested_case(side, cut) catch {

@@ -1,0 +1,68 @@
+namespace supervisioncheck
+
+priv layer Mail: plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.identity.attempt == 1 { return .Inconclusive }
+        .Confirmed("true")
+    }
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.dispatch.is_some() || request.identity.attempt != 1 { return .Inconclusive }
+        .FencedAbsent
+    }
+}
+
+priv fn send(mut ctx: plasmaflow.Context, value: u64) -> bool fails { plasmaflow.Exit } {
+    ctx.step("send", plasmaflow.operation<bool, u64>("mail", .Reconcile, value))?
+}
+
+priv fn drive_mail(mut session: plasmaflow.durable.Session) -> plasmaflow.runner.Progress
+    needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    plasmaflow.runner.drive<u64, bool>(mut session, sender(), RECOVERY_MS, 4,
+        { mut ctx, input => try send(mut ctx, input) })?
+}
+
+/// The owner already closed but the gateway has yet to deliver cancellation.
+/// An observation that could authorize a retry must leave the fence intact.
+priv fn block_retry(mut session: plasmaflow.durable.Session)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.api.Error, plasmaflow.coordination.Error } {
+    let result = drive_mail(mut session)?
+    require(result.reason == .NeedsEvidence && result.dispatches == 1, "child did not park a provider attempt")?
+    let log = plasmaflow.coordination.open()?
+    let _ = log.submit(.{ key: 5, at_ms: RECOVERY_MS, action: .Cancel(request_owner()) })?
+    let before = session.fence()
+    let retry = try plasmaflow.runner.reconcile(mut session, sender(), RECOVERY_MS)
+    require(retry is .Err(.Stale) && session.fence() == before && read(DELIVERY, POST)?.fence == before,
+        "an undelivered cancellation allowed an immediate retry")?
+    require(log.dispatch(delivery(), RECOVERY_MS)? == .Some(.Observe(delivery())), "cancellation not delivered")?
+    session.refresh() catch { error => fail plasmaflow.durable.public_error(error) }
+    require(session.status() == .Cancelling && plasmaflow.runner.reconcile(mut session, sender(), RECOVERY_MS)? == 0
+        && session.status() == .Cancelled, "cancellation blocked passive evidence")?
+    require(log.dispatch(delivery(), RECOVERY_MS)?.is_none() && log.drained(request_owner()),
+        "settled child retained its parent")?
+}
+
+priv fn interrupted_delivery(registry: plasmaflow.catalog.Registry)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Gateway, plasmaflow.worker.Operations }
+    fails { Failure } {
+    lose_launch() catch {
+        Failure { rule } => fail Failure { rule },
+        error => fail Failure { rule: "prepare interrupted delivery ($error)" },
+    }
+    let session = plasmaflow.durable.open(delivery()) catch { error => fail Failure { rule: "open delivery ($error)" } }
+    defer session.close()
+    provide { Mail } {
+        require((try drive_mail(mut session)) is .Err(.Stale) && session.fence().revision == 1,
+            "child executed without coordinator acknowledgment")?
+    }
+    recover_admission(registry) catch {
+        Failure { rule } => fail Failure { rule },
+        error => fail Failure { rule: "recover delivery ($error)" },
+    }
+    provide { Mail } {
+        block_retry(mut session) catch {
+            Failure { rule } => fail Failure { rule },
+            _ => fail Failure { rule: "delivery failed while recovering a cancelled child" },
+        }
+    }
+}

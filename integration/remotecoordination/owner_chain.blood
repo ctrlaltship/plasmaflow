@@ -1,0 +1,78 @@
+namespace remotecoordinationcheck
+
+/// Number levels from zero at the root. The optional detached link enters
+/// the level with that number. Zero denotes a completely owned chain.
+priv fn at_level(level: u64) -> plasmaflow.api.Handle {
+    .{ run: level + 1, program: parent().program }
+}
+
+priv fn lineage(depth: u64, detached: u64)
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, plasmaflow.coordination.Error, Failure } {
+    let _ = plasmaflow.api.Gateway.launch(.{ handle: at_level(0), workflow: "tree", version: "1", input: "0" })?
+    let log = plasmaflow.coordination.open()?
+    for offset in 0..depth {
+        let level = offset + 1
+        let child = at_level(level)
+        let policy: plasmaflow.coordination.Policy = if level == detached { .Detached } else { .Owned }
+        let _ = log.submit(.{ key: level, at_ms: NOW, action: .Spawn(.{
+            parent: .{ handle: at_level(offset), epoch: 0 }, address: "next", policy,
+            start: .{ handle: child, workflow: "tree", version: "1", input: "0" },
+        }) })?
+        require(log.dispatch(child, NOW)? == .Some(.Observe(child)), "chain launch incomplete at level $level")?
+    }
+}
+
+@derive(Copy)
+priv struct OwnerChecks {
+    priv probes: u64 = 0,
+    priv direct_only: bool = false,
+    priv ignores_detachment: bool = false,
+}
+
+/// A cancelled prefix of length k touches the owned suffix exactly when
+/// k exceeds the last detached level. Derive this without traversing links.
+priv fn probe_owner_chain(mut checks: OwnerChecks, depth: u64, detached: u64)
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal }
+    fails { plasmaflow.api.Error, plasmaflow.coordination.Error, Failure } {
+    let log = plasmaflow.coordination.open()?
+    let leaf = at_level(depth)
+    for count in 0..(depth + 1) {
+        if count > 0 {
+            let handle = at_level(count - 1)
+            let expected = plasmaflow.api.Gateway.inspect(handle)?.fence
+            let _ = plasmaflow.api.Gateway.send(.{ key: 1, at_ms: NOW, request: .{ expected, command: .Cancel } })?
+            require(plasmaflow.api.Gateway.inspect(handle)?.status == .Cancelled, "owner did not cancel")?
+        }
+        let actual = try log.assert_active(.{ handle: leaf, epoch: 0 }, NOW)
+        let blocked = count > detached
+        let expected = if blocked { actual is .Err(.Closed) } else { actual.is_ok() }
+        require(expected, "wrong admission for detached level $detached and $count cancellations")?
+        checks.probes += 1
+        let direct_only = count == depth && detached < depth
+        let ignore_detachment = count > 0
+        if blocked != direct_only { checks.direct_only = true }
+        if blocked != ignore_detachment { checks.ignores_detachment = true }
+    }
+    require(plasmaflow.coordination.open()?.revision() == log.revision(), "admission changed coordinator")?
+}
+
+/// Keep the coordinator fixed while cancellations arrive through the run
+/// gateway. Every trial reopens from the two independent journal streams.
+priv fn check_owner_chains() fails { Failure } {
+    let depth = plasmaflow.coordination.MAX_DEPTH.to_u64()
+    let checks = OwnerChecks {}
+    for detached in 0..(depth + 1) {
+        provide { plasmaflow.memory.Journal, Time(NOW), plasmaflow.durable.TimedGateway } {
+            try {
+                lineage(depth, detached)?
+                probe_owner_chain(mut checks, depth, detached)?
+            } catch {
+                Failure { rule } => fail Failure { rule },
+                _ => fail Failure { rule: "owner chain fixture failed at detached level $detached" },
+            }
+        }
+    }
+    require(checks.probes == 1089 && checks.direct_only && checks.ignores_detachment,
+        "ancestor checks missed a case or failed to distinguish a broken policy")?
+}

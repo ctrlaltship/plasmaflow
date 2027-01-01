@@ -45,6 +45,7 @@ priv fn summary(series: Series, batch: u64) -> std.perf.BenchStats {
 @derive(Copy, Eq)
 priv struct Counts {
     priv heads: u64 = 0,
+    priv coordinator_heads: u64 = 0,
     priv pages: u64 = 0,
     priv rows: u64 = 0,
     priv lookups: u64 = 0,
@@ -71,7 +72,10 @@ priv layer Measured: plasmaflow.store.Journal, Measurements needs { Counters, pl
     fn writes() -> std.perf.BenchStats { meter.with({ mut state => summary(state.writes, 1) }) }
 
     fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
-        meter.with({ mut state => state.counts.heads += 1 })
+        meter.with({ mut state =>
+            if run == plasmaflow.coordination.STREAM { state.counts.coordinator_heads += 1 }
+            else { state.counts.heads += 1 }
+        })
         plasmaflow.store.Journal.head(run)?
     }
 

@@ -26,7 +26,7 @@ priv fn registered(handle: plasmaflow.api.Handle, permitted: bool) -> bool {
     let run = handle.run
     if handle.program == VERIFIED { return permitted && run == CHECKED }
     if handle.program == DELAY { return run == CHILD || run == CANCEL_CHILD }
-    handle.program == BATCH && (run == PARENT || run == CANCEL_PARENT || run == SIBLING || run == LATE)
+    handle.program == BATCH && (run == PARENT || run == CANCEL_PARENT || run == SIBLING || run == LATE || run == STOPPED_PARENT)
 }
 
 priv fn settle(mut host: plasmaflow.supervisor.Host, registry: plasmaflow.catalog.Registry,
@@ -37,6 +37,7 @@ priv fn settle(mut host: plasmaflow.supervisor.Host, registry: plasmaflow.catalo
     for _ in 0..192 {
         let turn = host.turn(now_ms, .Some(placement)) catch { error => fail Failure { rule: "turn $error" } }
         if turn.run is .Some(work) {
+            require(work.handle.run != UNSENT, "child executed after owner cancellation")?
             require(registered(work.handle, permitted), "disclosed a foreign registration")?
             require(work.progress.activations <= 1, "runner exceeded its activation budget")?
         }
@@ -103,6 +104,7 @@ pub fn before_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.sto
         require(read(CHECKED, VERIFIED)?.deadline_ms == .Some(200), "checked timer missing")?
         require(settle(mut host, registry, 150, true)? == .At(200), "lock expiry hid an earlier timer")?
         closed(mut host)?
+        stop_before_authorization(registry)?
     }
 }
 
@@ -127,8 +129,10 @@ pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.stor
         let registry = registry()?
         let host = supervisor()?
         defer host.stop()
+        restart_destination(registry)?
         cancel(CANCEL_PARENT, BATCH, 200)?
         require(settle(mut host, registry, 200, false)? == .At(300), "revoked placement stalled another program")?
+        check_withdrawal()?
         require(read(CANCEL_PARENT, BATCH)?.status == .Cancelled, "owner did not drain")?
         require(read(CANCEL_CHILD, DELAY)?.status == .Cancelled, "owned child escaped cancellation")?
         require(read(CHECKED, VERIFIED)?.status == .Sleeping, "revoked worker advanced a timer")?
@@ -145,5 +149,7 @@ pub fn after_reopen(base: u64) needs { plasmaflow.store.Journal, plasmaflow.stor
         require(settle(mut host, registry, 310, true)? == .Idle, "notification never settled")?
         require(read(LATE, BATCH)?.output == .Some("88"), "notification lost a fresh registration")?
         untouched()?
+        interrupted_delivery(registry)?
+        interrupt_independent()?
     }
 }

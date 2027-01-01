@@ -22,6 +22,8 @@ The [workflow](workflow.blood) records one reading, consults workflow time, wait
 
 Each reading adds four history entries and six journal frames. The admission and final result add two more frames per workflow. For 1,024 steps the expected totals are 256 dispatches, 1,538 appends and 512 three-frame refreshes. The benchmark checks each runner stop, every dispatch, timer and command key, both fences of every record, all history entries, cumulative history bytes, workflow byte counters, terminal result and empty due queue. A physical SQL scan independently checks frame count and summed event octets.
 
+Each activation and each new dispatch reads the coordinator head. Each dispatch also checks its own run head before the send and refreshes it afterward. The 1,024-step run therefore expects 1,537 coordinator reads and 512 run-head reads across its measured slices. An independent run requires no page reads or receipt lookups during those slices.
+
 ## Reading the results
 
 - `frame_bytes` counts UTF-8 bytes of checksummed journal events, including admission and return. `history_bytes` counts canonical encoded history entries consumed by the SDK.

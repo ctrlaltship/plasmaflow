@@ -1,0 +1,41 @@
+namespace supervisioncheck
+
+priv fn no_admission() needs { plasmaflow.store.Journal } fails { Failure } {
+    let head = plasmaflow.store.Journal.head(UNSENT) catch { error => fail Failure { rule: "head $error" } }
+    require(head.is_none(), "child launched after owner cancellation")?
+}
+
+/// Commit only the parent side of cancellation. No coordinator turn has
+/// propagated it yet when both adapters close.
+priv fn stop_before_authorization(registry: plasmaflow.catalog.Registry)
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.worker.Operations }
+    fails { Failure } {
+    launch(batch_start(STOPPED_PARENT, .Join { child: UNSENT, deadline: 500 }))?
+    let origin = registered_host([batch_program()])?
+    defer origin.stop()
+    let _ = settle(mut origin, registry, 150, false)?
+    let log = plasmaflow.coordination.open() catch { error => fail Failure { rule: "open $error" } }
+    let child = plasmaflow.api.Handle { run: UNSENT, program: DELAY }
+    require(log.state_view(child) is .Some(state) && state.phase == .Ready, "missing unsent child")?
+    no_admission()?
+    cancel(STOPPED_PARENT, BATCH, 150)?
+    require(read(STOPPED_PARENT, BATCH)?.status == .Cancelling, "parent did not enter cancellation")?
+}
+
+/// Only the destination is registered on restart. The parent cannot run
+/// and hide an incorrect launch by cancelling the child on its next turn.
+priv fn restart_destination(registry: plasmaflow.catalog.Registry)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.worker.Operations } fails { Failure } {
+    let host = registered_host([delay_program()])?
+    defer host.stop()
+    let _ = settle(mut host, registry, 200, false)?
+    no_admission()?
+}
+
+priv fn check_withdrawal() needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Failure } {
+    no_admission()?
+    let log = plasmaflow.coordination.open() catch { error => fail Failure { rule: "open $error" } }
+    require(log.outcome(.{ run: UNSENT, program: DELAY }) == .Some(.Withdrawn)
+        && log.drained(.{ run: STOPPED_PARENT, program: BATCH })
+        && read(STOPPED_PARENT, BATCH)?.status == .Cancelled, "owner did not withdraw the unsent child")?
+}

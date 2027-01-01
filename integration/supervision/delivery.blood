@@ -1,0 +1,43 @@
+namespace supervisioncheck
+
+priv const RECOVERY_MS: u64 = 312
+priv const POST: u64 = 675
+priv const REQUEST: u64 = 6715
+priv const DELIVERY: u64 = 6716
+
+priv fn sender() -> plasmaflow.runner.Binding { .{ program: POST, workflow: "send", version: "1" } }
+priv fn delivery() -> plasmaflow.api.Handle { .{ run: DELIVERY, program: POST } }
+priv fn request_owner() -> plasmaflow.api.Handle { .{ run: REQUEST, program: FOREIGN } }
+
+priv fn lose_launch()
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Failure, plasmaflow.coordination.Error } {
+    let owner = request_owner()
+    launch(plasmaflow.client.start(owner, "request", "1", true))?
+    let route = sender()
+    let start = plasmaflow.client.start(delivery(), route.workflow, route.version, 7u64)
+    let log = plasmaflow.coordination.open()?
+    let _ = log.submit(.{ key: 4, at_ms: RECOVERY_MS, action: .Spawn(.{
+        parent: .{ handle: owner, epoch: 0 }, address: "deliver", start,
+    }) })?
+    provide { journalfaults.Interrupt(.Run(DELIVERY), .After), plasmaflow.durable.Gateway } {
+        require((try log.dispatch(delivery(), RECOVERY_MS)) is .Err(.Gateway(.UnknownCommit)),
+            "launch reply survived an interrupted admission")?
+    }
+    require(log.state_view(delivery()) is .Some(child) && child.phase == .Sending
+        && read(DELIVERY, POST)?.fence.revision == 1, "missed interrupted admission")?
+}
+
+/// The new host has no registration for the provider. It can recover a
+/// matching first row but must not send, replace or execute the child.
+priv fn recover_admission(registry: plasmaflow.catalog.Registry)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.api.Gateway, plasmaflow.worker.Operations }
+    fails { Failure, plasmaflow.coordination.Error } {
+    let host = registered_host([delay_program()])?
+    defer host.stop()
+    provide { journalfaults.Interrupt(.Run(DELIVERY), .Before) } {
+        let _ = settle(mut host, registry, RECOVERY_MS, false)?
+    }
+    let log = plasmaflow.coordination.open()?
+    require(log.state_view(delivery()) is .Some(child) && child.phase == .Running
+        && read(DELIVERY, POST)?.fence.revision == 1, "recovery missed the first row or wrote a second one")?
+}

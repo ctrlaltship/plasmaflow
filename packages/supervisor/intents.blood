@@ -7,10 +7,11 @@ priv fn registration(programs: Vec<Program>, program: u64) -> Option<view Progra
     .None
 }
 
-priv fn permitted(coordinator: plasmaflow.coordination.Session, program: Program,
+priv fn permitted(coordinator: plasmaflow.coordination.Session, programs: Vec<Program>,
     intent: plasmaflow.coordination.Intent, placement: Option<Placement>) -> bool
     needs { plasmaflow.store.Journal } fails { Error } {
     let handle = intent.handle()
+    let .Some(program) = registration(programs, handle.program) else { return false }
     if intent is .Launch(_) {
         let .Some(request) = coordinator.start_view(handle) else { fail .Coordinator(.Corrupt) }
         return resolve(program, request, placement).is_some()
@@ -31,9 +32,20 @@ priv fn service_intent(mut host: Host, placement: Option<Placement>)
     needs { plasmaflow.store.Journal } fails { Error } {
     let .Some(intent) = host.coordinator.seek_intent(mut host.schedule.intent) else { return }
     let handle = intent.handle()
-    let .Some(program) = registration(host.programs, handle.program) else { return }
-    if !permitted(host.coordinator, program, intent, placement)? { return }
+    if !permitted(host.coordinator, host.programs, intent, placement)? {
+        // A prior host could already have admitted this exact start. A
+        // missing grant forbids another send, but cannot undo its receipt.
+        if intent is .Launch(_) && host.coordinator.state_view(handle) is .Some(child) && child.phase == .Sending {
+            let _ = host.coordinator.recover_launch(handle, host.now_ms) catch { error => fail .Coordinator(error) }
+        }
+        return
+    }
     provide { plasmaflow.durable.Gateway } {
-        let _ = host.coordinator.dispatch(handle, host.now_ms) catch { reason => fail .Coordinator(reason) }
+        let _ = host.coordinator.dispatch(handle, host.now_ms) catch {
+            reason => {
+                if intent is .Launch(_) && (reason == .Closed || reason == .Missing) { return }
+                fail .Coordinator(reason)
+            },
+        }
     }
 }

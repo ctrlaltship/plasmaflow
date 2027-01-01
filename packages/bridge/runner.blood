@@ -34,11 +34,20 @@ priv fn follow_current(session: plasmaflow.durable.Session, mut coordinator: pla
     coordinator.follow(session.fence(), now_ms) catch { error => fail coordination_error(error) }
 }
 
-/// Validate both journal heads immediately before issuing work.
+@derive(Copy, Eq)
+pub enum Boundary { Commit, Dispatch }
+
+/// An independent run's commit already checks its exact fence by CAS.
+/// A fresh permit can outlive that commit, so check the run head at handoff.
 pub fn confirm_authority(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
-    now_ms: u64) needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    now_ms: u64, boundary: Boundary = .Dispatch) needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     coordinator.refresh() catch { error => fail coordination_error(error) }
-    confirm_current(session, mut coordinator, now_ms)?
+    let gate = readiness(session, coordinator)?
+    if gate != .Absent || session.coordinated() {
+        confirm_current(session, mut coordinator, now_ms)?
+    } else if boundary == .Dispatch {
+        let _ = owner(session.fence()) catch { error => fail coordination_error(error) }
+    }
 }
 
 priv fn confirm_current(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
@@ -72,9 +81,10 @@ pub fn coordinate(session: plasmaflow.durable.Session, mut coordinator: plasmafl
     .None
 }
 
-pub fn requires_authority(event: plasmaflow.engine.Event) -> bool {
+pub fn requires_authority(event: plasmaflow.engine.Event, status: plasmaflow.api.Status = .Ready) -> bool {
     match event {
         .Propose(_) | .Wake | .Operation(_) | .Parallel(.Claim(_)) => true,
+        .Parallel(.Drive) => status != .Cancelling,
         _ => false,
     }
 }

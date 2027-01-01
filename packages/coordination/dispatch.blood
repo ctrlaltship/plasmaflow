@@ -12,7 +12,10 @@ priv fn record(mut session: Session, at_ms: u64, move fact: Fact)
 priv fn launch(mut session: Session, handle: plasmaflow.api.Handle, at_ms: u64)
     needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { Error } {
     let .Some(run) = session.runs.get_view(handle.run) else { fail .Missing }
-    if run.state.phase == .Ready { record(mut session, at_ms, .Authorize(handle))? }
+    if run.state.phase == .Ready {
+        check_owners(session, handle)?
+        record(mut session, at_ms, .Authorize(handle))?
+    }
     let .Some(sending) = session.runs.get_view(handle.run) else { fail .Corrupt }
     let .Some(start) = sending.request else { fail .Corrupt }
     let response = try plasmaflow.api.Gateway.launch(start)
