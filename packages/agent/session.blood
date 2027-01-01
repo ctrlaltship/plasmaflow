@@ -23,7 +23,9 @@ pub fn Session.worker(session: Session) -> u64 { session.config.worker }
 pub fn Session.state(session: Session) -> view plasmaflow.tasks.State { session.state }
 
 /// Discard volatile data without issuing an RPC. An unreleased lease expires.
-pub fn Session.close(move session: Session) { let Session { .. } = move session }
+pub fn Session.close(move session: Session) {
+    let Session { history: _history, .. } = move session
+}
 
 pub fn claim(config: Config, due: plasmaflow.store.Due, ttl_ms: u64) -> Session
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {

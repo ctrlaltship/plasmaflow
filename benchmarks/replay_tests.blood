@@ -17,3 +17,10 @@ test "matching a thousand timers and borrowing a large result allocate nothing" 
     let payload = large_result()
     assert check_borrows(history, payload)
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn check_report(history: plasmaflow.history.History) -> bool { replay_report(history) == 4 }
+
+test "a matching scoped report does not allocate its address again" {
+    assert check_report(saved_report())
+}

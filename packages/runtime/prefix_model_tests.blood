@@ -1,0 +1,120 @@
+namespace plasmaflow.runtime
+
+priv const MAX_STEPS: u64 = 3
+
+@derive(Copy, Eq, Hash)
+priv struct Prefix {
+    priv len: u64 = 0,
+    priv malformed: u64 = 0,
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Offer { Finish, Match, Change, Invalid }
+
+@derive(Copy, Eq, Show)
+priv enum Edit {
+    Append(bool),
+    Rewind(u64),
+    Replay { at: u64, offer: Offer },
+}
+
+@derive(Copy)
+priv struct PrefixModel {}
+
+priv fn bad_at(prefix: Prefix, index: u64) -> bool { (prefix.malformed & (1u64 << index)) != 0 }
+
+priv fn checked(prefix: Prefix) -> u64 {
+    for index in 0u64..prefix.len {
+        if bad_at(prefix, index) { return index }
+    }
+    prefix.len
+}
+
+impl verify.Named<Edit> for PrefixModel {
+    fn action_name(_model: Self, edit: Edit) -> str { "$edit" }
+}
+
+impl verify.Model<Prefix, Edit> for PrefixModel {
+    fn init(_model: Self, mut out: Vec<Prefix>) { out.push(.{}) }
+
+    fn actions(_model: Self, prefix: Prefix, mut out: Vec<Edit>) {
+        if prefix.len < MAX_STEPS {
+            out.push(.Append(false))
+            out.push(.Append(true))
+        }
+        for depth in 0u64..=(MAX_STEPS + 1) { out.push(.Rewind(depth)) }
+        for at in 0u64..=prefix.len {
+            for offer in Offer.values() { out.push(.Replay { at, offer }) }
+        }
+    }
+
+    fn step(_model: Self, prefix: Prefix, edit: Edit) -> Option<Prefix> {
+        let next = prefix
+        match edit {
+            .Append(malformed) => {
+                if prefix.len == MAX_STEPS { return .None }
+                if malformed { next.malformed |= 1u64 << prefix.len }
+                next.len += 1
+            },
+            .Rewind(depth) => if depth <= prefix.len {
+                next.len = depth
+                next.malformed &= (1u64 << depth) - 1
+            },
+            .Replay { at, .. } => if at > prefix.len { return .None },
+        }
+        .Some(next)
+    }
+
+    fn check(_model: Self, prefix: Prefix, mut errors: Vec<verify.FailureId>) {
+        if prefix.len > MAX_STEPS || (prefix.malformed >> prefix.len) != 0 {
+            errors.push(verify.FailureId.invariant("prefix", .Custom("invalid suffix")))
+        }
+    }
+}
+
+priv fn step_at(index: u64, malformed: bool) -> plasmaflow.definition.Step {
+    let step = plasmaflow.definition.Step { name: "tick", action: .SleepUntil(index), occurrence: index }
+    if !malformed { return move step }
+    match index {
+        0 => step.name = " ",
+        1 => step.depth = 1,
+        _ => step.action = .Call(.{ name: "send", input: "1", recovery: .Reconcile, retry: .Some(.{ attempts: 0 }) }),
+    }
+    move step
+}
+
+priv fn offered(at: u64, offer: Offer) -> plasmaflow.definition.Step {
+    let step = step_at(at, offer == .Invalid)
+    if offer == .Change { step.occurrence += 1 }
+    move step
+}
+
+@derive(Eq)
+priv enum Response {
+    Updated(bool),
+    Replayed { consumed: u64, decision: plasmaflow.definition.Decision },
+}
+
+priv fn finished(consumed: u64, size: u64) -> Response {
+    .Replayed { consumed, decision: if consumed == size { .Complete } else { .Reject(.UnreadHistory) } }
+}
+
+priv fn expected_read(prefix: Prefix, at: u64, offer: Offer) -> Response {
+    let first = checked(prefix)
+    if first < at { return .Replayed { consumed: first, decision: .Reject(.InvalidStep) } }
+    if offer == .Finish { return finished(at, prefix.len) }
+    if offer == .Invalid || (offer == .Match && bad_at(prefix, at)) {
+        return .Replayed { consumed: at, decision: .Reject(.InvalidStep) }
+    }
+    if at == prefix.len { return .Replayed { consumed: at, decision: .Request(offered(at, offer)) } }
+    if offer == .Change { return .Replayed { consumed: at, decision: .Reject(.ChangedStep) } }
+    finished(at + 1, prefix.len)
+}
+
+priv fn expected_response(prefix: Prefix, edit: Edit) -> Response {
+    match edit {
+        .Append(_) => .Updated(true),
+        .Rewind(depth) => .Updated(depth <= prefix.len),
+        .Replay { at, offer } => expected_read(prefix, at, offer),
+    }
+}

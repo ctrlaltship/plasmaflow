@@ -45,6 +45,7 @@ priv fn policy() -> Vec<Rule> {
             name: "plasmaflow.runtime",
             path: "packages/runtime",
             deps: ["plasmaflow.definition", "plasmaflow.history"],
+            test_deps: ["verify"],
         },
         .{
             name: "plasmaflow.api",

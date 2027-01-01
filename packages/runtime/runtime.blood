@@ -28,15 +28,19 @@ pub fn Replay.next(mut replay: Replay, move step: plasmaflow.definition.Step)
         replay.reject(.InvalidExit)
         return .None
     }
-    if !step.valid() {
+    let recorded = replay.history.at(replay.index)
+    let matches = recorded is .Some(entry) && entry.step == step
+    // Equality with a validated descriptor includes the scope, occurrence
+    // and complete action. New or changed requests need their own check.
+    if (!matches || replay.index >= replay.history.valid_step_prefix()) && !step.valid() {
         replay.reject(.InvalidStep)
         return .None
     }
-    let .Some(entry) = replay.history.at(replay.index) else {
+    let .Some(entry) = recorded else {
         replay.pending = .Some(.Request(move step))
         return .None
     }
-    if entry.step != step {
+    if !matches {
         replay.reject(.ChangedStep)
         return .None
     }

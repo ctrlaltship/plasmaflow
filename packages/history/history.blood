@@ -11,11 +11,16 @@ pub struct Entry {
 pub struct History {
     priv entries: Vec<Entry> = [],
     priv bytes: Vec<u64> = [],
+    priv valid_steps: u64 = 0,
 }
 
 pub fn History.new() -> History { History {} }
 
 pub fn History.len(history: History) -> u64 { history.entries.len() }
+
+/// Length of the leading run of valid step descriptors. Reply validation
+/// and matching the workflow's actual request still belong to replay.
+pub fn History.valid_step_prefix(history: History) -> u64 { history.valid_steps }
 
 pub fn History.at(history: History, index: u64) -> Option<view Entry> {
     history.entries.get_view(index)
@@ -31,6 +36,7 @@ pub fn History.bytes_through(history: History, count: u64) -> u64 {
 pub fn History.append(mut history: History, move entry: Entry) {
     let previous = history.bytes_through(history.len())
     let size = plasmaflow.codec.encoded_size(entry)
+    if history.valid_steps == history.len() && entry.step.valid() { history.valid_steps += 1 }
     history.bytes.push(previous + size)
     history.entries.push(move entry)
 }
@@ -54,5 +60,6 @@ priv fn truncate(mut history: History, count: u64) -> bool {
     if count > history.entries.len() || history.bytes.len() != history.entries.len() { return false }
     history.entries.truncate(count)
     history.bytes.truncate(count)
+    history.valid_steps = std.num.min(history.valid_steps, count)
     true
 }

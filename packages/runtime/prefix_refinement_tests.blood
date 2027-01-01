@@ -1,0 +1,120 @@
+namespace plasmaflow.runtime
+
+priv fn next_step(history: plasmaflow.history.History, index: u64, offer: Offer) -> plasmaflow.definition.Step {
+    if offer == .Match && history.at(index) is .Some(entry) { return entry.step.clone() }
+    offered(index, offer)
+}
+
+priv fn exercise_replay(history: plasmaflow.history.History, at: u64, offer: Offer) -> Response {
+    let cursor = Replay.new(history)
+    let yielded = false
+    for index in 0u64..=at {
+        if index == at && offer == .Finish { break }
+        let step = next_step(history, index, if index < at { .Match } else { offer })
+        if cursor.next(move step) is .None {
+            yielded = true
+            break
+        }
+    }
+    let consumed = cursor.recorded_steps()
+    .Replayed { consumed, decision: Replay.finish(move cursor, yielded) }
+}
+
+priv fn change(mut path: plasmaflow.history.ReplayPath, edit: Edit) -> Response {
+    match edit {
+        .Append(malformed) => {
+            path.push(.{ step: step_at(path.history().len(), malformed), result: .Elapsed })
+            .Updated(true)
+        },
+        .Rewind(depth) => .Updated(path.rewind(depth)),
+        .Replay { at, offer } => exercise_replay(path.history(), at, offer),
+    }
+}
+
+priv fn contents(history: plasmaflow.history.History) -> Prefix {
+    let prefix = Prefix { len: history.len() }
+    for index in 0u64..prefix.len {
+        let .Some(entry) = history.at(index) else { return Prefix { len: MAX_STEPS + 1 } }
+        if entry.step == step_at(index, true) {
+            prefix.malformed |= 1u64 << index
+        } else if entry.step != step_at(index, false) {
+            return Prefix { len: MAX_STEPS + 1 }
+        }
+    }
+    prefix
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum ErrorMode { None, KeepRewound, TrustMalformed, IgnoreOccurrence }
+
+priv struct Probe {
+    priv path: plasmaflow.history.ReplayPath,
+    priv mode: ErrorMode,
+    priv valid: u64 = 0,
+    priv reply: Option<Response> = .None,
+}
+
+impl verify.Snapshot<plasmaflow.history.ReplayPath> for Probe {
+    fn save(probe: Self) -> plasmaflow.history.ReplayPath { probe.path.clone() }
+    fn restore(mut probe: Self, move saved: plasmaflow.history.ReplayPath) {
+        probe.path = move saved
+        probe.valid = probe.path.history().valid_step_prefix()
+        probe.reply = .None
+    }
+}
+
+impl verify.Sut<Prefix, Edit> for Probe {
+    fn reset(mut probe: Self) {
+        probe.path = plasmaflow.history.ReplayPath.new(MAX_STEPS)
+        probe.valid = 0
+        probe.reply = .None
+    }
+
+    fn apply(mut probe: Self, edit: Edit) fails { verify.Refused } {
+        // These are limits on the experiment. A real history can grow
+        // beyond three steps and has no cursor beyond its current end.
+        let len = probe.path.history().len()
+        if edit is .Append(_) && len >= MAX_STEPS { fail verify.Refused {} }
+        if edit is .Replay { at, .. } && at > len { fail verify.Refused {} }
+        let delivered = if probe.mode == .IgnoreOccurrence && edit is .Replay { at, offer: .Change } {
+            Edit.Replay { at, offer: .Match }
+        } else { edit }
+        let response = change(mut probe.path, delivered)
+        if probe.mode == .TrustMalformed && response is .Replayed { consumed, decision: .Reject(.InvalidStep) } {
+            response = .Replayed { consumed, decision: .Complete }
+        }
+        probe.reply = .Some(move response)
+        if !(probe.mode == .KeepRewound && edit is .Rewind(_)) {
+            probe.valid = probe.path.history().valid_step_prefix()
+        }
+    }
+
+    fn observe(probe: Self) -> Prefix { contents(probe.path.history()) }
+}
+
+priv fn agrees(prefix: Prefix, edit: Edit, probe: Probe) -> bool {
+    let .Some(next) = verify.Model.step(PrefixModel {}, prefix, edit) else { return false }
+    probe.valid == checked(next) && probe.reply == .Some(expected_response(prefix, edit))
+}
+
+test "a validated prefix preserves rejection order through rewind and replacement" {
+    let spec = verify.spec<PrefixModel, Prefix, Edit>(PrefixModel {})
+    let found = spec.try_explore(.{ name: "valid and malformed history prefixes" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 15, edges: 285, depth: 4, .. } }
+    for mode in ErrorMode.values() {
+        let probe = Probe { path: plasmaflow.history.ReplayPath.new(MAX_STEPS), mode }
+        let proof = spec.try_refine_out(
+            found.space, mut probe, .{ name: "checked steps, consumed entries and decision" },
+            { state => state },
+            { prior, edit, sut => agrees(prior, edit, sut) },
+        )
+        if mode == .None {
+            proof.assert_proved()
+            assert proof is .Proved { stats: .Graph { states: 15, edges: 285, depth: 3, .. } }
+        } else {
+            verify.breaks("$mode", proof, kind: .Some(.ConformOutput)).assert_caught()
+        }
+    }
+}
