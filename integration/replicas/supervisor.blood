@@ -15,6 +15,15 @@ priv fn batch_program(base: u64, worker: u64) -> plasmaflow.dispatch.Program {
         operations: [], coordination: [.{ parent: batch_run(base), children: [publish_start(child_run(base))] }] }
 }
 
+/// The fixture owns one otherwise idle namespace. A previous interrupted
+/// exercise may have left work that a new driver would visit first.
+priv fn fixture_coordinator(expected: Vec<plasmaflow.coordination.Intent>) -> plasmaflow.coordination.Session
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let coordinator = plasmaflow.coordination.open() catch { _ => fail .Unavailable }
+    if coordinator.deadline().is_some() || coordinator.pending() != expected { fail .Conflict }
+    move coordinator
+}
+
 /// A fresh supervisor serves exactly one child intent. The observer has
 /// no launch grants. The last process replays both runs and the coordinator.
 priv fn supervise(base: u64, stage: Stage, at_ms: u64)
@@ -27,6 +36,9 @@ priv fn supervise(base: u64, stage: Stage, at_ms: u64)
     let child = handle(child_run(base))
     let permitted = if stage == .Launch { programs(base, PRIMARY) } else { [] }
     let action: plasmaflow.coordination.Intent = if stage == .Launch { .Launch(child) } else { .Observe(child) }
+    let _ = fixture_coordinator([action]) catch {
+        _ => fail Failure { rule: "unexpected work in replica test database" },
+    }
     let turn = driver.turn(at_ms, permitted) catch { reason => fail Failure { rule: "child turn failed ($reason)" } }
     require(!turn.expired && turn.event == .Some(.Serviced(action)), "wrong supervisor intent")?
 }
@@ -37,7 +49,7 @@ priv fn verify_family(base: u64) needs { plasmaflow.store.Journal } fails { Fail
     defer parent.close()
     let child = plasmaflow.durable.open(handle(child_run(base))) catch { _ => fail Failure { rule: "child replay" } }
     defer child.close()
-    let coordinator = plasmaflow.coordination.open() catch { _ => fail Failure { rule: "coordinator replay" } }
+    let coordinator = fixture_coordinator([]) catch { _ => fail Failure { rule: "coordinator replay or drain" } }
     require(parent.status() == .Complete && parent.lease().is_none() && parent.fence().epoch == 2,
         "parent did not settle on its replacement lease")?
     require(child.status() == .Complete && child.lease().is_none() && child.fence().epoch == 2,

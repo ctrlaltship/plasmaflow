@@ -60,7 +60,7 @@ priv layer Reader(stop: view std.tasks.CancelSource): plasmaflow.api.Gateway nee
 /// Both hosts read the last durable coordinator time before any claims.
 /// Repeating the exercise in a shared database must never roll time back.
 priv fn host_clock(worker: u64) -> u64 needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
-    let coordinator = plasmaflow.coordination.open() catch { _ => fail .Unavailable }
+    let coordinator = fixture_coordinator([])?
     let start = std.num.max(EARLIEST_MS, coordinator.now())
     if start > std.i64.MAX.to_u64() - 2 * TTL_MS { fail .Limit }
     if worker == PRIMARY { start } else { start + TTL_MS }
