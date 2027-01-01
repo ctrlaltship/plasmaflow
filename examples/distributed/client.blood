@@ -1,0 +1,30 @@
+namespace distribution
+
+priv fn client(role: Role, address: std.sys.SocketAddr, server_name: str, directory: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, tls.Tls }
+    fails { Failure, plasmaflow.api.Error } {
+    let peer = endpoint(address, server_name, directory)?
+    defer peer.close()
+    let key = credential(directory, role)?
+    defer key.close()
+    match role {
+        .Start | .Result => provide { plasmaflow.tls.Gateway(peer, key) } {
+            if role == .Start {
+                let _ = plasmaflow.client.launch(start_request())?
+            } else {
+                verify_manifest()?
+            }
+        },
+        .Worker | .Resume => provide { plasmaflow.tls.Workers(peer, key), plasmaflow.network.Clock,
+            plasmaflow.agent.Running, Postage } {
+            turn(key.identity(), role == .Resume)?
+        },
+    }
+}
+
+priv fn verify_manifest() needs { plasmaflow.api.Gateway } fails { Failure, plasmaflow.api.Error } {
+    let view = plasmaflow.client.inspect(handle())?
+    let manifest = plasmaflow.client.result<Manifest>(handle(), view) catch { _ => fail .MissingResult }
+    let expected = Manifest { parcels: PARCELS, postage_cents: PARCELS * RATE_CENTS }
+    if manifest != expected { fail .WrongResult }
+}

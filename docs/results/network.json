@@ -1,0 +1,347 @@
+{
+  "host": {
+    "os": "macOS 26.7.5",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "cores": 14,
+    "ram_gib": 48
+  },
+  "blood": "0.0.28 (43475fb3)",
+  "build": "release",
+  "pool_threads": 2,
+  "warmups_per_size": 10,
+  "timed_calls_per_size": 100,
+  "order": "Alternating first binary within each series. Each process runs loopback then TLS if present.",
+  "timing": "Min, median and max of per-run nearest-rank percentiles. Shared host under contention.",
+  "allocation": "Per-client-thread medians, identical across repetitions for each configuration.",
+  "split": {
+    "pairs": 12,
+    "verified_calls": 7920,
+    "load_average_1m": [
+      78.5,
+      82.03
+    ],
+    "results": [
+      {
+        "channel": "loopback",
+        "payload_bytes": 32,
+        "before": {
+          "p50_ns": {
+            "min": 133417,
+            "median": 248354.0,
+            "max": 528584
+          },
+          "p95_ns": {
+            "min": 251875,
+            "median": 608271.0,
+            "max": 3449625
+          },
+          "client_p50_allocations": 14.0,
+          "client_p50_allocated_bytes": 1192.0,
+          "client_p50_buffer_copies": 0.0
+        },
+        "after": {
+          "p50_ns": {
+            "min": 129459,
+            "median": 255854.0,
+            "max": 590292
+          },
+          "p95_ns": {
+            "min": 198667,
+            "median": 814979.0,
+            "max": 3385000
+          },
+          "client_p50_allocations": 14.0,
+          "client_p50_allocated_bytes": 1192.0,
+          "client_p50_buffer_copies": 0.0
+        }
+      },
+      {
+        "channel": "loopback",
+        "payload_bytes": 4096,
+        "before": {
+          "p50_ns": {
+            "min": 182916,
+            "median": 270021.0,
+            "max": 630833
+          },
+          "p95_ns": {
+            "min": 337042,
+            "median": 776063.0,
+            "max": 2460125
+          },
+          "client_p50_allocations": 14.0,
+          "client_p50_allocated_bytes": 17333.0,
+          "client_p50_buffer_copies": 0.0
+        },
+        "after": {
+          "p50_ns": {
+            "min": 165584,
+            "median": 265104.0,
+            "max": 519083
+          },
+          "p95_ns": {
+            "min": 322916,
+            "median": 769937.5,
+            "max": 7328792
+          },
+          "client_p50_allocations": 14.0,
+          "client_p50_allocated_bytes": 17333.0,
+          "client_p50_buffer_copies": 0.0
+        }
+      },
+      {
+        "channel": "loopback",
+        "payload_bytes": 262144,
+        "before": {
+          "p50_ns": {
+            "min": 902916,
+            "median": 1328584.0,
+            "max": 1971834
+          },
+          "p95_ns": {
+            "min": 1552292,
+            "median": 4003896.0,
+            "max": 9925334
+          },
+          "client_p50_allocations": 16.0,
+          "client_p50_allocated_bytes": 1442757.0,
+          "client_p50_buffer_copies": 0.0
+        },
+        "after": {
+          "p50_ns": {
+            "min": 1023500,
+            "median": 1276750.0,
+            "max": 1773875
+          },
+          "p95_ns": {
+            "min": 1774333,
+            "median": 4039437.5,
+            "max": 13264041
+          },
+          "client_p50_allocations": 16.0,
+          "client_p50_allocated_bytes": 1442757.0,
+          "client_p50_buffer_copies": 0.0
+        }
+      }
+    ],
+    "before": "662a8e2 with the same loopback workload",
+    "after": "66fdb8a network split before the nonblocking dial and reservation changes"
+  },
+  "reserve_after_65536": {
+    "pairs": 9,
+    "verified_calls": 11880,
+    "load_average_1m": [
+      59.77,
+      64.53
+    ],
+    "results": [
+      {
+        "channel": "loopback",
+        "payload_bytes": 32,
+        "before": {
+          "p50_ns": {
+            "min": 76708,
+            "median": 116917,
+            "max": 180125
+          },
+          "p95_ns": {
+            "min": 126375,
+            "median": 361875,
+            "max": 1229041
+          },
+          "client_p50_allocations": 14,
+          "client_p50_allocated_bytes": 1192,
+          "client_p50_buffer_copies": 0
+        },
+        "after": {
+          "p50_ns": {
+            "min": 81625,
+            "median": 129958,
+            "max": 176833
+          },
+          "p95_ns": {
+            "min": 106542,
+            "median": 320792,
+            "max": 1503375
+          },
+          "client_p50_allocations": 14,
+          "client_p50_allocated_bytes": 1192,
+          "client_p50_buffer_copies": 0
+        }
+      },
+      {
+        "channel": "loopback",
+        "payload_bytes": 4096,
+        "before": {
+          "p50_ns": {
+            "min": 90084,
+            "median": 175167,
+            "max": 491000
+          },
+          "p95_ns": {
+            "min": 140667,
+            "median": 412666,
+            "max": 3706292
+          },
+          "client_p50_allocations": 14,
+          "client_p50_allocated_bytes": 17333,
+          "client_p50_buffer_copies": 0
+        },
+        "after": {
+          "p50_ns": {
+            "min": 93375,
+            "median": 163958,
+            "max": 797333
+          },
+          "p95_ns": {
+            "min": 161167,
+            "median": 331042,
+            "max": 3995667
+          },
+          "client_p50_allocations": 14,
+          "client_p50_allocated_bytes": 17333,
+          "client_p50_buffer_copies": 0
+        }
+      },
+      {
+        "channel": "loopback",
+        "payload_bytes": 262144,
+        "before": {
+          "p50_ns": {
+            "min": 760542,
+            "median": 909333,
+            "max": 2693292
+          },
+          "p95_ns": {
+            "min": 1070375,
+            "median": 3546084,
+            "max": 6315667
+          },
+          "client_p50_allocations": 16,
+          "client_p50_allocated_bytes": 1442757,
+          "client_p50_buffer_copies": 0
+        },
+        "after": {
+          "p50_ns": {
+            "min": 764084,
+            "median": 997625,
+            "max": 1654041
+          },
+          "p95_ns": {
+            "min": 1284333,
+            "median": 1843917,
+            "max": 4296625
+          },
+          "client_p50_allocations": 15,
+          "client_p50_allocated_bytes": 1180605,
+          "client_p50_buffer_copies": 0
+        }
+      },
+      {
+        "channel": "tls",
+        "payload_bytes": 32,
+        "before": {
+          "p50_ns": {
+            "min": 330208,
+            "median": 529250,
+            "max": 801458
+          },
+          "p95_ns": {
+            "min": 694375,
+            "median": 1538292,
+            "max": 3885333
+          },
+          "client_p50_allocations": 23,
+          "client_p50_allocated_bytes": 22109,
+          "client_p50_buffer_copies": 0
+        },
+        "after": {
+          "p50_ns": {
+            "min": 319084,
+            "median": 467583,
+            "max": 881875
+          },
+          "p95_ns": {
+            "min": 624959,
+            "median": 876333,
+            "max": 1800834
+          },
+          "client_p50_allocations": 23,
+          "client_p50_allocated_bytes": 22109,
+          "client_p50_buffer_copies": 0
+        }
+      },
+      {
+        "channel": "tls",
+        "payload_bytes": 4096,
+        "before": {
+          "p50_ns": {
+            "min": 339041,
+            "median": 624250,
+            "max": 887542
+          },
+          "p95_ns": {
+            "min": 992000,
+            "median": 1610583,
+            "max": 4255916
+          },
+          "client_p50_allocations": 24,
+          "client_p50_allocated_bytes": 38414,
+          "client_p50_buffer_copies": 0
+        },
+        "after": {
+          "p50_ns": {
+            "min": 347042,
+            "median": 455084,
+            "max": 1104709
+          },
+          "p95_ns": {
+            "min": 864958,
+            "median": 1294417,
+            "max": 3660750
+          },
+          "client_p50_allocations": 24,
+          "client_p50_allocated_bytes": 38414,
+          "client_p50_buffer_copies": 0
+        }
+      },
+      {
+        "channel": "tls",
+        "payload_bytes": 262144,
+        "before": {
+          "p50_ns": {
+            "min": 1147750,
+            "median": 1776500,
+            "max": 2282833
+          },
+          "p95_ns": {
+            "min": 1669458,
+            "median": 4012667,
+            "max": 6666625
+          },
+          "client_p50_allocations": 30,
+          "client_p50_allocated_bytes": 1711188,
+          "client_p50_buffer_copies": 0
+        },
+        "after": {
+          "p50_ns": {
+            "min": 1251875,
+            "median": 1838583,
+            "max": 2295042
+          },
+          "p95_ns": {
+            "min": 1960625,
+            "median": 3651875,
+            "max": 11066083
+          },
+          "client_p50_allocations": 29,
+          "client_p50_allocated_bytes": 1449036,
+          "client_p50_buffer_copies": 0
+        }
+      }
+    ],
+    "before": "Identical candidate with the reserve call omitted",
+    "after": "Nonblocking dial and reservation after 65536 received bytes"
+  }
+}

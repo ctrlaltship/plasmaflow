@@ -1,0 +1,46 @@
+namespace networkbench
+
+test "unique printable inputs cover every warmup and timed call" {
+    let bodies: Vec<str> = []
+    for sequence in 0..(WARMUP + SAMPLES) {
+        let body = payload(SIZES[0], sequence)?
+        assert body.len() == SIZES[0]
+        for previous in bodies { assert previous != body }
+        bodies.push(move body)
+    }
+}
+
+test "a repeated or truncated reply cannot count as a successful sample" {
+    let current = payload(32, 1)?
+    verify_echo(current, current)?
+    assert (try verify_echo(current, payload(32, 0)?)) is .Err(.WrongReply)
+    assert (try verify_echo(current, current[0..31])) is .Err(.WrongReply)
+}
+
+priv fn descending() -> Vec<Sample> {
+    let values = Vec.with_capacity<Sample>(SAMPLES)
+    for i in 0..SAMPLES {
+        values.push(Sample { ns: SAMPLES - i, allocations: i, bytes: i * 2, copies: 0 })
+    }
+    move values
+}
+
+test "nearest ranks sort each counter separately and reject partial batches" {
+    let empty: Vec<Sample> = []
+    assert (try summarize(32, empty)) is .Err(.WrongCounts)
+    let summary = summarize(32, descending())?
+    assert summary.p50_ns == 50 && summary.p95_ns == 95
+    assert summary.client_p50_allocations == 49 && summary.client_p50_allocated_bytes == 98
+    assert summary.client_p50_buffer_copies == 0
+}
+
+test "a missing or refused call invalidates the run before publication" {
+    let rows: Vec<Summary> = []
+    let count = SIZES.len * (WARMUP + SAMPLES)
+    for size in SIZES { rows.push(summarize(size, descending())?) }
+    assert (try report("local", rows.clone(), count - 1, 0, 0)) is .Err(.WrongCounts)
+    assert (try report("local", rows.clone(), count + 1, 0, 0)) is .Err(.WrongCounts)
+    assert (try report("local", rows.clone(), count, 1, 0)) is .Err(.WrongCounts)
+    assert (try report("local", rows.clone(), count, 0, 1)) is .Err(.WrongCounts)
+    assert report("local", move rows, count, 0, 0)?.verified_calls == count
+}

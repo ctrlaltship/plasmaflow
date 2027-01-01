@@ -1,0 +1,45 @@
+namespace plasmaflow.tls
+
+/// Bound queued ciphertext and check the absolute deadline between chunks.
+priv const WRITE_WINDOW: u64 = 65536
+
+priv fn send(mut channel: Channel, bytes: std.bytes.Bytes, limit: plasmaflow.network.Deadline)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { plasmaflow.api.Error } {
+    let offset = 0u64
+    while offset < bytes.len() {
+        let _ = limit.remaining()?
+        let end = offset + std.num.min(WRITE_WINDOW, bytes.len() - offset)
+        let stream = take_stream(mut channel)?
+        let (next, flow) = stream.write(bytes.view_of()[offset..end])
+        {
+            errdefer next.close()
+            match flow {
+                .Moved { n } => {
+                    if n == 0 || n > end - offset { fail .Unavailable }
+                    offset += n
+                },
+                .Blocked => channel.watch.wait(next.borrow_fd(), std.sys.Interest.of(.Writable), limit)?,
+                .Ended | .Failed { .. } => fail .Unavailable,
+            }
+        }
+        restore(mut channel, move next)?
+    }
+    drain(mut channel, limit)?
+}
+
+priv fn drain(mut channel: Channel, limit: plasmaflow.network.Deadline)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { plasmaflow.api.Error } {
+    let stream = take_stream(mut channel)?
+    {
+        errdefer stream.close()
+        while stream.wants_write() {
+            let _ = limit.remaining()?
+            match stream.flush() {
+                .Done => break,
+                .Pending => channel.watch.wait(stream.borrow_fd(), std.sys.Interest.of(.Writable), limit)?,
+                .Failed { .. } => fail .Unavailable,
+            }
+        }
+    }
+    restore(mut channel, move stream)?
+}

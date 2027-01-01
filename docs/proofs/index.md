@@ -108,6 +108,12 @@ The [production resolver](../../packages/effects/effects.blood) is called by a `
 
 [Additional executable checks](../../verification/core_tests.blood) cover all sixteen equality patterns of the four write preconditions, 256 equality patterns for original command receipts, counter boundaries, replay divergence and a swallowed yield. These are concrete and partition-based tests. They do not prove the implementation over every possible 64-bit input or arbitrary history.
 
+### Authenticated network boundaries
+
+The [transport refinements](../transport.md#verification-scope) cover authorization and message outcomes over finite inputs. The [shared exchange test](../../adapters/network/exchange_tests.blood) independently enumerates four methods, four interruption points and three transport errors. It counts I/O attempts and checks the exact uncertainty result at all 48 cuts. [Frame checks](../../adapters/network/packet_tests.blood) cover partial and coalesced input, capacity boundaries and allocation budgets. These are bounded implementation tests.
+
+The [TLS exercise](../../integration/tls) and [restart scenario](../distributed-example.md) run on native sockets. In a separate Linux arm64 replay, isolated containers used an internal network with no published ports. The first host was killed after the worker recorded a quote and a timer. The replacement preserved the original five event rows, moved from epoch 1 to 2, finished at revision 9 and removed the due row. SQLite integrity and foreign-key checks passed at both snapshots. This evidence covers a committed timer handoff on one kernel. The TLS provider, trust anchors, credential provisioning, nonce generation, clocks and operating system remain assumptions.
+
 ## Workflow verification for authors
 
 The [author checks](../checks.md) apply to the pinned finite program and one normalized submission. They have separate [acceptance criteria](../roadmap.md#workflow-verification-for-authors) for safety, coverage and progress.

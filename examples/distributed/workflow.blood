@@ -1,0 +1,44 @@
+namespace distribution
+
+priv const PROGRAM: u64 = 10
+priv const WORKFLOW: str = "dispatch-parcels"
+priv const VERSION: str = "1"
+priv const RATE: str = "postage"
+priv const PARCELS: u64 = 3
+
+@derive(Copy, Eq, std.Json)
+priv struct Manifest {
+    pub parcels: u64,
+    pub postage_cents: u64,
+}
+
+priv fn handle() -> plasmaflow.api.Handle { .{ run: 1, program: PROGRAM } }
+
+priv fn start_request() -> plasmaflow.api.Start {
+    plasmaflow.client.start(handle(), WORKFLOW, VERSION, PARCELS)
+}
+
+/// Only the first activation that reaches the operation can request a quote.
+/// A replacement worker reconstructs it from the durable history.
+priv fn dispatch_parcels(mut ctx: plasmaflow.Context, parcels: u64) -> Manifest fails { plasmaflow.Exit } {
+    let postage = ctx.step("quote", plasmaflow.operation<u64, u64>(RATE, .Repeatable, parcels))?
+    ctx.sleep("packing-window", .Seconds(1))?
+    ctx.record("manifest", Manifest { parcels, postage_cents: postage })?
+}
+
+priv fn registrations() -> Vec<plasmaflow.dispatch.Program> {
+    [
+        registration(identity(.Worker), [.{ name: RATE, recovery: .Repeatable }]),
+        // The replacement can replay a saved quote but cannot request another.
+        registration(identity(.Resume), []),
+    ]
+}
+
+priv fn registration(worker: u64, move operations: Vec<plasmaflow.dispatch.Operation>)
+    -> plasmaflow.dispatch.Program {
+    .{ worker, program: PROGRAM, workflow: WORKFLOW, version: VERSION, operations }
+}
+
+priv fn config(worker: u64) -> plasmaflow.agent.Config {
+    .{ worker, program: PROGRAM, workflow: WORKFLOW, version: VERSION }
+}

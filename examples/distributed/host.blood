@@ -1,0 +1,58 @@
+namespace distribution
+
+priv const HOST_TIMEOUT_SECONDS: i64 = 120
+
+/// This one-run host admits only the pinned start. Reading the completed
+/// manifest drains the listener after its final authenticated reply.
+priv layer Shipment(stop: view std.tasks.CancelSource): plasmaflow.api.Gateway needs { plasmaflow.api.Gateway } {
+    fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        if request != start_request() { fail .Denied }
+        plasmaflow.api.Gateway.launch(request)?
+    }
+
+    fn inspect(run: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+        if run != handle() { fail .Denied }
+        let view = plasmaflow.api.Gateway.inspect(run)?
+        if view.status == .Complete { stop.cancel() }
+        move view
+    }
+
+    fn send(_control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        fail .Denied
+    }
+}
+
+priv fn host(address: std.sys.SocketAddr, directory: str, database: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio,
+        tls.Tls, std.tasks.Tasks } fails { Failure, plasmaflow.api.Error, sql.Error } {
+    try {
+        with_timeout(std.time.seconds(HOST_TIMEOUT_SECONDS)) {
+            serve(address, directory, database)?
+        }
+    } catch {
+        std.tasks.Timeout {} => fail .HostTimeout,
+        _ => ?,
+    }
+}
+
+priv fn serve(address: std.sys.SocketAddr, directory: str, database: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, tls.Tls }
+    fails { Failure, plasmaflow.api.Error, sql.Error } {
+    let keys = registry(directory)?
+    defer keys.close()
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    provide { sql.sqlite.Open(database, .{}), plasmaflow.sql.Journal, plasmaflow.network.Clock,
+        plasmaflow.durable.TimedGateway, Shipment(stop), plasmaflow.dispatch.Registered(registrations()),
+        plasmaflow.dispatch.CachedHost(.{}) } {
+        sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+        plasmaflow.sql.initialize()?
+        let server = server_identity(directory)?
+        let listener = plasmaflow.tls.listen(address, move server, .{})?
+        std.sys.Stdio.write_out("${address.with_port(listener.port()).text()}\n") catch {
+            _ => { listener.close()?; fail .Output }
+        }
+        let _ = listener.serve(keys, stop)?
+        if !stop.is_cancelled() { fail .HostTimeout }
+    }
+}

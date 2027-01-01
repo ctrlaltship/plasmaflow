@@ -111,10 +111,13 @@ jobs:
           blood run executorcheck.main --release --frozen
           blood run historybench.main --release --frozen
 
-      - name: Check authenticated loopback calls and bounded shutdown
+      - name: Check authenticated RPC, encrypted connections and worker restart
         if: matrix.suite == 'hosts'
         run: |
           blood run transportcheck.main --release --frozen
+          blood run tlscheck.main --release --frozen
+          blood run distribution.main --release --frozen -- check
+          BLOOD_THREADS=2 blood run networkbench.main --release --frozen
           blood run agentcheck.main --release --frozen
           blood run dispatchcachecheck.main --release --frozen
 

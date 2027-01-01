@@ -1,0 +1,55 @@
+namespace plasmaflow.tls
+
+/// The stream is spent and replaced on each TLS operation. Never leave a
+/// failed operation with a second owner that could attempt retransmission.
+priv linear struct Channel {
+    priv watch: plasmaflow.network.Watch,
+    priv stream: Option<tls.io.Stream>,
+}
+
+priv fn take_stream(mut channel: Channel) -> tls.io.Stream fails { plasmaflow.api.Error } {
+    let .Some(stream) = channel.stream.take() else { fail .Corrupt }
+    move stream
+}
+
+priv fn restore(mut channel: Channel, move stream: tls.io.Stream)
+    needs { std.sys.Net, tls.Tls } fails { plasmaflow.api.Error } {
+    let previous = std.mem.replace(mut channel.stream, .Some(move stream))
+    if move previous is .Some(unexpected) { unexpected.close(); fail .Corrupt }
+}
+
+/// The final authenticated reply is conclusive. After the last record has
+/// drained, attempt close_notify once and release even a backpressured peer.
+priv fn close_channel(move channel: Channel)
+    needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    let Channel { watch, stream } = move channel
+    if move stream is .Some(current) { let _ = current.shutdown_write().close() }
+    watch.close_quiet()
+}
+
+priv fn await_record(mut watch: plasmaflow.network.Watch, stream: tls.io.Stream,
+    limit: plasmaflow.network.Deadline) needs { std.sys.Poll, std.sys.Clock } fails { plasmaflow.api.Error } {
+    let interest = std.sys.Interest.of(.Readable)
+    if stream.wants_write() { interest = interest.with(.Writable) }
+    watch.wait(stream.borrow_fd(), interest, limit)?
+}
+
+priv fn receive(mut channel: Channel, packet: plasmaflow.network.Packet, limit: plasmaflow.network.Deadline)
+    -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { plasmaflow.api.Error } {
+    let bytes = std.bytes.Bytes.with_capacity(packet.minimum())
+    while packet.prepare_read(mut bytes)? != 0 {
+        let _ = limit.remaining()?
+        let stream = take_stream(mut channel)?
+        let (next, flow) = stream.read(mut bytes)
+        {
+            errdefer next.close()
+            match flow {
+                .Moved { n } => if n == 0 { fail .Unavailable },
+                .Blocked => await_record(mut channel.watch, next, limit)?,
+                .Ended | .Failed { .. } => fail .Unavailable,
+            }
+        }
+        restore(mut channel, move next)?
+    }
+    move bytes
+}

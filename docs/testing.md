@@ -52,6 +52,8 @@ blood run authorproof.main --release --frozen
 blood run relationsproof.main --release --frozen
 blood run executorcheck.main --release --frozen
 blood run transportcheck.main --release --frozen
+blood run tlscheck.main --release --frozen
+blood run distribution.main --release --frozen -- check
 blood run agentcheck.main --release --frozen
 blood run dispatchcachecheck.main --release --frozen
 ```
@@ -60,7 +62,7 @@ The [author checks](checks.md) run offline. The replay example reproduces a viol
 
 The [author proof](proofs/index.md#shortest-counterexamples) checks 3,726 small workflows against a separate breadth-first search. The regular tests cover a merge where the shortest violation is discovered second. Run the full proof with the command above. It needs no database, network or filesystem access.
 
-The [child proof](../integration/relationsproof) uses a native memory journal. The [executor exercise](executor.md) verifies overlapping callbacks, admission, cancellation and ownership changes with real tasks. The [transport](transport.md) and [agent](agent.md) exercises bind loopback sockets. The [cache contract](dispatch-cache.md) compares the replies of both host implementations before measuring their cost.
+The [child proof](../integration/relationsproof) uses a native memory journal. The [executor exercise](executor.md) verifies overlapping callbacks, admission, cancellation and ownership changes with real tasks. The [transport](transport.md) and [agent](agent.md) exercises bind loopback sockets. The [TLS exercise](tls.md) checks identity, cancellation and framing. The [process example](distributed-example.md) restarts a SQLite host and transfers the run to a replacement worker. The [cache contract](dispatch-cache.md) compares the replies of both host implementations before measuring their cost.
 
 ## Live databases
 
@@ -79,6 +81,7 @@ The PostgreSQL commands require `PLASMAFLOW_TEST_POSTGRES` pointing to a dedicat
 
 ```sh
 blood bench benchmarks packages integration/transport --frozen --samples 21 --warmup-ms 100 --min-ms 200
+BLOOD_THREADS=2 blood run networkbench.main --release --frozen
 BLOOD_NO_VERDICT_CACHE=1 blood run measure.main --frozen
 ```
 

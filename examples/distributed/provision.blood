@@ -1,0 +1,39 @@
+namespace distribution
+
+// Owner-only access on POSIX, before applying the caller's umask.
+priv const PRIVATE_DIRECTORY: u32 = 448 // 0700
+priv const PRIVATE_FILE: u32 = 384 // 0600
+
+priv fn create_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE_FILE)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+priv fn client_files(root: str, host_dir: str, role: Role, ca: [u8])
+    needs { std.sys.Fs, std.sys.Random } fails { Failure, std.sys.IoError } {
+    let directory = std.path.join(root, name(role))
+    std.sys.Fs.create_dir_mode(directory, PRIVATE_DIRECTORY)?
+    create_file(std.path.join(directory, CA_FILE), ca)?
+    let secret = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch { _ => fail .Entropy }
+    defer std.crypto.Wipe.wipe_in_place(mut secret)
+    create_file(key_path(directory, role), secret)?
+    create_file(key_path(host_dir, role), secret)?
+}
+
+/// This fixture creates a fresh test authority per invocation. Its private key
+/// never goes to disk. The listener receives only its own certificate and key.
+priv fn setup(root: str, server_name: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Failure, std.sys.IoError } {
+    let bundle = testidentity.issue(server_name) catch {
+        testidentity.Failure.Entropy => fail .Entropy,
+        testidentity.Failure.Provision => fail .Provision,
+    }
+    defer bundle.close()
+    std.sys.Fs.create_dir_mode(root, PRIVATE_DIRECTORY)?
+    let server = std.path.join(root, HOST_DIR)
+    std.sys.Fs.create_dir_mode(server, PRIVATE_DIRECTORY)?
+    create_file(std.path.join(server, CHAIN_FILE), bundle.certificate)?
+    create_file(std.path.join(server, KEY_FILE), bundle.key.expose_bytes())?
+    for role in roles() { client_files(root, server, role, bundle.ca)? }
+}

@@ -1,0 +1,82 @@
+namespace distribution
+
+priv const TEST_NAME: str = "shipments.test"
+priv const READY_NS: u64 = 15000000000
+priv const CLIENT_TIMEOUT_NS: u64 = 45000000000
+priv const MAX_ADDRESS_BYTES: u64 = 64
+
+priv fn spawn_host(root: str, database: str)
+    -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut cmd, "host")
+    std.sys.arg(mut cmd, std.sys.SocketAddr.localhost(0).text())
+    std.sys.arg(mut cmd, std.path.join(root, HOST_DIR))
+    std.sys.arg(mut cmd, database)
+    cmd.timeout_ns = HOST_TIMEOUT_SECONDS.to_u64() * 1000000000
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+/// Bind on a kernel-assigned port and wait for the child's readiness line.
+priv fn ready(mut child: std.sys.IoChild) -> str fails { Failure } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < MAX_ADDRESS_BYTES {
+        let n = std.sys.IoChild.read_stdout_within(mut child, mut data, READY_NS) catch { _ => fail .HostStartup }
+        if n == 0 { fail .HostStartup }
+        let bytes = data.view_of()
+        if bytes[bytes.len - 1] != 10 { continue }
+        let address = std.sys.SocketAddr.parse_bytes(bytes[0..bytes.len - 1]) catch { _ => fail .HostStartup }
+        if address.port() == 0 || address != std.sys.SocketAddr.localhost(address.port()) { fail .HostStartup }
+        return address.text()
+    }
+    fail .HostStartup
+}
+
+priv fn invoke(root: str, role: Role, address: str)
+    needs { std.sys.Process } fails { Failure } {
+    let path = std.sys.Process.self_path() catch { _ => fail .Child(role) }
+    let cmd = std.sys.command(path)
+    std.sys.arg(mut cmd, name(role))
+    std.sys.arg(mut cmd, address)
+    std.sys.arg(mut cmd, TEST_NAME)
+    std.sys.arg(mut cmd, std.path.join(root, name(role)))
+    cmd.timeout_ns = CLIENT_TIMEOUT_NS
+    let out = std.sys.Process.run_status(cmd) catch { _ => fail .Child(role) }
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) { fail .Child(role) }
+}
+
+priv fn interrupt(root: str, database: str)
+    needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let server = spawn_host(root, database)?
+    defer std.sys.IoChild.abort(move server)
+    let address = ready(mut server)?
+    invoke(root, .Start, address)?
+    invoke(root, .Worker, address)?
+    if std.sys.IoChild.try_wait(mut server)?.is_some() { fail .HostExit }
+}
+
+priv fn recover(root: str, database: str)
+    needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let server = spawn_host(root, database)?
+    try {
+        let address = ready(mut server)?
+        // Repeating the original start after restart must preserve the timer.
+        invoke(root, .Start, address)?
+        invoke(root, .Resume, address)?
+        invoke(root, .Result, address)?
+    } catch { error => { std.sys.IoChild.abort(move server); fail error } }
+    let out = std.sys.IoChild.close(move server)?
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) { fail .HostExit }
+}
+
+priv fn check()
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, Failure } {
+    let temp = std.r#test.TempDir.with_prefix("plasmaflow-distributed")?
+    defer temp.close()?
+    let root = temp.join("credentials")?
+    let database = temp.join("shipments.db")?
+    setup(root, TEST_NAME)?
+    interrupt(root, database)?
+    recover(root, database)?
+    std.sys.Stdio.write_out("Distributed run passed · SQLite restart, two workers, one quote\n")?
+}

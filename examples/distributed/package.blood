@@ -1,0 +1,25 @@
+Package {
+    name: "distribution"
+    entry: "distribution.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: []
+    test_deps: [Dep { name: "plasmaflow.testing" }]
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.agent" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.client" }
+        Dep { name: "plasmaflow.dispatch" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.network" }
+        Dep { name: "plasmaflow.sql", caps: [.Clock] }
+        Dep { name: "plasmaflow.tls", caps: [.Fs, .Net] }
+        Dep { name: "plasmaflow.transport" }
+        Dep { name: "plasmaflow.worker" }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "testidentity", caps: [.Fs] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

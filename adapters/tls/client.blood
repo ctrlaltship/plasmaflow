@@ -1,0 +1,37 @@
+namespace plasmaflow.tls
+
+pub layer Gateway(endpoint: view Endpoint, key: view plasmaflow.transport.Credential): plasmaflow.api.Gateway
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, tls.Tls } {
+    fn launch(request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        plasmaflow.network.launch(request, { method, body => try exchange(endpoint, key, method, body) })?
+    }
+
+    fn inspect(handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+        plasmaflow.network.inspect(handle, { method, body => try exchange(endpoint, key, method, body) })?
+    }
+
+    fn send(control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } {
+        plasmaflow.network.send(control, { method, body => try exchange(endpoint, key, method, body) })?
+    }
+}
+
+pub layer Workers(endpoint: view Endpoint, key: view plasmaflow.transport.Credential): plasmaflow.transport.Workers
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, tls.Tls } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let method = plasmaflow.network.worker_method(key, worker)?
+        exchange(endpoint, key, method, payload)?
+    }
+}
+
+priv fn exchange(endpoint: Endpoint, key: plasmaflow.transport.Credential,
+    method: plasmaflow.transport.Method, payload: str) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, tls.Tls } fails { plasmaflow.api.Error } {
+    let options = endpoint.options
+    let (link, limit, greeting) = plasmaflow.network.connect(endpoint.address, options.timeout_ms,
+        options.versions, key, payload)?
+    let channel = establish(move link, .Dial(endpoint.client), limit)?
+    defer close_channel(move channel)
+    plasmaflow.network.exchange(mut channel, limit, greeting, method, payload,
+        { mut peer, bytes, budget => try send(mut peer, bytes, budget) },
+        { mut peer, packet, budget => try receive(mut peer, packet, budget) })?
+}

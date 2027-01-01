@@ -1,0 +1,12 @@
+Package {
+    name: "plasmaflow.tls"
+    caps: [.Fs, .Net]
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.network" }
+        Dep { name: "plasmaflow.transport" }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

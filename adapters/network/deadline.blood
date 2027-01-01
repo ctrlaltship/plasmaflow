@@ -35,6 +35,5 @@ priv fn draining(limit: Deadline) -> Deadline { Deadline { stop: .None, ..limit 
 
 priv fn time_left(limit: Deadline, now: u64) -> u64 fails { plasmaflow.api.Error } {
     if now < limit.start || now - limit.start >= limit.budget { fail .Unavailable }
-    let left = limit.budget - (now - limit.start)
-    if limit.stop.is_some() { std.num.min(left, STOP_CHECK_NS) } else { left }
+    limit.budget - (now - limit.start)
 }

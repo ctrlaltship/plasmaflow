@@ -17,7 +17,7 @@ Use [`plasmaflow`](../packages/sdk) in a workflow and [`plasmaflow.client`](../p
 
 The tables link to the manifests. Library names omit the `plasmaflow.` prefix except for the SDK and the SQL adapter. The dependency columns show ordinary direct dependencies. The [policy](../tools/boundaries/policy.blood) also lists test edges and capability grants.
 
-The SQL adapter depends on the first-party `sql` package. Only a host that opens a database selects `sql.sqlite` or `sql.pg`. The client and the remote agent do not need a database connection. The loopback adapter takes socket, clock and randomness services from the host.
+The SQL adapter depends on the first-party `sql` package. Only a host that opens a database selects `sql.sqlite` or `sql.pg`. The client and the remote agent do not need a database connection. Both network adapters take socket, clock and randomness services from the host. The TLS adapter also accepts a TLS provider. Blood requires the Fs and Net grants on the pinned TLS dependencies, even when the caller provides explicit trust roots in memory.
 
 ## Authoring and replay
 
@@ -88,6 +88,7 @@ The SQL adapter depends on the first-party `sql` package. Only a host that opens
 | [`transport`](../packages/transport/package.blood) | Authenticated client and worker calls over finite byte streams | api, codec, inbox |
 | [`network`](../adapters/network/package.blood) | Listener lifetime, socket readiness, shared deadlines and authenticated RPC admission | api, transport |
 | [`loopback`](../adapters/transport/package.blood) | Loopback-only TCP client, worker and listener | api, network, transport |
+| [`plasmaflow.tls`](../adapters/tls/package.blood) | Encrypted channels, trusted peer identity and TLS stream lifetime | api, network, transport, external `tls` and `tls.io` |
 | [`tasks`](../packages/tasks/package.blood) | Worker protocol, execution references, pages and lease requests | activation, api, codec, definition, history, leases, store, transport, types |
 | [`dispatch`](../packages/dispatch/package.blood) | Authorize worker messages, check operation policies and commit against the journal | activation, api, codec, definition, durable, engine, history, operations, store, tasks, transport, types |
 | [`agent`](../packages/agent/package.blood) | Lease, replay, submit decisions, execute fresh operations and reconcile after a lost reply | plasmaflow, activation, api, codec, definition, history, leases, store, tasks, transport, types, worker |
@@ -101,6 +102,8 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`plasmaflow.cli`](../tools/plasmaflow/package.blood) | Check author properties, replay traces, compare releases and export regression cases | Env, Fs, Stdio |
 | [`onboarding`](../examples/onboarding/package.blood) | Rehearse the onboarding workflow | Stdio |
 | [`supervisiondemo`](../examples/supervision/package.blood) | Drive a durable callback through an absolute deadline | Stdio |
+| [`testidentity`](../examples/testidentity/package.blood) | Generate one-hour certificates for isolated examples and checks | Fs |
+| [`distribution`](../examples/distributed/package.blood) | Run a SQLite host, client and two workers in separate processes | Clock, Env, Fs, Net, Process, Random, Scheduler, Stdio |
 | [`plasmaflow.proofs`](../verification/package.blood) | Protocol models and implementation refinements | None |
 | [`suites`](../tests/package.blood) | Cross-package lifecycle and protocol tests | None |
 | [`performance`](../benchmarks/package.blood) | Decision, allocation and replay workloads | None |
@@ -132,6 +135,8 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`relationsproof`](../integration/relationsproof/package.blood) | Check child ownership against a live memory journal | None |
 | [`executorcheck`](../integration/executor/package.blood) | Exercise concurrent native callbacks, cancellation and ownership changes | Scheduler |
 | [`transportcheck`](../integration/transport/package.blood) | Exercise loopback authentication, framing, deadlines and shutdown | Clock, Net, Random, Scheduler, Stdio |
+| [`tlscheck`](../integration/tls/package.blood) | Check TLS admission, cancellation, certificate identity, worker roles and bounded shutdown | Clock, Fs, Net, Random, Scheduler, Stdio |
+| [`networkbench`](../integration/networkbench/package.blood) | Measure live authenticated worker calls on both adapters | Clock, Fs, Net, Random, Scheduler, Stdio |
 | [`agentcheck`](../integration/agent/package.blood) | Recover remote calls and retry wakes over authenticated connections | Clock, Net, Random, Scheduler, Stdio |
 | [`dispatchcachecheck`](../integration/dispatchcache/package.blood) | Check output equality and measure cached and cold dispatch | Clock, Stdio |
 

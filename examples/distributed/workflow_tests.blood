@@ -1,0 +1,81 @@
+namespace distribution
+
+test "replay preserves the single quote and advances only the recorded packing timer" {
+    let calls: u64 = 0
+    let manifest: Option<Manifest> = .None
+    let summary = plasmaflow.testing.rehearse(
+        .{ start_ms: 100 },
+        { mut ctx =>
+            match try dispatch_parcels(mut ctx, PARCELS) {
+                .Ok(value) => { manifest = .Some(value); .Ok(()) },
+                .Err(reason) => .Err(reason),
+            }
+        },
+        { operation, input =>
+            calls += 1
+            if operation == RATE && input == std.json.encode(PARCELS) {
+                .Confirmed("1350")
+            } else { .Inconclusive }
+        },
+    )?
+    assert summary.status == .Complete && summary.steps == 3 && summary.elapsed_ms == 1000
+    assert calls == 1
+    assert manifest == .Some(Manifest { parcels: 3, postage_cents: 1350 })
+}
+
+test "the four entry points map to distinct principals with exact run or worker authority" {
+    let ids: Vec<u64> = []
+    for role in roles() {
+        assert role_for(name(role))? == role
+        assert !ids.contains(identity(role))
+        ids.push(identity(role))
+    }
+    assert authority(.Worker) == .Worker && authority(.Resume) == .Worker
+    assert authority(.Start) == .Client(.Run(handle()))
+    assert authority(.Result) == .Reader(.Run(handle()))
+}
+
+test "only the first worker can request a quote and both workers have the same workflow pin" {
+    let request = start_request()
+    let grants = registrations()
+    assert grants.len() == 2
+    for role in [Role.Worker, Role.Resume] {
+        let agent = config(identity(role))
+        let found = false
+        for grant in grants {
+            if grant.worker != agent.worker { continue }
+            assert grant.program == request.handle.program && grant.program == agent.program
+            assert grant.workflow == request.workflow && grant.workflow == agent.workflow
+            assert grant.version == request.version && grant.version == agent.version
+            if role == .Worker {
+                assert grant.operations.len() == 1
+                assert grant.operations[0].name == RATE && grant.operations[0].recovery == .Repeatable
+            } else {
+                assert grant.operations.is_empty()
+            }
+            found = true
+        }
+        assert found
+    }
+}
+
+test "a saved obligation or malformed request cannot obtain a fresh postage quote" {
+    let pending = plasmaflow.activation.Pending {
+        identity: .{ run: 1, step: 0, attempt: 1, execution: 1 },
+        operation: .{ name: RATE, recovery: .Repeatable, input: std.json.encode(PARCELS) },
+        cancelling: false,
+    }
+    provide { Postage } {
+        assert plasmaflow.worker.Operations.reconcile(pending) == .Inconclusive
+        assert plasmaflow.worker.Operations.execute(pending) == .Inconclusive
+        pending.dispatch = .Some(.{ run: 1, program: PROGRAM })
+        assert plasmaflow.worker.Operations.execute(pending) == .Confirmed("1350")
+        pending.cancelling = true
+        assert plasmaflow.worker.Operations.execute(pending) == .Inconclusive
+        pending.cancelling = false
+        for invalid in ["0", "18446744073709551615", "null"] {
+            pending.operation.input = invalid.clone()
+            assert plasmaflow.worker.Operations.execute(pending) == .Inconclusive
+        }
+    }
+}

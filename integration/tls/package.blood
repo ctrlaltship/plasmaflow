@@ -1,0 +1,13 @@
+Package {
+    name: "tlscheck"
+    entry: "tlscheck.main"
+    caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.tls", caps: [.Fs, .Net] }
+        Dep { name: "plasmaflow.transport" }
+        Dep { name: "testidentity", caps: [.Fs] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

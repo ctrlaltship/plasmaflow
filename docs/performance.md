@@ -120,6 +120,27 @@ The [measurement program](../tools/measure/main.blood) warms each command once, 
 | Native tests | 1018 | 718–1255 |
 | Release tests | 1044 | 912–1525 |
 
+## Authenticated network calls
+
+```sh
+BLOOD_THREADS=2 blood run networkbench.main --release --frozen
+```
+
+The [workload](../integration/networkbench) times a fresh IPv4 loopback connection, authentication, one worker request, an equal-size reply and cleanup. TLS includes a new handshake and certificate check. Each process runs the two profiles in order. Ten warmups precede 100 calls per size. The client checks every byte outside the timer. The listener must report 330 authenticated replies with no interruptions or rejections per profile. No journal or external provider is involved.
+
+The [paired results](results/network.json) use Blood 0.0.28 in release mode on a shared Apple M4 Pro with two pool threads. Each time below is the median of nine per-process nearest-rank percentiles. Memory counts cumulative heap allocation on the client thread only. The ranges in the results file reflect substantial host contention.
+
+| Profile | Payload each way | p50, µs | p95, µs | Allocations | Allocated bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Loopback | 32 B | 130 | 321 | 14 | 1,192 |
+| Loopback | 4 KiB | 164 | 331 | 14 | 17,333 |
+| Loopback | 256 KiB | 998 | 1,844 | 15 | 1,180,605 |
+| TLS | 32 B | 468 | 876 | 23 | 22,109 |
+| TLS | 4 KiB | 455 | 1,294 | 24 | 38,414 |
+| TLS | 256 KiB | 1,839 | 3,652 | 29 | 1,449,036 |
+
+Twelve alternating pairs compared the original loopback implementation with the shared network layer across 7,920 calls. Client allocation counts and volumes stayed identical. A separate nine-pair comparison toggled only the [receive reservation](../adapters/network/packet.blood) across 11,880 calls. A validated frame can reserve its remaining bytes after 64 KiB have arrived. At 256 KiB the change saved one allocation and 262,152 bytes per call in every pair, reducing allocation volume by 18.17% on loopback and 15.32% over TLS. Smaller messages stayed unchanged. Timing ranges overlap, so the evidence supports an allocation improvement only.
+
 ## Workloads across packages
 
 ```sh

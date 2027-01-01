@@ -29,7 +29,7 @@ pub fn listen(address: std.sys.SocketAddr, backlog: i32, timeout_ms: u64)
     let fd = std.sys.Net.listen(address, .{ backlog, reuse_addr: false }) catch { _ => fail .Unavailable }
     errdefer std.sys.Net.close_quiet(move fd)
     let port = std.sys.Net.local_port(fd) catch { _ => fail .Unavailable }
-    let watch = Watch.open(fd)?
+    let watch = watch_fd(fd, .Readable)?
     Listener { fd, watch, port, timeout_ms }
 }
 
@@ -44,7 +44,7 @@ pub fn Listener.close(move listener: Listener) needs { std.sys.Net, std.sys.Poll
 /// Only one connection is admitted at a time. The kernel backlog bounds
 /// waiting peers. A handler takes sole ownership of each accepted descriptor.
 pub fn Listener.serve(move listener: Listener, stop: std.tasks.CancelSource,
-    handle: (move std.os.Fd, Deadline) -> Result<(), plasmaflow.api.Error>) -> Stats
+    handle: (move Connection, Deadline) -> Result<(), plasmaflow.api.Error>) -> Stats
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { plasmaflow.api.Error } {
     defer listener.close()?
     let stats = Stats {}
@@ -58,7 +58,11 @@ pub fn Listener.serve(move listener: Listener, stop: std.tasks.CancelSource,
         let limit = deadline(listener.timeout_ms, .Some(stop)) catch {
             reason => { std.sys.Net.close_quiet(move fd); fail reason }
         }
-        count(mut stats, handle(move fd, limit))
+        let outcome: Result<(), plasmaflow.api.Error> = match try connection(move fd, .Readable) {
+            .Ok(peer) => handle(move peer, limit),
+            .Err(reason) => .Err(reason),
+        }
+        count(mut stats, outcome)
     }
     stats
 }

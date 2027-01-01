@@ -1,0 +1,81 @@
+namespace tlscheck
+
+priv const CLIENT_TIMEOUT_MS: u64 = 15000
+priv const LARGE_BYTES: u64 = 262144
+
+priv fn exercise(address: std.sys.SocketAddr, ca: Vec<u8>, secret: Vec<u8>, stop: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
+    defer stop.cancel()
+    try {
+        let key = plasmaflow.transport.Credential.new(WORKER, secret.clone())?
+        defer key.close()
+        let other = testidentity.issue(NAME)?
+        defer other.close()
+        check_identity(address, ca, "another.test", key)?
+        check_identity(address, other.ca, NAME, key)?
+        check_version(address, ca, key)?
+        let valid = endpoint(address, ca, NAME, .{})?
+        defer valid.close()
+        check_permissions(valid, key)?
+        let silent = std.sys.Net.connect(address, std.sys.poll_timespec(.Some(1000000000)))?
+        defer std.sys.Net.close_quiet(move silent)
+        provide { plasmaflow.tls.Workers(valid, key) } { echo()? }
+    } catch {
+        Failure { rule } => fail Failure { rule },
+        plasmaflow.api.Error.Denied => fail Failure { rule: "trusted peer refused" },
+        std.sys.IoError { .. } => fail Failure { rule: "silent peer connection failed" },
+        testidentity.Failure.Provision | testidentity.Failure.Entropy => fail Failure { rule: "fixture generation" },
+        reason => fail Failure { rule: "unexpected TLS failure $reason" },
+    }
+}
+
+priv fn endpoint(address: std.sys.SocketAddr, ca: [u8], name: str, versions: plasmaflow.transport.Versions)
+    -> plasmaflow.tls.Endpoint fails { plasmaflow.api.Error } {
+    let roots = tls.TrustStore.from_pem(ca) catch { _ => fail .Invalid }
+    plasmaflow.tls.Endpoint.open(address, name, move roots, .{ timeout_ms: CLIENT_TIMEOUT_MS, versions })?
+}
+
+priv fn check_identity(address: std.sys.SocketAddr, ca: [u8], name: str, key: plasmaflow.transport.Credential)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure, plasmaflow.api.Error } {
+    let client = endpoint(address, ca, name, .{})?
+    defer client.close()
+    let result = provide { plasmaflow.tls.Workers(client, key) } {
+        try plasmaflow.transport.Workers.dispatch(WORKER, "unexpected")
+    }
+    require(result is .Err(.Denied), "accepted untrusted CA or mismatched certificate name")?
+}
+
+priv fn check_version(address: std.sys.SocketAddr, ca: [u8], key: plasmaflow.transport.Credential)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure, plasmaflow.api.Error } {
+    let client = endpoint(address, ca, NAME, .{ min: 2, max: 2 })?
+    defer client.close()
+    let result = provide { plasmaflow.tls.Workers(client, key) } {
+        try plasmaflow.transport.Workers.dispatch(WORKER, "unexpected")
+    }
+    require(result is .Err(.WrongVersion), "application version negotiation bypassed")?
+}
+
+priv fn check_permissions(client: plasmaflow.tls.Endpoint, key: plasmaflow.transport.Credential)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure, plasmaflow.api.Error } {
+    let bytes = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch { _ => fail .Unavailable }
+    let wrong = plasmaflow.transport.Credential.new(WORKER, move bytes)?
+    defer wrong.close()
+    provide { plasmaflow.tls.Workers(client, wrong) } {
+        let result = try plasmaflow.transport.Workers.dispatch(WORKER, "unexpected")
+        require(result is .Err(.Denied), "authenticated server accepted a wrong principal key")?
+    }
+    provide { plasmaflow.tls.Gateway(client, key) } {
+        let result = try plasmaflow.api.Gateway.inspect(.{ run: 1, program: 2 })
+        require(result is .Err(.Denied), "worker entered the control gateway")?
+    }
+}
+
+priv fn echo() needs { plasmaflow.transport.Workers } fails { Failure, plasmaflow.api.Error } {
+    let mismatch = try plasmaflow.transport.Workers.dispatch(WORKER + 1, "unexpected")
+    require(mismatch is .Err(.Denied), "worker identity mismatch")?
+    let large = std.bytes.Bytes.zeroed(LARGE_BYTES).into_str() catch { _ => fail .Corrupt }
+    for payload in ["", "café • 東京", move large, "drain"] {
+        let reply = plasmaflow.transport.Workers.dispatch(WORKER, payload)?
+        require(reply == payload, "truncated or changed reply")?
+    }
+}

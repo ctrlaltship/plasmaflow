@@ -1,0 +1,31 @@
+namespace plasmaflow.tls
+
+priv const PROTOCOL: str = "plasmaflow/1"
+
+@derive(Copy)
+pub struct ClientOptions {
+    pub timeout_ms: u64 = plasmaflow.network.DEFAULT_TIMEOUT_MS,
+    pub versions: plasmaflow.transport.Versions = .{},
+}
+
+/// Dial the supplied address and authenticate the independently configured
+/// DNS or IP certificate identity on every connection. Reuse only the roots.
+pub linear struct Endpoint {
+    priv address: std.sys.SocketAddr,
+    priv client: tls.Client,
+    priv options: ClientOptions,
+}
+
+pub fn Endpoint.open(address: std.sys.SocketAddr, name: str, move roots: tls.TrustStore,
+    options: ClientOptions) -> Endpoint fails { plasmaflow.api.Error } {
+    if address.port() == 0 || roots.len() == 0 { fail .Invalid }
+    plasmaflow.network.validate_timeout(options.timeout_ms)?
+    let server_name = tls.ServerName.parse(name) catch { _ => fail .Invalid }
+    let client = tls.Client.from_config(.{ server_name, roots, alpn: [PROTOCOL] })
+    Endpoint { address, client, options }
+}
+
+pub fn Endpoint.close(move endpoint: Endpoint) {
+    let Endpoint { client, .. } = move endpoint
+    client.close()
+}

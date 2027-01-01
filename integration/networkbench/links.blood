@@ -1,0 +1,70 @@
+namespace networkbench
+
+priv const NAME: str = "bench.test"
+
+@derive(Copy)
+priv enum Profile { Loopback, Tls }
+
+priv fn profile_name(profile: Profile) -> str {
+    match profile { .Loopback => "loopback", .Tls => "tls" }
+}
+
+priv enum Listener {
+    Loopback(plasmaflow.loopback.Listener),
+    Tls(plasmaflow.tls.Listener),
+}
+
+priv enum Destination {
+    Loopback(plasmaflow.loopback.Endpoint),
+    Tls { address: std.sys.SocketAddr, ca: Vec<u8> },
+}
+
+/// Both profiles stay on the local interface. The server owns its private key
+/// and the client receives only the short-lived test trust anchor.
+priv fn bind(profile: Profile) -> (Listener, Destination)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random }
+    fails { plasmaflow.api.Error, testidentity.Failure } {
+    match profile {
+        .Loopback => {
+            let listener = plasmaflow.loopback.listen(.{ timeout_ms: TIMEOUT_MS })?
+            let target = Destination.Loopback(.{ port: listener.port(), timeout_ms: TIMEOUT_MS })
+            (.Loopback(move listener), target)
+        },
+        .Tls => {
+            let bundle = testidentity.issue(NAME)?
+            defer bundle.close()
+            let listener = plasmaflow.tls.listen(std.sys.SocketAddr.localhost(0), bundle.identity()?,
+                .{ timeout_ms: TIMEOUT_MS })?
+            let address = std.sys.SocketAddr.localhost(listener.port())
+            (.Tls(move listener), .Tls { address, ca: bundle.ca.clone() })
+        },
+    }
+}
+
+priv fn open(address: std.sys.SocketAddr, ca: [u8]) -> plasmaflow.tls.Endpoint fails { plasmaflow.api.Error } {
+    let roots = tls.TrustStore.from_pem(ca) catch { _ => fail .Invalid }
+    plasmaflow.tls.Endpoint.open(address, NAME, move roots, .{ timeout_ms: TIMEOUT_MS })?
+}
+
+@derive(Copy)
+priv struct Counts {
+    priv replies: u64,
+    priv interrupted: u64,
+    priv rejected: u64,
+}
+
+priv fn serve(move listener: Listener, registry: plasmaflow.transport.Registry, stop: std.tasks.CancelSource)
+    -> Counts needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, tls.Tls,
+        plasmaflow.api.Gateway, plasmaflow.transport.Workers }
+    fails { plasmaflow.api.Error } {
+    match move listener {
+        .Loopback(local) => {
+            let stats = local.serve(registry, stop)?
+            Counts { replies: stats.replies, interrupted: stats.interrupted, rejected: stats.rejected }
+        },
+        .Tls(encrypted) => {
+            let stats = encrypted.serve(registry, stop)?
+            Counts { replies: stats.replies, interrupted: stats.interrupted, rejected: stats.rejected }
+        },
+    }
+}

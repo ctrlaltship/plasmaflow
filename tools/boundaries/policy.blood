@@ -2,7 +2,7 @@ namespace boundaries
 
 // Workspace edges must point to an earlier entry. Keep external leaves explicit.
 priv fn external_packages() -> Vec<str> {
-    ["crypto", "sql", "sql.pg", "sql.sqlite", "tls", "verify"]
+    ["crypto", "sql", "sql.pg", "sql.sqlite", "tls", "tls.io", "verify"]
 }
 
 priv fn policy() -> Vec<Rule> {
@@ -264,6 +264,12 @@ priv fn policy() -> Vec<Rule> {
             name: "plasmaflow.network",
             path: "adapters/network",
             deps: ["plasmaflow.api", "plasmaflow.transport"],
+        },
+        .{
+            name: "plasmaflow.tls",
+            path: "adapters/tls",
+            deps: ["plasmaflow.api", "plasmaflow.network", "plasmaflow.transport", "tls", "tls.io"],
+            caps: ["Fs", "Net"],
         },
         .{
             name: "plasmaflow.loopback",
@@ -820,6 +826,31 @@ priv fn policy() -> Vec<Rule> {
             caps: ["Clock", "Env", "Fs", "Random", "Stdio"],
         },
         .{
+            name: "testidentity",
+            path: "examples/testidentity",
+            deps: ["tls"],
+            caps: ["Fs"],
+        },
+        .{
+            name: "tlscheck",
+            path: "integration/tls",
+            deps: ["plasmaflow.api", "plasmaflow.tls", "plasmaflow.transport", "testidentity", "tls"],
+            caps: ["Clock", "Fs", "Net", "Random", "Scheduler", "Stdio"],
+        },
+        .{
+            name: "networkbench",
+            path: "integration/networkbench",
+            deps: [
+                "plasmaflow.api",
+                "plasmaflow.loopback",
+                "plasmaflow.tls",
+                "plasmaflow.transport",
+                "testidentity",
+                "tls",
+            ],
+            caps: ["Clock", "Fs", "Net", "Random", "Scheduler", "Stdio"],
+        },
+        .{
             name: "transportcheck",
             path: "integration/transport",
             deps: [
@@ -948,6 +979,30 @@ priv fn policy() -> Vec<Rule> {
             path: "tools/plasmaflow",
             deps: ["plasmaflow.catalog", "plasmaflow.certify", "plasmaflow.codec"],
             caps: ["Env", "Fs", "Stdio"],
+        },
+        .{
+            name: "distribution",
+            path: "examples/distributed",
+            deps: [
+                "plasmaflow",
+                "plasmaflow.activation",
+                "plasmaflow.agent",
+                "plasmaflow.api",
+                "plasmaflow.client",
+                "plasmaflow.dispatch",
+                "plasmaflow.durable",
+                "plasmaflow.network",
+                "plasmaflow.sql",
+                "plasmaflow.tls",
+                "plasmaflow.transport",
+                "plasmaflow.worker",
+                "sql",
+                "sql.sqlite",
+                "testidentity",
+                "tls",
+            ],
+            test_deps: ["plasmaflow.testing"],
+            caps: ["Clock", "Env", "Fs", "Net", "Process", "Random", "Scheduler", "Stdio"],
         },
         .{ name: "boundaries", path: "tools/boundaries", caps: ["Fs", "Process", "Stdio"] },
         .{ name: "measure", path: "tools/measure", caps: ["Env", "Process", "Stdio"] },

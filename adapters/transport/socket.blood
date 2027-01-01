@@ -2,25 +2,7 @@ namespace plasmaflow.loopback
 
 priv const READ_CHUNK_BYTES: u64 = 65536
 
-priv linear struct Socket {
-    priv fd: std.os.Fd,
-    priv watch: plasmaflow.network.Watch,
-}
-
-priv fn socket(move fd: std.os.Fd) -> Socket
-    needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
-    errdefer std.sys.Net.close_quiet(move fd)
-    let watch = plasmaflow.network.Watch.open(fd)?
-    Socket { fd, watch }
-}
-
-priv fn close_socket(move socket: Socket) needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
-    let Socket { fd, watch } = move socket
-    defer std.sys.Net.close_quiet(move fd)
-    watch.close()?
-}
-
-priv fn send(mut socket: Socket, bytes: std.bytes.Bytes, limit: plasmaflow.network.Deadline)
+priv fn send(mut socket: plasmaflow.network.Connection, bytes: std.bytes.Bytes, limit: plasmaflow.network.Deadline)
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
     let offset = 0u64
     while offset < bytes.len() {
@@ -37,11 +19,11 @@ priv fn send(mut socket: Socket, bytes: std.bytes.Bytes, limit: plasmaflow.netwo
     }
 }
 
-priv fn receive(mut socket: Socket, packet: plasmaflow.network.Packet, limit: plasmaflow.network.Deadline)
+priv fn receive(mut socket: plasmaflow.network.Connection, packet: plasmaflow.network.Packet, limit: plasmaflow.network.Deadline)
     -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
     let bytes = std.bytes.Bytes.with_capacity(packet.minimum())
     loop {
-        let needed = packet.needed(bytes)?
+        let needed = packet.prepare_read(mut bytes)?
         if needed == 0 { break move bytes }
         let _ = limit.remaining()?
         let wanted = std.num.min(needed, READ_CHUNK_BYTES)

@@ -1,0 +1,57 @@
+namespace plasmaflow.tls
+
+@derive(Copy)
+priv enum Peer { Dial(view tls.Client), Accept(view tls.Server) }
+
+/// Keep the same socket, poll registration and monotonic deadline from the
+/// first handshake byte through the last application record.
+priv fn establish(move link: plasmaflow.network.Connection, peer: Peer, limit: plasmaflow.network.Deadline) -> Channel
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { plasmaflow.api.Error } {
+    let (fd, watch) = link.into_parts()
+    errdefer watch.close_quiet()
+    let stream = negotiate(move fd, peer, mut watch, limit)?
+    Channel { watch, stream: .Some(move stream) }
+}
+
+priv fn begin(move fd: std.os.Fd, peer: Peer) -> tls.io.Handshake
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, tls.Tls } fails { plasmaflow.api.Error } {
+    let entropy = std.sys.Random.bytes(32) catch {
+        _ => { std.sys.Net.close_quiet(move fd); fail .Unavailable }
+    }
+    defer std.crypto.Wipe.wipe_in_place(mut entropy)
+    if entropy.len() != 32 { std.sys.Net.close_quiet(move fd); fail .Unavailable }
+    let seed = tls.array32(entropy)
+    defer std.crypto.Wipe.wipe_in_place(mut seed)
+    match peer {
+        .Dial(client) => tls.io.Handshake.from_client_manual(client, move fd, seed, std.sys.Clock.wall()) catch { _ => fail .Unavailable },
+        .Accept(server) => tls.io.Handshake.server_manual(server, move fd, seed) catch { _ => fail .Unavailable },
+    }
+}
+
+priv fn negotiate(move fd: std.os.Fd, peer: Peer, mut watch: plasmaflow.network.Watch,
+    limit: plasmaflow.network.Deadline) -> tls.io.Stream
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { plasmaflow.api.Error } {
+    let initial = begin(move fd, peer)?
+    loop (hs: tls.io.Handshake = initial) {
+        let _ = limit.remaining() catch { reason => { hs.close(); fail reason } }
+        let step = hs.advance() catch {
+            tls.Error.Io { .. } | tls.Error.Truncated { .. } => fail .Unavailable,
+            _ => fail .Denied,
+        }
+        match move step {
+            .Waiting { hs: next } => {
+                let interest: std.sys.InterestFlag = if next.wants_write() { .Writable } else { .Readable }
+                watch.wait(next.borrow_fd(), std.sys.Interest.of(interest), limit) catch {
+                    reason => { next.close(); fail reason }
+                }
+                continue(next)
+            },
+            .Open { stream } => {
+                if stream.alpn() != .Some(PROTOCOL) { stream.close(); fail .WrongVersion }
+                break move stream
+            },
+        }
+    }
+}

@@ -34,9 +34,8 @@ priv fn exchange(endpoint: Endpoint, key: plasmaflow.transport.Credential,
     method: plasmaflow.transport.Method, payload: str) -> str
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { plasmaflow.api.Error } {
     let address = std.sys.SocketAddr.localhost(endpoint.port)
-    let (fd, limit, greeting) = plasmaflow.network.connect(address, endpoint.timeout_ms, endpoint.versions, key, payload)?
-    let stream = socket(move fd)?
-    defer close_socket(move stream)?
+    let (stream, limit, greeting) = plasmaflow.network.connect(address, endpoint.timeout_ms, endpoint.versions, key, payload)?
+    defer stream.close()
     plasmaflow.network.exchange(mut stream, limit, greeting, method, payload,
         { mut peer, bytes, budget => try send(mut peer, bytes, budget) },
         { mut peer, packet, budget => try receive(mut peer, packet, budget) })?

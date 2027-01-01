@@ -1,0 +1,43 @@
+namespace plasmaflow.network
+
+/// A connected descriptor and its only poll registration. A record adapter
+/// may transfer the descriptor to a protocol stream while keeping the watch.
+pub linear struct Connection {
+    pub fd: std.os.Fd,
+    pub watch: Watch,
+}
+
+priv fn connection(move fd: std.os.Fd, initial: std.sys.InterestFlag)
+    -> Connection needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
+    errdefer std.sys.Net.close_quiet(move fd)
+    let watch = watch_fd(fd, initial)?
+    Connection { fd, watch }
+}
+
+pub fn Connection.into_parts(move link: Connection) -> (std.os.Fd, Watch) {
+    let Connection { fd, watch } = move link
+    (fd, watch)
+}
+
+/// Cleanup cannot replace an authenticated reply with a retryable failure.
+pub fn Connection.close(move link: Connection) needs { std.sys.Net, std.sys.Poll } {
+    let (fd, watch) = link.into_parts()
+    std.sys.Net.close_quiet(move fd)
+    watch.close_quiet()
+}
+
+priv fn dial(address: std.sys.SocketAddr, limit: Deadline)
+    -> Connection needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { plasmaflow.api.Error } {
+    let _ = limit.remaining()?
+    let start = std.sys.Net.connect_start(address) catch { _ => fail .Unavailable }
+    match move start {
+        .Connected { fd } => connection(move fd, .Readable)?,
+        .InProgress { fd } => {
+            let link = connection(move fd, .Writable)?
+            errdefer link.close()
+            link.watch.wait(link.fd.borrow(), std.sys.Interest.of(.Writable), limit)?
+            std.sys.Net.connect_finish(link.fd) catch { _ => fail .Unavailable }
+            move link
+        },
+    }
+}

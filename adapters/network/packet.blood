@@ -22,3 +22,13 @@ pub fn Packet.needed(packet: Packet, bytes: [u8]) -> u64 fails { plasmaflow.api.
     if bytes.len > size { fail .Invalid }
     size - bytes.len
 }
+
+/// Grow incrementally until a peer has supplied 64 KiB of a valid frame.
+/// A length prefix alone must never allocate the advertised body.
+priv const RESERVE_AFTER_BYTES: u64 = 65536
+
+pub fn Packet.prepare_read(packet: Packet, mut bytes: std.bytes.Bytes) -> u64 fails { plasmaflow.api.Error } {
+    let remaining = packet.needed(bytes)?
+    if remaining > 0 && bytes.len() >= RESERVE_AFTER_BYTES { bytes.reserve(remaining) }
+    remaining
+}

@@ -1,0 +1,38 @@
+namespace tlscheck
+
+priv const CANCEL_AFTER_NS: i64 = 100000000
+priv const JOIN_LIMIT_NS: u64 = 5000000000
+
+/// Leave a connection in the kernel backlog. The peer sends no handshake
+/// bytes, so the client must observe task cancellation during its own wait.
+priv fn interrupted_handshake(bundle: testidentity.Bundle, secret: Vec<u8>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.tasks.Tasks, tls.Tls }
+    fails { std.sys.IoError, Failure, plasmaflow.api.Error } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{ backlog: 1, reuse_addr: false })?
+    defer std.sys.Net.close_quiet(move fd)
+    let address = std.sys.SocketAddr.localhost(std.sys.Net.local_port(fd)?)
+    let ca = bundle.ca.clone()
+    let started = std.sys.Clock.now()
+    let cancelled = try {
+        with_timeout(std.time.Duration { ns: CANCEL_AFTER_NS }) {
+            wait_for_server(address, ca, secret)?
+        }
+        false
+    } catch {
+        std.tasks.Timeout {} => true,
+        _ => ?,
+    }
+    require(cancelled && std.sys.Clock.now() - started < JOIN_LIMIT_NS, "client ignored cancelled handshake")?
+}
+
+priv fn wait_for_server(address: std.sys.SocketAddr, ca: Vec<u8>, secret: Vec<u8>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, tls.Tls }
+    fails { plasmaflow.api.Error } {
+    let client = endpoint(address, ca, NAME, .{})?
+    defer client.close()
+    let key = plasmaflow.transport.Credential.new(WORKER, secret.clone())?
+    defer key.close()
+    provide { plasmaflow.tls.Workers(client, key) } {
+        let _ = plasmaflow.transport.Workers.dispatch(WORKER, "unexpected")?
+    }
+}

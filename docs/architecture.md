@@ -19,7 +19,7 @@ The [onboarding workflow](../examples/onboarding) uses virtual time. The [superv
 | Storage | Memory for rehearsal, SQLite or PostgreSQL for process recovery | A shared journal with conditional writes per stream |
 | Shutdown | Stop intake, drain workers, then release the store | Withdraw capacity, finish or relinquish leases, then close listeners and connections |
 
-A single machine can host all roles. The application supplies the store, operation handlers, clock and resource limits. The SDK has no database access. The [authenticated adapter](transport.md) supports loopback TCP. Its [remote worker](agent.md) handles serial operations and waits. The [concurrent executor](executor.md) and [cross-run coordinator](coordination.md) currently run on the embedded path.
+A single machine can host all roles. The application supplies the store, operation handlers, clock and resource limits. The SDK has no database access. The [loopback adapter](transport.md) and [TLS adapter](tls.md) share one authenticated protocol. The [distributed example](distributed-example.md) gives each process a different credential. Its [remote worker](agent.md) handles serial operations and waits. The [concurrent executor](executor.md) and [cross-run coordinator](coordination.md) currently run on the embedded path.
 
 ## Where decisions happen
 
@@ -32,7 +32,7 @@ flowchart TD
     Check --> Worker["Worker"]
     App["Application client"] --> Gateway["Gateway"]
     Catalog -->|Pinned start| Gateway
-    Agent["Remote agent"] -->|Authenticated RPC| Transport["Loopback listener"]
+    Agent["Remote agent"] -->|Authenticated RPC| Transport["Loopback or TLS listener"]
     Transport --> Gateway
     Transport --> Dispatcher["Lease and task dispatcher"]
     Agent --> Worker
@@ -121,7 +121,7 @@ The engine chooses transitions. The store enforces their atomic preconditions. M
 
 ### One core, separate adapters
 
-Local and remote control calls enter the same gateway. The transport owns authenticated framing. The network package owns listener lifetime, deadlines and backpressure. The loopback adapter limits the TCP path to a local address. The smaller `wire` and `server` packages handle a control envelope for an already authorized run. Application-specific systems attach through operations, triggers and projection consumers. The engine has no dependency on a particular user interface or provider.
+Local and remote control calls enter the same gateway. The transport owns authenticated framing. The network package owns listener lifetime, deadlines and backpressure. The loopback adapter restricts its TCP path to a local address. The TLS adapter negotiates an encrypted channel before admitting any RPC. The smaller `wire` and `server` packages handle a control envelope for an already authorized run. Application-specific systems attach through operations, triggers and projection consumers. The engine has no dependency on a particular user interface or provider.
 
 ### Verification follows the boundary
 

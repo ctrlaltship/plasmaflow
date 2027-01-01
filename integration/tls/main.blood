@@ -1,0 +1,74 @@
+namespace tlscheck
+
+priv const NAME: str = "runtime.test"
+priv const WORKER: u64 = 31
+priv const SERVER_TIMEOUT_MS: u64 = 3000
+
+@derive(Show)
+priv struct Failure { priv rule: str }
+
+priv fn require(condition: bool, rule: str) fails { Failure } {
+    if !condition { fail Failure { rule: rule.clone() } }
+}
+
+priv layer Refuse: plasmaflow.api.Gateway {
+    fn launch(_request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } { fail .Invalid }
+    fn inspect(_handle: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } { fail .Invalid }
+    fn send(_control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } { fail .Invalid }
+}
+
+priv layer Echo(stop: view std.tasks.CancelSource, calls: view std.sync.Mutex<u64>): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        calls.with({ mut count => count += 1 })
+        if payload == "drain" { stop.cancel() }
+        payload.clone()
+    }
+}
+
+pub fn main() fails { Failure, plasmaflow.api.Error, testidentity.Failure, std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, Refuse } {
+        let bundle = testidentity.issue(NAME)?
+        defer bundle.close()
+        let registry = plasmaflow.transport.Registry.new()
+        defer registry.close()
+        let secret = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch {
+            _ => fail Failure { rule: "missing credential entropy" }
+        }
+        defer std.crypto.Wipe.wipe_in_place(mut secret)
+        registry.add(.Worker, plasmaflow.transport.Credential.new(WORKER, secret.clone())?)?
+        interrupted_handshake(bundle, secret)?
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let calls = std.sync.Mutex.new(0u64)
+        defer { let _ = std.sync.Mutex.into_inner(move calls) }
+        provide { Echo(stop, calls) } {
+            let listener = plasmaflow.tls.listen(std.sys.SocketAddr.localhost(0), bundle.identity()?,
+                .{ timeout_ms: SERVER_TIMEOUT_MS })?
+            let address = std.sys.SocketAddr.localhost(listener.port())
+            let ca = bundle.ca.clone()
+            let stats = scope {
+                let client = fork { exercise(address, ca, secret, stop)? }
+                let served = try listener.serve(registry, stop)
+                std.tasks.Task.join(move client)?
+                served?
+            }
+            require(stats.replies == 5 && stats.interrupted > 0, "unexpected TLS connection outcomes")?
+            require(calls.with({ mut count => count }) == 4, "refused entry or repeated effect")?
+            shutdown(bundle, registry, stop)?
+            std.sys.Stdio.write_out("TLS passed · ${stats.replies} authenticated replies, 4 worker calls\n")?
+        }
+    }
+}
+
+priv fn shutdown(bundle: testidentity.Bundle, registry: plasmaflow.transport.Registry, stop: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls,
+        plasmaflow.api.Gateway, plasmaflow.transport.Workers }
+    fails { Failure, plasmaflow.api.Error, testidentity.Failure } {
+    let address = std.sys.SocketAddr.localhost(0)
+    let unused = plasmaflow.tls.listen(address, bundle.identity()?, .{})?
+    unused.close()?
+    let cancelled = plasmaflow.tls.listen(address, bundle.identity()?, .{})?
+    let stats = cancelled.serve(registry, stop)?
+    require(stats.replies == 0 && stats.rejected == 0 && stats.interrupted == 0, "accepted after stop")?
+}

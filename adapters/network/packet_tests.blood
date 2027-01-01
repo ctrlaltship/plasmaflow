@@ -37,3 +37,30 @@ test "a frame delivered in partial or coalesced records is bounded before reserv
     }
     assert (try packet.needed(bytes)) is .Err(.Invalid)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn partial_read(mut bytes: std.bytes.Bytes) -> u64 fails { plasmaflow.api.Error } {
+    let packet = Packet.Frame
+    packet.prepare_read(mut bytes)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn complete_read(mut bytes: std.bytes.Bytes, size: u64) {
+    bytes.resize(size, 0)
+}
+
+test "a large frame reserves the verified remainder only after the first complete window" {
+    let packet = Packet.Frame
+    let size = RESERVE_AFTER_BYTES * 4
+    let bytes = prefix(size)
+    assert partial_read(mut bytes)? == size - packet.minimum()
+    bytes.resize(RESERVE_AFTER_BYTES - 1, 0)
+    assert partial_read(mut bytes)? == size - bytes.len()
+    bytes.push_byte(0)
+    assert packet.prepare_read(mut bytes)? == size - bytes.len()
+    complete_read(mut bytes, size)
+    assert partial_read(mut bytes)? == 0
+    let oversized = prefix(plasmaflow.transport.MAX_FRAME_BYTES + 1)
+    oversized.resize(RESERVE_AFTER_BYTES, 0)
+    assert (try partial_read(mut oversized)) is .Err(.Limit)
+}

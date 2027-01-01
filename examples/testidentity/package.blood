@@ -1,0 +1,8 @@
+Package {
+    name: "testidentity"
+    caps: [.Fs]
+    test_caps: []
+    deps: [
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

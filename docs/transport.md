@@ -1,6 +1,6 @@
 # Authenticated loopback transport
 
-[Protocol](protocol.md) · [SDK](sdk.md) · [Remote worker](agent.md) · [Live contract](../integration/transport)
+[Protocol](protocol.md) · [Encrypted connections](tls.md) · [SDK](sdk.md) · [Remote worker](agent.md) · [Live contract](../integration/transport)
 
 The [transport package](../packages/transport) implements one authenticated RPC over a pair of finite byte streams. The [network package](../adapters/network) owns connection deadlines, readiness, admission and the exchange of authenticated messages. The [loopback adapter](../adapters/transport) restricts TCP to a local address and owns the byte stream. A remote control call enters the same `plasmaflow.api.Gateway` service as a local call. A worker enters `plasmaflow.transport.Workers.dispatch` with an authenticated numeric identity and an opaque UTF-8 payload.
 
@@ -19,7 +19,7 @@ The executable binds a kernel-assigned port on IPv4 loopback. Scoped client task
 
 ## Trust boundary
 
-**Use this profile on a trusted local machine for development and testing.** The adapter exposes no address parameter. Both listen and connect use `127.0.0.1`. HMAC authenticates integrity and possession of a shared secret. Payloads, identities, frame sizes and timing remain visible. For a cross-host link, protect the entire route with an independently authenticated and encrypted tunnel, for example mutually authenticated TLS with peer and endpoint validation. Keep both plaintext hops within their trusted host boundaries. No TLS terminator, public listener or certificate lifecycle ships in this adapter.
+**Use this profile on a trusted local machine for development and testing.** The adapter exposes no address parameter. Both listen and connect use `127.0.0.1`. HMAC authenticates integrity and possession of a shared secret. Payloads, identities, frame sizes and timing remain visible. For an isolated cross-host test, use the [TLS adapter](tls.md) with an explicit reference name and trust store. The loopback adapter always stays local.
 
 The implementation uses Blood's `std.crypto.HmacSha256`, `std.crypto.ct_eq_fixed`, `std.crypto.Secret` and the operating system random source. The toolchain marks its cryptography as early and unaudited. The protocol and these primitives have no production security certification. The finite proofs assume the authentication primitive and fresh nonces work as specified.
 
@@ -86,7 +86,7 @@ The size limit is 4 MiB per application payload in either direction, plus 37 byt
 
 One listener processes one accepted connection at a time. The only waiting queue is the operating system's TCP backlog. The default requested backlog is 16, configurable from 1 to 128. The kernel determines exact queue behavior. There is no unbounded task creation or in-process request queue. A slow peer can delay all callers until its deadline.
 
-The default I/O budget is five seconds, configurable from 1 to 60,000 milliseconds. Connect, negotiation, partial reads and partial writes share one monotonic budget. A stalled peer cannot refresh it with partial frames. The listener polls for stop at most every 20 ms while idle or waiting for input. A `std.tasks.CancelSource` requests graceful stop. The owner checks it after authentication and before entering a service. An admitted synchronous call may finish and send its reply within the remaining budget. The listener, accepted descriptors and poll queues are released on structured exits. A disconnected caller never cancels a workflow.
+The default I/O budget is five seconds, configurable from 1 to 60,000 milliseconds. Connect, negotiation, partial reads and partial writes share one monotonic budget. A stalled peer cannot refresh it with partial frames. Both clients and listeners poll for cancellation at intervals of at most 20 ms while waiting for socket readiness, including connection establishment. A `std.tasks.CancelSource` requests graceful stop. The owner checks it after authentication and before entering a service. An admitted synchronous call may finish and send its reply within the remaining budget. The listener, accepted descriptors and poll queues are released on structured exits. A disconnected caller never cancels a workflow.
 
 Host-supplied gateway and worker calls must bound their own I/O and cooperate with shutdown. The listener cannot preempt arbitrary synchronous application code. A supervisor that hard-stops a process must use durable reconciliation on restart. The transport carries neither durable lease authority nor a worker's outstanding provider obligations.
 

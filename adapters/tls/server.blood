@@ -1,0 +1,53 @@
+namespace plasmaflow.tls
+
+@derive(Copy)
+pub struct Options {
+    pub backlog: i32 = plasmaflow.network.DEFAULT_BACKLOG,
+    pub timeout_ms: u64 = plasmaflow.network.DEFAULT_TIMEOUT_MS,
+}
+
+pub linear struct Listener {
+    priv inner: plasmaflow.network.Listener,
+    priv identity: tls.ServerIdentity,
+}
+
+/// One identity per listener, including clients dialing by IP without SNI.
+/// The listener takes the private key even when binding fails.
+pub fn listen(address: std.sys.SocketAddr, move identity: tls.ServerIdentity, options: Options)
+    -> Listener needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
+    errdefer identity.wipe()
+    let inner = plasmaflow.network.listen(address, options.backlog, options.timeout_ms)?
+    Listener { inner, identity }
+}
+
+pub fn Listener.port(listener: Listener) -> u16 { listener.inner.port() }
+
+pub fn Listener.close(move listener: Listener) needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
+    let Listener { inner, identity } = move listener
+    identity.wipe()
+    inner.close()?
+}
+
+/// Keep the prepared identity in the caller's TLS provider for the entire
+/// listener lifetime. Every accepted peer still gets a fresh handshake.
+pub fn Listener.serve(move listener: Listener, registry: plasmaflow.transport.Registry,
+    stop: std.tasks.CancelSource) -> plasmaflow.network.Stats
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls,
+        plasmaflow.api.Gateway, plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let Listener { inner, identity } = move listener
+    let config = tls.ServerConfig { identities: [move identity], fallback: .Some(0), alpn: [PROTOCOL] }
+    let server = tls.Tls.open_server(move config) catch { _ => { inner.close()?; fail .Invalid } }
+    defer tls.Tls.close_server(move server)
+    inner.serve(stop, { move link, limit => try handle(move link, server, registry, limit) })?
+}
+
+priv fn handle(move link: plasmaflow.network.Connection, server: tls.Server, registry: plasmaflow.transport.Registry,
+    limit: plasmaflow.network.Deadline)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls,
+        plasmaflow.api.Gateway, plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let channel = establish(move link, .Accept(server), limit)?
+    defer close_channel(move channel)
+    plasmaflow.network.answer(mut channel, limit, registry,
+        { mut peer, bytes, budget => try send(mut peer, bytes, budget) },
+        { mut peer, packet, budget => try receive(mut peer, packet, budget) })?
+}

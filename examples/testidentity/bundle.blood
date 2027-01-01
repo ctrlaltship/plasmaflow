@@ -1,0 +1,50 @@
+namespace testidentity
+
+priv const VALID_SECONDS: i64 = 3600
+
+@derive(Copy, Eq, Show)
+pub enum Failure { Entropy, Provision }
+
+/// Short-lived, isolated test material. The issuer private key never leaves
+/// the issuing call. The owner wipes the leaf key after handing off copies.
+pub linear struct Bundle {
+    pub ca: Vec<u8>,
+    pub certificate: Vec<u8>,
+    pub key: std.crypto.Secret<Vec<u8>>,
+}
+
+pub fn Bundle.close(move bundle: Bundle) {
+    let Bundle { key, .. } = move bundle
+    key.wipe()
+}
+
+pub fn Bundle.identity(bundle: Bundle) -> tls.ServerIdentity fails { Failure } {
+    tls.ServerIdentity.from_pem(bundle.certificate, bundle.key.expose_bytes(), []) catch { _ => fail .Provision }
+}
+
+pub fn Bundle.roots(bundle: Bundle) -> tls.TrustStore fails { Failure } {
+    tls.TrustStore.from_pem(bundle.ca) catch { _ => fail .Provision }
+}
+
+priv fn random_key() -> [u8; 32] needs { std.sys.Random } fails { Failure } {
+    let bytes = std.sys.Random.bytes(32) catch { _ => fail .Entropy }
+    defer std.crypto.Wipe.wipe_in_place(mut bytes)
+    if bytes.len() != 32 { fail .Entropy }
+    tls.array32(bytes)
+}
+
+pub fn issue(name: str) -> Bundle needs { std.sys.Clock, std.sys.Random } fails { Failure } {
+    let now = std.sys.Clock.wall()
+    let expiry = std.time.add(now, std.time.seconds(VALID_SECONDS)) catch { _ => fail .Provision }
+    let validity = tls.CertValidity { not_before: now, not_after: expiry }
+    let issuer = random_key()?
+    defer std.crypto.Wipe.wipe_in_place(mut issuer)
+    let leaf = random_key()?
+    defer std.crypto.Wipe.wipe_in_place(mut leaf)
+    let ca = tls.cert_ca_p256(.{
+        common_name: "Plasmaflow test CA", key: issuer, serial: [1u8; 16], validity,
+    }) catch { _ => fail .Provision }
+    let cert = tls.cert_leaf_p256(name, validity, ca, issuer, leaf, [2u8; 16]) catch { _ => fail .Provision }
+    let key = tls.p256_pkcs8_pem(leaf) catch { _ => fail .Provision }
+    Bundle { ca: tls.cert_pem(ca), certificate: tls.cert_pem(cert), key: std.crypto.Secret.new(move key) }
+}

@@ -8,11 +8,11 @@ pub linear struct Watch {
     priv interest: std.sys.Interest,
 }
 
-pub fn Watch.open(fd: std.os.Fd) -> Watch
+priv fn watch_fd(fd: std.os.Fd, initial: std.sys.InterestFlag) -> Watch
     needs { std.sys.Net, std.sys.Poll } fails { plasmaflow.api.Error } {
     std.sys.Net.set_nonblocking(fd, true) catch { _ => fail .Unavailable }
     let poller = std.sys.Poll.open() catch { _ => fail .Unavailable }
-    let interest = std.sys.Interest.of(.Readable)
+    let interest = std.sys.Interest.of(initial)
     std.sys.Poll.register_fd(mut poller, fd.borrow(), .{ raw: 1 }, interest) catch {
         _ => { close_poller(mut poller)?; fail .Unavailable }
     }
@@ -28,9 +28,17 @@ pub fn Watch.close(move watch: Watch) needs { std.sys.Poll } fails { plasmaflow.
     close_poller(mut poller)?
 }
 
+pub fn Watch.close_quiet(move watch: Watch) needs { std.sys.Poll } {
+    let Watch { poller, .. } = move watch
+    std.sys.Poll.close(mut poller) catch { std.sys.IoError { .. } => return }
+}
+
 pub fn Watch.wait(mut watch: Watch, fd: std.os.BorrowedFd, interest: std.sys.Interest, limit: Deadline)
     needs { std.sys.Clock, std.sys.Poll } fails { plasmaflow.api.Error } {
-    let _ = ready(mut watch, fd, interest, limit.remaining()?)?
+    loop {
+        let timeout = std.num.min(limit.remaining()?, STOP_CHECK_NS)
+        if ready(mut watch, fd, interest, timeout)? { return }
+    }
 }
 
 priv fn ready(mut watch: Watch, fd: std.os.BorrowedFd, interest: std.sys.Interest, timeout_ns: u64)
