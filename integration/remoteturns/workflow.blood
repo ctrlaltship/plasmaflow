@@ -7,7 +7,7 @@ priv const START: u64 = 100
 priv const DELAY: u64 = 10
 
 @derive(Copy, Eq, std.Json)
-priv enum Job { Return, Send, Staged, Alarm, Locked, Parent, Restricted, Pair }
+priv enum Job { Return, Send, Staged, Alarm, Locked, LockedSend, Parent, Restricted, Pair }
 
 priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: PROGRAM } }
 
@@ -36,10 +36,13 @@ priv fn report(mut ctx: plasmaflow.Context, job: Job) -> u64 fails { plasmaflow.
         .Send => ctx.step("publish", plasmaflow.operation<u64, u64>("publish", .Reconcile, 21u64))?,
         .Staged => ctx.record("total", 42u64)?,
         .Alarm => { ctx.sleep_until("scheduled", START + DELAY)?; 42 },
-        .Locked => {
+        .Locked | .LockedSend => {
             let ticket = ctx.acquire("open", .{ name: LOCK_NAME, expires_ms: LOCK_UNTIL })?
             ctx.sleep_until("scheduled", WAKE_MS)?
-            ctx.write_locked("count", ticket, 42u64)?
+            let count = if job == .LockedSend {
+                ctx.step("publish", plasmaflow.operation<u64, u64>("publish", .Reconcile, 21u64))?
+            } else { 42u64 }
+            ctx.write_locked("count", ticket, count)?
             ctx.release("close", ticket)?
             42
         },

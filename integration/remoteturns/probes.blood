@@ -5,7 +5,7 @@ priv enum Trial {
     Pages, Timers, Limits, Halt, Rejected, Claim, Proposal, Observation, Release,
     Evidence, Capacity, Sibling, LockedEvidence,
     Rotation, GroupStop, GroupHalt, GroupPulse, GroupPulseLoss, GroupReadOnce,
-    GroupHandlerLoss, GroupRelease, GroupClaim, GroupRenewal, GroupEvidence,
+    GroupHandlerLoss, GroupRelease, GroupClaim, GroupRenewal, GroupEvidence, GroupProposal, GroupObservation,
     Locks, Child, Handoff, OwnerHalt, ExplicitRelease, Expired, Renewal, Control, NarrowGrant, LastMillisecond,
 }
 
@@ -79,6 +79,8 @@ priv fn discard(mut record: Record, method: plasmaflow.tasks.Method) -> bool {
         .GroupClaim => event == .Claim && expected.run == 2,
         .GroupRelease | .GroupPulseLoss | .GroupHandlerLoss => event == .Release,
         .GroupRenewal => event == .Renewal,
+        .GroupProposal => event == .Proposal && expected.run == 1 && record.now_ms == WAKE_MS,
+        .GroupObservation => event == .Observation && expected.run == 1 && record.now_ms == WAKE_MS,
         _ => record.trial == event,
     }
     if record.fired || !inject { return false }

@@ -1,0 +1,15 @@
+namespace remoteturncheck
+
+test "per-arrival rounding cannot hide an extra allocation in a measured batch" {
+    let series = Series {}
+    let middle = SAMPLES / 2
+    for i in 0..SAMPLES {
+        record_sample(mut series, .{ nanos: RUNS * (SAMPLES - i), allocations: 2 * RUNS + i, bytes: 11 * RUNS + SAMPLES - i })
+    }
+    let report = summarize(mut series, .Group)
+    assert report.median_ns == SAMPLES - middle
+    assert report.median_batch_heap_allocs == 2 * RUNS + middle
+    assert report.median_batch_heap_bytes == 11 * RUNS + SAMPLES - middle
+    assert report.median_heap_allocs == report.median_batch_heap_allocs / RUNS
+    assert report.median_heap_bytes == report.median_batch_heap_bytes / RUNS
+}

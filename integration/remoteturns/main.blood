@@ -66,6 +66,7 @@ priv fn exercise(trial: Trial) fails { Failure, plasmaflow.api.Error } {
             .GroupHandlerLoss => handler_stop(probe)?,
             .GroupClaim => failed_intake(probe)?,
             .GroupRenewal => failed_owner(probe)?,
+            .GroupProposal | .GroupObservation => interrupted_callback(probe)?,
             .GroupEvidence => suspended_owner(probe)?,
             .Evidence => evidence_budget(probe)?,
             .Capacity => evidence_capacity(probe)?,

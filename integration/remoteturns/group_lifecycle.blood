@@ -19,17 +19,26 @@ priv layer HaltOnSelection(probe: view std.sync.Mutex<Record>): plasmaflow.api.C
     }
 }
 
-priv fn drain_group(probe: std.sync.Mutex<Record>)
+/// Slot zero holds a lock across a timer. Slot one waits for the same lock.
+priv fn two_owners(holder: Job) -> plasmaflow.agent.WorkerGroup
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
         plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
-    launch(1, .Locked)?
+    launch(1, holder)?
     launch(2, .Locked)?
     let group = plasmaflow.agent.WorkerGroup.new(config(), 2, policy())?
-    defer close_slots(move group)
+    errdefer close_slots(move group)
     group_job(mut group, .Intake(0), 1, .Yielded)?
     group_job(mut group, .Retained(0), 1, .Blocked)?
     group_job(mut group, .Intake(1), 2, .Blocked)?
     require(group.queue() == .Now && group.next() == .At(START + HALF_LEASE), "full group spun on intake")?
+    move group
+}
+
+priv fn drain_group(probe: std.sync.Mutex<Record>)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.api.Gateway,
+        plasmaflow.agent.Halt, plasmaflow.agent.TurnHandler } fails { Failure, plasmaflow.api.Error } {
+    let group = two_owners(.Locked)?
+    defer close_slots(move group)
     let trial = snapshot(probe).trial
     let uncertain = trial is .GroupRelease | .GroupPulseLoss
     if trial is .GroupPulse | .GroupPulseLoss | .GroupReadOnce {

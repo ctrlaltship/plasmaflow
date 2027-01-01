@@ -17,10 +17,10 @@ priv struct Series {
     priv bytes: Vec<u64> = [],
 }
 
-priv fn Series.add(mut series: Series, sample: Sample) {
+priv fn record_sample(mut series: Series, sample: Sample) {
     series.nanos.push(sample.nanos / RUNS)
-    series.allocations.push(sample.allocations / RUNS)
-    series.bytes.push(sample.bytes / RUNS)
+    series.allocations.push(sample.allocations)
+    series.bytes.push(sample.bytes)
 }
 
 @derive(Copy, Eq, std.Json)
@@ -28,7 +28,7 @@ priv enum Driver { Single, Batched, Manual, Group }
 
 priv fn page_size(driver: Driver) -> u32 { if driver == .Single { 1 } else { PAGE } }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 priv struct PerRun {
     priv queue_page_size: u32,
     @std.Json(omit_empty)
@@ -39,6 +39,8 @@ priv struct PerRun {
     priv p95_ns: u64,
     priv median_heap_allocs: u64,
     priv median_heap_bytes: u64,
+    priv median_batch_heap_allocs: u64,
+    priv median_batch_heap_bytes: u64,
 }
 
 priv fn summarize(mut series: Series, driver: Driver) -> PerRun {
@@ -51,7 +53,8 @@ priv fn summarize(mut series: Series, driver: Driver) -> PerRun {
         queue_page_size: page_size(driver),
         two_owner_driver: if driver is .Manual | .Group { .Some(driver) } else { .None },
         median_ns: series.nanos[median], p95_ns: series.nanos[p95],
-        median_heap_allocs: series.allocations[median], median_heap_bytes: series.bytes[median],
+        median_heap_allocs: series.allocations[median] / RUNS, median_heap_bytes: series.bytes[median] / RUNS,
+        median_batch_heap_allocs: series.allocations[median], median_batch_heap_bytes: series.bytes[median],
     }
 }
 
@@ -98,9 +101,9 @@ priv fn pair(mut results: Vec<PerRun>, left: Driver, right: Driver) fails { Fail
     let _ = sample(left)?
     let _ = sample(right)?
     for index in 0..SAMPLES {
-        if index % 2 == 0 { first.add(sample(left)?) }
-        second.add(sample(right)?)
-        if index % 2 == 1 { first.add(sample(left)?) }
+        if index % 2 == 0 { record_sample(mut first, sample(left)?) }
+        record_sample(mut second, sample(right)?)
+        if index % 2 == 1 { record_sample(mut first, sample(left)?) }
     }
     results.push(summarize(mut first, left))
     results.push(summarize(mut second, right))
