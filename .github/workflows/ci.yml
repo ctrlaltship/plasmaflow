@@ -139,6 +139,7 @@ jobs:
         if: matrix.suite == 'storage'
         run: |
           blood run sqlitecheck.main --release --frozen
+          blood run replicas.main --release --frozen
           blood run contention.main --release --frozen
 
       - name: Check PostgreSQL across reconnect
@@ -153,6 +154,7 @@ jobs:
           export PLASMAFLOW_TEST_POSTGRES="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres?sslmode=disable"
           blood run historybench.main --release --frozen -- postgres
           blood run pgcheck.main --release --frozen
+          blood run replicas.main --release --frozen -- postgres
           blood run contention.main --release --frozen -- postgres
 
       - name: Exercise release benchmarks

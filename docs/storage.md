@@ -73,6 +73,7 @@ A host may compose this operation inside a larger transaction. An inner success 
 ```sh
 blood pkg fetch
 blood run sqlitecheck.main --release --frozen
+blood run replicas.main --release --frozen
 ```
 
 The SQLite executable owns and deletes its temporary directory. For PostgreSQL, supply the URL of a **disposable local database** in `PLASMAFLOW_TEST_POSTGRES`. The executable creates tables and inserts test data. It never drops an existing database or rewrites an existing run. This example starts a short-lived local PostgreSQL container on a dynamically assigned loopback port.
@@ -90,10 +91,24 @@ The SQLite executable owns and deletes its temporary directory. For PostgreSQL, 
   port="$(docker port "$database" 5432/tcp | cut -d: -f2)"
   export PLASMAFLOW_TEST_POSTGRES="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres?sslmode=disable"
   blood run pgcheck.main --release --frozen
+  blood run replicas.main --release --frozen -- postgres
 )
 ```
 
-Both executables use [one contract suite](../integration/conformance/contracts.blood). They exercise duplicate starts, duplicate writes, changed request identity, wrong program, stale revision, worker transfer, stale epoch, rollback, paged reads, receipt recovery and close/reopen. They also [measure committed writes](performance.md). Close/reopen tests do not establish power-loss safety, database failover behavior or arbitrary concurrent histories.
+`sqlitecheck` and `pgcheck` use [one contract suite](../integration/conformance/contracts.blood). They exercise duplicate starts, duplicate writes, changed request identity, wrong program, stale revision, worker transfer, stale epoch, rollback, paged reads, receipt recovery and close/reopen. They also [measure committed writes](performance.md). Close/reopen tests do not establish power-loss safety, database failover behavior or arbitrary concurrent histories.
+
+### Two active hosts
+
+The [replica exercise](../integration/replicas) starts two processes with distinct TLS identities, worker credentials, dispatch caches and database connections. The first clock stays at 1,000 ms. The second sees a 100 ms lease expire at 1,100 ms. Both listeners remain up throughout each handoff. A fresh worker reads the pending operation without a send grant.
+
+| Replacement claims the run | First worker | Replacement worker |
+| --- | --- | --- |
+| Before the confirmation request | The old host refreshes its cached fence and refuses the stale send. | A definitive absence permits attempt two. |
+| After the host accepts confirmation, before its reply reaches the worker | The worker sends once. Its later report is stale. | A lookup recovers the first receipt. |
+
+The [provider](../integration/replicas/workflow.blood) counts each invocation. It reports absence only after the original worker has stopped and no asynchronous delivery remains. Each run must have one lookup, one effect, the expected attempt number, output `42` and no remaining queue entry. Both hosts must return the same terminal view for the second run. Each backend requires exactly 29 authenticated replies, including the stale refusals.
+
+These checks use two processes on a single machine, controlled clocks and an in-process provider. The [handoff model](remote-recovery.md) explores delayed packets separately. A remote provider must fence an absent execution before authorizing a replacement.
 
 ### Process interruptions
 

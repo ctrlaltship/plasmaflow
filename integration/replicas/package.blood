@@ -1,0 +1,25 @@
+Package {
+    name: "replicas"
+    entry: "replicas.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.activation" }
+        Dep { name: "plasmaflow.agent" }
+        Dep { name: "plasmaflow.api" }
+        Dep { name: "plasmaflow.dispatch" }
+        Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.sql", caps: [.Clock] }
+        Dep { name: "plasmaflow.tasks" }
+        Dep { name: "plasmaflow.tls", caps: [.Fs, .Net] }
+        Dep { name: "plasmaflow.transport" }
+        Dep { name: "plasmaflow.worker" }
+        Dep { name: "testidentity", caps: [.Fs] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Random, .Net] }
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

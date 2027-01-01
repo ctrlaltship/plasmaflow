@@ -32,6 +32,8 @@ The [native refinement](../integration/handoffproof/refinement.blood) restores t
 
 The wire probe checks each send against the original grant and a later `Confirm` by the same worker at that exact revision. When a committed reply disappears, the transport delivers the identical request bytes again. The host must refuse the stale request. After an interrupted mutation the same session must refuse both another drive and a renewal locally, without another RPC. The probe counts returned grants, lookups and sends separately. The model and fixture share the list of possible interruption points. The actual host decides whether to accept competing calls.
 
+The [two-host check](storage.md#two-active-hosts) repeats both sides of confirmation through live TLS calls to different processes on SQLite and PostgreSQL. The older host retains its cached prefix and its original clock during transfer.
+
 ## Evidence and limits
 
 | Gate | States or concrete prefixes | Transitions | Search depth |

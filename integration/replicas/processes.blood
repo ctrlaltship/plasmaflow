@@ -1,0 +1,116 @@
+namespace replicas
+
+/// Includes both terminal inspections and the rejected stale operations.
+priv const EXPECTED_REPLIES: u64 = 29
+priv const READY_NS: u64 = 20000000000
+priv const READY_LIMIT: u64 = 8192
+priv const EXIT_NS: u64 = 15000000000
+
+priv linear struct Peer {
+    priv endpoint: plasmaflow.tls.Endpoint,
+    priv credential: plasmaflow.transport.Credential,
+    priv reader: plasmaflow.transport.Credential,
+}
+
+priv fn close_peer(move peer: Peer) {
+    let Peer { endpoint, credential, reader } = move peer
+    endpoint.close()
+    credential.close()
+    reader.close()
+}
+
+/// Only public run IDs and the database selector are arguments. PostgreSQL
+/// reads its test URL in each host. Each fresh credential crosses one pipe.
+priv fn spawn(db: Database, base: u64, worker: u64) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut command, CHILD)
+    std.sys.arg(mut command, std.json.encode(Job { db: db.clone(), base, worker }))
+    command.timeout_ns = TIMEOUT_SECONDS.to_u64() * 1000000000
+    std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+}
+
+priv fn credential(mut child: std.sys.IoChild, identity: u64) -> plasmaflow.transport.Credential
+    needs { std.sys.Random } fails { std.sys.IoError, plasmaflow.api.Error } {
+    let key = std.sys.Random.bytes(plasmaflow.transport.KEY_BYTES) catch { _ => fail .Unavailable }
+    std.sys.IoChild.write_all(mut child, key) catch {
+        error => { std.crypto.Wipe.wipe_in_place(mut key); fail error }
+    }
+    plasmaflow.transport.Credential.new(identity, move key)?
+}
+
+priv fn ready(mut child: std.sys.IoChild) -> Ready fails { Failure, std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < READY_LIMIT {
+        let n = std.sys.IoChild.read_stdout_within(mut child, mut data, READY_NS)?
+        if n == 0 { break }
+        let bytes = data.view_of()
+        if bytes.len > READY_LIMIT { break }
+        if bytes[bytes.len - 1] == 10 {
+            let frame = std.text.from_utf8_lossy(bytes[0..bytes.len - 1])
+            return std.json.decode<Ready>(frame) catch { _ => fail Failure { rule: "invalid host greeting" } }
+        }
+    }
+    fail Failure { rule: "host did not publish its listener" }
+}
+
+priv fn connect(mut child: std.sys.IoChild, worker: u64) -> Peer
+    needs { std.sys.Process, std.sys.Random } fails { Failure, std.sys.IoError, plasmaflow.api.Error } {
+    let key = credential(mut child, worker)?
+    errdefer key.close()
+    let reader = credential(mut child, READER)?
+    errdefer reader.close()
+    std.sys.IoChild.close_stdin(mut child)
+    let hello = ready(mut child)?
+    let roots = tls.TrustStore.from_pem(hello.ca) catch { _ => fail .Invalid }
+    let endpoint = plasmaflow.tls.Endpoint.open(std.sys.SocketAddr.localhost(hello.port), NAME, move roots,
+        .{ timeout_ms: CONNECTION_MS })?
+    Peer { endpoint, credential: move key, reader }
+}
+
+priv fn finish(move child: std.sys.IoChild) -> u64 needs { std.sys.Process } fails { Failure } {
+    let proc = move child
+    let exited = std.sys.IoChild.wait_within(mut proc, EXIT_NS) catch {
+        _ => { std.sys.IoChild.abort(move proc); fail Failure { rule: "cannot wait for host" } }
+    }
+    if exited.is_none() {
+        std.sys.IoChild.abort(move proc)
+        fail Failure { rule: "host failed to drain" }
+    }
+    let out = std.sys.IoChild.close(move proc) catch { _ => fail Failure { rule: "cannot reap host" } }
+    require(!out.timed_out && out.status == .Code { code: 0 }, "host failed")?
+    std.json.decode<u64>(out.stdout) catch { _ => fail Failure { rule: "missing reply count" } }
+}
+
+priv fn run(db: Database) needs { System, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let base = std.perf.now_ns()
+    let origin = spawn(db, base, PRIMARY)?
+    let rival = spawn(db, base, SECONDARY) catch { reason => { std.sys.IoChild.abort(move origin); fail reason } }
+    check_hosts(base, mut origin, mut rival) catch {
+        reason => {
+            std.sys.IoChild.abort(move origin)
+            std.sys.IoChild.abort(move rival)
+            fail reason
+        },
+    }
+    let a = try finish(move origin)
+    let b = try finish(move rival)
+    let replies = a? + b?
+    require(replies == EXPECTED_REPLIES, "unexpected worker RPC count")?
+    std.sys.Stdio.write_out("Two hosts passed · $replies TLS replies, two confirmed effects\n")?
+}
+
+priv fn check_hosts(base: u64, mut origin: std.sys.IoChild, mut rival: std.sys.IoChild)
+    needs { System, std.sys.Process } fails { Failure } {
+    try {
+        let first = connect(mut origin, PRIMARY)?
+        defer close_peer(move first)
+        let second = connect(mut rival, SECONDARY)?
+        defer close_peer(move second)
+        exercise(base, first, second)?
+    } catch {
+        Failure { rule } => fail Failure { rule },
+        std.sys.IoError { .. } => fail Failure { rule: "host pipe I/O failed" },
+        reason => fail Failure { rule: "host contact failed ($reason)" },
+    }
+}

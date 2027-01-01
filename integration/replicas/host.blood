@@ -1,0 +1,91 @@
+namespace replicas
+
+priv const NAME: str = "replica.test"
+priv const CONNECTION_MS: u64 = 15000
+
+@derive(std.Json)
+priv struct Ready { priv port: u16, priv ca: str }
+
+priv fn serve(job: Job, stop: std.tasks.CancelSource) needs { System } fails { Failure } {
+    try {
+        match job.db {
+            .SQLite(path) => {
+                provide { sql.sqlite.Open(path, busy_ms: 10000) } {
+                    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+                    host(job.base, job.worker, stop)?
+                }
+            },
+            .Postgres => {
+                let url = database_url()?
+                let pool = sql.pg.Pool.open_url(url)?
+                defer pool.close()
+                provide { sql.pg.Pooled(pool) } { host(job.base, job.worker, stop)? }
+            },
+        }
+    } catch {
+        Failure { rule } => fail Failure { rule },
+        plasmaflow.api.Error.Unavailable => fail Failure { rule: "host unavailable" },
+        _ => fail Failure { rule: "host failed to open the store or serve the workflow" },
+    }
+}
+
+priv layer Clock(now: u64): plasmaflow.api.Clock {
+    fn now_ms() -> u64 { now }
+}
+
+/// The reader has access only to the last run. Confirming its terminal
+/// result requests shutdown after the current reply has drained.
+priv layer Reader(stop: view std.tasks.CancelSource): plasmaflow.api.Gateway needs { plasmaflow.api.Gateway } {
+    fn launch(_request: plasmaflow.api.Start) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } { fail .Denied }
+    fn send(_control: plasmaflow.api.Control) -> plasmaflow.api.Ack fails { plasmaflow.api.Error } { fail .Denied }
+
+    fn inspect(target: plasmaflow.api.Handle) -> plasmaflow.api.View fails { plasmaflow.api.Error } {
+        let view = plasmaflow.api.Gateway.inspect(target)?
+        if view.status == .Complete { stop.cancel() }
+        move view
+    }
+}
+
+priv fn host(base: u64, worker: u64, stop: std.tasks.CancelSource)
+    needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, tls.Tls }
+    fails { sql.Error, plasmaflow.api.Error, testidentity.Failure, std.sys.IoError } {
+    let now = if worker == PRIMARY { START_MS } else { TAKEOVER_MS }
+    provide { plasmaflow.sql.Journal, Clock(now), plasmaflow.durable.TimedGateway } {
+        if worker == PRIMARY {
+            plasmaflow.sql.initialize()?
+            launch(base)?
+            launch(base + 1)?
+        }
+        let registry = credentials(base, worker)?
+        defer registry.close()
+        provide { Reader(stop), plasmaflow.dispatch.Registered(programs(base, worker)),
+            plasmaflow.dispatch.CachedHost(.{}) } {
+            let bundle = testidentity.issue(NAME)?
+            defer bundle.close()
+            let ca = std.text.from_utf8_slice(bundle.ca) catch { _ => fail .Invalid }
+            let listener = plasmaflow.tls.listen(std.sys.SocketAddr.localhost(0), bundle.identity()?,
+                .{ timeout_ms: CONNECTION_MS })?
+            let hello = Ready { port: listener.port(), ca }
+            std.sys.Stdio.write_out("${std.json.encode(hello)}\n") catch {
+                reason => { listener.close()?; fail reason }
+            }
+            let stats = listener.serve(registry, stop)?
+            if !stop.is_cancelled() || stats.rejected != 0 || stats.interrupted != 0 { fail .Corrupt }
+            std.sys.Stdio.write_out("${stats.replies}\n")?
+        }
+    }
+}
+
+priv fn credentials(base: u64, worker: u64)
+    -> plasmaflow.transport.Registry needs { std.sys.Stdio } fails { plasmaflow.api.Error, std.sys.IoError } {
+    let size = plasmaflow.transport.KEY_BYTES
+    let bytes = std.sys.Stdio.read_all_bytes(2 * size + 1)?.into_vec()
+    defer std.crypto.Wipe.wipe_in_place(mut bytes)
+    if bytes.len() != 2 * size { fail .Invalid }
+    let registry = plasmaflow.transport.Registry.new()
+    errdefer registry.close()
+    registry.add(.Worker, plasmaflow.transport.Credential.new(worker, std.slice.to_vec(bytes[0..size]))?)?
+    registry.add(.Reader(.Run(handle(base + 1))),
+        plasmaflow.transport.Credential.new(READER, std.slice.to_vec(bytes[size..bytes.len()]))?)?
+    move registry
+}

@@ -1,0 +1,68 @@
+namespace replicas
+
+priv const WORKFLOW: str = "publish"
+priv const VERSION: str = "v1"
+priv const OPERATION: str = "upload"
+priv const SLICE: u64 = 4
+
+priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: run } }
+
+priv fn launch(run: u64) needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let _ = plasmaflow.api.Gateway.launch(.{ handle: handle(run), workflow: WORKFLOW, version: VERSION, input: "41" })?
+}
+
+priv fn config(run: u64, worker: u64) -> plasmaflow.agent.Config {
+    .{ worker, program: run, workflow: WORKFLOW, version: VERSION, page_size: 1 }
+}
+
+priv fn program(run: u64, worker: u64) -> plasmaflow.dispatch.Program {
+    .{ worker, program: run, workflow: WORKFLOW, version: VERSION,
+        operations: [.{ name: OPERATION, recovery: .Reconcile }] }
+}
+
+priv fn programs(base: u64, worker: u64) -> Vec<plasmaflow.dispatch.Program> {
+    [program(base, worker), program(base + 1, worker)]
+}
+
+priv fn publish_value(mut ctx: plasmaflow.Context, input: u64) -> u64 fails { plasmaflow.Exit } {
+    ctx.step("upload", plasmaflow.operation<u64, u64>(OPERATION, .Reconcile, input))?
+}
+
+priv fn advance(mut owner: plasmaflow.agent.Session) -> plasmaflow.agent.Progress
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations, plasmaflow.agent.Halt }
+    fails { plasmaflow.api.Error } {
+    plasmaflow.agent.drive<u64, u64>(mut owner, SLICE, { mut ctx, input => try publish_value(mut ctx, input) })?
+}
+
+@derive(Copy, Eq)
+priv struct Receipts {
+    priv sends: u64 = 0,
+    priv lookups: u64 = 0,
+    priv attempt: u32 = 0,
+    priv execution: u64 = 0,
+}
+
+/// Record every call even if a duplicate arrives. Absence is conclusive only
+/// after the original worker has stopped and no asynchronous delivery exists.
+priv layer Provider(run: u64, receipts: view std.sync.Mutex<Receipts>): plasmaflow.worker.Operations {
+    fn execute(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        let .Some(fence) = request.dispatch else { return .Inconclusive }
+        if request.identity.run != run || fence.run != run || fence.revision != request.identity.execution
+            || request.operation.name != OPERATION || request.operation.input != "41" { return .Inconclusive }
+        receipts.with({ mut log =>
+            log.sends += 1
+            log.attempt = request.identity.attempt
+            log.execution = request.identity.execution
+        })
+        .Confirmed("42")
+    }
+
+    fn reconcile(request: plasmaflow.activation.Pending) -> plasmaflow.activation.Outcome {
+        if request.identity.run != run || request.dispatch.is_some() || request.identity.attempt != 1
+            || request.operation.name != OPERATION || request.operation.input != "41" { return .Inconclusive }
+        let log = receipts.with({ mut state => { state.lookups += 1; state } })
+        if log.sends == 0 { return .FencedAbsent }
+        if log.sends == 1 && log.execution == request.identity.execution { return .Confirmed("42") }
+        .Inconclusive
+    }
+}
