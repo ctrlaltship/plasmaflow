@@ -46,6 +46,10 @@ blood bench benchmarks packages/scenarios --frozen --samples 21 --warmup-ms 100 
 
 Appending now includes validation. Each history stores one extra 64-bit count. Replaying a saved report now avoids one 64-byte allocation. Both append alone and the full rehearsal were slower in this sample.
 
+The [64-report benchmark](results/address.json) recorded 10 allocations per history, down from 74. Checking [address length](../packages/definition/address.blood) without rendering the path saved 4,096 bytes per history.
+
+All nine pairs favored the new check. Median time fell from 8.33 to 6.05 µs. The timer-only control was faster in four pairs.
+
 ### Step and scope counters
 
 The [SDK](../packages/sdk/occurrences.blood) keeps the first name and count in the current scope. A second name uses a map. Both the step and child counters reset on every exit.
