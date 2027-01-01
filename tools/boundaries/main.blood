@@ -22,6 +22,7 @@ priv fn validate() -> u64 needs { std.sys.Fs, std.sys.Process } fails { Violatio
     let found: Vec<str> = []
     collect(".", mut found) catch { _ => fail Violation { message: "Could not enumerate package manifests" } }
     check_set("Workspace", "packages", expected, found)?
+    for rule in rules { check_declarations(rule)? }
     check_sources(rules)?
     rules.len()
 }

@@ -1,0 +1,43 @@
+namespace boundaries
+
+@derive(Copy, Eq, std.Variants)
+priv enum GrantCase { Absent, Empty, Network, Duplicate }
+
+priv fn declaration(key: str, sample: GrantCase) -> str {
+    match sample {
+        .Absent => "",
+        .Empty => "$key: []",
+        .Network => "$key: [.Net]",
+        .Duplicate => "$key: [] $key: [.Net]",
+    }
+}
+
+test "all 32 combinations of declaration shape and order require explicit runtime and empty test grants" {
+    for runtime in GrantCase.values() {
+        for tests in GrantCase.values() {
+            let production = declaration("caps", runtime)
+            let extra = declaration("test_caps", tests)
+            let allowed = (runtime is .Empty | .Network) && tests == .Empty
+            assert declarations("Package { $production $extra }") == allowed
+            assert declarations("Package { $extra $production }") == allowed
+        }
+    }
+}
+
+test "spacing and raw identifiers cannot change the meaning of the test list" {
+    assert declarations("Package{r#caps:[],r#test_caps:[]}")
+    assert declarations("Package { test_caps: [ // no extra authority\n ] caps: [] }")
+    assert !declarations("Package { caps: [] test_caps: [ // empty?\n .Fs] }")
+    assert !declarations("Package { caps: [] r#test_caps: [.Net] }")
+    assert !declarations(r#"Package { caps: [] test_caps: ["Net"] }"#)
+}
+
+test "strings, comments and grants to a dependency never declare a package grant" {
+    assert !declarations("Package { test_caps: [] deps: [Dep { caps: [.Net] }] }")
+    assert !declarations("Package { // caps: []\n test_caps: [] }")
+    assert !declarations(r#"Package { name: "test_caps: []" caps: [] }"#)
+    assert !declarations(r##"Package { name: r#"text " } { caps: [] "# test_caps: [] }"##)
+    assert !declarations("Package { test_caps: [] more_caps: [] }")
+    assert !declarations("Package { caps: [] test_caps: [")
+    assert declarations(r#"Package { name: "example" test_caps: [] deps: [Dep { name: "tool", caps: [.Fs] }] caps: [.Fs] }"#)
+}

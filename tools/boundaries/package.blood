@@ -3,4 +3,5 @@ Package {
     entry: "boundaries.main"
     caps: [.Process, .Fs, .Stdio]
     test_caps: []
+    deps: [Dep { name: "syntax", source: .Blood }]
 }

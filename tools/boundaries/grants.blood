@@ -1,0 +1,88 @@
+namespace boundaries
+
+// Blood 0.0.30 reports both an absent caps field and an explicit empty
+// list as []. It also omits test_caps. Only these two declarations need
+// a source check. The compiler still validates syntax and capability names.
+@derive(Copy, Eq)
+priv enum Authority { Runtime, Test }
+
+@derive(Copy, Eq)
+priv enum Expected { Field, Colon(Authority), List(Authority), TestEnd }
+
+@derive(Copy)
+priv struct Grants {
+    priv depth: u64 = 0,
+    priv runtime: bool = false,
+    priv tests: bool = false,
+    priv expected: Expected = .Field,
+}
+
+priv fn field(mut grants: Grants, word: str) -> bool {
+    if word == "caps" || word == "r#caps" {
+        if grants.runtime { return false }
+        grants.runtime = true
+        grants.expected = .Colon(.Runtime)
+    } else if word == "test_caps" || word == "r#test_caps" {
+        if grants.tests { return false }
+        grants.tests = true
+        grants.expected = .Colon(.Test)
+    }
+    true
+}
+
+priv fn accept(mut grants: Grants, token: str) -> bool {
+    match grants.expected {
+        .Colon(kind) => {
+            grants.expected = .List(kind)
+            token == ":"
+        },
+        .List(kind) => {
+            grants.expected = if kind == .Test { .TestEnd } else { .Field }
+            token == "["
+        },
+        .TestEnd => {
+            grants.expected = .Field
+            token == "]"
+        },
+        .Field => {
+            if token == "{" { grants.depth += 1 } else if token == "}" {
+                if grants.depth == 0 { return false }
+                grants.depth -= 1
+            } else if grants.depth == 1 { return field(mut grants, token) }
+            true
+        },
+    }
+}
+
+priv fn declarations(text: str) -> bool {
+    let lexer = syntax.start("blood")
+    let grants = Grants {}
+    for line in std.text.split_views(text, "\n") {
+        let start = 0u64
+        while start < line.len() {
+            let run = syntax.next(mut lexer, line, start)
+            if run.end <= start || run.end > line.len() { return false }
+            // Adjacent punctuation such as :[] can occupy one run.
+            if run.tone == .Punctuation {
+                for i in start..run.end {
+                    if !accept(mut grants, line[i..i + 1]) { return false }
+                }
+            } else if run.tone == .StringLit {
+                if grants.expected != .Field { return false }
+            } else if !(run.tone is .Space | .Comment) {
+                if !accept(mut grants, line[start..run.end]) { return false }
+            }
+            start = run.end
+        }
+    }
+    grants.runtime && grants.tests && grants.depth == 0 && grants.expected == .Field
+}
+
+priv fn check_declarations(rule: Rule) needs { std.sys.Fs } fails { Violation } {
+    let path = "${rule.path}/package.blood"
+    let bytes = std.sys.Fs.read(path) catch { _ => fail Violation { message: "Could not read $path" } }
+    let text = std.text.from_utf8(bytes) catch { _ => fail Violation { message: "Invalid UTF-8 in $path" } }
+    if !declarations(text) {
+        fail Violation { message: "$path must declare caps and an empty test_caps list" }
+    }
+}

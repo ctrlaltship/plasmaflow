@@ -2,7 +2,7 @@ namespace boundaries
 
 // Workspace edges must point to an earlier entry. Keep external leaves explicit.
 priv fn external_packages() -> Vec<str> {
-    ["crypto", "sql", "sql.pg", "sql.sqlite", "tls", "tls.io", "verify"]
+    ["crypto", "sql", "sql.pg", "sql.sqlite", "syntax", "tls", "tls.io", "verify"]
 }
 
 priv fn policy() -> Vec<Rule> {
@@ -1221,7 +1221,7 @@ priv fn policy() -> Vec<Rule> {
             ],
             caps: ["Clock", "Env", "Fs", "Net", "Process", "Random", "Scheduler", "Stdio"],
         },
-        .{ name: "boundaries", path: "tools/boundaries", caps: ["Fs", "Process", "Stdio"] },
+        .{ name: "boundaries", path: "tools/boundaries", deps: ["syntax"], caps: ["Fs", "Process", "Stdio"] },
         .{ name: "measure", path: "tools/measure", caps: ["Env", "Process", "Stdio"] },
     ]
 }
