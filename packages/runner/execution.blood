@@ -30,6 +30,7 @@ priv fn recover(mut session: plasmaflow.durable.Session, now_ms: u64, request: p
     delivery.sends
 }
 
+@derive(Copy)
 priv struct Delivery {
     priv sends: u64 = 0,
     priv interrupted: bool = false,
