@@ -12,6 +12,12 @@ priv fn revoke_root(mut driver: plasmaflow.dispatch.ChildDriver)
         && plasmaflow.api.Gateway.inspect(child)?.status == .Waiting, "missed cancellation window")?
     let raw = coordinator()?
     require((try raw.dispatch(leaf, NOW)) is .Err(.Closed), "raw dispatch ignored a cancelled ancestor")?
+    let .Some(state) = raw.state_view(child) else { fail Failure { rule: "missing shipment owner" } }
+    let owner = state.owner
+    let call = plasmaflow.coordination.Invocation {
+        owner, step: 2, action: .Acquire(.{ owner, scope: .Shared, name: "stock", expires_ms: NOW + 1 }),
+    }
+    require((try raw.invoke(call, NOW)) is .Err(.Closed), "cancelled owner acquired a fresh lock")?
     expect_child_turn(mut driver, nested_programs(), .Denied { intent: .Launch(leaf), reason: .Stale })?
     require(coordinator()?.revision() == before && (try plasmaflow.api.Gateway.inspect(leaf)) is .Err(.Missing),
         "driver authorized a grandchild after root cancellation")?
