@@ -1,0 +1,99 @@
+namespace publication
+
+test "the editor reviews the exact revision sent to publication" {
+    let run = scenario(.Approved)
+    let trace = rehearse(run)?
+    let result = trace.summary()
+    assert result.status == .Complete && result.steps == 3 && result.dispatches == 2
+    assert result.elapsed_ms == PUBLISHED_MS && result.observations == 2
+    assert result.output == .Some(std.json.encode(Publication.Published(ARTICLE)))
+    assert trace.delivery(run.owner(), "review-1")? == .Some(.Delivered)
+
+    let events = trace.transitions()
+    assert events.len() == 7 && events[0].at_ms == 0
+    assert events[1].at_ms == SUBMITTED_MS && events[2].at_ms == SUBMITTED_MS
+    assert events[3].at_ms == DECIDED_MS && events[4].at_ms == DECIDED_MS
+    assert events[5].at_ms == PUBLISHED_MS && events[6].at_ms == PUBLISHED_MS
+
+    let .Propose(.Request(review)) = events[2].event else { fail plasmaflow.scenarios.Error.InvalidScript }
+    let .Inbox(.Approval(offer)) = review.action else { fail plasmaflow.scenarios.Error.InvalidScript }
+    assert review.name == "review" && offer.id == "winter-issue-r3"
+    assert offer.detail == "/preview/winter-issue/r3" && offer.deadline_ms == .Some(REVIEW_BY_MS)
+    let .Propose(.Request(step)) = events[4].event else { fail plasmaflow.scenarios.Error.InvalidScript }
+    assert step.action is .Call(call) && call.input == std.json.encode(offer.id)
+}
+
+test "rejection returns the editor's note and never sends a publication request" {
+    let run = scenario(.Rejected)
+    let trace = rehearse(run)?
+    let result = trace.summary()
+    assert result.status == .Complete && result.steps == 2 && result.dispatches == 1
+    assert result.elapsed_ms == DECIDED_MS && result.output == .Some(std.json.encode(Publication.Rejected(FEEDBACK)))
+    assert trace.delivery(run.owner(), "review-1")? == .Some(.Delivered)
+}
+
+test "silence and an approval exactly at the deadline both expire" {
+    let silent = rehearse(scenario(.Expired))?
+    let result = silent.summary()
+    assert result.status == .Complete && result.steps == 2 && result.dispatches == 1
+    assert result.elapsed_ms == REVIEW_BY_MS && result.output == .Some(std.json.encode(Publication.Expired))
+    assert result.inbox_commands == 0 && silent.transitions()[3].event is .Wake
+
+    let run = scenario(.Approved)
+    run.inbox[0].at_ms = REVIEW_BY_MS
+    let late = rehearse(run)?
+    assert late.summary().output == result.output && late.summary().dispatches == 1
+    assert late.delivery(run.owner(), "review-1")? == .Some(.Ended)
+}
+
+test "the author cannot approve their own draft" {
+    let run = scenario(.Approved)
+    let .Decide(vote) = run.inbox[0].command.clone() else { fail plasmaflow.scenarios.Error.InvalidScript }
+    vote.actor = "author"
+    run.inbox[0].command = .Decide(move vote)
+    assert (try rehearse(run)) is .Err(.Engine(.Inbox(.Unauthorized)))
+}
+
+test "cancellation during review closes the wait without publishing" {
+    let run = scenario(.Approved)
+    run.cancel_ms = .Some(DECIDED_MS)
+    let trace = rehearse(run)?
+    let result = trace.summary()
+    assert result.status == .Cancelled && result.elapsed_ms == DECIDED_MS
+    assert result.inbox_commands == 0 && result.dispatches == 1 && result.output.is_none()
+}
+
+test "a lost publish reply waits for evidence without a second send" {
+    let run = scenario(.LostReply)
+    let recovered = rehearse(run)?
+    let result = recovered.summary()
+    assert result.status == .Complete && result.elapsed_ms == RECOVERED_MS
+    assert result.dispatches == 2 && result.observations == 3
+    assert result.output == .Some(std.json.encode(Publication.Published(ARTICLE)))
+
+    run.stubs[1].evidence.clear()
+    let pending = rehearse(run)?
+    assert pending.summary().status == .Executing && pending.summary().output.is_none()
+    assert pending.summary().dispatches == 2 && pending.summary().observations == 2
+}
+
+test "a provider refusal fails the run and preserves the cause" {
+    let run = scenario(.Approved)
+    run.stubs[1].response.outcome = .Failed(.{ disposition: .Refused, reason: "Revision withdrawn" })
+    let trace = rehearse(run)?
+    let result = trace.summary()
+    assert result.status == .Failed && result.dispatches == 2 && result.output.is_none()
+    assert result.failure is .Some(failure) && failure.cause.reason == "Revision withdrawn"
+}
+
+test "replay locates a changed return value after all three original steps" {
+    let trace = rehearse(scenario(.Approved))?
+    let drift = try trace.replay_result<Draft, Publication>({ mut ctx, draft =>
+        try {
+            let _ = publish(mut ctx, draft)?
+            Publication.Expired
+        }
+    })
+    let last = trace.transitions()[trace.transitions().len() - 1]
+    assert drift is .Err(.ReplayMismatch(revision)) && revision == last.revision
+}

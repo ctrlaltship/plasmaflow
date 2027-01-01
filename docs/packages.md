@@ -110,6 +110,8 @@ The linked manifests separate build and test dependencies. Only the executable h
 | :--- | :--- | :--- |
 | [`plasmaflow.cli`](../tools/plasmaflow/package.blood) | Check author properties, replay traces, compare releases and export regression cases | Env, Fs, Stdio |
 | [`onboarding`](../examples/onboarding/package.blood) | Rehearse the onboarding workflow | Stdio |
+| [`publication`](../examples/publication/package.blood) | Pin a draft revision, wait for a reviewer and recover a lost publication reply | Stdio |
+| [`mirrors`](../examples/mirrors/package.blood) | Race two uploads, join the results and publish a complete manifest | Stdio |
 | [`supervisiondemo`](../examples/supervision/package.blood) | Drive a durable callback through an absolute deadline | Stdio |
 | [`testidentity`](../examples/testidentity/package.blood) | Generate one-hour certificates for isolated examples and checks | Fs |
 | [`distribution`](../examples/distributed/package.blood) | Run a SQLite host, client and two workers in separate processes | Clock, Env, Fs, Net, Process, Random, Scheduler, Stdio |

@@ -1,0 +1,97 @@
+namespace mirrors
+
+priv fn published(primary: str) -> str {
+    let manifest = Manifest { primary: primary.clone(), east: "east/atlas.zip", west: "west/atlas.zip" }
+    std.json.encode(Release.Published(move manifest))
+}
+
+test "only completion order changes the preferred mirror and both paths keep their handle order" {
+    for first in [Region.East, .West] {
+        let trace = rehearse(scenario(first))?
+        let summary = trace.summary()
+        let expected = if first == .East { published("east") } else { published("west") }
+        assert summary.status == .Complete && summary.output == .Some(expected)
+        assert summary.steps == 5 && summary.activations == 6
+        assert summary.dispatches == 3 && summary.observations == 3 && summary.elapsed_ms == 340
+
+        let steps: Vec<str> = []
+        let proposed: Vec<u64> = []
+        let finished: Vec<u64> = []
+        for point in trace.transitions() {
+            if point.event is .Propose(.Request(step)) {
+                steps.push(step.name.clone())
+                proposed.push(point.at_ms)
+            }
+            if point.event is .Parallel(.Finish { id, .. }) { finished.push(id) }
+        }
+        assert steps == ["upload-east", "upload-west", "first-copy", "both-copies", "publish"]
+        assert proposed == [0, 0, 0, 120, 310]
+        if first == .East { assert finished == [1, 2] }
+        else { assert finished == [2, 1] }
+    }
+}
+
+test "a failed copy withholds publication even if its failure won the race" {
+    for first in [Region.East, .West] {
+        for failed in [Region.East, .West] {
+            let input = scenario(first)
+            let index = if failed == .East { 0u64 } else { 1u64 }
+            input.tasks[index].outcome = .Failed { reason: "quota", partial: .None }
+            input.stubs.clear()
+            let trace = rehearse(input)?
+            let summary = trace.summary()
+            assert summary.status == .Complete && summary.output == .Some(std.json.encode(Release.Withheld(failed)))
+            assert summary.steps == 4 && summary.elapsed_ms == 310
+            assert summary.dispatches == 2 && summary.observations == 2
+        }
+    }
+}
+
+test "a refused publication preserves the provider failure without returning a manifest" {
+    let input = scenario(.East)
+    input.stubs[0].response.outcome = .Failed(.{ disposition: .Refused, reason: "protected" })
+    let trace = rehearse(input)?
+    let summary = trace.summary()
+    assert summary.status == .Failed && summary.output.is_none()
+    assert summary.failure is .Some(failure) && failure.cause.reason == "protected"
+    assert summary.dispatches == 3 && summary.observations == 3
+}
+
+test "an uncertain publication waits for evidence on the original attempt" {
+    let input = scenario(.West)
+    input.stubs[0].response.outcome = .Inconclusive
+    let waiting = rehearse(input)?
+    assert waiting.summary().status == .Executing && waiting.summary().output.is_none()
+    assert waiting.summary().dispatches == 3 && waiting.summary().observations == 3
+    input.stubs[0].evidence.push(.{ at_ms: .Some(420), outcome: .Confirmed("null") })
+    let recovered = rehearse(input)?
+    let summary = recovered.summary()
+    assert summary.status == .Complete && summary.output == .Some(published("west"))
+    assert summary.dispatches == 3 && summary.observations == 4 && summary.elapsed_ms == 420
+    for i in 0..waiting.transitions().len { assert waiting.transitions()[i] == recovered.transitions()[i] }
+}
+
+test "upload and publication scripts must both require reconciliation" {
+    let upload_case = scenario(.East)
+    upload_case.tasks[1].operation.recovery = .Repeatable
+    assert (try rehearse(upload_case)) is .Err(.RequestMismatch(_))
+    let publish_case = scenario(.West)
+    publish_case.stubs[0].recovery = .Repeatable
+    assert (try rehearse(publish_case)) is .Err(.RequestMismatch(_))
+}
+
+test "cancellation after the race drains the outstanding copy and skips publication" {
+    let input = scenario(.West)
+    input.cancel_ms = .Some(180)
+    input.stubs.clear()
+    let trace = rehearse(input)?
+    let summary = trace.summary()
+    assert summary.status == .Cancelled && summary.output.is_none()
+    assert summary.elapsed_ms == 310 && summary.dispatches == 2 && summary.observations == 2
+}
+
+test "replay rejects a workflow that uploads a different file" {
+    let trace = rehearse(scenario(.East))?
+    let changed = try trace.replay_result<str, Release>({ mut ctx, _file => try replicate(mut ctx, "next.zip") })
+    assert changed is .Err(.ReplayMismatch(revision)) && revision == trace.transitions()[0].revision
+}

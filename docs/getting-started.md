@@ -22,6 +22,13 @@ Upgraded · 4 steps · 604800 virtual seconds
 
 The first fetch resolves the locked dependencies, including the verification and database packages. The example itself gets only standard output. [See the package boundaries](packages.md).
 
+## Try two more workflows
+
+| Workflow | Commands after `blood pkg fetch` | What changes across runs |
+| :--- | :--- | :--- |
+| [Editorial review](../examples/publication) | `blood run publication.main --frozen` | The editor can approve, reject or let the deadline pass. A fourth run recovers the original publication receipt after a lost reply. |
+| [Regional uploads](../examples/mirrors) | `blood run mirrors.main --frozen` | Either region can finish first. The workflow joins both results in the same order before publishing. |
+
 ## Read the workflow
 
 1. [`workflow.blood`](../examples/onboarding/workflow.blood) contains the entire decision function. It uses ordinary Blood control flow and propagates context exits with `?`.

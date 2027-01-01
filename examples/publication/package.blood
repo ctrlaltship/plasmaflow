@@ -1,0 +1,10 @@
+Package {
+    name: "publication"
+    entry: "publication.main"
+    caps: [.Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "plasmaflow" }
+        Dep { name: "plasmaflow.scenarios" }
+    ]
+}

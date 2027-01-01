@@ -1115,9 +1115,21 @@ priv fn policy() -> Vec<Rule> {
             caps: ["Process", "Clock", "Env", "Fs", "Net", "Random", "Stdio"],
         },
         .{
+            name: "mirrors",
+            path: "examples/mirrors",
+            deps: ["plasmaflow", "plasmaflow.scenarios"],
+            caps: ["Stdio"],
+        },
+        .{
             name: "onboarding",
             path: "examples/onboarding",
             deps: ["plasmaflow", "plasmaflow.activation", "plasmaflow.testing"],
+            caps: ["Stdio"],
+        },
+        .{
+            name: "publication",
+            path: "examples/publication",
+            deps: ["plasmaflow", "plasmaflow.scenarios"],
             caps: ["Stdio"],
         },
         .{

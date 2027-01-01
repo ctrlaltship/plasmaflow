@@ -1,0 +1,55 @@
+namespace mirrors
+
+priv const FILE: str = "atlas.zip"
+priv const EAST_PATH: str = "east/atlas.zip"
+priv const WEST_PATH: str = "west/atlas.zip"
+priv const FIRST_MS: u64 = 120
+priv const SECOND_MS: u64 = 310
+priv const PUBLISHED_MS: u64 = 340
+
+priv fn copy_reply(destination: Region, at_ms: u64) -> plasmaflow.scenarios.TaskReply {
+    let (name, path) = match destination {
+        .East => ("upload-east", EAST_PATH),
+        .West => ("upload-west", WEST_PATH),
+    }
+    let input = Upload { file: FILE, destination }
+    .{
+        address: .{ name },
+        operation: .{ name: UPLOAD, input: std.json.encode(input), recovery: .Reconcile },
+        at_ms, outcome: .Value(std.json.encode(path)),
+    }
+}
+
+/// Changing the completion times changes the preferred mirror. The upload
+/// requests and the order of paths in the published manifest stay fixed.
+priv fn scenario(first: Region) -> plasmaflow.scenarios.Scenario {
+    let (primary, east_ms, west_ms) = match first {
+        .East => ("east", FIRST_MS, SECOND_MS),
+        .West => ("west", SECOND_MS, FIRST_MS),
+    }
+    let manifest = Manifest.new(primary, EAST_PATH, WEST_PATH)
+    .{
+        start: .{
+            handle: .{ run: 1, program: 1 }, workflow: "replicate", version: "v1",
+            input: std.json.encode(FILE), limits: .{ parallelism: 2 },
+        },
+        tasks: [copy_reply(.East, east_ms), copy_reply(.West, west_ms)],
+        stubs: [.{
+            target: .{ address: .{ name: "publish" }, operation: PUBLISH },
+            input: std.json.encode(manifest), recovery: .Reconcile,
+            response: .{ outcome: .Confirmed("null"), at_ms: .Some(PUBLISHED_MS) },
+        }],
+    }
+}
+
+priv fn execute(mut ctx: plasmaflow.Context, file: str) -> Result<Release, plasmaflow.Exit> {
+    try replicate(mut ctx, file)
+}
+
+priv fn rehearse(input: plasmaflow.scenarios.Scenario) -> plasmaflow.scenarios.Transcript
+    fails { plasmaflow.scenarios.Error } {
+    let script = plasmaflow.scenarios.Script.new(input)?
+    let trace = script.rehearse_result<str, Release>(execute)?
+    trace.replay_result<str, Release>(execute)?
+    move trace
+}

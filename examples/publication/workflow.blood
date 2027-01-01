@@ -1,0 +1,20 @@
+namespace publication
+
+pub fn publish(mut ctx: plasmaflow.Context, draft: Draft) -> Publication fails { plasmaflow.Exit } {
+    let revision = ctx.step("submit", submit_draft(draft))?
+
+    let review = ctx.approval<str>("review", .{
+        id: revision.id.clone(),
+        detail: revision.preview.clone(),
+        reviewers: ["editor"],
+        choices: ["Approve", "Reject"],
+        schema: .String,
+        deadline_ms: .Some(draft.review_by_ms),
+    })?
+
+    let .Delivered(reply) = move review else { return .Expired }
+    if reply.choice != "Approve" { return .Rejected(move reply.output) }
+
+    let path = ctx.step("publish", publish_revision(revision))?
+    .Published(move path)
+}

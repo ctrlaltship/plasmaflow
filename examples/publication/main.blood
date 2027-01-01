@@ -1,0 +1,31 @@
+namespace publication
+
+pub fn main() fails { std.sys.IoError, plasmaflow.scenarios.Error } {
+    provide { std.sys.Host } {
+        show("Editor approves", .Approved)?
+        show("Editor rejects", .Rejected)?
+        show("No decision", .Expired)?
+        show("Publish reply lost", .LostReply)?
+    }
+}
+
+priv fn show(label: str, example: Example) needs { std.sys.Stdio }
+    fails { std.sys.IoError, plasmaflow.scenarios.Error } {
+    let trace = rehearse(scenario(example))?
+    let result = trace.summary()
+    let .Some(output) = result.output else { fail plasmaflow.scenarios.Error.InvalidScript }
+    let outcome = describe(output)?
+    std.sys.Stdio.write_out("$label · $outcome\n")?
+    let elapsed = "${result.elapsed_ms} virtual ms"
+    let counts = "sends ${result.dispatches} · observations ${result.observations}"
+    std.sys.Stdio.write_out("  $elapsed · ${result.steps} steps · $counts · replay matched\n")?
+}
+
+priv fn describe(output: str) -> str fails { plasmaflow.scenarios.Error } {
+    let value = std.json.decode<Publication>(output) catch { _ => fail .InvalidScript }
+    match value {
+        .Published(path) => "Published at $path",
+        .Rejected(note) => "Returned for edits. $note",
+        .Expired => "Review expired",
+    }
+}

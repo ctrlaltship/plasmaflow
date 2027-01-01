@@ -1,0 +1,25 @@
+namespace publication
+
+@derive(std.Json)
+pub struct Draft {
+    pub title: str,
+    pub body: str,
+    pub review_by_ms: u64,
+}
+
+@derive(std.Json)
+priv struct Revision { priv id: str, priv preview: str }
+
+@derive(Eq, std.Json)
+pub enum Publication { Published(str), Rejected(str), Expired }
+
+priv const SUBMIT: str = "drafts.submit"
+priv const PUBLISH: str = "revisions.publish"
+
+priv fn submit_draft(draft: Draft) -> plasmaflow.Call<Revision> {
+    plasmaflow.operation(SUBMIT, .Reconcile, draft)
+}
+
+priv fn publish_revision(revision: Revision) -> plasmaflow.Call<str> {
+    plasmaflow.operation(PUBLISH, .Reconcile, revision.id)
+}

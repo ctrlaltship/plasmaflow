@@ -1,0 +1,24 @@
+namespace mirrors
+
+@derive(Copy, Show)
+priv enum Error { MissingOutput, InvalidOutput, Withheld }
+
+pub fn main() fails { std.sys.IoError, plasmaflow.scenarios.Error, Error } {
+    provide { std.sys.Host } {
+        for first in [Region.East, .West] {
+            let trace = rehearse(scenario(first))?
+            display(first, trace.summary())?
+        }
+    }
+}
+
+priv fn display(first: Region, summary: plasmaflow.scenarios.Summary)
+    needs { std.sys.Stdio } fails { std.sys.IoError, Error } {
+    let .Some(output) = summary.output else { fail .MissingOutput }
+    let result = std.json.decode<Release>(output) catch { _ => fail .InvalidOutput }
+    let .Published(manifest) = result else { fail .Withheld }
+    let label = match first { .East => "East", .West => "West" }
+    std.sys.Stdio.write_out("$label first · ${summary.steps} steps · ${summary.elapsed_ms} ms · replay verified\n")?
+    std.sys.Stdio.write_out("  Preferred mirror  ${manifest.primary}\n")?
+    std.sys.Stdio.write_out("  Published paths   ${manifest.east}, ${manifest.west}\n")?
+}

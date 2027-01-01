@@ -1,0 +1,32 @@
+namespace mirrors
+
+@derive(Copy, Eq, std.Json)
+pub enum Region { East, West }
+
+@derive(std.Json)
+priv struct Upload { priv file: str, priv destination: Region }
+
+@derive(Eq, std.Json)
+pub struct Manifest {
+    pub primary: str,
+    pub east: str,
+    pub west: str,
+}
+
+pub fn Manifest.new(primary: str, east: str, west: str) -> Manifest {
+    Manifest { primary: primary.clone(), east: east.clone(), west: west.clone() }
+}
+
+@derive(Eq, std.Json)
+pub enum Release { Published(Manifest), Withheld(Region) }
+
+priv const UPLOAD: str = "mirrors.upload"
+priv const PUBLISH: str = "mirrors.publish"
+
+priv fn upload(file: str, destination: Region) -> plasmaflow.Call<str> {
+    plasmaflow.operation(UPLOAD, .Reconcile, Upload { file: file.clone(), destination })
+}
+
+priv fn publish(manifest: Manifest) -> plasmaflow.Command {
+    plasmaflow.command(PUBLISH, .Reconcile, manifest)
+}

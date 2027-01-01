@@ -1,0 +1,72 @@
+namespace publication
+
+@derive(Copy, Eq)
+priv enum Example { Approved, Rejected, Expired, LostReply }
+
+priv const REVIEW_BY_MS: u64 = 24 * 60 * 60 * 1000
+priv const SUBMITTED_MS: u64 = 120
+priv const DECIDED_MS: u64 = 12 * 60 * 1000
+priv const PUBLISHED_MS: u64 = DECIDED_MS + 200
+priv const RECOVERED_MS: u64 = PUBLISHED_MS + 30000
+priv const ARTICLE: str = "/journal/winter-issue"
+priv const FEEDBACK: str = "Add a photo credit."
+
+priv fn scenario(example: Example) -> plasmaflow.scenarios.Scenario {
+    let draft = Draft {
+        title: "The winter issue",
+        body: "A photo essay from the first snowfall of the season.",
+        review_by_ms: REVIEW_BY_MS,
+    }
+    let revision = Revision { id: "winter-issue-r3", preview: "/preview/winter-issue/r3" }
+    let input = std.json.encode(draft)
+    let run = plasmaflow.scenarios.Scenario {
+        start: .{ handle: .{ run: 1, program: 1 }, workflow: "publication", version: "v1", input: input.clone() },
+        stubs: [.{
+            target: .{ address: .{ name: "submit" }, operation: SUBMIT },
+            input: move input, recovery: .Reconcile,
+            response: .{ at_ms: .Some(SUBMITTED_MS), outcome: .Confirmed(std.json.encode(revision)) },
+        }],
+    }
+    if example == .Expired { return move run }
+    run.inbox.push(decision(revision, example))
+    if example != .Rejected { run.stubs.push(publication_reply(revision, example)) }
+    move run
+}
+
+priv fn decision(revision: Revision, example: Example) -> plasmaflow.scenarios.Scheduled {
+    let reject = example == .Rejected
+    .{
+        at_ms: DECIDED_MS, after_activations: 2,
+        command: .Decide(.{
+            id: "review-1", approval: revision.id.clone(), actor: "editor",
+            choice: if reject { "Reject" } else { "Approve" },
+            output: std.json.encode(if reject { FEEDBACK } else { "Ready to publish." }),
+        }),
+    }
+}
+
+priv fn publication_reply(revision: Revision, example: Example) -> plasmaflow.scenarios.Stub {
+    let receipt = plasmaflow.scenarios.Response {
+        at_ms: .Some(if example == .LostReply { RECOVERED_MS } else { PUBLISHED_MS }),
+        outcome: .Confirmed(std.json.encode(ARTICLE)),
+    }
+    let reply = plasmaflow.scenarios.Stub {
+        target: .{ address: .{ name: "publish" }, operation: PUBLISH },
+        input: std.json.encode(revision.id), recovery: .Reconcile,
+        response: .{ at_ms: .Some(PUBLISHED_MS), outcome: .Inconclusive },
+    }
+    if example == .LostReply { reply.evidence.push(move receipt) }
+    else { reply.response = move receipt }
+    move reply
+}
+
+priv fn workflow(mut ctx: plasmaflow.Context, draft: Draft) -> Result<Publication, plasmaflow.Exit> {
+    try publish(mut ctx, draft)
+}
+
+priv fn rehearse(run: plasmaflow.scenarios.Scenario)
+    -> plasmaflow.scenarios.Transcript fails { plasmaflow.scenarios.Error } {
+    let trace = plasmaflow.scenarios.Script.new(run)?.rehearse_result<Draft, Publication>(workflow)?
+    trace.replay_result<Draft, Publication>(workflow)?
+    move trace
+}

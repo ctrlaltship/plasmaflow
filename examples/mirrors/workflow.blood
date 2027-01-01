@@ -1,0 +1,17 @@
+namespace mirrors
+
+pub fn replicate(mut ctx: plasmaflow.Context, file: str) -> Release fails { plasmaflow.Exit } {
+    let east = ctx.start("upload-east", upload(file, .East))?
+    let west = ctx.start("upload-west", upload(file, .West))?
+
+    let first = ctx.race("first-copy", [
+        east.entry("east"), west.entry("west"),
+    ])?
+    let copies = ctx.join("both-copies", [east, west])?
+    let .Value(east_path) = copies[0].outcome else { return .Withheld(.East) }
+    let .Value(west_path) = copies[1].outcome else { return .Withheld(.West) }
+
+    let manifest = Manifest.new(first.key, east_path, west_path)
+    ctx.step("publish", publish(manifest))?
+    .Published(move manifest)
+}
