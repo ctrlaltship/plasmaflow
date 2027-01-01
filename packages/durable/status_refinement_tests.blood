@@ -1,0 +1,144 @@
+namespace plasmaflow.durable
+
+/// Each page contains the whole history, including any rows written after
+/// the selected head. The reader must stop at the captured revision.
+priv fn status_history(run: u64) -> Vec<plasmaflow.store.Record> fails { Error } {
+    let start = open_row(run)?
+    if run == REVIEW_RUN {
+        let wait = entry(start.committed, 1, signal_wait(50), .Some(50))?
+        let delivered = entry(wait.committed, 3, early_delivery(3), .Some(0))?
+        let complete = entry(delivered.committed, 4, .Propose(.Complete), .None)?
+        return [move start, move wait, move delivered, move complete]
+    }
+    if run != PAYMENT_RUN { fail .UnknownRun }
+    let charge = plasmaflow.definition.Step {
+        name: "charge", action: .Call(.{ name: "payment", input: "23", recovery: .Reconcile }),
+    }
+    let issued = entry(start.committed, 1, .Propose(.Request(move charge)), .None)?
+    let taken = entry(issued.committed, 2, .Handoff, .None)?
+    taken.committed.epoch += 1
+    let cancel = entry(taken.committed, 3, .Control(.Cancel), .None)?
+    let receipt = entry(cancel.committed, 4, .Observe {
+        identity: .{ run, step: 0, attempt: 1, execution: 2 }, outcome: .Confirmed("true"),
+    }, .None)?
+    [move start, move issued, move taken, move cancel, move receipt]
+}
+
+priv fn supplied_head(read: Read) -> Result<Option<plasmaflow.types.Fence>, plasmaflow.store.Fault> {
+    let head = status_head(read.point)
+    match read.source {
+        .Missing => return .Ok(.None),
+        .Unavailable => return .Err(.Unavailable),
+        .WrongRun => head.run += 1,
+        .WrongProgram | .Reassigned => head.program += 1,
+        .Empty => head.revision = 0,
+        .DifferentEpoch => head.epoch += 1,
+        .OlderEpoch => { head.revision += 1; head.epoch -= 1 },
+        .History | .NoPages => (),
+    }
+    .Ok(.Some(head))
+}
+
+@derive(Copy, Eq)
+priv enum StatusDefect { None, IgnoreEpoch, IgnoreRun, IgnoreProgram, IgnoreRevision, ReplayHit }
+
+/// These mutations weaken one field of a genuine retained observation, or
+/// throw it away on an exact hit. The production reader still makes the call.
+priv fn weaken(previous: Option<ObservedStatus>, defect: StatusDefect, head: plasmaflow.types.Fence)
+    -> Option<ObservedStatus> {
+    let .Some(known) = previous else { return .None }
+    match defect {
+        .IgnoreEpoch => known.head.epoch = head.epoch,
+        .IgnoreRun => known.head.run = head.run,
+        .IgnoreProgram => known.head.program = head.program,
+        .IgnoreRevision => known.head.revision = head.revision,
+        .ReplayHit if known.head == head => return .None,
+        .ReplayHit | .None => (),
+    }
+    .Some(known)
+}
+
+@derive(Copy)
+priv struct StatusProbe {
+    priv previous: Option<ObservedStatus> = .None,
+    priv result: Result<plasmaflow.api.Status, Error> = .Err(.UnknownRun),
+    priv defect: StatusDefect,
+}
+
+/// Retain the returned value. Reconstructing it from the model's revision
+/// here could mask a stale status or epoch.
+impl verify.Snapshot<Option<ObservedStatus>> for StatusProbe {
+    fn save(probe: Self) -> Option<ObservedStatus> { probe.previous }
+    fn restore(mut probe: Self, move saved: Option<ObservedStatus>) { probe.previous = saved }
+}
+
+priv fn observed(probe: StatusProbe, read: Read) -> ObservedStatus fails { Error } {
+    let handle = initial(read.point.run).handle
+    if read.source == .Reassigned { handle.program += 1 }
+    let rows = StatusRows.History { run: handle.run, readable: read.source == .History }
+    let current = supplied_head(read)
+    let previous = probe.previous
+    if current is .Ok(.Some(head)) { previous = weaken(previous, probe.defect, head) }
+    provide { StatusSource(current, rows) } { observe_status(handle, previous)? }
+}
+
+impl verify.Sut<Option<Prefix>, Read> for StatusProbe {
+    fn reset(mut probe: Self) { probe.previous = .None }
+
+    fn apply(mut probe: Self, read: Read) fails { verify.Refused } {
+        let next = observed(probe, read) catch { reason => { probe.result = .Err(reason); return } }
+        probe.result = .Ok(next.status())
+        probe.previous = .Some(next)
+    }
+
+    fn observe(probe: Self) -> Option<Prefix> {
+        let .Some(known) = probe.previous else { return .None }
+        .Some(.{ run: known.head.run, revision: known.head.revision })
+    }
+}
+
+priv fn retained(previous: Option<Prefix>, read: Read, probe: StatusProbe) -> bool {
+    if probe.result != expected_read(previous, read) { return false }
+    let target: Option<Prefix> = if probe.result.is_ok() { .Some(read.point) } else { previous }
+    let .Some(point) = target else { return probe.previous.is_none() }
+    let .Some(known) = probe.previous else { return false }
+    known.head == status_head(point) && known.status() == expected_status(point)
+}
+
+priv fn prove_status(defect: StatusDefect) -> verify.Proof<Read> needs { std.test.Asserts } {
+    let model = verify.spec<StatusModel, Option<Prefix>, Read>(StatusModel {})
+    let found = model.try_explore(.{ name: "retained status and head authority" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 10, edges: 246, depth: 2, .. } }
+    let probe = StatusProbe { defect }
+    model.try_refine_out(found.space, mut probe, .{ name: "journal status observation" }, { state => state }, retained)
+}
+
+test "all retained prefixes agree with cold opens and require a matching authoritative head" {
+    // Check each cold open once against the same table used on every edge.
+    for point in prefixes() {
+        let head = status_head(point)
+        provide { StatusSource(.Ok(.Some(head)), .History { run: point.run, readable: true }) } {
+            let session = open(initial(point.run).handle)?
+            defer session.close()
+            assert session.fence() == head && session.status() == expected_status(point)
+        }
+    }
+    prove_status(.None).assert_proved()
+}
+
+priv fn status_witness(defect: StatusDefect, source: Source, run: u64 = PAYMENT_RUN, revision: u64 = 1)
+    needs { std.test.Asserts } {
+    let point = Prefix { run, revision }
+    let kind: verify.FailureKind = if defect == .IgnoreRun { .ConformDrift } else { .ConformOutput }
+    verify.breaks("status authority", prove_status(defect), op: .Some("$source $point"), kind: .Some(kind)).assert_caught()
+}
+
+test "status refinement detects partial fences, cross-run reuse and replay on an exact hit" {
+    status_witness(.IgnoreEpoch, .DifferentEpoch)
+    status_witness(.IgnoreProgram, .Reassigned)
+    status_witness(.IgnoreRevision, .History, PAYMENT_RUN, 2)
+    status_witness(.IgnoreRun, .NoPages, REVIEW_RUN)
+    status_witness(.ReplayHit, .NoPages)
+}

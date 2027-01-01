@@ -1,0 +1,99 @@
+namespace plasmaflow.durable
+
+priv const REVIEW_RUN: u64 = 4
+priv const TRANSFERRED: u64 = 3
+
+@derive(Copy, Eq, Hash, Show)
+priv struct Prefix {
+    priv run: u64,
+    priv revision: u64,
+}
+
+priv fn prefixes() -> Vec<Prefix> {
+    let points: Vec<Prefix> = []
+    for revision in 1..=5 { points.push(.{ run: PAYMENT_RUN, revision }) }
+    for revision in 1..=4 { points.push(.{ run: REVIEW_RUN, revision }) }
+    move points
+}
+
+/// Expected liveness comes from the two scripts, independently of open() and
+/// observe_status(). The handoff changes authority without changing status.
+priv fn expected_status(point: Prefix) -> plasmaflow.api.Status {
+    if point.run == PAYMENT_RUN {
+        return match point.revision {
+            1 => .Ready,
+            2 | 3 => .Executing,
+            4 => .Cancelling,
+            _ => .Cancelled,
+        }
+    }
+    match point.revision { 1 | 3 => .Ready, 2 => .Waiting, _ => .Complete }
+}
+
+priv fn status_head(point: Prefix) -> plasmaflow.types.Fence {
+    let transferred = point.run == PAYMENT_RUN && point.revision >= TRANSFERRED
+    .{
+        run: point.run, program: initial().handle.program,
+        revision: point.revision, epoch: if transferred { 1 } else { 0 },
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Source {
+    History, NoPages, Missing, Unavailable, WrongRun, WrongProgram, Reassigned, Empty, DifferentEpoch, OlderEpoch,
+}
+
+@derive(Copy, Eq, Show)
+priv struct Read {
+    priv point: Prefix,
+    priv source: Source,
+}
+
+priv fn expected_read(previous: Option<Prefix>, read: Read) -> Result<plasmaflow.api.Status, Error> {
+    match read.source {
+        .Missing => return .Err(.UnknownRun),
+        .Unavailable | .Reassigned => return .Err(.Storage(.Unavailable)),
+        .WrongRun | .WrongProgram => return .Err(.WrongProgram),
+        .Empty | .DifferentEpoch | .OlderEpoch => return .Err(.Corrupt),
+        .History | .NoPages => (),
+    }
+    let point = read.point
+    if previous is .Some(known) && known.run == point.run && known.revision > point.revision {
+        return .Err(.Corrupt)
+    }
+    if read.source == .NoPages && previous != .Some(point) { return .Err(.Storage(.Unavailable)) }
+    .Ok(expected_status(point))
+}
+
+@derive(Copy)
+priv struct StatusModel {}
+
+impl verify.Named<Read> for StatusModel {
+    fn action_name(_model: Self, read: Read) -> str { "${read.source} ${read.point}" }
+}
+
+impl verify.Model<Option<Prefix>, Read> for StatusModel {
+    fn init(_model: Self, mut out: Vec<Option<Prefix>>) { out.push(.None) }
+
+    fn actions(_model: Self, previous: Option<Prefix>, mut out: Vec<Read>) {
+        for point in prefixes() {
+            out.push(.{ point, source: .History })
+            out.push(.{ point, source: .NoPages })
+        }
+        let .Some(point) = previous else { return }
+        for source in [Source.Missing, .Unavailable, .WrongRun, .WrongProgram, .Reassigned, .Empty, .DifferentEpoch] {
+            out.push(.{ point, source })
+        }
+        if status_head(point).epoch > 0 { out.push(.{ point, source: .OlderEpoch }) }
+    }
+
+    fn step(_model: Self, previous: Option<Prefix>, read: Read) -> Option<Option<Prefix>> {
+        .Some(if expected_read(previous, read).is_ok() { .Some(read.point) } else { previous })
+    }
+
+    fn check(_model: Self, previous: Option<Prefix>, mut violations: Vec<verify.FailureId>) {
+        if previous is .Some(point) && !prefixes().contains(point) {
+            violations.push(verify.FailureId.invariant("status", .Custom("unknown retained prefix")))
+        }
+    }
+}

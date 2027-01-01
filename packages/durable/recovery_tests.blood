@@ -1,13 +1,16 @@
 namespace plasmaflow.durable
 
-priv fn initial() -> plasmaflow.api.Start {
-    .{ handle: .{ run: 3, program: 8 }, workflow: "payments", version: "v1", input: "23" }
+priv const PAYMENT_RUN: u64 = 3
+
+priv fn initial(run: u64 = PAYMENT_RUN) -> plasmaflow.api.Start {
+    .{ handle: .{ run, program: 8 }, workflow: "payments", version: "v1", input: "23" }
 }
 
-priv fn open_row() -> plasmaflow.store.Record fails { Error } {
-    let base = plasmaflow.types.Fence { run: 3, program: 8 }
+priv fn open_row(run: u64 = PAYMENT_RUN) -> plasmaflow.store.Record fails { Error } {
+    let request = initial(run)
+    let base = plasmaflow.types.Fence { run, program: request.handle.program }
     plasmaflow.store.Record {
-        prior: base, committed: .{ revision: 1, ..base }, command: 0, event: encode(initial())?, wake_at: .Some(0),
+        prior: base, committed: .{ revision: 1, ..base }, command: 0, event: encode(request)?, wake_at: .Some(0),
     }
 }
 

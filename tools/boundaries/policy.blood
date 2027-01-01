@@ -142,6 +142,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.store",
                 "plasmaflow.types",
             ],
+            test_deps: ["verify"],
         },
         .{
             name: "plasmaflow.worker",

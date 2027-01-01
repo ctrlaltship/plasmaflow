@@ -3,21 +3,27 @@ namespace plasmaflow.durable
 /// A read-only prefix. An absent page means the head may be read, but
 /// trying to replay the journal is observable as a storage error.
 @derive(Copy, Eq)
-priv enum StatusRows { HeadOnly, Admission, Complete, ChangedCommand }
+priv enum StatusRows { HeadOnly, Admission, Complete, ChangedCommand, History { run: u64, readable: bool } }
 
 priv layer StatusSource(
     current: Result<Option<plasmaflow.types.Fence>, plasmaflow.store.Fault>,
     rows: StatusRows,
 ): plasmaflow.store.Journal {
-    fn head(_run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+    fn head(run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        if rows is .History { run: requested, .. } && run != requested { fail .InvalidData }
         match current {
             .Ok(result) => result,
             .Err(reason) => fail reason,
         }
     }
 
-    fn page(_run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
         if rows == .HeadOnly || after != 0 { fail .Unavailable }
+        if rows is .History { run: requested, readable } {
+            if run != requested { fail .InvalidData }
+            if !readable { fail .Unavailable }
+            return status_history(run) catch { _ => fail .InvalidData }
+        }
         let first = open_row() catch { _ => fail .InvalidData }
         if rows == .Admission { return [move first] }
         let last = entry(first.committed, 0, .Propose(.Complete), .None) catch { _ => fail .InvalidData }
