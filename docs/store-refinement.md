@@ -45,6 +45,12 @@ The [interruption layer](../integration/journalfaults) either skips the append o
 
 Each history has ten attempts and one reopen observation. After each of the 198 steps per adapter, the [comparison](../integration/profiles/store_observation.blood) checks the reply, head, full ordered page, lookups for all four keys and visible queue rows. A registered run must be absent one millisecond early, visible with its current fence at the exact deadline and absent after its own exclusive cursor. A separate test checks that the histories cover every legal model edge.
 
+## Tied deadlines
+
+The [queue model](../integration/profiles/store_queue_oracle.blood) starts three runs at the same deadline. Two writers keep their original cursors. The first loses its reply, the store reopens and the second commits. Retrying the first key must recover its own receipt or reject a changed request.
+
+The [shared checks](../integration/profiles/store_queue.blood) add 32 histories and 224 observations per adapter. They check all 176 model edges, including updates that move a run past its old cursor or remove it from the queue. These histories exercise fixed write orders. They leave concurrent transaction isolation to the database.
+
 ## Reproduce
 
 Run from the workspace root with the pinned Blood toolchain. Set `PLASMAFLOW_TEST_POSTGRES` to a [disposable local database](storage.md#run-the-contracts) for the PostgreSQL command.

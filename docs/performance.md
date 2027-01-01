@@ -126,6 +126,8 @@ The [workload](../packages/certify/diagnostics_bench.blood) applies 64 independe
 
 For a separate CPU measurement, build `authorproof.main` with `--release --frozen` at each recorded revision. Warm each binary once, then run 12 pairs of fresh processes, alternating which binary starts first. On the shared Apple M4 Pro, median user plus system CPU time fell from 186.8 ms to 177.6 ms. The new binary used less CPU time in all 12 pairs. Median elapsed time increased from 296.0 ms to 314.5 ms, with overlapping ranges under load. These figures describe the verification workload and do not predict production workflow latency.
 
+After a complete inspection, [prepared replay](../packages/certify/replay.blood) checks each trace in one worker activation. The 64 coverage paths now need 64 replay activations instead of 2,144. The 64 failing rules need 64 instead of 544. [Both measurements](results/replay-prepared.json) preserve the checksums and allocation counts. Initial inspection still checks every prefix. Standalone replay checks each hop.
+
 ## Development checks
 
 ```sh

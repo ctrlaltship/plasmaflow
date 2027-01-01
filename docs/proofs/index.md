@@ -32,6 +32,10 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Worker budget](../../packages/agent/group_drive_tests.blood) | Twelve work conditions, four budget states and both shutdown states | 1 | 96 | 1 |
 | [Store model](../store-refinement.md) | One run, four keys, both orders of two contenders, loss before or after a write and reopen | 6 | 37 | 4 |
 | [Memory journal](../../integration/profiles/store_refinement_tests.blood) | Rebuild each committed snapshot and compare every legal observation with the same model | 6 | 37 | 3 |
+| [Tied queue model](../store-refinement.md#tied-deadlines) | Three runs at one deadline, two writers, a lost reply and a reopen | 25 | 176 | 3 |
+| [Queue implementation](../../integration/profiles/store_queue_tests.blood) | Compare pages, journal prefixes and receipts after each move or retry | 25 | 176 | 2 |
+| [Checkpoint import](../../packages/audit/partition_tests.blood) | All checkpoint chains through six records, per order of cancellation and takeover | 64 | 213 | 6 |
+| [Paged export](../audit.md#evidence) | Page splits and interrupted reads for each order of the same two events | 7 | 141 | 2 |
 | [Child driver](../../integration/remotecoordination/driver_proof.blood) | Two launch intents, grant withdrawal, notification, restart and stop | 14 | 70 | 7 |
 | [Coordinator grants](../../packages/dispatch/grant_proof_tests.blood) | Eight history or registration contexts and 21 proposals | 1 | 168 | 1 |
 | [Coordinator replies](../../packages/agent/coordination_proof_tests.blood) | Three wait phases and eleven acknowledgment classes | 1 | 33 | 1 |
@@ -46,8 +50,11 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Unhandled operation failure](../../verification/settlement_tests.blood) | Two attempts, delayed retry, cancellation, typed failure and propagation | 19 | 65 | 6 |
 | [Settled operation failure](../../verification/settlement_tests.blood) | Same evidence with an explicit handling branch | 20 | 62 | 6 |
 | [Parallel claims and replay](../../verification/fanout_tests.blood) | Claim order, cancellation and pending execution ownership across restores | 31 | 82 | 8 |
+| [Shared delivery model](../../packages/parallel/reservation_model_tests.blood) | Two races with aliases, one delivery, cancellation and repeated join handles | 410 | 3,690 | 8 |
+| [Reservation board](../../packages/parallel/reservation_refinement_tests.blood) | Check the winner, holds, releases and join order after replay | 506 | 4,554 | 7 |
 | [Cross-run lock ownership](../../verification/relations_tests.blood) | One protected workflow, inline and scoped drivers, expiry, cancellation and restart at journal boundaries. Counts per driver. | 47 | 97 | 12 |
 | [Author diagnostics](#shortest-counterexamples) | One independent inspection per connected layout and choice of branch behavior | 1 | 3,726 | 1 |
+| [Prepared replay](../../packages/certify/transcript_refinement_tests.blood) | Legal and malformed traces, changed arguments and missing Boolean replies | 1 | 105 | 1 |
 | [Child ownership](../../integration/relationsproof) | Parent, child and coordinator on native memory storage | 35 | 60 | 7 |
 | [Operator resolution](../../packages/resolution/refinement_tests.blood) | Interrupted sends, attestation, duplicate decisions and recovery | 10 | 62 | 4 |
 | [Manual retry lineage](../../verification/lineage_tests.blood) | Two scoped occurrences, propagation, one authorized branch, competing outcomes and replay | 24 | 75 | 10 |

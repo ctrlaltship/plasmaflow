@@ -66,6 +66,8 @@ Keep the old archive and its artifacts available for as long as an audit or aban
 
 The [refinement model](../packages/audit/refinement_tests.blood) exhausts 8 states and 39 edges at depth 8. The workflow records time, publishes a report, starts and confirms one operation, waits for a timer and returns. Each one-record extension is checked against full reconstruction, including exact history and input, output, pending identity, lease, wake plan and receipts. Restarts, truncation, changed checksums and wrong lineage are tried at every revision. A mutant accepting a corrupted checksum must violate output refinement. This finite domain leaves arbitrary histories, external authentication and storage isolation outside the proof.
 
+The [checkpoint tests](../packages/audit/partition_tests.blood) put cancellation on either side of a lease transfer. For each six-record history they check 63 ways to extend a trusted prefix and 120 ways to split a segment into pages. Skipping a record, dropping an earlier receipt or continuing after a rejected frame must fail.
+
 ```sh
 export BLOOD_NO_VERDICT_CACHE=1
 blood test packages/audit --engine vm --frozen

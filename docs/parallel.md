@@ -116,6 +116,7 @@ Every model requires an exhausted graph and a proved `try_refine_out` verdict ag
 | --- | ---: | ---: | ---: | --- |
 | [One start](../packages/parallel/start_proof_tests.blood), acknowledgment loss, uncertainty, stop, cancellation, success, failure and stopped evidence | 14 | 56 | 4 | Recreate dispatch on recovery, abandon an uncertain send |
 | [One race](../packages/parallel/race_proof_tests.blood), one independent start, two aliased waits, a third pending registration, cancellation and repeated observations | 68 | 214 | 8 | Prefer an earlier declaration, release a losing hold twice |
+| [Two races](../packages/parallel/reservation_refinement_tests.blood) sharing one delivery, with aliased waits, mixed results and repeated join handles | 506 | 4,554 | 7 | Reuse a spent delivery, change its body, lose a hold or release, drop a failed result, change the winner |
 | [One batch](../packages/parallel/batch_proof_tests.blood), three inputs, width two, all success and failure orders and cancellation | 53 | 222 | 6 | Admit the spare after failure |
 | [One pool](../packages/parallel/pool_proof_tests.blood), two starts, one shared slot, fixed claim revisions, acknowledgment loss, stale reports, join and cancellation | 43 | 66 | 9 | Wake for a full queue, accept a substituted execution |
 | [Engine fold](../verification/fanout_tests.blood), two claimed or queued items, one success, one failure, lost replies, crash and cancellation | 31 | 82 | 8 | Repeat a lost claim, abandon live work, replace a stale fence |

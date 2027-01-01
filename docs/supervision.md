@@ -48,6 +48,8 @@ Use the existing control gateway to send `client.cancel(expected)` with a stable
 
 An embedded runner checks the run revision again before handing a fresh permit to a handler. If cancellation has already changed that revision, the runner returns `.Stale`. Reopen the session and reconcile the pending attempt. A later cancellation can still race a provider call, so the provider must enforce its own fencing contract.
 
+A [supervised turn](../integration/supervision/interrupted_turns.blood) reports `.NeedsEvidence` if the same attempt still needs reconciliation. It checks the epoch, operation identity and dispatch revision again. A worker that lost the claim or the lease cannot issue this notice. The dispatch count includes only calls that reached the handler.
+
 A replacement supervisor can recover the receipt for an authorized launch even after the destination registration disappears. It compares the original admission without sending a second request. An unsent child stays parked until a parent turn withdraws it or a permitted host can launch it.
 
 ## Evidence
