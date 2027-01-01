@@ -2163,8 +2163,6 @@
   "On the shared Apple M4 Pro, median user plus system CPU time fell from 186.8 ms to 177.6 ms. The new binary used less CPU time in all 12 pairs. Median elapsed time increased from 296.0 ms to 314.5 ms, with overlapping ranges under load.": "在共享 Apple M4 Pro 上，用户态与内核态 CPU 总耗时的中位数从 186.8 毫秒降至 177.6 毫秒。新二进制文件在全部 12 组配对中的 CPU 耗时均更短。实际耗时中位数从 296.0 毫秒增至 314.5 毫秒，负载下的耗时范围存在重叠。",
   "These figures describe the verification workload and do not predict production workflow latency.": "这些数据只反映验证负载的表现，不能用于预测生产工作流的延迟。",
   "The [0]measurement program[/0] warms each command once, then records five successful executions. Elapsed time includes process startup and all child processes.": "[0]测量程序[/0]为每条命令预热一次，再记录五次成功执行。实际耗时包括进程启动和所有子进程的执行时间。",
-  "Build artifacts can be reused. Test verdict caching is disabled, so each test actually runs. The table is a historical baseline for the 49-test workspace, including 28 checks in the proof package.": "可以复用构建产物。测试结果缓存已禁用，因此每项测试都会实际运行。表格是工作区有 49 项测试时的历史基线，其中包括证明包中的 28 项检查。",
-  "The workspace has since grown. Use the command above to measure the current checkout. The [0]CI matrix[/0] reports the actual test count and slowest tests on each engine.": "工作区此后已有扩展。使用上述命令测量当前检出的版本。[0]CI 矩阵[/0]会报告每种引擎上的实际测试数量和最慢的测试。",
   "Median (ms)": "中位数（毫秒）",
   "Range (ms)": "范围（毫秒）",
   "Type and ownership check": "类型与所有权检查",
@@ -3923,5 +3921,7 @@
   "Prepare one claim": "准备领取一个任务",
   "Rehearse 64 tasks": "演练 64 个任务",
   "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "在[0]交替顺序的九组配对测试[/0]中，领取准备在九组中都更快，演练在七组中更快。共享主机上的演练 p95 从 0.97 毫秒升至 1.16 毫秒。",
-  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "另一项测试在每个进程中演练 2,048 次。全部 30 组的 CPU 时间都有所下降，每个进程的中位数从 465 毫秒降至 435 毫秒。21 组的实际耗时缩短。"
+  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "另一项测试在每个进程中演练 2,048 次。全部 30 组的 CPU 时间都有所下降，每个进程的中位数从 465 毫秒降至 435 毫秒。21 组的实际耗时缩短。",
+  "At {0}, Blood 0.0.30 ran 766 tests per engine, including 56 in the verification directory. The shared Apple M4 Pro reused build artifacts with the test verdict cache disabled.": "在 {0} 版本上，Blood 0.0.30 在每个引擎上运行了 766 项测试，其中 56 项来自验证目录。共享的 Apple M4 Pro 复用了构建产物，并禁用了测试结果缓存。",
+  "The [0]CI matrix[/0] reports the current count and slowest tests on each engine.": "[0]CI 矩阵[/0]列出各引擎当前的测试数量和耗时最长的测试。"
 }

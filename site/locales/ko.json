@@ -2163,8 +2163,6 @@
   "On the shared Apple M4 Pro, median user plus system CPU time fell from 186.8 ms to 177.6 ms. The new binary used less CPU time in all 12 pairs. Median elapsed time increased from 296.0 ms to 314.5 ms, with overlapping ranges under load.": "공유 Apple M4 Pro에서 사용자 및 시스템 CPU 시간 합계의 중앙값은 186.8ms에서 177.6ms로 줄었습니다. 12쌍 모두 새 바이너리의 CPU 사용 시간이 더 짧았습니다. 경과 시간의 중앙값은 296.0ms에서 314.5ms로 늘었고 부하가 있는 환경에서 두 범위가 겹쳤습니다.",
   "These figures describe the verification workload and do not predict production workflow latency.": "이 수치는 검증 워크로드를 설명하며 운영 환경의 워크플로 지연 시간을 예측하지 않습니다.",
   "The [0]measurement program[/0] warms each command once, then records five successful executions. Elapsed time includes process startup and all child processes.": "[0]측정 프로그램[/0]은 각 명령을 한 번 준비 실행한 뒤 성공한 실행 다섯 건을 기록합니다. 경과 시간에는 프로세스 시작과 모든 하위 프로세스가 포함됩니다.",
-  "Build artifacts can be reused. Test verdict caching is disabled, so each test actually runs. The table is a historical baseline for the 49-test workspace, including 28 checks in the proof package.": "빌드 아티팩트는 재사용할 수 있습니다. 테스트 판정 캐시는 비활성화돼 있으므로 모든 테스트가 실제로 실행됩니다. 이 표는 증명 패키지의 검사 28개를 포함해 테스트 49개가 있던 작업 공간의 과거 기준값입니다.",
-  "The workspace has since grown. Use the command above to measure the current checkout. The [0]CI matrix[/0] reports the actual test count and slowest tests on each engine.": "이후 작업 공간의 규모가 커졌습니다. 현재 체크아웃한 버전을 측정하려면 위의 명령을 사용하세요. [0]CI 매트릭스[/0]는 엔진별 실제 테스트 수와 가장 오래 걸린 테스트를 보고합니다.",
   "Median (ms)": "중앙값(ms)",
   "Range (ms)": "범위(ms)",
   "Type and ownership check": "타입 및 소유권 검사",
@@ -3923,5 +3921,7 @@
   "Prepare one claim": "작업 한 건 가져오기 준비",
   "Rehearse 64 tasks": "작업 64개 예행 실행",
   "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "[0]순서를 번갈아 바꾼 9쌍[/0] 모두에서 작업 준비가 빨라졌고, 7쌍에서 예행 실행이 빨라졌습니다. 공유 호스트에서 예행 실행의 p95는 0.97ms에서 1.16ms로 증가했습니다.",
-  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "별도 측정에서는 프로세스마다 예행 실행을 2,048회 반복했습니다. 30쌍 모두 CPU 시간이 줄었고, 프로세스별 중앙값은 465ms에서 435ms로 감소했습니다. 경과 시간은 21쌍에서 단축됐습니다."
+  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "별도 측정에서는 프로세스마다 예행 실행을 2,048회 반복했습니다. 30쌍 모두 CPU 시간이 줄었고, 프로세스별 중앙값은 465ms에서 435ms로 감소했습니다. 경과 시간은 21쌍에서 단축됐습니다.",
+  "At {0}, Blood 0.0.30 ran 766 tests per engine, including 56 in the verification directory. The shared Apple M4 Pro reused build artifacts with the test verdict cache disabled.": "{0}에서 Blood 0.0.30은 엔진마다 테스트 766개를 실행했습니다. 이 중 56개는 검증 디렉터리에 있었습니다. 공유 Apple M4 Pro에서 빌드 결과물을 재사용하고 테스트 결과 캐시는 껐습니다.",
+  "The [0]CI matrix[/0] reports the current count and slowest tests on each engine.": "[0]CI 매트릭스[/0]에서 각 엔진의 현재 테스트 수와 가장 오래 걸린 테스트를 확인할 수 있습니다."
 }

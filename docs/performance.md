@@ -191,21 +191,25 @@ After a complete inspection, [prepared replay](../packages/certify/replay.blood)
 ## Development checks
 
 ```sh
-BLOOD_JOBS=3 BLOOD_NO_VERDICT_CACHE=1 blood run measure.main --frozen
+BLOOD_JOBS=2 BLOOD_THREADS=3 BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_TIMEOUT_MS=900000 blood run measure.main --frozen
 ```
 
-The [measurement program](../tools/measure/main.blood) warms each command once, then records five successful executions. Elapsed time includes process startup and all child processes. Build artifacts can be reused. Test verdict caching is disabled, so each test actually runs. The table is a historical baseline for the 49-test workspace, including 28 checks in the proof package. The workspace has since grown. Use the command above to measure the current checkout. The [CI matrix](../.github/workflows/ci.yml) reports the actual test count and slowest tests on each engine.
+The [measurement program](../tools/measure/main.blood) warms each command once, then records five successful executions. Elapsed time includes process startup and all child processes.
+
+At `90c2acb`, Blood 0.0.30 ran 766 tests per engine, including 56 in the verification directory. The shared Apple M4 Pro reused build artifacts with the test verdict cache disabled.
+
+The [CI matrix](../.github/workflows/ci.yml) reports the current count and slowest tests on each engine.
 
 | Workload | Median (ms) | Range (ms) |
 | :--- | ---: | ---: |
-| Type and ownership check | 118 | 99–158 |
-| Lint | 1078 | 931–1490 |
-| Package boundaries | 4345 | 3654–5479 |
-| VM verification | 2839 | 2390–2914 |
-| Release verification | 775 | 708–1020 |
-| VM tests | 8952 | 7589–9945 |
-| Native tests | 1018 | 718–1255 |
-| Release tests | 1044 | 912–1525 |
+| Type and ownership check | 149 | 131–155 |
+| Lint | 2853 | 2102–3135 |
+| Package boundaries | 11515 | 10625–13153 |
+| VM verification | 48668 | 43614–76107 |
+| Release verification | 1418 | 1272–1750 |
+| VM tests | 798793 | 679561–1063406 |
+| Native tests | 15427 | 12683–16437 |
+| Release tests | 20673 | 14061–26596 |
 
 The [package checker comparison](results/boundaries.json) used Blood 0.0.30 and the same 100 packages. Checking four manifests at a time reduced the median from 14.04 s to 9.42 s. Seven of nine pairs were faster. The later check for explicit capability lists is outside this measurement.
 
