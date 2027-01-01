@@ -1,0 +1,144 @@
+namespace plasmaflow.audit
+
+priv const DRAINED: u64 = 6
+priv const ISSUED: u64 = 3
+priv const FIRST_WORKER: u64 = 41
+priv const NEXT_WORKER: u64 = 42
+priv const EXPIRES: u64 = 20
+priv const RENEWED_UNTIL: u64 = 30
+
+@derive(Copy, Eq)
+priv enum TransferOrder { CancelFirst, ClaimFirst }
+
+priv fn claim_revision(order: TransferOrder) -> u64 { if order == .ClaimFirst { 4 } else { 5 } }
+
+priv fn cancel_revision(order: TransferOrder) -> u64 { if order == .CancelFirst { 4 } else { 5 } }
+
+/// The second worker takes over exactly at expiry. Only the original
+/// operation, identified by its dispatch revision, can supply the result.
+priv fn transfer_row(order: TransferOrder, revision: u64, stale: bool = false)
+    -> plasmaflow.store.Record fails { Error } {
+    if revision == 1 { return fixture_row(1)? }
+    let prior = anchor(revision - 1).head
+    if revision > 2 { prior.epoch = 1 }
+    if revision > claim_revision(order) { prior.epoch = 2 }
+    let worker = if revision < claim_revision(order) || stale { FIRST_WORKER } else { NEXT_WORKER }
+    let change = plasmaflow.durable.Mutation {
+        expected: prior, command: revision,
+        at_ms: match revision { 2 => 10, 3 => 11, 6 => 21, _ => EXPIRES },
+        worker: if revision == cancel_revision(order) { 0 } else { worker },
+        event: match revision {
+            2 => .Lease(.Claim(10)),
+            3 => .Propose(.Request(.{ name: "check", action: .Call(.{
+                name: "review", recovery: .Reconcile, input: "7",
+            }) })),
+            6 => .Observe {
+                identity: .{ run: prior.run, step: 0, attempt: 1, execution: ISSUED }, outcome: .Confirmed("13"),
+            },
+            _ if revision == claim_revision(order) => .Lease(.Claim(RENEWED_UNTIL - EXPIRES)),
+            _ => .Control(.Cancel),
+        },
+    }
+    let committed = plasmaflow.types.Fence { revision, ..prior }
+    if revision == 2 || revision == claim_revision(order) { committed.epoch += 1 }
+    let wake_at: Option<u64> = if revision == DRAINED { .None }
+        else if revision < claim_revision(order) { .Some(EXPIRES) } else { .Some(RENEWED_UNTIL) }
+    let event = plasmaflow.durable.encode(change) catch { reason => fail .InvalidRecord(reason) }
+    .{ prior, committed, command: revision, event, wake_at }
+}
+
+priv struct TransferTrace {
+    priv order: TransferOrder,
+    priv rows: Vec<plasmaflow.store.Record>,
+    priv prefixes: Vec<Checkpoint>,
+    priv stale: Checkpoint,
+}
+
+priv fn at_revision(trace: TransferTrace, through: u64) -> view Checkpoint {
+    trace.prefixes[through - 1]
+}
+
+/// The expected seals use a flat checksum of the whole byte string, never
+/// the incremental reader. All later rows remain visible to the page source.
+priv fn transfer_trace(order: TransferOrder) -> TransferTrace fails { Error } {
+    let rows: Vec<plasmaflow.store.Record> = []
+    let prefixes: Vec<Checkpoint> = []
+    for revision in 1..=DRAINED {
+        let row = transfer_row(order, revision)?
+        let target = Anchor { owner: anchor(1).owner, head: row.committed }
+        rows.push(move row)
+        prefixes.push(bundle(target, rows)?)
+    }
+    let changed = rows.clone()
+    changed[DRAINED - 1] = transfer_row(order, DRAINED, true)?
+    let stale = bundle(prefixes[DRAINED - 1].seal.anchor, changed)?
+    TransferTrace { order, rows, prefixes, stale }
+}
+
+/// Before cancellation, a claim counts against the administrative allowance.
+/// During drain the same claim uses separate recovery bytes.
+priv fn transfer_usage(trace: TransferTrace, through: u64) -> plasmaflow.durable.Usage {
+    let used = plasmaflow.durable.Usage {}
+    for revision in 1..=through {
+        let bytes = trace.rows[revision - 1].event.len()
+        if revision == cancel_revision(trace.order) || revision == DRAINED {
+            used.cleanup += bytes
+        } else if revision == claim_revision(trace.order) && trace.order == .CancelFirst {
+            used.recovery += bytes
+        } else {
+            used.work += bytes
+            if revision == 2 || revision == claim_revision(trace.order) { used.administrative += bytes }
+        }
+    }
+    used
+}
+
+/// Check the active owner and operation identity independently of agreement
+/// between two consumers of the same durable fold.
+priv fn owns_transfer(trace: TransferTrace, image: Image) -> bool {
+    let session = image.reader.session
+    let revision = session.fence().revision
+    let cancelled = revision >= cancel_revision(trace.order)
+    let replaced = revision >= claim_revision(trace.order)
+    if session.usage() != transfer_usage(trace, revision) { return false }
+    if session.wake_at() != trace.rows[revision - 1].wake_at { return false }
+    if revision == DRAINED {
+        return session.status() == .Cancelled && session.lease().is_none() && session.pending().is_none()
+            && session.history().at(0) is .Some(entry) && entry.result == .Value("13")
+    }
+    if revision == 1 { return session.lease().is_none() && session.pending().is_none() }
+    let .Some(owner) = session.lease() else { return false }
+    if owner.worker != (if replaced { NEXT_WORKER } else { FIRST_WORKER }) { return false }
+    if owner.expires_ms != (if replaced { RENEWED_UNTIL } else { EXPIRES }) { return false }
+    if revision < ISSUED { return session.pending().is_none() }
+    let .Some(work) = session.pending() else { return false }
+    work.dispatch.is_none() && work.cancelling == cancelled && work.identity.execution == ISSUED
+        && work.identity.run == session.fence().run && work.identity.step == 0 && work.identity.attempt == 1
+        && (try session.dispatch_revision(work.identity)) == .Ok(ISSUED)
+}
+
+/// Only page starts in the selected suffix are readable. The final page
+/// includes later writes to exercise the pinned upper bound.
+priv layer SplitJournal(order: TransferOrder, start: u64, through: u64, pages: u64, skip: bool): plasmaflow.store.Journal {
+    fn page(run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if run != anchor(1).head.run || after < start || after >= through { fail .InvalidData }
+        if after != start && (pages & boundary(after)) == 0 { fail .InvalidData }
+        let rows: Vec<plasmaflow.store.Record> = []
+        let first = if skip && after > start { after + 2 } else { after + 1 }
+        for revision in first..=DRAINED {
+            let row = transfer_row(order, revision) catch { _ => fail .InvalidData }
+            rows.push(move row)
+            if (pages & boundary(revision)) != 0 { break }
+        }
+        move rows
+    }
+
+    fn head(_run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } { fail .InvalidData }
+
+    fn lookup(_run: u64, _command: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+
+    fn append(_change: plasmaflow.store.Change, _create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } { fail .InvalidData }
+}

@@ -1,0 +1,135 @@
+namespace plasmaflow.audit
+
+priv fn trace_budget(trace: TransferTrace) -> Budget {
+    .{ records: DRAINED, bytes: std.num.max(at_revision(trace, DRAINED).seal.bytes, trace.stale.seal.bytes) }
+}
+
+priv fn finish_frames(move reader: Reader, frames: Vec<str>, start: u64, expected: Seal) -> Image fails { Error } {
+    for index in start..frames.len() {
+        reader.append(frames[index]) catch { reason => { reader.close(); fail reason } }
+    }
+    Reader.finish(move reader, expected)?
+}
+
+/// A snapshot records the boundaries. Rebuild the linear reader by applying
+/// each earlier suffix to the preceding image without reloading the prefix.
+priv fn restore_cuts(trace: TransferTrace, cuts: Cuts) -> Image fails { Error } {
+    let first: u64 = 1
+    while first < cuts.head && !selected_cut(cuts, first) { first += 1 }
+    let base = at_revision(trace, first)
+    let image = verify_checkpoint(base.seal.anchor, trace_budget(trace), base)?
+    for revision in (first + 1)..=cuts.head {
+        if !selected_cut(cuts, revision) { continue }
+        let target = at_revision(trace, revision)
+        let after = image.inspect().anchor.head.revision
+        let reader = Image.extend(move image, target.seal.anchor)?
+        image = finish_frames(move reader, target.frames, after, target.seal)?
+    }
+    move image
+}
+
+priv fn export_segment(trace: TransferTrace, cuts: Cuts, target: Anchor, emit: (move str) -> Result<(), Error>)
+    -> Seal needs { plasmaflow.store.Journal } fails { Error } {
+    if cuts.head == 0 { return write_to(target, trace_budget(trace), emit)? }
+    write_suffix(restore_cuts(trace, cuts)?, target, emit)?
+}
+
+priv fn collect_segment(probe: StreamProbe, through: u64, pages: u64, interrupt: u64 = 0)
+    -> Vec<str> fails { Error } {
+    let cuts = probe.cuts
+    let expected = at_revision(probe.trace, through)
+    let frames: Vec<str> = []
+    let skip = probe.defect == .SkipPageStart
+    let result = provide { SplitJournal(probe.trace.order, cuts.head, through, pages, skip) } {
+        try export_segment(probe.trace, cuts, expected.seal.anchor, { move frame =>
+            frames.push(move frame)
+            if cuts.head + frames.len() == interrupt { .Err(.Cancelled) } else { .Ok(()) }
+        })
+    }
+    let last = if interrupt == 0 { through } else { interrupt }
+    if frames != expected.frames.slice(cuts.head, last) { fail .Sequence }
+    let seal = result?
+    if seal != expected.seal { fail .Corrupt }
+    move frames
+}
+
+priv fn receive_segment(probe: StreamProbe, frames: Vec<str>, expected: Seal) -> Image fails { Error } {
+    let cuts = probe.cuts
+    if cuts.head == 0 {
+        let reader = Reader.open(expected.anchor, trace_budget(probe.trace), frames[0])?
+        return finish_frames(move reader, frames, 1, expected)?
+    }
+    let reader = Image.extend(restore_cuts(probe.trace, cuts)?, expected.anchor)?
+    if probe.defect == .LoseReceipts && cuts.sealed != boundary(cuts.head) {
+        reader.commands = Map.new()
+    }
+    finish_frames(move reader, frames, 0, expected)?
+}
+
+priv fn import_segment(mut probe: StreamProbe, through: u64) fails { Error } {
+    let full = at_revision(probe.trace, through)
+    let suffix = full.frames.slice(probe.cuts.head, through)
+    let received = receive_segment(probe, suffix, full.seal)?
+    defer received.close()
+    let direct = verify_checkpoint(full.seal.anchor, trace_budget(probe.trace), full)?
+    defer direct.close()
+    let revision = received.inspect().anchor.head.revision
+    probe.cuts.head = revision
+    probe.cuts.sealed |= boundary(revision)
+    if !equivalent(received, direct) || !owns_transfer(probe.trace, received) { fail .Corrupt }
+}
+
+/// Try to repair a duplicate of the admission key with the exact next
+/// frame. Neither that append nor a finish may revive the failed stream.
+priv fn duplicate_frame(probe: StreamProbe) fails { Error } {
+    let next = at_revision(probe.trace, probe.cuts.head + 1)
+    let row = probe.trace.rows[probe.cuts.head].clone()
+    row.command = 0
+    let duplicate = encode(next.seal.anchor.owner, row, MAX_FRAME_BYTES)?
+    let reader = Image.extend(restore_cuts(probe.trace, probe.cuts)?, next.seal.anchor)?
+    if !((try reader.append(duplicate)) is .Err(.DuplicateCommand)) { reader.close(); fail .Sequence }
+    if probe.defect == .ClearPoison { reader.poisoned = false }
+    if !((try reader.append(next.frames[probe.cuts.head])) is .Err(.Poisoned)) { reader.close(); fail .Sequence }
+    let unexpected = Reader.finish(move reader, next.seal)?
+    unexpected.close()
+}
+
+priv fn terminal_checkpoint(trace: TransferTrace, segment: Segment) -> view Checkpoint {
+    if segment == .StaleEvidence { return trace.stale }
+    at_revision(trace, DRAINED)
+}
+
+priv fn rejected_suffix(probe: StreamProbe, segment: Segment) fails { Error } {
+    let full = terminal_checkpoint(probe.trace, segment)
+    let expected = full.seal.clone()
+    let frames = full.frames.slice(probe.cuts.head, DRAINED)
+    match segment {
+        .Truncate(stop) => frames.truncate(stop - probe.cuts.head),
+        .SuffixSeal => {
+            let suffix = ""
+            for frame in frames { suffix.push(frame) }
+            expected.bytes = suffix.len()
+            expected.checksum = std.hash.crc32c(suffix)
+        },
+        .StaleEvidence => (),
+        _ => fail .Sequence,
+    }
+    let unexpected = receive_segment(probe, frames, expected)?
+    unexpected.close()
+}
+
+priv fn exercise_segment(mut probe: StreamProbe, segment: Segment) fails { Error } {
+    match segment {
+        .Export { through, pages } => {
+            let frames = collect_segment(probe, through, pages)?
+            let head = probe.cuts.head + frames.len()
+            probe.cuts = .{ head, sealed: boundary(head) }
+        },
+        .Import(through) => import_segment(mut probe, through)?,
+        .Interrupt(at) => {
+            let _ = collect_segment(probe, DRAINED, std.u64.MAX, at)?
+        },
+        .Duplicate => duplicate_frame(probe)?,
+        .Truncate(_) | .StaleEvidence | .SuffixSeal => rejected_suffix(probe, segment)?,
+    }
+}

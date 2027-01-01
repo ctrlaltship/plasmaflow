@@ -1,0 +1,160 @@
+namespace plasmaflow.audit
+
+/// Keep different chains ending at the same revision distinct. An extension
+/// can depend on state retained across more than one earlier finish.
+@derive(Copy, Eq, Hash)
+priv struct Cuts {
+    priv head: u64 = 0,
+    priv sealed: u64 = 0,
+}
+
+priv fn boundary(revision: u64) -> u64 { 1u64 << (revision - 1) }
+
+priv fn selected_cut(cuts: Cuts, revision: u64) -> bool { (cuts.sealed & boundary(revision)) != 0 }
+
+@derive(Copy, Eq, Show)
+priv enum Segment {
+    Export { through: u64, pages: u64 },
+    Import(u64),
+    Interrupt(u64),
+    Truncate(u64),
+    Duplicate,
+    StaleEvidence,
+    SuffixSeal,
+}
+
+@derive(Copy, Eq)
+priv enum Direction { Export, Import }
+
+@derive(Copy)
+priv struct Partitions { priv direction: Direction }
+
+impl verify.Named<Segment> for Partitions {
+    fn action_name(_model: Self, segment: Segment) -> str { "$segment" }
+}
+
+impl verify.Model<Cuts, Segment> for Partitions {
+    fn init(_model: Self, mut out: Vec<Cuts>) { out.push(Cuts {}) }
+
+    fn actions(model: Self, cuts: Cuts, mut out: Vec<Segment>) {
+        if cuts.head == DRAINED { return }
+        for through in (cuts.head + 1)..=DRAINED {
+            if model.direction == .Export {
+                // Every gap inside the new segment can end a journal page.
+                for split in 0..boundary(through - cuts.head) {
+                    out.push(.Export { through, pages: split << cuts.head })
+                }
+                out.push(.Interrupt(through))
+            } else {
+                out.push(.Import(through))
+                if cuts.head > 0 { out.push(.Truncate(through - 1)) }
+            }
+        }
+        if model.direction == .Import && cuts.head > 0 {
+            out.push(.Duplicate)
+            out.push(.StaleEvidence)
+            out.push(.SuffixSeal)
+        }
+    }
+
+    fn step(_model: Self, cuts: Cuts, segment: Segment) -> Option<Cuts> {
+        // A successful export is exactly the independently sealed prefix.
+        // On import, retain every finish boundary in the snapshot instead.
+        match segment {
+            .Export { through, .. } => .Some(.{ head: through, sealed: boundary(through) }),
+            .Import(through) => .Some(.{ head: through, sealed: cuts.sealed | boundary(through) }),
+            _ => .Some(cuts),
+        }
+    }
+
+    fn check(_model: Self, cuts: Cuts, mut violations: Vec<verify.FailureId>) {
+        if cuts.head > DRAINED || (cuts.sealed >> cuts.head) != 0
+            || (cuts.head > 0 && !selected_cut(cuts, cuts.head)) {
+            violations.push(verify.FailureId.invariant("cuts", .Custom("invalid publication boundary")))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Defect { None, SkipPageStart, LoseReceipts, ClearPoison }
+
+priv struct StreamProbe {
+    priv trace: TransferTrace,
+    priv defect: Defect,
+    priv cuts: Cuts = .{},
+    priv result: Result<(), Error> = .Ok(()),
+}
+
+impl verify.Snapshot<Cuts> for StreamProbe {
+    fn save(probe: Self) -> Cuts { probe.cuts }
+    fn restore(mut probe: Self, move cuts: Cuts) { probe.cuts = cuts }
+}
+
+impl verify.Sut<Cuts, Segment> for StreamProbe {
+    fn reset(mut probe: Self) { probe.cuts = Cuts {} }
+    fn observe(probe: Self) -> Cuts { probe.cuts }
+
+    fn apply(mut probe: Self, segment: Segment) fails { verify.Refused } {
+        probe.result = try exercise_segment(mut probe, segment)
+    }
+}
+
+priv fn expected_result(segment: Segment) -> Result<(), Error> {
+    match segment {
+        .Export { .. } | .Import(_) => .Ok(()),
+        .Interrupt(_) => .Err(.Cancelled),
+        .Truncate(_) => .Err(.Incomplete),
+        .Duplicate => .Err(.Poisoned),
+        .StaleEvidence => .Err(.InvalidRecord(.Rejected(.Lease(.WrongOwner)))),
+        .SuffixSeal => .Err(.Corrupt),
+    }
+}
+
+priv fn prove_partitions(direction: Direction, order: TransferOrder, defect: Defect = .None)
+    -> verify.Proof<Segment> needs { std.test.Asserts } fails { Error } {
+    let spec = verify.spec<Partitions, Cuts, Segment>(Partitions { direction })
+    let found = spec.try_explore(.{ name: "checkpoint partitions" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    if direction == .Export {
+        assert found.verdict is .Proved { stats: .Graph { states: 7, edges: 141, depth: 2, .. } }
+    } else {
+        assert found.verdict is .Proved { stats: .Graph { states: 64, edges: 213, depth: 6, .. } }
+    }
+    let probe = StreamProbe { trace: transfer_trace(order)?, defect }
+    spec.try_refine_out(
+        found.space, mut probe, .{ name: "paged export and chained checkpoint replay" },
+        { state => state },
+        { _prior, segment, sut => sut.result == expected_result(segment) },
+    )
+}
+
+test "all checkpoint chains preserve cancellation during worker takeover" {
+    prove_partitions(.Import, .CancelFirst)?.assert_proved()
+}
+
+test "all checkpoint chains preserve the new owner across a later cancellation" {
+    prove_partitions(.Import, .ClaimFirst)?.assert_proved()
+}
+
+test "all page splits preserve the sealed prefix when cancellation precedes takeover" {
+    prove_partitions(.Export, .CancelFirst)?.assert_proved()
+}
+
+test "all page splits preserve the sealed prefix when takeover precedes cancellation" {
+    prove_partitions(.Export, .ClaimFirst)?.assert_proved()
+}
+
+test "advancing one extra revision between pages violates export refinement" {
+    let proof = prove_partitions(.Export, .ClaimFirst, .SkipPageStart)?
+    let first_split = Segment.Export { through: 2, pages: boundary(1) }
+    verify.breaks("skipped page start", proof, op: .Some("$first_split"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "dropping prior receipts and accepting a repaired poisoned stream break output refinement" {
+    for defect in [Defect.LoseReceipts, .ClearPoison] {
+        let proof = prove_partitions(.Import, .CancelFirst, defect)?
+        let witness = if defect == .LoseReceipts { Segment.Import(3) } else { Segment.Duplicate }
+        verify.breaks("checkpoint state", proof, op: .Some("$witness"), kind: .Some(.ConformOutput)).assert_caught()
+    }
+}
