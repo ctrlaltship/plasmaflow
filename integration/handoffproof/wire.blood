@@ -4,27 +4,18 @@ priv layer Time(now: u64): plasmaflow.api.Clock {
     fn now_ms() -> u64 { now }
 }
 
-priv fn host_call(worker: u64, payload: str) -> str
-    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.api.Clock }
-    fails { plasmaflow.api.Error } {
-    provide { plasmaflow.dispatch.Host } { plasmaflow.transport.Workers.dispatch(worker, payload)? }
-}
-
-/// Duplicate the exact bytes at the transport, independently of the caller.
-/// A lost success must never cause the host to return the same permission twice.
+/// Duplicate the exact bytes independently of the caller and through the
+/// same host. A lost success must never return the same permission twice.
 priv fn lost_commit(worker: u64, payload: str)
-    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.api.Clock }
-    fails { plasmaflow.api.Error } {
-    if !((try host_call(worker, payload)) is .Err(.Stale)) { fail .Corrupt }
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let replayed = try plasmaflow.transport.Workers.dispatch(worker, payload)
+    if !(replayed is .Err(.Stale)) { fail .Corrupt }
     fail .UnknownCommit
 }
 
-priv fn forward(worker: u64, payload: str, action: Action) -> str
-    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.api.Clock }
-    fails { plasmaflow.api.Error } {
-    if !(action is .BeforeAppend | .AfterAppend) { return host_call(worker, payload)? }
-    let point = if action == .BeforeAppend { journalfaults.Point.Before } else { journalfaults.Point.After }
-    let result = provide { journalfaults.Interrupt(.Run(RUN), move point) } { try host_call(worker, payload) }
+priv fn forward(worker: u64, payload: str) -> str
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let result = try plasmaflow.transport.Workers.dispatch(worker, payload)
     if result is .Err(.UnknownCommit) { lost_commit(worker, payload)? }
     result?
 }
@@ -69,11 +60,11 @@ priv fn interrupt_receipt(worker: u64, method: plasmaflow.tasks.Method, receipt:
 /// never synthesizes a successful response or a dispatch permission.
 priv layer Wire(log: view std.sync.Mutex<Probe>, action: Action, fault: Fault): plasmaflow.transport.Workers
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.api.Clock,
-        plasmaflow.agent.Halt, plasmaflow.api.Gateway, plasmaflow.worker.Operations } {
+        plasmaflow.agent.Halt, plasmaflow.api.Gateway, plasmaflow.worker.Operations, plasmaflow.transport.Workers } {
     fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
         log.with({ mut probe => { probe.calls += 1 } })
         let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Corrupt }
-        let encoded = forward(worker, payload, action)?
+        let encoded = forward(worker, payload)?
         let response = std.json.decode<plasmaflow.tasks.Response>(encoded) catch { _ => fail .Corrupt }
         if response is .Receipt(receipt) {
             interrupt_receipt(worker, request.method, receipt, action, fault, log)?

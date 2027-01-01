@@ -11,10 +11,15 @@ pub fn bench_handoff_model(mut b: std.perf.Bencher) -> u64 {
 }
 
 /// Rebuild the graph and check each concrete prefix, including all mutation gates.
-pub fn bench_handoff_recovery(mut b: std.perf.Bencher) -> u64 {
+pub fn bench_handoff_recovery(mut b: std.perf.Bencher) -> u64 { measure(mut b, .Replay) }
+
+/// Each transition gets a fresh cache. Reuse occurs across its RPCs.
+pub fn bench_handoff_cached(mut b: std.perf.Bencher) -> u64 { measure(mut b, .Cached) }
+
+priv fn measure(mut b: std.perf.Bencher, host: HostMode) -> u64 {
     let count: u64 = 0
     while b.step() {
-        let .Ok(edges) = try verify_recovery() else { assert false; return 0 }
+        let .Ok(edges) = try verify_recovery(host) else { assert false; return 0 }
         count = count.wrapping_add(edges.black_box())
     }
     count

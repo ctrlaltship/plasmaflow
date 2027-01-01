@@ -21,7 +21,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | Subject | Exact domain | States | Edges | Maximum search depth |
 | :--- | :--- | ---: | ---: | ---: |
 | [Leased operation](../remote-recovery.md) | Two workers, one transfer, a delayed provider packet and up to two attempts | 134 | 978 | 8 |
-| [Worker handoff](../../integration/handoffproof) | Distinct committed prefixes replayed through the real worker and memory journal | 231 | 1,408 | 7 |
+| [Worker handoff](../../integration/handoffproof) | Distinct committed prefixes per host with the real worker, direct and cached dispatch and memory journal | 231 | 1,408 | 7 |
 | [Checked provider access](../remote-admission.md#verify-the-boundary) | Two calls, four authority sources, twelve request conditions and six provider replies | 1 | 576 | 1 |
 | [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
 | [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
@@ -67,7 +67,7 @@ Two packets can both land. The broken rules for immediate cancellation and retry
 
 The [recovery model and refinement](../remote-recovery.md) separate a fresh dispatch grant, its final confirmation and the external write. A change of owner before confirmation must prevent a send. A transfer afterward can leave a delayed request in flight. A replacement needs provider evidence, including a fence against later arrival before retrying on absence.
 
-The refinement reopens real journal prefixes with an independent provider model. Five negative controls require the intended failure class on the intended action. The progress check assumes eventual successful turns and conclusive evidence when continuously enabled. Dropping either assumption exposes a nonterminal cycle. The proof covers one serial operation with one possible handoff. It assumes truthful provider evidence and excludes network and database failures outside the listed cuts.
+The refinement reopens real journal prefixes with an independent provider model. The same 1,408 transitions must pass through each dispatch host. A cached host retains a single slot across calls within one transition while a separate host competes for the lease. Five negative controls on each host require the intended failure class on the intended action. The progress check assumes eventual successful turns and conclusive evidence when continuously enabled. Dropping either assumption exposes a nonterminal cycle. The proof covers one serial operation with one possible handoff. It assumes truthful provider evidence and excludes network and database failures outside the listed cuts.
 
 ### Race
 

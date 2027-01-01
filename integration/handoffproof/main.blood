@@ -1,5 +1,8 @@
 namespace handoffproof
 
+@derive(Copy, Eq)
+priv enum HostMode { Replay, Cached }
+
 @derive(Copy, Eq, std.Name, std.Variants)
 priv enum Fault { None, DuplicateSend, ReplayRead, StaleSend, GuessAbsent, IgnoreFence }
 
@@ -19,12 +22,12 @@ priv fn check_control(fault: Fault, proof: verify.Proof<Action>) fails { Failure
     if !(verdict is .Caught { .. }) { fail .Missed(fault.name().clone()) }
 }
 
-priv fn verify_recovery() -> u64 fails { Failure } {
+priv fn verify_recovery(host: HostMode) -> u64 fails { Failure } {
     let graph = prove_graph()?
     let model = verify.spec<Contract, State, Action>(Contract {})
     let checked: u64 = 0
     for fault in Fault.values() {
-        let machine = Machine { fault }
+        let machine = Machine { fault, host }
         let proof = model.try_refine_out(
             graph, mut machine, .{ name: "competing worker identities" },
             { state => state },
@@ -42,4 +45,7 @@ priv fn verify_recovery() -> u64 fails { Failure } {
     checked
 }
 
-pub fn main() fails { Failure } { let _ = verify_recovery()? }
+pub fn main() fails { Failure } {
+    let _ = verify_recovery(.Replay)?
+    let _ = verify_recovery(.Cached)?
+}

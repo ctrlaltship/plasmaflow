@@ -8,6 +8,7 @@ priv struct Prefix {
 }
 
 priv struct Machine {
+    priv host: HostMode,
     priv fault: Fault,
     priv prefix: Prefix = .{},
     priv last: Option<Evidence> = .None,
@@ -32,16 +33,49 @@ priv fn execute(before: State, action: Action, fault: Fault, log: std.sync.Mutex
     0
 }
 
-priv fn run(before: State, ledger: Ledger, action: Action, fault: Fault) -> (Ledger, Evidence)
+@derive(Copy)
+priv struct Trial {
+    priv before: State,
+    priv action: Action,
+    priv fault: Fault,
+    priv host: HostMode,
+}
+
+/// The host outlives every RPC within a transition. A competing claim
+/// runs in an independent scope, leaving the original cache behind.
+priv fn serve(trial: Trial, log: std.sync.Mutex<Probe>) -> u64
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.api.Clock,
+        plasmaflow.api.Gateway, plasmaflow.agent.Halt, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    if trial.host == .Cached {
+        provide { plasmaflow.dispatch.CachedHost(.{ slots: 1 }), Wire(log, trial.action, trial.fault) } {
+            return execute(trial.before, trial.action, trial.fault, log)?
+        }
+    }
+    provide { plasmaflow.dispatch.Host, Wire(log, trial.action, trial.fault) } {
+        execute(trial.before, trial.action, trial.fault, log)?
+    }
+}
+
+priv fn interruptible(trial: Trial, log: std.sync.Mutex<Probe>) -> u64
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.dispatch.Access, plasmaflow.api.Clock,
+        plasmaflow.api.Gateway, plasmaflow.agent.Halt, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    if !(trial.action is .BeforeAppend | .AfterAppend) { return serve(trial, log)? }
+    let cut = if trial.action == .BeforeAppend { journalfaults.Point.Before } else { journalfaults.Point.After }
+    provide { journalfaults.Interrupt(.Run(RUN), move cut) } { serve(trial, log)? }
+}
+
+priv fn run(trial: Trial, ledger: Ledger) -> (Ledger, Evidence)
     needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { verify.Refused } {
     let log = std.sync.Mutex.new(Probe { ledger })
     defer { let _ = std.sync.Mutex.into_inner(move log) }
+    let before = trial.before
+    let action = trial.action
     let transfer = before.epoch == 1 && (action == .Claim || action == .LoseClaim)
     let now = if before.epoch == 2 || transfer { EXPIRY } else { START }
     let count = provide { Time(now), plasmaflow.durable.TimedGateway, plasmaflow.agent.Running,
         plasmaflow.dispatch.Registered([registration(FIRST), registration(SECOND)]),
-        Provider(log, before, action, fault), Wire(log, action, fault) } {
-        execute(before, action, fault, log) catch { _ => fail verify.Refused {} }
+        Provider(log, before, action, trial.fault) } {
+        interruptible(trial, log) catch { _ => fail verify.Refused {} }
     }
     let (observed, evidence) = log.with({ mut probe => (probe.ledger, probe.evidence) })
     if expected_failure(action).is_none() && count != evidence.sends { evidence.valid = false }
@@ -60,7 +94,8 @@ impl verify.Sut<State, Action> for Machine {
         if !scheduled(sut.prefix.state, action) { fail verify.Refused {} }
         provide { plasmaflow.memory.Journal } {
             journalfaults.thaw(sut.prefix.rows) catch { _ => fail verify.Refused {} }
-            let (ledger, observed) = run(sut.prefix.state, sut.prefix.ledger, action, sut.fault)?
+            let trial = Trial { before: sut.prefix.state, action, fault: sut.fault, host: sut.host }
+            let (ledger, observed) = run(trial, sut.prefix.ledger)?
             let rows = journalfaults.freeze([RUN]) catch { _ => fail verify.Refused {} }
             if rows.is_empty() { fail verify.Refused {} }
             let state = inspect(ledger, rows[rows.len() - 1]) catch { _ => fail verify.Refused {} }

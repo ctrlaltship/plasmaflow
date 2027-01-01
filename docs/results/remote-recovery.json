@@ -9,7 +9,8 @@
   "sources": {
     "handoffproof_tree": "14eaee1dd9704d2dbef90fa18d25fa953dde5e0c",
     "clone_rows_blob": "6b6ee0954001e8345418cd005791d575bef45ae0",
-    "transfer_page_blob": "470f09737457993333086c1c2995115d9cd8c74b"
+    "transfer_page_blob": "470f09737457993333086c1c2995115d9cd8c74b",
+    "paired_hosts_tree": "ea11cb8831f7bc7277e661a4ac2dc3d7f242ebd2"
   },
   "runs": {
     "clone_rows": [
@@ -89,6 +90,65 @@
         "checksum": 4224,
         "heap_allocations_per_iteration": 319831.0,
         "heap_bytes_per_iteration": 126327802.0,
+        "buffer_copies_per_iteration": 14919.0
+      }
+    ],
+    "paired_hosts": [
+      {
+        "benchmark": "handoffproof.bench_handoff_cached",
+        "iterations_per_sample": 1,
+        "batch_ns": [
+          69558833,
+          107008500,
+          63570875,
+          63515459,
+          209830625,
+          63703333,
+          62186208,
+          102437125,
+          154250458
+        ],
+        "checksum": 4224,
+        "heap_allocations_per_iteration": 256918.0,
+        "heap_bytes_per_iteration": 128387513.0,
+        "buffer_copies_per_iteration": 14919.0
+      },
+      {
+        "benchmark": "handoffproof.bench_handoff_model",
+        "iterations_per_sample": 128,
+        "batch_ns": [
+          12046833,
+          12028792,
+          15773417,
+          18358541,
+          56763208,
+          44685500,
+          12118875,
+          12103375,
+          24397833
+        ],
+        "checksum": 2934,
+        "heap_allocations_per_iteration": 781.0,
+        "heap_bytes_per_iteration": 257534.0,
+        "buffer_copies_per_iteration": 0.0
+      },
+      {
+        "benchmark": "handoffproof.bench_handoff_recovery",
+        "iterations_per_sample": 1,
+        "batch_ns": [
+          70357917,
+          251863791,
+          72041209,
+          71455375,
+          74358375,
+          110741209,
+          183361375,
+          171935000,
+          75222334
+        ],
+        "checksum": 4224,
+        "heap_allocations_per_iteration": 283091.0,
+        "heap_bytes_per_iteration": 118136329.0,
         "buffer_copies_per_iteration": 14919.0
       }
     ]

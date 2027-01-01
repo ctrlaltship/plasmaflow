@@ -19,7 +19,9 @@ The same two orderings apply to cancellation. An outstanding operation keeps the
 
 The [model](../integration/handoffproof/model.blood) follows one serial operation with two possible attempts, one transfer between two registered workers and independent provider state. A delayed request can arrive after ownership changes, after cancellation or after the provider fences an execution. The checker requires evidence before retry and completion. At most one attempt takes effect. No delayed request can still take effect after closure.
 
-The [native refinement](../integration/handoffproof/refinement.blood) restores the committed rows into an empty memory journal for each transition. It uses the SDK workflow, agent, task encoding, uncached host, lease and queue machinery, durable replay and an independent two-slot provider. The snapshot retains journal rows and provider facts. Sessions, permissions and call counts belong to one transition. A fresh durable session supplies the observed revision, owner, expiry, pending identity, history and final result.
+The [native refinement](../integration/handoffproof/refinement.blood) restores the committed rows into an empty memory journal for each transition. It uses the SDK workflow, agent, task encoding, both dispatch hosts, lease and queue machinery, durable replay and an independent two-slot provider. The snapshot retains journal rows and provider facts. Sessions, permissions and call counts belong to one transition. A fresh durable session supplies the observed revision, owner, expiry, pending identity, history and final result.
+
+The first pass uses `dispatch.Host`. The second uses `dispatch.CachedHost` with a single slot. The cache survives across all requests within one transition, including a repeated request after reply loss. A transfer runs through a separate host. The old host must refresh its prefix before allowing a send. No cache entry survives into another graph branch.
 
 | Interruption or competing action | Required observation |
 | --- | --- |
@@ -39,9 +41,10 @@ The [two-host check](storage.md#two-active-hosts) repeats both sides of confirma
 | Gate | States or concrete prefixes | Transitions | Search depth |
 | --- | ---: | ---: | ---: |
 | Safety model | 134 | 978 | 8 |
-| Journal and provider refinement | 231 | 1,408 | 7 |
+| Direct host and provider | 231 | 1,408 | 7 |
+| Cached host and provider | 231 | 1,408 | 7 |
 
-The model must exhaust its reachable graph. The refinement checks distinct committed histories even when their abstract states agree. Both gates require the recorded counts. Five negative controls must fail on the intended action and failure class. They send twice, execute a request recovered by a read, spend an obsolete grant after transfer, interpret uncertainty as absence or apply a fenced packet.
+The model must exhaust its reachable graph. The refinement checks distinct committed histories even when their abstract states agree. Each gate requires the recorded counts. On each host, five negative controls must fail on the intended action and failure class. They send twice, execute a request recovered by a read, spend an obsolete grant after transfer, interpret uncertainty as absence or apply a fenced packet.
 
 [Eventual closure](../integration/handoffproof/progress.blood) has two weak fairness assumptions. A worker must eventually succeed if its action stays enabled. A conclusive evidence report must eventually commit if it stays enabled. Removing either assumption must produce a reachable cycle that can run forever without closing. Closure includes cancellation and exhaustion.
 
@@ -56,7 +59,7 @@ blood run handoffproof.main --release --frozen
 blood bench integration/handoffproof --frozen --warmup-ms 100 --min-ms 100 --samples 9 --json
 ```
 
-The tests run the model and targeted histories. The native executable runs the full implementation refinement, fairness checks and negative controls. The package requests no host capabilities.
+The tests run the model and targeted histories. The native executable runs the full implementation refinement, fairness checks and negative controls for each host. The package requests no host capabilities.
 
 ## Cost of a proof run
 
@@ -69,3 +72,14 @@ The tests run the model and targeted histories. The native executable runs the f
 | Full proof with transferred rows | 96.725 | 164.657 | 319,831 | 126,327,802 |
 
 The [snapshot helper](../integration/journalfaults/replay.blood) now takes ownership of the first page and moves subsequent rows. The same proof checksums required **11,923 fewer allocations** and **4,768,088 fewer cumulative heap bytes**. The unchanged model varied from 0.103 to 0.272 ms across the two runs. These samples establish no speedup. They measure verification work separately from production latency.
+
+### Both dispatch hosts
+
+A separate run of the same benchmark with [worker format 2](agent.md#upgrade-both-ends-of-a-worker-connection) uses the same nine-sample configuration. Both implementation checks produced checksum `4224`. Each includes the graph walk, all reachable concrete prefixes, five negative controls and per-transition setup and teardown.
+
+| Host | Median (ms) | p95 (ms) | Allocations | Cumulative heap bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Direct | 75.222 | 251.864 | 283,091 | 118,136,329 |
+| Cached, one slot | 69.559 | 209.831 | 256,918 | 128,387,513 |
+
+Rebuilding a cache for each transition used 26,173 fewer allocations and 10,251,184 more cumulative heap bytes across the proof. Timing ranges overlap. The [dispatcher workload](dispatch-cache.md#check-the-behavior-and-measure-it) measures a longer-lived host.
