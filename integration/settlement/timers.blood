@@ -1,0 +1,54 @@
+namespace settlementcheck
+
+priv const ABSOLUTE_TIMER: u64 = 8430
+priv const RELATIVE_TIMER: u64 = 8431
+
+priv fn timer_decision(session: plasmaflow.durable.Session, delay: u64)
+    -> plasmaflow.engine.Event fails { plasmaflow.durable.Error } {
+    let now = std.i64.MAX.to_u64() - 1
+    let absolute = session.fence().run == ABSOLUTE_TIMER
+    let proposal = plasmaflow.worker.activate(session.snapshot()?, { mut ctx =>
+        if absolute { try ctx.sleep_until("window", now + delay) }
+        else { try ctx.sleep("window", .Milliseconds(delay)) }
+    })
+    .Propose(move proposal.decision)
+}
+
+/// A refused proposal must not reserve the runner key or advance the journal.
+/// The next proposal at the same fence sets the last persistable millisecond.
+priv fn begin_timers() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let deadline = std.i64.MAX.to_u64()
+    for run in [ABSOLUTE_TIMER, RELATIVE_TIMER] {
+        let start = plasmaflow.durable.start(.{
+            handle: handle(run), workflow: "deadline", version: "deadline/v1", input: std.json.encode(run),
+        })?
+        require(start is .Fresh(_), "deadline run already exists")?
+        let session = plasmaflow.durable.open(handle(run))?
+        defer session.close()
+        let prior = session.fence()
+        let overflow = timer_decision(session, 2)?
+        let refused = try passive(mut session, deadline - 1, move overflow)
+        require(refused is .Err(.Rejected(.DeadlineOverflow)), "overflow reached the journal")?
+        require(session.fence() == prior && session.deadline().is_none(), "overflow parked the run")?
+        let request = timer_decision(session, 1)?
+        passive(mut session, deadline - 1, move request)?
+        require(session.wake_at() == .Some(deadline), "last wake was not registered")?
+    }
+}
+
+priv fn finish_timers() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow.durable.Error } {
+    let deadline = std.i64.MAX.to_u64()
+    for run in [ABSOLUTE_TIMER, RELATIVE_TIMER] {
+        let session = plasmaflow.durable.open(handle(run))?
+        defer session.close()
+        let prior = session.fence()
+        require(session.status() == .Sleeping && session.deadline() == .Some(deadline), "lost deadline")?
+        let early = try passive(mut session, deadline - 1, .Wake)
+        require(early is .Err(.Rejected(.NotDue)) && session.fence() == prior, "woke early")?
+        passive(mut session, deadline, .Wake)?
+        let completion = timer_decision(session, 1)?
+        passive(mut session, deadline, move completion)?
+        let view = plasmaflow.durable.query(handle(run))?
+        require(view.status == .Complete && view.steps == 1 && view.deadline_ms.is_none(), "timer replay")?
+    }
+}

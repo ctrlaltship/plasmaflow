@@ -58,6 +58,7 @@ priv fn prepare() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow
     begin_propagation()?
     begin_retries()?
     begin_cancellations()?
+    begin_timers()?
 }
 
 pub fn after_reopen() needs { plasmaflow.store.Journal } fails { Failure } {
@@ -71,4 +72,5 @@ priv fn recover() needs { plasmaflow.store.Journal } fails { Failure, plasmaflow
     verify_propagation()?
     finish_retries()?
     finish_cancellations()?
+    finish_timers()?
 }
