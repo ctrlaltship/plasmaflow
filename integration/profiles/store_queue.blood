@@ -1,0 +1,131 @@
+namespace profiles
+
+/// Seed in reverse run order so insertion order cannot satisfy a tied page.
+priv fn seed_tie(tie: Tie)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { plasmaflow.store.Fault } {
+    for run in [tie.first + 2, tie.first + 1, tie.first] {
+        let opening = plasmaflow.store.Change {
+            expected: .{ run, program: tie_program(tie) }, command: OPEN_KEY, event: "open", wake_at: .Some(INITIAL_WAKE),
+        }
+        let receipt = plasmaflow.store.Journal.append(opening, true)?
+        if receipt != .Fresh(tie_opened(tie, run)) { fail .InvalidData }
+    }
+    let cursors = plasmaflow.store.Queue.due(tie_program(tie), INITIAL_WAKE, 2)?
+    if cursors != [tie_cursor(tie, .First), tie_cursor(tie, .Second)] { fail .InvalidData }
+}
+
+/// All requests hold revision one. Refresh and transfer differ only in
+/// replace_worker. Even the command key and event bytes match across runs.
+priv fn issue_queue(tie: Tie, call: QueueCall, delivery: Delivery) -> Reply needs { plasmaflow.store.Journal } {
+    let .Change(cursor, shift) = call else { return .Reopened }
+    let change = plasmaflow.store.Change {
+        expected: tie_cursor(tie, cursor).fence, command: SHIFT_KEY, event: "change",
+        wake_at: .Some(INITIAL_WAKE), replace_worker: shift == .Transfer,
+    }
+    if shift == .Defer { change.wake_at = .Some(LATER_WAKE) }
+    if shift == .Remove { change.wake_at = .None }
+    append_reply(change, false, delivery)
+}
+
+priv struct QueueObservation {
+    priv reply: Reply,
+    priv rows: Vec<plasmaflow.store.Record>,
+    priv receipts: Vec<Option<plasmaflow.store.Record>>,
+    priv pages: QueuePages,
+}
+
+priv fn observe_queue(tie: Tie, reply: Reply) -> QueueObservation
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { plasmaflow.store.Fault } {
+    let rows = journalfaults.freeze(tie_streams(tie))?
+    let receipts: Vec<Option<plasmaflow.store.Record>> = []
+    for cursor in Cursor.values() { receipts.push(plasmaflow.store.Journal.lookup(tie_run(tie, cursor), SHIFT_KEY)?) }
+    let program = tie_program(tie)
+    let first = tie_cursor(tie, .First)
+    let second = tie_cursor(tie, .Second)
+    let pages = QueuePages {
+        all: plasmaflow.store.Queue.due(program, LATER_WAKE, 4)?,
+        next: plasmaflow.store.Queue.after(program, INITIAL_WAKE, .Some(first), 1)?,
+        pair: plasmaflow.store.Queue.after(program, LATER_WAKE, .Some(first), 2)?,
+        tail: plasmaflow.store.Queue.after(program, LATER_WAKE, .Some(second), 3)?,
+    }
+    .{ reply, rows, receipts, pages }
+}
+
+priv fn queue_disagreement(tie: Tie, expected: QueueDecision, actual: QueueObservation) -> Option<str> {
+    if actual.reply != expected.reply { return .Some("commit reply") }
+    let rows: Vec<plasmaflow.store.Record> = []
+    let receipts: Vec<Option<plasmaflow.store.Record>> = []
+    for run in tie_streams(tie) {
+        let opened = tie_opened(tie, run)
+        rows.push(.{
+            prior: .{ revision: 0, ..opened }, committed: opened,
+            command: OPEN_KEY, event: "open", wake_at: .Some(INITIAL_WAKE),
+        })
+        if run == tie.first + 2 { continue }
+        let cursor = if run == tie.first { Cursor.First } else { Cursor.Second }
+        if saved_shift(expected.positions, cursor) is .Some(shift) {
+            let row = shifted(opened, shift)
+            rows.push(row.clone())
+            receipts.push(.Some(move row))
+        } else { receipts.push(.None) }
+    }
+    if actual.rows != rows { return .Some("journal prefixes") }
+    if actual.receipts != receipts { return .Some("run-scoped receipts") }
+    let pages = expected_pages(tie, expected.positions)
+    if actual.pages.all != pages.all { return .Some("deadline order") }
+    if actual.pages.next != pages.next { return .Some("first live successor") }
+    if actual.pages.pair != pages.pair { return .Some("two-row page") }
+    if actual.pages.tail != pages.tail { return .Some("second cursor suffix") }
+    .None
+}
+
+priv fn queue_histories() -> Vec<Vec<QueueCall>> {
+    let traces: Vec<Vec<QueueCall>> = []
+    for first in Cursor.values() {
+        let peer = if first == .First { Cursor.Second } else { Cursor.First }
+        for interrupted in Shift.values() {
+            for next in Shift.values() {
+                let trace: Vec<QueueCall> = [.Change(first, interrupted), .Reopen, .Change(peer, next)]
+                for retry in Shift.values() { trace.push(.Change(first, retry)) }
+                traces.push(move trace)
+            }
+        }
+    }
+    move traces
+}
+
+priv fn check_queue_read(tie: Tie, expected: QueueDecision, reply: Reply, step: str)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let first = tie.first
+    let actual = observe_queue(tie, reply) catch {
+        error => fail Failure { rule: "queue $first read failed after $step ($error)" },
+    }
+    if queue_disagreement(tie, expected, actual) is .Some(field) {
+        fail Failure { rule: "queue $first disagrees on $field after $step" }
+    }
+}
+
+priv fn check_queue_histories(base: u64, connection: Connection)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { Failure } {
+    let first = base + 1
+    for trace in queue_histories() {
+        let tie = Tie { first }
+        let positions = Positions {}
+        if connection == .Initial {
+            seed_tie(tie) catch { error => fail Failure { rule: "queue $first setup failed ($error)" } }
+        }
+        let phase = Connection.Initial
+        for call in trace {
+            if call == .Reopen { phase = .Reopened }
+            let .Some(expected) = decide_queue(tie, positions, call) else {
+                fail Failure { rule: "illegal queue trace for $first at $call" }
+            }
+            if phase == connection {
+                let delivery = if phase == .Initial { Delivery.After } else { Delivery.Normal }
+                check_queue_read(tie, expected, issue_queue(tie, call, delivery), "$call")?
+            }
+            positions = expected.positions
+        }
+        first += TIE_WIDTH
+    }
+}

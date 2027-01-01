@@ -63,4 +63,5 @@ priv fn check_store(base: u64, connection: Connection)
             prefix = expected.prefix
         }
     }
+    check_queue_histories(run, connection)?
 }

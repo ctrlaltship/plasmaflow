@@ -1,0 +1,124 @@
+namespace profiles
+
+/// Two writers hold cursors from the same three-way tie. The highest run
+/// stays put so a resumed page must still include an untouched peer.
+@derive(Copy)
+priv struct Tie { priv first: u64 }
+
+@derive(Copy, Eq, Hash, Show, std.Variants)
+priv enum Cursor { First, Second }
+
+@derive(Copy, Eq, Hash, Show, std.Variants)
+priv enum Shift { Refresh, Transfer, Defer, Remove }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum QueueCall { Change(Cursor, Shift), Reopen }
+
+@derive(Copy, Eq, Hash)
+priv struct Positions {
+    priv first: Option<Shift> = .None,
+    priv second: Option<Shift> = .None,
+}
+
+@derive(Copy)
+priv struct QueueDecision { priv positions: Positions, priv reply: Reply }
+
+priv const TIE_WIDTH: u64 = 3
+priv const SHIFT_KEY: u64 = 2
+
+priv fn tie_program(tie: Tie) -> u64 { tie.first + RANGE_SIZE / 2 }
+priv fn tie_streams(tie: Tie) -> Vec<u64> { [tie.first, tie.first + 1, tie.first + 2] }
+priv fn tie_run(tie: Tie, cursor: Cursor) -> u64 { if cursor == .First { tie.first } else { tie.first + 1 } }
+
+priv fn tie_cursor(tie: Tie, cursor: Cursor) -> plasmaflow.store.Due {
+    .{ fence: tie_opened(tie, tie_run(tie, cursor)), at_ms: INITIAL_WAKE }
+}
+
+priv fn tie_opened(tie: Tie, run: u64) -> plasmaflow.types.Fence {
+    .{ run, program: tie_program(tie), revision: 1 }
+}
+
+priv fn saved_shift(positions: Positions, cursor: Cursor) -> Option<Shift> {
+    if cursor == .First { positions.first } else { positions.second }
+}
+
+/// The table is independent of request construction, fence advancement,
+/// receipt comparison and queue cursor filtering.
+priv fn shifted(opened: plasmaflow.types.Fence, shift: Shift) -> plasmaflow.store.Record {
+    let committed = plasmaflow.types.Fence { revision: 2, ..opened }
+    let row = plasmaflow.store.Record {
+        prior: opened, committed, command: SHIFT_KEY, event: "change", wake_at: .Some(INITIAL_WAKE),
+    }
+    match shift {
+        .Refresh => move row,
+        .Transfer => .{ committed: .{ epoch: 1, ..committed }, ..row },
+        .Defer => .{ wake_at: .Some(LATER_WAKE), ..row },
+        .Remove => .{ wake_at: .None, ..row },
+    }
+}
+
+/// Lose the first reply. Until its peer commits, only a reopen or the
+/// peer's write is in scope. Then both writers can probe their old keys.
+priv fn decide_queue(tie: Tie, prior: Positions, call: QueueCall) -> Option<QueueDecision> {
+    let interrupted = prior.first.is_some() != prior.second.is_some()
+    let .Change(cursor, shift) = call else {
+        if interrupted { return .Some(.{ positions: prior, reply: .Reopened }) }
+        return .None
+    }
+    let opened = tie_cursor(tie, cursor).fence
+    if saved_shift(prior, cursor) is .Some(saved) {
+        if interrupted { return .None }
+        let receipt = if shift == saved {
+            plasmaflow.store.Commit.Duplicate(shifted(opened, saved).committed)
+        } else { plasmaflow.store.Commit.KeyReuse }
+        return .Some(.{ positions: prior, reply: .Commit(receipt) })
+    }
+    let positions = prior
+    if cursor == .First { positions.first = .Some(shift) } else { positions.second = .Some(shift) }
+    let reply = if interrupted {
+        Reply.Commit(.Fresh(shifted(opened, shift).committed))
+    } else { Reply.Fault(.AmbiguousCommit) }
+    .Some(.{ positions, reply })
+}
+
+priv struct QueuePages {
+    priv all: Vec<plasmaflow.store.Due> = [],
+    priv next: Vec<plasmaflow.store.Due> = [],
+    priv pair: Vec<plasmaflow.store.Due> = [],
+    priv tail: Vec<plasmaflow.store.Due> = [],
+}
+
+/// Enumerate fixed deadline buckets in run order. All late entries follow
+/// both old cursors, including runs that moved past their own cursor.
+priv fn expected_pages(tie: Tie, positions: Positions) -> QueuePages {
+    let pages = QueuePages {}
+    let later: Vec<plasmaflow.store.Due> = []
+    for cursor in Cursor.values() {
+        let opened = tie_cursor(tie, cursor).fence
+        let current = opened
+        if saved_shift(positions, cursor) is .Some(shift) {
+            let row = shifted(opened, shift)
+            current = row.committed
+            if row.wake_at.is_none() { continue }
+            if row.wake_at == .Some(LATER_WAKE) {
+                later.push(.{ fence: current, at_ms: LATER_WAKE })
+                continue
+            }
+        }
+        let due = plasmaflow.store.Due { fence: current, at_ms: INITIAL_WAKE }
+        pages.all.push(due)
+        if cursor == .Second { pages.next.push(due) }
+    }
+    let anchor = plasmaflow.store.Due { fence: tie_opened(tie, tie.first + 2), at_ms: INITIAL_WAKE }
+    pages.all.push(anchor)
+    pages.pair = pages.next.clone()
+    pages.pair.push(anchor)
+    if pages.next.is_empty() { pages.next.push(anchor) }
+    pages.tail.push(anchor)
+    for due in later {
+        pages.all.push(due)
+        if pages.pair.len() < 2 { pages.pair.push(due) }
+        pages.tail.push(due)
+    }
+    move pages
+}

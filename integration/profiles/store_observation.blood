@@ -38,7 +38,12 @@ priv fn submit(change: plasmaflow.store.Change, create: bool, delivery: Delivery
 
 priv fn issue(run: u64, prior: Prefix, call: Call) -> Reply needs { plasmaflow.store.Journal } {
     let .Some(change) = request(run, prior, call.command) else { return .Reopened }
-    let outcome = try submit(change, call.command == .Open, call.delivery)
+    append_reply(change, call.command == .Open, call.delivery)
+}
+
+priv fn append_reply(change: plasmaflow.store.Change, create: bool, delivery: Delivery) -> Reply
+    needs { plasmaflow.store.Journal } {
+    let outcome = try submit(change, create, delivery)
     match outcome {
         .Ok(reply) => .Commit(reply),
         .Err(error) => .Fault(error),

@@ -1,0 +1,181 @@
+namespace profiles
+
+impl verify.Named<QueueCall> for Tie {
+    fn action_name(_tie: Self, call: QueueCall) -> str { "$call" }
+}
+
+impl verify.Model<Positions, QueueCall> for Tie {
+    fn init(_tie: Self, mut out: Vec<Positions>) { out.push(.{}) }
+    fn actions(tie: Self, prior: Positions, mut out: Vec<QueueCall>) {
+        if decide_queue(tie, prior, .Reopen).is_some() { out.push(.Reopen) }
+        for cursor in Cursor.values() {
+            for shift in Shift.values() {
+                let call = QueueCall.Change(cursor, shift)
+                if decide_queue(tie, prior, call).is_some() { out.push(call) }
+            }
+        }
+    }
+    fn step(tie: Self, prior: Positions, call: QueueCall) -> Option<Positions> {
+        let .Some(target) = decide_queue(tie, prior, call) else { return .None }
+        .Some(target.positions)
+    }
+    fn check(tie: Self, positions: Positions, mut broken: Vec<verify.FailureId>) {
+        let pages = expected_pages(tie, positions)
+        let active = TIE_WIDTH
+        for cursor in Cursor.values() {
+            if saved_shift(positions, cursor) == .Some(.Remove) { active -= 1 }
+        }
+        if pages.all.len() != active {
+            broken.push(verify.FailureId.invariant("queue", .Custom("live registration count")))
+        }
+        for index in 1u64..pages.all.len() {
+            let left = pages.all[index - 1]
+            let right = pages.all[index]
+            if left.at_ms > right.at_ms || (left.at_ms == right.at_ms && left.fence.run >= right.fence.run) {
+                broken.push(verify.FailureId.invariant("queue", .Custom("strict registration order")))
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv struct QueueEdge { priv prior: Positions, priv call: QueueCall }
+
+test "live queue histories cover every legal edge and retry the interrupted key after the peer commits" {
+    let tie = Tie { first: 1 }
+    let edges: Vec<QueueEdge> = []
+    let traces = queue_histories()
+    assert traces.len() == 32
+    for trace in traces {
+        assert trace.len() == 7 && trace[1] == .Reopen
+        let .Change(owner, _) = trace[0] else { assert false; return }
+        assert trace[2] is .Change(peer, _) && peer != owner
+        let prior = Positions {}
+        for index in 0u64..trace.len() {
+            let call = trace[index]
+            if index >= 3 { assert call is .Change(cursor, _) && cursor == owner }
+            let target = decide_queue(tie, prior, call)
+            assert target.is_some()
+            let edge = QueueEdge { prior, call }
+            if !edges.contains(edge) { edges.push(edge) }
+            if target is .Some(decision) { prior = decision.positions }
+        }
+    }
+    assert edges.len() == 176
+}
+
+@derive(Copy, Eq, Show)
+priv enum QueueDefect { None, SkipTie, OmitMoved, CrossReceipt, IgnoreReplacement }
+
+priv struct QueueMachine {
+    priv tie: Tie,
+    priv defect: QueueDefect,
+    priv initial: Vec<plasmaflow.store.Record>,
+    priv rows: Vec<plasmaflow.store.Record> = [],
+    priv output: Option<QueueObservation> = .None,
+}
+
+/// Decode only persisted rows. The independent output check also compares
+/// both exact journal prefixes, the anchor, receipt lookups and all pages.
+priv fn project_queue(tie: Tie, rows: Vec<plasmaflow.store.Record>) -> Positions {
+    let positions = Positions {}
+    for row in rows {
+        if row.committed.revision != 2 { continue }
+        let shift = if row.committed.epoch == 1 { Shift.Transfer }
+            else if row.wake_at.is_none() { Shift.Remove }
+            else if row.wake_at == .Some(INITIAL_WAKE) { Shift.Refresh }
+            else { Shift.Defer }
+        if row.committed.run == tie.first { positions.first = .Some(shift) } else { positions.second = .Some(shift) }
+    }
+    positions
+}
+
+impl verify.Snapshot<Vec<plasmaflow.store.Record>> for QueueMachine {
+    fn save(sut: Self) -> Vec<plasmaflow.store.Record> { sut.rows.clone() }
+    fn restore(mut sut: Self, move saved: Vec<plasmaflow.store.Record>) {
+        sut.rows = move saved
+        sut.output = .None
+    }
+}
+
+/// Each negative control makes a real adapter call with one wrong input.
+priv fn probe_queue_defect(tie: Tie, defect: QueueDefect, mut observed: QueueObservation)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { plasmaflow.store.Fault } {
+    let program = tie_program(tie)
+    let second = tie_cursor(tie, .Second)
+    match defect {
+        .SkipTie => observed.pages.next = plasmaflow.store.Queue.after(program, INITIAL_WAKE, .Some(second), 1)?,
+        .OmitMoved => observed.pages.tail = plasmaflow.store.Queue.after(program, INITIAL_WAKE, .Some(second), 3)?,
+        .CrossReceipt => observed.receipts[0] = plasmaflow.store.Journal.lookup(tie_run(tie, .Second), SHIFT_KEY)?,
+        .None | .IgnoreReplacement => (),
+    }
+}
+
+priv fn exercise_queue(mut sut: QueueMachine, call: QueueCall)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue } fails { plasmaflow.store.Fault } {
+    let tie = sut.tie
+    journalfaults.thaw(sut.rows)?
+    let delivery = if sut.rows.len() == TIE_WIDTH { Delivery.After } else { Delivery.Normal }
+    let request = call
+    if sut.defect == .IgnoreReplacement && sut.rows.len() == TIE_WIDTH + 2 && call is .Change(cursor, .Transfer) {
+        request = .Change(cursor, .Refresh)
+    }
+    let observed = observe_queue(tie, issue_queue(tie, request, delivery))?
+    probe_queue_defect(tie, sut.defect, mut observed)?
+    sut.rows = observed.rows.clone()
+    sut.output = .Some(move observed)
+}
+
+impl verify.Sut<Positions, QueueCall> for QueueMachine {
+    fn reset(mut sut: Self) {
+        sut.rows = sut.initial.clone()
+        sut.output = .None
+    }
+    fn apply(mut sut: Self, call: QueueCall) fails { verify.Refused } {
+        let interrupted = sut.rows.len() == TIE_WIDTH + 1
+        if call == .Reopen && !interrupted { fail verify.Refused {} }
+        if interrupted && call is .Change(cursor, _) && saved_shift(project_queue(sut.tie, sut.rows), cursor).is_some() {
+            fail verify.Refused {}
+        }
+        provide { plasmaflow.memory.Journal } {
+            exercise_queue(mut sut, call) catch { _ => fail verify.Refused {} }
+        }
+    }
+    fn observe(sut: Self) -> Positions { project_queue(sut.tie, sut.rows) }
+}
+
+priv fn queue_agrees(prior: Positions, call: QueueCall, sut: QueueMachine) -> bool {
+    let .Some(expected) = decide_queue(sut.tie, prior, call) else { return false }
+    let .Some(actual) = sut.output else { return false }
+    queue_disagreement(sut.tie, expected, actual).is_none()
+}
+
+test "tied queue refinement detects skipped ties, omitted moves, crossed receipts and changed replacement flags"
+    (seed: u64, mut tape: std.Tape) {
+    let offset = tape.pick(32)
+    let tie = Tie { first: if seed % 2 == 0 { 1 + offset } else { std.i64.MAX.to_u64() - RANGE_SIZE / 2 - offset } }
+    let initial = provide { plasmaflow.memory.Journal } {
+        seed_tie(tie)?
+        journalfaults.freeze(tie_streams(tie))?
+    }
+    assert initial.len() == TIE_WIDTH
+    let spec = verify.spec<Tie, Positions, QueueCall>(tie)
+    let found = spec.try_explore(.{ name: "three tied registrations" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 25, edges: 176, depth: 3, .. } }
+    for defect in [QueueDefect.None, .SkipTie, .OmitMoved, .CrossReceipt, .IgnoreReplacement] {
+        let adapter = QueueMachine { tie, defect, initial: initial.clone() }
+        let proof = spec.try_refine_out(
+            found.space, mut adapter, .{ name: "queue and run-scoped receipts" },
+            { state => state },
+            { positions, call, sut => queue_agrees(positions, call, sut) },
+        )
+        if defect == .None {
+            proof.assert_proved()
+            assert proof is .Proved { stats: .Graph { states: 25, edges: 176, depth: 2, .. } }
+        } else {
+            verify.breaks("$defect", proof, kind: .Some(.ConformOutput)).assert_caught()
+        }
+    }
+}
