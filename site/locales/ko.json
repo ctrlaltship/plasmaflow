@@ -3917,5 +3917,11 @@
   "Interrupted batch": "중단된 배치",
   "Two tasks, one pause cycle and one ownership transfer, both optional": "작업 두 개에 일시 중지와 재개, 소유권 이전이 각각 최대 한 번씩 발생",
   "Batch reconstruction": "배치 재구성",
-  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "늦은 응답, 취소, 이전 소유자의 작업을 포함한 서로 다른 커밋 이력 접두부"
+  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "늦은 응답, 취소, 이전 소유자의 작업을 포함한 서로 다른 커밋 이력 접두부",
+  "Claims in a parked batch": "대기 중인 배치에서 작업 가져오기",
+  "The [0]engine[/0] keeps an unchanged step on the run. Preparing a claim now allocates zero bytes, down from 8,200. A full 64-task rehearsal at width eight allocated 474,686 bytes instead of 1,524,286.": "[0]엔진[/0]은 변경되지 않은 단계를 실행에 그대로 둡니다. 작업을 가져올 준비에 필요한 메모리가 8,200바이트에서 0바이트로 줄었습니다. 동시 실행 수 8로 작업 64개를 모두 예행 실행할 때는 1,524,286바이트에서 474,686바이트로 줄었습니다.",
+  "Prepare one claim": "작업 한 건 가져오기 준비",
+  "Rehearse 64 tasks": "작업 64개 예행 실행",
+  "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "[0]순서를 번갈아 바꾼 9쌍[/0] 모두에서 작업 준비가 빨라졌고, 7쌍에서 예행 실행이 빨라졌습니다. 공유 호스트에서 예행 실행의 p95는 0.97ms에서 1.16ms로 증가했습니다.",
+  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "별도 측정에서는 프로세스마다 예행 실행을 2,048회 반복했습니다. 30쌍 모두 CPU 시간이 줄었고, 프로세스별 중앙값은 465ms에서 435ms로 감소했습니다. 경과 시간은 21쌍에서 단축됐습니다."
 }

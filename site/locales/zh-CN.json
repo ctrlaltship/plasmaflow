@@ -3917,5 +3917,11 @@
   "Interrupted batch": "中断的批处理",
   "Two tasks, one pause cycle and one ownership transfer, both optional": "两个任务，最多各一次暂停与恢复、所有权移交",
   "Batch reconstruction": "批处理重建",
-  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "不同的已提交历史前缀，包括迟到的回复、取消和原所有者的操作"
+  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "不同的已提交历史前缀，包括迟到的回复、取消和原所有者的操作",
+  "Claims in a parked batch": "从等待中的批次领取任务",
+  "The [0]engine[/0] keeps an unchanged step on the run. Preparing a claim now allocates zero bytes, down from 8,200. A full 64-task rehearsal at width eight allocated 474,686 bytes instead of 1,524,286.": "[0]引擎[/0]让运行实例继续持有未改变的步骤。领取任务的准备阶段从分配 8,200 字节降至零。以 8 路并发完整演练 64 个任务时，分配量从 1,524,286 字节降至 474,686 字节。",
+  "Prepare one claim": "准备领取一个任务",
+  "Rehearse 64 tasks": "演练 64 个任务",
+  "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "在[0]交替顺序的九组配对测试[/0]中，领取准备在九组中都更快，演练在七组中更快。共享主机上的演练 p95 从 0.97 毫秒升至 1.16 毫秒。",
+  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "另一项测试在每个进程中演练 2,048 次。全部 30 组的 CPU 时间都有所下降，每个进程的中位数从 465 毫秒降至 435 毫秒。21 组的实际耗时缩短。"
 }

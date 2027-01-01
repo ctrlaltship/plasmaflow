@@ -3917,5 +3917,11 @@
   "Interrupted batch": "中断されたバッチ",
   "Two tasks, one pause cycle and one ownership transfer, both optional": "タスクは 2 件。一時停止と再開、所有権の移転は各 1 回まで",
   "Batch reconstruction": "バッチの再構築",
-  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "遅延応答、キャンセル、以前の所有者による操作を含む、各時点で確定した個別の履歴"
+  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "遅延応答、キャンセル、以前の所有者による操作を含む、各時点で確定した個別の履歴",
+  "Claims in a parked batch": "待機中のバッチからのタスク取得",
+  "The [0]engine[/0] keeps an unchanged step on the run. Preparing a claim now allocates zero bytes, down from 8,200. A full 64-task rehearsal at width eight allocated 474,686 bytes instead of 1,524,286.": "[0]エンジン[/0]は変更のないステップを実行側に保持します。タスク取得の準備で割り当てるメモリは 8,200 バイトから 0 バイトに減りました。並列度 8 で 64 タスクを通しで試行した際の割り当ては 1,524,286 バイトから 474,686 バイトに減りました。",
+  "Prepare one claim": "タスク 1 件の取得準備",
+  "Rehearse 64 tasks": "64 タスクの試行",
+  "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "[0]実行順を交互に入れ替えた 9 組の比較[/0]では、取得準備は全組、試行は 7 組で高速化しました。共有マシンでの試行時間の p95 は 0.97 ms から 1.16 ms に増えました。",
+  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "別の測定ではプロセスごとに 2,048 回試行し、30 組すべてで CPU 時間が短縮しました。プロセスごとの中央値は 465 ms から 435 ms に減少し、経過時間は 21 組で短縮しました。"
 }

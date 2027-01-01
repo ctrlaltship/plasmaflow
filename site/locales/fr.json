@@ -3917,5 +3917,11 @@
   "Interrupted batch": "Lot interrompu",
   "Two tasks, one pause cycle and one ownership transfer, both optional": "Deux tâches avec, au choix, un cycle de pause et un transfert de responsabilité",
   "Batch reconstruction": "Reconstitution du lot",
-  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "Préfixes validés distincts, y compris les réponses tardives, l’annulation et les actions de l’ancien responsable"
+  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "Préfixes validés distincts, y compris les réponses tardives, l’annulation et les actions de l’ancien responsable",
+  "Claims in a parked batch": "Prise en charge des tâches d’un lot en attente",
+  "The [0]engine[/0] keeps an unchanged step on the run. Preparing a claim now allocates zero bytes, down from 8,200. A full 64-task rehearsal at width eight allocated 474,686 bytes instead of 1,524,286.": "Le [0]moteur[/0] conserve les étapes inchangées dans l’exécution. Préparer une prise en charge alloue zéro octet au lieu de 8 200. Une simulation de 64 tâches avec huit en parallèle a alloué 474 686 octets au lieu de 1 524 286.",
+  "Prepare one claim": "Préparer une prise en charge",
+  "Rehearse 64 tasks": "Simuler 64 tâches",
+  "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "Sur [0]neuf paires d’essais en ordre alterné[/0], la préparation a été plus rapide dans les neuf cas et la simulation dans sept. Le p95 de la simulation est passé de 0,97 à 1,16 ms sur la machine partagée.",
+  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "Un test distinct a effectué 2 048 simulations par processus. Le temps CPU a baissé dans les 30 paires, avec une médiane de 435 ms au lieu de 465 par processus. Le temps écoulé a diminué dans 21 paires."
 }

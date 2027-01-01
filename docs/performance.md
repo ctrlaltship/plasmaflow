@@ -64,6 +64,23 @@ The [second comparison](results/occurrences.json) isolates this change. Each row
 
 Using one name saved 688 bytes per rehearsal. With 64 distinct names, four pairs were faster and five were slower. Timing varies on a busy machine.
 
+### Claims in a parked batch
+
+The [engine](../packages/engine/transition.blood) keeps an unchanged step on the run. Preparing a claim now allocates zero bytes, down from 8,200. A full 64-task rehearsal at width eight allocated 474,686 bytes instead of 1,524,286.
+
+```sh
+blood bench packages/scenarios -k batch_64 --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
+```
+
+| Workload | Before (ns) | After (ns) | Heap allocations |
+| :--- | ---: | ---: | ---: |
+| Prepare one claim | 332.53 | 235.86 | 1 → 0 |
+| Rehearse 64 tasks | 223,246 | 207,812 | 847 → 719 |
+
+In [nine alternating pairs](results/claims.json), claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.
+
+A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.
+
 ## Acknowledged journal writes
 
 Each [storage run](../integration/conformance/measure.blood) first passes the [live contract](storage.md#run-the-contracts). It uses an open connection, a fresh run ID, ten warm-up commits and 100 measured commits in sequence. Timing begins immediately before `commit` and ends when the transaction returns. Each call must acknowledge a fresh event. The client sorts elapsed times and reports nearest-rank percentiles. Connection setup, schema creation and fixture checks are outside the timed interval.

@@ -3917,5 +3917,11 @@
   "Interrupted batch": "Unterbrochene Gruppe",
   "Two tasks, one pause cycle and one ownership transfer, both optional": "Zwei Aufgaben, optional je eine Pause mit Fortsetzung und ein Besitzerwechsel",
   "Batch reconstruction": "Rekonstruktion der Gruppe",
-  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "Verschiedene gespeicherte Verläufe mit späten Antworten, Abbruch und Zugriffen des früheren Besitzers"
+  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "Verschiedene gespeicherte Verläufe mit späten Antworten, Abbruch und Zugriffen des früheren Besitzers",
+  "Claims in a parked batch": "Aufgaben aus einer wartenden Gruppe übernehmen",
+  "The [0]engine[/0] keeps an unchanged step on the run. Preparing a claim now allocates zero bytes, down from 8,200. A full 64-task rehearsal at width eight allocated 474,686 bytes instead of 1,524,286.": "Die [0]Engine[/0] belässt einen unveränderten Schritt beim Lauf. Die Vorbereitung einer Übernahme belegt jetzt 0 statt 8.200 Byte. Ein vollständiger Probelauf mit 64 Aufgaben und acht parallelen Plätzen belegte 474.686 statt 1.524.286 Byte.",
+  "Prepare one claim": "Eine Übernahme vorbereiten",
+  "Rehearse 64 tasks": "64 Aufgaben im Probelauf",
+  "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "In [0]neun Messpaaren mit wechselnder Reihenfolge[/0] war die Vorbereitung jedes Mal schneller, der Probelauf in sieben Paaren. Sein p95 stieg auf dem gemeinsam genutzten Rechner von 0,97 auf 1,16 ms.",
+  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "Ein separater Test umfasste 2.048 Probeläufe pro Prozess. Die CPU-Zeit sank in allen 30 Paaren, der Median von 465 auf 435 ms pro Prozess. Die verstrichene Zeit sank in 21 Paaren."
 }

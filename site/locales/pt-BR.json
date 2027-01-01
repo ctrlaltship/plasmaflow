@@ -3917,5 +3917,11 @@
   "Interrupted batch": "Lote interrompido",
   "Two tasks, one pause cycle and one ownership transfer, both optional": "Duas tarefas, com um ciclo de pausa e uma transferência de controle opcionais",
   "Batch reconstruction": "Reconstrução do lote",
-  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "Prefixos confirmados distintos com respostas tardias, cancelamento e ações do responsável anterior"
+  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "Prefixos confirmados distintos com respostas tardias, cancelamento e ações do responsável anterior",
+  "Claims in a parked batch": "Atribuições em um lote em espera",
+  "The [0]engine[/0] keeps an unchanged step on the run. Preparing a claim now allocates zero bytes, down from 8,200. A full 64-task rehearsal at width eight allocated 474,686 bytes instead of 1,524,286.": "O [0]motor[/0] mantém a etapa inalterada na execução. Preparar uma atribuição agora aloca zero bytes em vez de 8.200. Um ensaio completo com 64 tarefas e oito em paralelo alocou 474.686 bytes em vez de 1.524.286.",
+  "Prepare one claim": "Preparar uma atribuição",
+  "Rehearse 64 tasks": "Ensaiar 64 tarefas",
+  "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "Em [0]nove pares com ordem alternada[/0], a preparação foi mais rápida nos nove e o ensaio em sete. O p95 do ensaio subiu de 0,97 para 1,16 ms na máquina compartilhada.",
+  "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "Um teste separado fez 2.048 ensaios por processo. O tempo de CPU diminuiu nos 30 pares. A mediana por processo caiu de 465 para 435 ms. O tempo decorrido diminuiu em 21 pares."
 }
