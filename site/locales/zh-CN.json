@@ -3863,5 +3863,10 @@
   "The same check still reads 32 ancestor heads and the coordinator head. Cancelling the root reads its 130 records across five pages and blocks the child. These figures cover the in-memory ownership check alone.": "同一检查仍会读取 32 个祖先实例的日志头部和协调器的日志头部。取消根实例时，会分五页读取它的 130 条记录，并阻止子实例继续执行。这些数据仅涵盖内存中的所有权检查。",
   "Retained status": "保留的状态",
   "Nine prefixes across two runs, worker handoff, cancellation, completion and missing or inconsistent heads": "两个运行实例的九个前缀、Worker 交接、取消、完成，以及日志头部缺失或不一致",
-  "The same rule applies if a [0]later task claim[/0] loses a race after an earlier send. The turn reports only its own unresolved tasks. Another worker’s claims and tasks already settled during the race do not count.": "如果已发出请求，随后在[0]领取另一项任务[/0]时未能赢得竞争，也适用这条规则。本轮只报告自己领取且结果仍未确定的任务。其他 Worker 领取的任务和竞争期间结果已确定的任务均不计入。"
+  "The same rule applies if a [0]later task claim[/0] loses a race after an earlier send. The turn reports only its own unresolved tasks. Another worker’s claims and tasks already settled during the race do not count.": "如果已发出请求，随后在[0]领取另一项任务[/0]时未能赢得竞争，也适用这条规则。本轮只报告自己领取且结果仍未确定的任务。其他 Worker 领取的任务和竞争期间结果已确定的任务均不计入。",
+  "Task recovery notices": "任务恢复通知",
+  "Three tasks, cancellation on either side of a claim, every settlement subset and eligible worker replacement": "三个任务，领取前后取消，所有已处理任务的组合，以及符合条件的工作进程更替",
+  "If a turn sends A and claims B, another worker can settle B during cancellation. The supervisor still reports A. Only one call reached the provider.": "如果在同一轮中发送了 A 并领取了 B，另一个工作进程可能在取消期间处理完 B。Supervisor仍会报告 A。只有一次调用到达了提供方。",
+  "Run {0} to check all 126 cases against the [1]supervisor[/1]. Each starts with a fresh journal.": "运行 {0}，即可对[1]Supervisor[/1]检查全部 126 个用例。每个用例都从空日志开始。",
+  "The test varies the turn boundary and settles selected tasks in issue order. It must detect four faulty implementations. SQLite and PostgreSQL also run twelve interruption scenarios.": "测试会改变轮次切换的时机，按发放顺序处理选中的任务，且必须识别出四种错误实现。SQLite 和 PostgreSQL 还会各自运行十二个中断场景。"
 }

@@ -52,6 +52,8 @@ A [supervised turn](../integration/supervision/interrupted_turns.blood) reports 
 
 The same rule applies if a [later task claim](../integration/supervision/interrupted_tasks.blood) loses a race after an earlier send. The turn reports only its own unresolved tasks. Another worker’s claims and tasks already settled during the race do not count.
 
+If a turn sends A and claims B, another worker can settle B during cancellation. The supervisor still reports A. Only one call reached the provider.
+
 A replacement supervisor can recover the receipt for an authorized launch even after the destination registration disappears. It compares the original admission without sending a second request. An unsent child stays parked until a parent turn withdraws it or a permitted host can launch it.
 
 ## Evidence

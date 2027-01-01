@@ -51,6 +51,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Unhandled operation failure](../../verification/settlement_tests.blood) | Two attempts, delayed retry, cancellation, typed failure and propagation | 19 | 65 | 6 |
 | [Settled operation failure](../../verification/settlement_tests.blood) | Same evidence with an explicit handling branch | 20 | 62 | 6 |
 | [Parallel claims and replay](../../verification/fanout_tests.blood) | Claim order, cancellation and pending execution ownership across restores | 31 | 82 | 8 |
+| [Task recovery notices](../../integration/memory/notices.blood) | Three tasks, cancellation on either side of a claim, every settlement subset and eligible worker replacement | 1 | 126 | 1 |
 | [Shared delivery model](../../packages/parallel/reservation_model_tests.blood) | Two races with aliases, one delivery, cancellation and repeated join handles | 410 | 3,690 | 8 |
 | [Reservation board](../../packages/parallel/reservation_refinement_tests.blood) | Check the winner, holds, releases and join order after replay | 506 | 4,554 | 7 |
 | [Cross-run lock ownership](../../verification/relations_tests.blood) | One protected workflow, inline and scoped drivers, expiry, cancellation and restart at journal boundaries. Counts per driver. | 47 | 97 | 12 |
@@ -133,6 +134,8 @@ The pure [lock refinement](../../verification/relations_tests.blood) checks one 
 The [ancestor check](../../integration/remotecoordination/owner_chain.blood) exercises 1,089 cases on a 32-edge chain. It crosses every cancelled prefix of the 32 ancestors with each possible location of a single detached edge or no detachment. A direct-parent check and a check that ignores detachment both disagree with the expected results. This finite exercise covers one chain shape and ordered cancellation prefixes.
 
 The [supervisor contract](../../integration/supervision/interleaving.blood) inserts a cancellation between committing an independent claim and returning its receipt. It requires zero provider sends and successful reconciliation on memory, SQLite and PostgreSQL.
+
+Run `blood run memorycheck.main --release --frozen` to check all 126 cases against the [supervisor](../../integration/supervision/interrupted_tasks.blood). Each starts with a fresh journal. The test varies the turn boundary and settles selected tasks in issue order. It must detect four faulty implementations. SQLite and PostgreSQL also run twelve interruption scenarios.
 
 ### Retry lineages
 

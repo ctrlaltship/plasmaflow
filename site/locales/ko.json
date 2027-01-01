@@ -3863,5 +3863,10 @@
   "The same check still reads 32 ancestor heads and the coordinator head. Cancelling the root reads its 130 records across five pages and blocks the child. These figures cover the in-memory ownership check alone.": "같은 검사를 수행하면 여전히 상위 실행 32개의 헤드와 조정자 헤드를 읽습니다. 루트 실행을 취소하면 루트의 레코드 130개를 5페이지에 걸쳐 읽고 하위 실행을 차단합니다. 이 수치는 메모리 내 소유권 검사만을 대상으로 합니다.",
   "Retained status": "보관한 상태",
   "Nine prefixes across two runs, worker handoff, cancellation, completion and missing or inconsistent heads": "두 실행에 걸친 접두부 9개, 워커 인계, 취소, 완료 및 헤드 누락 또는 불일치",
-  "The same rule applies if a [0]later task claim[/0] loses a race after an earlier send. The turn reports only its own unresolved tasks. Another worker’s claims and tasks already settled during the race do not count.": "앞선 전송을 마친 뒤 [0]후속 태스크 획득[/0] 경합에서 패한 경우에도 같은 규칙이 적용됩니다. 실행 구간은 해당 구간에서 획득한 미해결 태스크만 보고합니다. 다른 워커가 획득한 태스크나 경합 도중 이미 결과가 확정된 태스크는 집계하지 않습니다."
+  "The same rule applies if a [0]later task claim[/0] loses a race after an earlier send. The turn reports only its own unresolved tasks. Another worker’s claims and tasks already settled during the race do not count.": "앞선 전송을 마친 뒤 [0]후속 태스크 획득[/0] 경합에서 패한 경우에도 같은 규칙이 적용됩니다. 실행 구간은 해당 구간에서 획득한 미해결 태스크만 보고합니다. 다른 워커가 획득한 태스크나 경합 도중 이미 결과가 확정된 태스크는 집계하지 않습니다.",
+  "Task recovery notices": "작업 복구 알림",
+  "Three tasks, cancellation on either side of a claim, every settlement subset and eligible worker replacement": "작업 3개에 대해 작업 획득 전후의 취소, 처리 완료된 작업의 모든 조합과 허용된 워커 교체를 검증",
+  "If a turn sends A and claims B, another worker can settle B during cancellation. The supervisor still reports A. Only one call reached the provider.": "한 턴에서 A를 전송하고 B를 획득한 뒤 취소 도중에 다른 워커가 B를 처리할 수 있습니다. 슈퍼바이저는 여전히 A를 보고합니다. 제공자에게 도달한 호출은 한 번뿐입니다.",
+  "Run {0} to check all 126 cases against the [1]supervisor[/1]. Each starts with a fresh journal.": "{0} 명령을 실행하면 [1]슈퍼바이저[/1]를 대상으로 126개 사례를 모두 검증합니다. 각 사례는 빈 저널에서 시작합니다.",
+  "The test varies the turn boundary and settles selected tasks in issue order. It must detect four faulty implementations. SQLite and PostgreSQL also run twelve interruption scenarios.": "테스트는 턴이 바뀌는 시점을 달리하고 선택한 작업을 발급 순서대로 처리합니다. 결함이 있는 구현 네 가지를 모두 찾아내야 합니다. SQLite와 PostgreSQL에서는 중단 시나리오 12개도 실행합니다."
 }

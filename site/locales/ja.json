@@ -3863,5 +3863,10 @@
   "The same check still reads 32 ancestor heads and the coordinator head. Cancelling the root reads its 130 records across five pages and blocks the child. These figures cover the in-memory ownership check alone.": "現在も同じ検査で、祖先 32 件のヘッドとコーディネーターのヘッドを読み取ります。ルートをキャンセルすると、ルートのレコード 130 件を 5 ページにわたって読み取り、子の処理をブロックします。これらの数値はインメモリでの所有権検査だけを対象としています。",
   "Retained status": "保持した状態",
   "Nine prefixes across two runs, worker handoff, cancellation, completion and missing or inconsistent heads": "2 件の実行にまたがる接頭辞 9 通り、ワーカーの引き継ぎ、キャンセル、完了、ヘッドの欠落または不整合",
-  "The same rule applies if a [0]later task claim[/0] loses a race after an earlier send. The turn reports only its own unresolved tasks. Another worker’s claims and tasks already settled during the race do not count.": "送信後に[0]後続タスクの引き受け[/0]で競合に負けた場合にも、同じ規則が適用されます。処理サイクルが報告するのは、自身が引き受けた未解決のタスクだけです。別のワーカーが引き受けたタスクや、競合中に結果が確定したタスクは数えません。"
+  "The same rule applies if a [0]later task claim[/0] loses a race after an earlier send. The turn reports only its own unresolved tasks. Another worker’s claims and tasks already settled during the race do not count.": "送信後に[0]後続タスクの引き受け[/0]で競合に負けた場合にも、同じ規則が適用されます。処理サイクルが報告するのは、自身が引き受けた未解決のタスクだけです。別のワーカーが引き受けたタスクや、競合中に結果が確定したタスクは数えません。",
+  "Task recovery notices": "タスク復旧の通知",
+  "Three tasks, cancellation on either side of a claim, every settlement subset and eligible worker replacement": "3 件のタスクについて、取得前後のキャンセル、解決済みタスクの全組み合わせ、許可されたワーカーの交代を検証",
+  "If a turn sends A and claims B, another worker can settle B during cancellation. The supervisor still reports A. Only one call reached the provider.": "1 回のターンで A を送信して B を取得した後、キャンセル中に別のワーカーが B を解決することがあります。スーパーバイザーは引き続き A を報告します。プロバイダーに届いた呼び出しは 1 回だけです。",
+  "Run {0} to check all 126 cases against the [1]supervisor[/1]. Each starts with a fresh journal.": "{0} を実行すると、[1]スーパーバイザー[/1]で全 126 ケースを検証できます。各ケースは空のジャーナルから始まります。",
+  "The test varies the turn boundary and settles selected tasks in issue order. It must detect four faulty implementations. SQLite and PostgreSQL also run twelve interruption scenarios.": "テストではターンの区切りを変え、選択したタスクを発行順に解決します。4 種類の誤った実装をすべて検出する必要があります。SQLite と PostgreSQL ではさらに 12 通りの中断シナリオを実行します。"
 }
