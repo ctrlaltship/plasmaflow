@@ -1,0 +1,64 @@
+namespace boundaries
+
+priv fn successful(text: str) -> std.sys.Output {
+    .{ status: .Code { code: 0 }, stdout: text.clone(), stderr: "" }
+}
+
+priv fn fixture(name: str) -> PackageInfo {
+    .{ ok: true, name: name.clone(), source: .{ path: "app" }, deps: [], caps: [], allow_ffi: false }
+}
+
+priv fn reply(info: PackageInfo) -> std.sys.Output { successful(std.json.encode(info)) }
+
+test "every workspace and external manifest has one ordered compiler response" {
+    let rules: Vec<Rule> = [.{ name: "application", path: "app" }]
+    let leaves: Vec<str> = ["library"]
+    let app = reply(fixture("application"))
+    let library = fixture("library")
+    let digest = std.text.repeat("3e", 32)
+    library.source.hash = .Some("blake3:$digest")
+    let locked = reply(library)
+    let paths = manifest_paths(rules, leaves, [app.clone(), locked.clone()])?
+    assert module_owner("app/run", paths)? == "application"
+    assert module_owner(".blood/pkgs/$digest/parser", paths)? == "library"
+    assert (try manifest_paths(rules, leaves, [app.clone()])).is_err()
+    assert (try manifest_paths(rules, [], [app.clone(), locked.clone()])).is_err()
+    assert (try manifest_paths(rules, leaves, [locked.clone(), app.clone()])).is_err()
+    assert (try manifest_paths(rules, leaves, [app.clone(), app.clone()])).is_err()
+    library.name = "other"
+    assert (try manifest_paths([], ["library", "other"], [locked.clone(), reply(library)])).is_err()
+}
+
+test "a compiler failure rejects even a well formed response" {
+    let output = reply(fixture("sample"))
+    for status in [
+        std.sys.Exit.Code { code: 1 }, .Signal { number: 9 }, .Unknown,
+    ] {
+        output.status = status
+        assert (try package_info("sample", output)).is_err()
+    }
+    output.status = .Code { code: 0 }
+    output.timed_out = true
+    assert (try package_info("sample", output)).is_err()
+    let info = fixture("sample")
+    info.ok = false
+    assert (try package_info("sample", reply(info))).is_err()
+    assert (try package_info("sample", successful("{"))).is_err()
+}
+
+test "an external owner must have a canonical locked package directory" {
+    let info = fixture("external")
+    assert (try locked_path(info)).is_err()
+    let digest = std.text.repeat("a", 64)
+    for hash in [digest.clone(), "other:$digest", "blake3:short", "blake3:$digest/", "blake3:/${digest[1..]}"] {
+        info.source.hash = .Some(hash.clone())
+        assert (try locked_path(info)).is_err()
+    }
+}
+
+test "the compiler dependency report cannot omit any edge" {
+    let complete = successful(r#"{"deps_total":0,"deps":[]}"#)
+    assert complete_graph(complete)?.deps.is_empty()
+    let truncated = successful(r#"{"deps_total":1,"deps":[]}"#)
+    assert (try complete_graph(truncated)).is_err()
+}

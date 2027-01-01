@@ -1,0 +1,94 @@
+namespace boundaries
+
+// Only read-only package queries may overlap. The dependency map opens
+// the workspace store and runs once, after all manifests pass.
+priv const MANIFEST_WORKERS: u64 = 4
+priv const LOCK_PREFIX: str = "blake3:"
+priv const DIGEST_LENGTH: u64 = 64
+
+@derive(std.Json)
+priv struct Source {
+    priv path: str,
+    priv hash: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct PackageInfo {
+    priv ok: bool,
+    priv name: str,
+    priv source: Source,
+    priv deps: Vec<str>,
+    priv test_deps: Vec<str> = [],
+    priv caps: Vec<str>,
+    priv allow_ffi: bool,
+}
+
+priv fn check_manifest(rule: Rule, info: PackageInfo) fails { Violation } {
+    if info.source.path != rule.path || info.allow_ffi {
+        fail Violation { message: "Invalid source path or FFI grant for ${rule.name}" }
+    }
+    check_set(rule.name, "dependencies", rule.deps, info.deps)?
+    check_set(rule.name, "test dependencies", rule.test_deps, info.test_deps)?
+    check_set(rule.name, "capabilities", rule.caps, info.caps)?
+}
+
+priv fn describe(name: str) -> std.sys.Command {
+    compiler_command(["blood", "pkg", "info", name.clone(), "--json"])
+}
+
+priv fn package_info(name: str, output: std.sys.Output) -> PackageInfo fails { Violation } {
+    let info = response<PackageInfo>("blood pkg info $name", output)?
+    if !info.ok || info.name != name {
+        fail Violation { message: "Expected a successful package description for $name" }
+    }
+    move info
+}
+
+priv fn valid_lock(hash: str) -> bool {
+    if !hash.starts_with(LOCK_PREFIX) || hash.len() != LOCK_PREFIX.len() + DIGEST_LENGTH { return false }
+    for i in LOCK_PREFIX.len()..hash.len() {
+        let c = hash.byte(i)
+        if !std.text.is_ascii_digit(c) && (c < "a".byte(0) || c > "f".byte(0)) { return false }
+    }
+    true
+}
+
+priv fn locked_path(info: PackageInfo) -> str fails { Violation } {
+    if info.source.hash is .Some(hash) && valid_lock(hash) {
+        return ".blood/pkgs/${hash[LOCK_PREFIX.len()..]}"
+    }
+    fail Violation { message: "Expected a locked dependency for ${info.name}" }
+}
+
+priv fn manifest_paths(rules: Vec<Rule>, leaves: Vec<str>, outputs: Vec<std.sys.Output>)
+    -> Map<str, str> fails { Violation } {
+    if outputs.len() != rules.len() + leaves.len() {
+        fail Violation { message: "Package query count differs from the policy" }
+    }
+    let paths: Map<str, str> = Map.new()
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        check_manifest(rule, package_info(rule.name, outputs[i])?)?
+        paths.insert(rule.path.clone(), rule.name.clone())
+    }
+    for i in 0..leaves.len() {
+        let name = leaves[i]
+        let info = package_info(name, outputs[rules.len() + i])?
+        paths.insert(locked_path(info)?, name.clone())
+    }
+    if paths.len() != outputs.len() {
+        fail Violation { message: "Multiple packages claim the same module directory" }
+    }
+    move paths
+}
+
+priv fn owners(rules: Vec<Rule>, leaves: Vec<str>) -> Map<str, str> needs { std.sys.Process } fails { Violation } {
+    let commands: Vec<std.sys.Command> = Vec.with_capacity(rules.len() + leaves.len())
+    for rule in rules { commands.push(describe(rule.name)) }
+    for name in leaves { commands.push(describe(name)) }
+    // run_batch returns outputs in command order, even when children finish out of order.
+    let outputs = std.sys.run_batch(commands, MANIFEST_WORKERS) catch {
+        _ => fail Violation { message: "Could not run blood pkg info" },
+    }
+    manifest_paths(rules, leaves, outputs)?
+}
