@@ -21,7 +21,7 @@ priv fn lower(instruction: Instruction, signature: Signature, inputs: Vec<Argume
         .Signal { name, channel, branch } => .Signal { name: name.clone(), channel: channel.clone(), branch },
         .Until { name, at, next } => {
             let .Unsigned(instant) = resolve(at, inputs)? else { fail .BadInput }
-            if instant > std.i64.MAX.to_u64() { fail .Limit }
+            if !plasmaflow.store.valid_time_ms(instant) { fail .Limit }
             .Until { name: name.clone(), at: instant, next }
         },
         .Record { name, value, next } =>

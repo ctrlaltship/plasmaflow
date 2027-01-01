@@ -1,0 +1,23 @@
+namespace plasmaflow.testing
+
+/// Use the actual SDK callbacks so virtual time and a durable run enforce
+/// the same limit on an absolute instant and a delay relative to the clock.
+priv fn at_limit(absolute: bool, delay: u64) -> Summary fails { Error } {
+    let now = std.i64.MAX.to_u64() - 1
+    rehearse(
+        .{ start_ms: now },
+        { mut ctx =>
+            if absolute { try ctx.sleep_until("deadline", now + delay) }
+            else { try ctx.sleep("delay", .Milliseconds(delay)) }
+        },
+        { _name, _input => .Inconclusive },
+    )?
+}
+
+test "rehearsal accepts the last durable millisecond and rejects the next one" {
+    for absolute in [false, true] {
+        let result = at_limit(absolute, 1)?
+        assert result.status == .Complete && result.elapsed_ms == 1 && result.steps == 1
+        assert (try at_limit(absolute, 2)) is .Err(.Engine(.DeadlineOverflow))
+    }
+}

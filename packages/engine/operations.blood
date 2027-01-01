@@ -89,7 +89,7 @@ priv fn retry_or_wait(run: Run, target: plasmaflow.types.Fence, at: u64,
             reason => fail .Operation(reason),
         }
         let .Some(due) = deadline else { fail .InvalidStep }
-        if due > std.i64.MAX.to_u64() { fail .DeadlineOverflow }
+        if !plasmaflow.store.valid_time_ms(due) { fail .DeadlineOverflow }
         due_ms = due
     }
     if run.paused || retry_policy.is_some() {

@@ -43,7 +43,7 @@ pub fn validate(change: Change, create: bool) fails { Fault } {
     if base.run > limit || base.program > limit || base.revision >= limit
         || base.epoch > limit || change.command > limit { fail .OutOfRange }
     if change.replace_worker && base.epoch == limit { fail .OutOfRange }
-    if change.wake_at is .Some(at) && at > limit { fail .OutOfRange }
+    if change.wake_at is .Some(at) && !valid_time_ms(at) { fail .OutOfRange }
     if change.event.len() > MAX_EVENT_BYTES || change.event.contains("\0") { fail .InvalidData }
     if create && (base.revision != 0 || base.epoch != 0 || change.replace_worker) { fail .InvalidData }
 }

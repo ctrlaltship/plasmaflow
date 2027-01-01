@@ -124,6 +124,9 @@ pub fn Run.prepare(run: Run, base: plasmaflow.types.Fence, at: u64, move event: 
         let due = next_wake(run, change, distributed, deferral)
         availability(change.phase, owner, due, distributed && deferral.is_none())
     }
+    // Validate the actual journal field here so rehearsal and every
+    // persistent host refuse the same unrepresentable wake before commit.
+    if wake is .Some(due) && !plasmaflow.store.valid_time_ms(due) { fail .DeadlineOverflow }
     Update { base, target, change, wake, authority: owner, paused, distributed }
 }
 

@@ -2,6 +2,9 @@ namespace plasmaflow.store
 
 pub const MAX_DUE: u32 = 256
 
+/// All journals and queue cursors use the nonnegative range of SQL BIGINT.
+pub fn valid_time_ms(at_ms: u64) -> bool { at_ms <= std.i64.MAX.to_u64() }
+
 /// A scan observes work. Only a later commit against the fence may authorize it.
 @derive(Copy, Eq, std.Json)
 pub struct Due {
@@ -22,9 +25,9 @@ pub service Queue {
 
 pub fn validate_due(program: u64, now_ms: u64, limit: u32, cursor: Option<Due> = .None) fails { Fault } {
     let max = std.i64.MAX.to_u64()
-    if program > max || now_ms > max || limit == 0 || limit > MAX_DUE { fail .OutOfRange }
+    if program > max || !valid_time_ms(now_ms) || limit == 0 || limit > MAX_DUE { fail .OutOfRange }
     if cursor is .Some(row) {
-        if row.fence.program != program || row.at_ms > max || row.fence.run == 0 || row.fence.run > max {
+        if row.fence.program != program || !valid_time_ms(row.at_ms) || row.fence.run == 0 || row.fence.run > max {
             fail .OutOfRange
         }
     }
