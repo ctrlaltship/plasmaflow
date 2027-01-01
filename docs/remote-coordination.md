@@ -81,7 +81,7 @@ let driver = plasmaflow.dispatch.ChildDriver.new(.Some(1000))?
 let turn = driver.turn(now_ms, programs)?
 ```
 
-Supply trusted, nondecreasing Unix milliseconds in the signed 64-bit range and the same live registration snapshot used by `dispatch.Registered`. The driver caps scheduled wake-ups at the last representable instant. At that instant an idle driver can still receive explicit notifications. Each active turn refreshes the projection, expires due lock holders and waiters in one transition and services at most one intent. The bound counts decisions. Cold recovery folds the coordinator history and an observation may replay the child journal. The driver keeps its own projection for the life of the instance. It retains no connection or launch permission. The endpoint cache budget applies to the endpoint only.
+Supply trusted, nondecreasing Unix milliseconds in the signed 64-bit range and the same live registration snapshot used by `dispatch.Registered`. The driver caps scheduled wake-ups at the last representable instant. At that instant an idle driver can still receive explicit notifications. Each active turn refreshes the projection, expires due lock holders and waiters in one transition and services at most one intent. The bound counts decisions. Cold recovery folds the coordinator history. A fresh launch replays the parent and an observation may replay the child. The driver keeps its own projection for the life of the instance. It retains no connection or launch permission. The endpoint cache budget applies to the endpoint only.
 
 | `turn.next` | Host response |
 | --- | --- |
@@ -93,6 +93,8 @@ Supply trusted, nondecreasing Unix milliseconds in the signed 64-bit range and t
 Call `driver.notify()` after child completion, parent requests, grant changes or other external writes. It breaks a wait and preserves the exclusive run cursor. A denied or interrupted low-numbered row cannot keep the driver from considering the next run. After an interrupted pass the driver revisits the skipped prefix before parking. Call `driver.stop()` at shutdown. Cancellation remains a separate durable request. A new driver starts at the beginning and reconstructs its projection from the journal. Keep the instance alive between turns so that repeated low-numbered arrivals cannot starve later work.
 
 The driver accepts up to 256 program registrations. It does not retain them across turns. Only an owned child may launch. The host matches an eligible parent registration against its stored start, requires the full child grant for that parent run and checks an independently registered destination. Each worker and program pair for either program must be unique. A replacement registration cannot resolve an ambiguous pair. The check is independent of list order. Finite, detached and subject launches are outside this driver's admission policy.
+
+Before committing a new launch authorization, the driver reads the current parent journal. A cancelling or terminal parent leaves an unsent launch pending with `.Stale`. The parent worker must finish the closure turn to withdraw the child. An authorization already in `.Sending` can still reach the gateway. The coordinator must reconcile that start and propagate cancellation. Parent and coordinator writes are separate, so a cancellation concurrent with the driver’s read can still race authorization.
 
 | `turn.event` | Meaning |
 | --- | --- |

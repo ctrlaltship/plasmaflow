@@ -56,11 +56,9 @@ priv fn dispatch_child(mut coordinator: plasmaflow.coordination.Session, program
     if intent is .Launch(_) {
         let phase = child.phase
         let .Some(start) = coordinator.start_view(handle) else { fail .Corrupt }
-        let found = plasmaflow.durable.find_start(link.parent) catch {
-            error => fail plasmaflow.durable.public_error(error),
-        }
-        let .Some(parent) = found else { return .Denied { intent, reason: .Missing } }
-        if (try permits_child(programs, parent, start)) is .Err(reason) {
+        if (try authorize_launch(programs, link.parent, phase, start)) is .Err(reason) {
+            if reason == .Missing { return .Denied { intent, reason } }
+            if reason != .Denied && reason != .Conflict && reason != .Stale { fail reason }
             return refuse_launch(mut coordinator, handle, phase, now_ms, reason)?
         }
     }
@@ -73,4 +71,26 @@ priv fn dispatch_child(mut coordinator: plasmaflow.coordination.Session, program
         return .Refused { handle, reason }
     }
     .Serviced(intent)
+}
+
+/// Consult the live parent before authorizing an unsent start. A request
+/// already in flight must still settle, including during cancellation.
+priv fn authorize_launch(programs: Vec<Program>, parent: plasmaflow.api.Handle,
+    phase: plasmaflow.coordination.Phase, start: plasmaflow.api.Start)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    if phase == .Sending {
+        let found = plasmaflow.durable.find_start(parent) catch {
+            error => fail plasmaflow.durable.public_error(error),
+        }
+        let .Some(original) = found else { fail .Missing }
+        return permits_child(programs, original, start)?
+    }
+    let current = plasmaflow.durable.open(parent) catch {
+        error => fail plasmaflow.durable.public_error(error),
+    }
+    defer current.close()
+    match current.status() {
+        .Cancelling | .Cancelled | .Complete | .Failed => fail .Stale,
+        .Ready | .Executing | .Sleeping | .Waiting => permits_child(programs, current.start_request(), start)?,
+    }
 }

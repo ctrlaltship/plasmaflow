@@ -4,7 +4,7 @@ namespace remotecoordinationcheck
 priv enum Scenario {
     DirectHost, CachedHost, Closing, Withdraw, Cancel, Denied, Interrupt, Replacement, Expiry, Contention, LeaseLoss, TransferCut,
     InterruptedChild, LegacyChild, AdoptedChild, MissingParent, ChildCancelled, ChildReplaced, ChildConfirmed,
-    DriverAgents, DriverCut, DriverRefusal, DriverExpiry,
+    DriverAgents, DriverCut, DriverRefusal, DriverExpiry, DriverCancelled,
 }
 
 priv fn exercise(scenario: Scenario) fails { plasmaflow.api.Error, Failure } {
@@ -38,6 +38,7 @@ priv fn exercise(scenario: Scenario) fails { plasmaflow.api.Error, Failure } {
                     .DriverCut => interrupted_driver()?,
                     .DriverRefusal => refused_driver()?,
                     .DriverExpiry => deadline_driver()?,
+                    .DriverCancelled => cancelled_before_authorization()?,
                 }
             }
         }
