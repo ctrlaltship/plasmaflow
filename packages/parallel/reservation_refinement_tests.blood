@@ -1,0 +1,287 @@
+namespace plasmaflow.parallel
+
+priv const SHARED_DELIVERY: u64 = 79
+priv const LOCAL_WAIT: u64 = 5
+
+priv fn work_id(side: Recipient) -> u64 { if side == .Left { 10 } else { 20 } }
+
+priv fn race_id(side: Recipient) -> u64 { if side == .Left { 41 } else { 42 } }
+
+priv fn shared_race(side: Recipient) -> Event {
+    let task = Target.Started(work_id(side))
+    .Race { id: race_id(side), name: "shared", entries: [
+        .{ key: "work", target: task },
+        .{ key: "letter", target: .Wait(LOCAL_WAIT) },
+        .{ key: "backup", target: task },
+        .{ key: "reply", target: .Wait(LOCAL_WAIT) },
+    ] }
+}
+
+priv fn shared_input(input: Attempt) -> Event {
+    match input {
+        .Finish(.Left) => finish_read(work_id(.Left)),
+        .Finish(.Right) => failure(work_id(.Right)),
+        .Offer(side, body) => .Offer {
+            race: race_id(side), wait: LOCAL_WAIT, delivery: SHARED_DELIVERY,
+            outcome: .Value(if body == .Red { "1" } else { "2" }),
+        },
+        .Resolve(side) => .Resolve(race_id(side)),
+        .Cancel => .Cancel,
+    }
+}
+
+priv fn reservation_for(side: Recipient, action: WaitAction) -> Reservation {
+    .{ race: race_id(side), wait: LOCAL_WAIT, action }
+}
+
+priv fn expected_reservation(o: Orders) -> WaitAction {
+    if o.delivery == 0 { return if o.selection == .Open { .Register } else { .Withdraw } }
+    match o.selection {
+        .Open => .Hold(SHARED_DELIVERY),
+        .Delivery => .Consume(SHARED_DELIVERY),
+        _ => .Release(SHARED_DELIVERY),
+    }
+}
+
+priv fn delta(before: Competition, after: Competition) -> Change {
+    let change = Change {}
+    for side in [Recipient.Left, Recipient.Right] {
+        let o = assigned(after, side)
+        if after.cancelled && !before.cancelled && o.task == 0 {
+            change.stopping.push(work_id(side))
+        }
+        let action = expected_reservation(o)
+        if action != expected_reservation(assigned(before, side)) {
+            change.waits.push(reservation_for(side, action))
+        }
+    }
+    move change
+}
+
+priv fn selected(board: Board, side: Recipient) -> Selection fails { Error } {
+    let race = race_id(side)
+    let id = work_id(side)
+    match try board.winner(race) {
+        .Ok(.None) => .Open,
+        .Err(.ClosedRace) => .Cancelled,
+        .Ok(.Some(winner)) => {
+            if winner.target == .Started(id) && winner.key == "work"
+                && board.settle(id)? == .Some(winner.completion) { return .Task }
+            if winner.target == .Wait(LOCAL_WAIT) && winner.key == "letter"
+                && board.wait_result(race, LOCAL_WAIT)? == .Some(winner.completion) { return .Delivery }
+            .Invalid
+        },
+        _ => .Invalid,
+    }
+}
+
+priv fn read_order(board: Board, side: Recipient, mut state: Competition) fails { Error } {
+    let race = race_id(side)
+    let id = work_id(side)
+    let o = Orders { selection: selected(board, side)? }
+    if board.settle(id)? is .Some(done) {
+        let outcome: Outcome = if side == .Left { .Value("10") }
+            else { .Failed { reason: "refused", partial: .Some("20") } }
+        if done.outcome != outcome || board.pending(id).is_some() { fail .OutcomeConflict }
+        o.task = done.ordinal
+    } else {
+        let .Some(task) = board.pending(id) else { fail .UnknownTask }
+        if task.stopping != state.cancelled || task.uncertain { fail .MissingStop }
+    }
+    if board.wait_result(race, LOCAL_WAIT)? is .Some(result) {
+        o.delivery = result.ordinal
+        let body: Payload = match result.outcome {
+            .Value("1") => .Red,
+            .Value("2") => .Blue,
+            _ => fail .DeliveryConflict,
+        }
+        if state.body.is_some() && state.body != .Some(body) { fail .DeliveryConflict }
+        state.body = .Some(body)
+    }
+    let action = board.reservation(race, LOCAL_WAIT)?
+    if action != expected_reservation(o) { fail .DeliveryConflict }
+    if action is .Hold(_) { state.token = .Held(side) }
+    if action is .Consume(_) { state.token = .Spent }
+    replace_orders(mut state, side, o)
+}
+
+priv fn inspect_pair(board: Board) -> Competition fails { Error } {
+    let state = Competition { cancelled: board.cancelled() }
+    read_order(board, .Left, mut state)?
+    read_order(board, .Right, mut state)?
+    let pending = state.left.task == 0 || state.right.task == 0
+    let open = state.left.selection == .Open || state.right.selection == .Open
+    if board.drained() != (!pending && !open) { fail .NotReady }
+    if board.completed() != observations(state) { fail .OutcomeConflict }
+    state
+}
+
+@derive(Copy, Eq)
+priv enum ReservationFault { None, ReuseSpent, ChangeBody, LoseHold, DropAlias, LastAlias, OmitRelease }
+
+priv struct Transaction {
+    priv refusal: Option<Error> = .None,
+    priv change: Change = .{},
+    priv consistent: bool = false,
+}
+
+priv struct PairOwner {
+    priv initial: Board,
+    priv board: Board,
+    priv fault: ReservationFault,
+    priv transaction: Transaction = .{},
+}
+
+impl verify.Snapshot<Board> for PairOwner {
+    fn save(sut: Self) -> Board { sut.board.clone() }
+
+    fn restore(mut sut: Self, move saved: Board) {
+        sut.board = move saved
+        sut.transaction = Transaction {}
+    }
+}
+
+// Delete just one ownership record in the mutated implementation. A second
+// race can then consume a spent delivery or reuse a released ID with new data.
+priv fn corrupt_owner(mut board: Board, fault: ReservationFault, input: Attempt) {
+    let .Offer(side, _) = input else { return }
+    let .Some(claim) = board.deliveries.lookup(SHARED_DELIVERY) else { return }
+    if (try board.reservation(race_id(side), LOCAL_WAIT)) != .Ok(.Register) { return }
+    let prior = board.races[claim.race].waits[claim.slot].action
+    if (fault == .ReuseSpent && prior is .Consume(_)) || (fault == .ChangeBody && prior is .Release(_)) {
+        let _ = board.deliveries.remove(SHARED_DELIVERY)
+    }
+}
+
+// Apply and restore extend the same concrete prefix independently. Equality
+// includes private indexes. Checking this on every edge covers repeated cuts.
+priv fn extend(mut board: Board, move event: Event, fault: ReservationFault) -> Transaction {
+    let recovered = board.clone()
+    let preflight = try board.validate(event)
+    let applied = try board.apply(event.clone())
+    match move applied {
+        .Err(reason) => {
+            let unchanged = recovered == board && preflight == .Err(reason)
+            let rebuilt = try recovered.restore(move event)
+            Transaction {
+                refusal: .Some(reason),
+                consistent: unchanged && rebuilt == .Err(reason) && recovered == board,
+            }
+        },
+        .Ok(change) => {
+            let omit = fault == .LoseHold && event is .Offer { .. }
+            if !omit && (try recovered.restore(move event)).is_err() { return Transaction {} }
+            Transaction { change, consistent: preflight.is_ok() && recovered == board }
+        },
+    }
+}
+
+priv fn corrupt_decision(mut sut: PairOwner, input: Attempt) fails { verify.Refused } {
+    if sut.fault == .LastAlias && input is .Resolve(side) {
+        let index = race_index(sut.board, race_id(side)) catch { _ => fail verify.Refused {} }
+        if sut.board.races[index].decision is .Won(position) && position < 2 {
+            sut.board.races[index].decision = .Won(position + 2)
+        }
+    }
+    if sut.fault == .OmitRelease && input == .Cancel && sut.transaction.change.waits.len() == 2
+        && sut.transaction.change.waits[1].action is .Release(_) {
+        let _ = sut.transaction.change.waits.pop() catch { _ => fail verify.Refused {} }
+    }
+}
+
+impl verify.Sut<Competition, Attempt> for PairOwner {
+    fn reset(mut sut: Self) {
+        sut.board = sut.initial.clone()
+        sut.transaction = Transaction {}
+    }
+
+    fn apply(mut sut: Self, input: Attempt) fails { verify.Refused } {
+        if sut.fault != .None { corrupt_owner(mut sut.board, sut.fault, input) }
+        sut.transaction = extend(mut sut.board, shared_input(input), sut.fault)
+        if sut.fault != .None { corrupt_decision(mut sut, input)? }
+    }
+
+    fn observe(sut: Self) -> Competition {
+        let .Ok(state) = try inspect_pair(sut.board) else {
+            return Competition { left: .{ selection: .Invalid } }
+        }
+        state
+    }
+}
+
+priv fn joined(sut: PairOwner) -> bool fails { Error } {
+    let left = work_id(.Left)
+    let right = work_id(.Right)
+    let rows = if sut.fault == .DropAlias { sut.board.join([right, left])? }
+        else { sut.board.join([right, left, right])? }
+    let .Some(a) = sut.board.settle(left)? else { return rows.is_none() }
+    let .Some(b) = sut.board.settle(right)? else { return rows.is_none() }
+    let .Some(answers) = rows else { return false }
+    answers.len() == 3 && answers[0] == b && answers[1] == a && answers[2] == b
+}
+
+priv fn transaction_matches(before: Competition, input: Attempt, sut: PairOwner) -> bool {
+    if !sut.transaction.consistent { return false }
+    match try advance(before, input) {
+        .Err(reason) => sut.transaction.refusal == .Some(reason) && sut.transaction.change == Change {},
+        .Ok(after) => sut.transaction.refusal.is_none() && sut.transaction.change == delta(before, after)
+            && (try joined(sut)) == .Ok(true),
+    }
+}
+
+priv fn prepare_pair() -> Board needs { std.test.Asserts } {
+    let board = Board.new(.{})
+    for side in [Recipient.Left, Recipient.Right] {
+        let started = extend(mut board, start(work_id(side)), .None)
+        assert started.consistent && started.refusal.is_none()
+        assert started.change == Change { started: [work_id(side)] }
+        let registered = extend(mut board, shared_race(side), .None)
+        assert registered.consistent && registered.refusal.is_none()
+        assert registered.change == Change { waits: [reservation_for(side, .Register)] }
+    }
+    move board
+}
+
+priv fn prove_pair(fault: ReservationFault) -> verify.Proof<Attempt> needs { std.test.Asserts } {
+    let spec = verify.spec<SharedDelivery, Competition, Attempt>(SharedDelivery {})
+    let found = spec.try_explore(.{ name: "reservations", deadlock: true })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 410, edges: 3690, depth: 8, .. } }
+    let sut = PairOwner { board: Board.new(.{}), initial: prepare_pair(), fault }
+    spec.try_refine_out(
+        found.space, mut sut, .{ name: "shared-delivery" },
+        { state => state },
+        { state, action, owner => transaction_matches(state, action, owner) },
+    )
+}
+
+test "two aliased races conserve one delivery and preserve ordered joins across cancellation and recovery" {
+    let proof = prove_pair(.None)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 506, edges: 4554, depth: 7, .. } }
+}
+
+test "a consumed delivery cannot be reassigned to the other race" {
+    verify.breaks("spent", prove_pair(.ReuseSpent), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "a released delivery cannot be reassigned with a different body" {
+    verify.breaks("body", prove_pair(.ChangeBody), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "a restored race cannot omit its committed hold" {
+    verify.breaks("restore", prove_pair(.LoseHold), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "an aliased join must retain every handle including a repeated failure" {
+    verify.breaks("join", prove_pair(.DropAlias), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "an equal-ordinal alias cannot replace the original winner key" {
+    verify.breaks("alias", prove_pair(.LastAlias), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "cancelling both races cannot lose a release for the same local wait ID" {
+    verify.breaks("cancel", prove_pair(.OmitRelease), kind: .Some(.ConformOutput)).assert_caught()
+}

@@ -1,0 +1,150 @@
+namespace plasmaflow.parallel
+
+// Two open races each name a different started task and a wait. Each target
+// appears twice. The wait ID is local to the race, the delivery ID is not.
+@derive(Copy, Eq, Hash, Show)
+priv enum Recipient { Left, Right }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Payload { Red, Blue }
+
+@derive(Copy, Eq, Hash)
+priv enum Token { Free, Held(Recipient), Spent }
+
+@derive(Copy, Eq, Hash)
+priv enum Selection { Open, Task, Delivery, Cancelled, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv struct Orders {
+    priv task: u64 = 0,
+    priv delivery: u64 = 0,
+    priv selection: Selection = .Open,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Competition {
+    priv left: Orders = .{},
+    priv right: Orders = .{},
+    priv token: Token = .Free,
+    priv body: Option<Payload> = .None,
+    priv cancelled: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Attempt { Finish(Recipient), Offer(Recipient, Payload), Resolve(Recipient), Cancel }
+
+priv fn assigned(s: Competition, side: Recipient) -> Orders {
+    if side == .Left { s.left } else { s.right }
+}
+
+priv fn replace_orders(mut s: Competition, side: Recipient, o: Orders) {
+    if side == .Left { s.left = o } else { s.right = o }
+}
+
+priv fn first(o: Orders) -> Selection {
+    if o.task != 0 && (o.delivery == 0 || o.task < o.delivery) { return .Task }
+    if o.delivery != 0 { return .Delivery }
+    .Open
+}
+
+priv fn observations(s: Competition) -> u64 {
+    let count: u64 = 0
+    if s.left.task > 0 { count += 1 }
+    if s.left.delivery > 0 { count += 1 }
+    if s.right.task > 0 { count += 1 }
+    if s.right.delivery > 0 { count += 1 }
+    count
+}
+
+// A single token, independent of the production delivery and wait indexes.
+// Releasing it restores availability while preserving the original body.
+priv fn advance(s: Competition, input: Attempt) -> Competition fails { Error } {
+    let next = s
+    match input {
+        .Finish(side) => {
+            let o = assigned(s, side)
+            if o.task == 0 {
+                replace_orders(mut next, side, .{ task: observations(s) + 1, ..o })
+            }
+        },
+        .Offer(side, body) => {
+            let o = assigned(s, side)
+            if o.selection != .Open { fail .ClosedRace }
+            if s.token != .Free && s.token != .Held(side) { fail .DeliveryConflict }
+            if s.body.is_some() && s.body != .Some(body) { fail .DeliveryConflict }
+            if o.delivery == 0 {
+                next.body = .Some(body)
+                next.token = .Held(side)
+                replace_orders(mut next, side, .{ delivery: observations(s) + 1, ..o })
+            }
+        },
+        .Resolve(side) => {
+            let o = assigned(s, side)
+            if o.selection == .Cancelled { fail .ClosedRace }
+            if o.selection != .Open { return s }
+            let selection = first(o)
+            if selection == .Open { fail .NotReady }
+            replace_orders(mut next, side, .{ selection, ..o })
+            if s.token == .Held(side) {
+                next.token = if selection == .Delivery { .Spent } else { .Free }
+            }
+        },
+        .Cancel => {
+            next.cancelled = true
+            if next.left.selection == .Open { next.left.selection = .Cancelled }
+            if next.right.selection == .Open { next.right.selection = .Cancelled }
+            if s.token != .Spent { next.token = .Free }
+        },
+    }
+    next
+}
+
+priv fn conserved(s: Competition) -> bool {
+    let owner = Token.Free
+    let delivered = false
+    for side in [Recipient.Left, Recipient.Right] {
+        let o = assigned(s, side)
+        if o.selection == .Open && s.cancelled { return false }
+        if o.selection is .Task | .Delivery && o.selection != first(o) { return false }
+        if o.delivery == 0 { continue }
+        delivered = true
+        if o.selection == .Task || o.selection == .Cancelled { continue }
+        if owner != .Free { return false }
+        owner = if o.selection == .Open { .Held(side) } else { .Spent }
+    }
+    owner == s.token && delivered == s.body.is_some()
+}
+
+@derive(Copy)
+priv struct SharedDelivery {}
+
+impl verify.Named<Attempt> for SharedDelivery {
+    fn action_name(_m: Self, input: Attempt) -> str { std.text.show(input) }
+}
+
+impl verify.Model<Competition, Attempt> for SharedDelivery {
+    fn init(_m: Self, mut out: Vec<Competition>) { out.push(Competition {}) }
+
+    fn actions(_m: Self, _s: Competition, mut out: Vec<Attempt>) {
+        for side in [Recipient.Left, Recipient.Right] {
+            out.push(.Finish(side))
+            out.push(.Offer(side, .Red))
+            out.push(.Offer(side, .Blue))
+            out.push(.Resolve(side))
+        }
+        out.push(.Cancel)
+    }
+
+    // Refusals are explicit self-loops. The output check requires their exact
+    // errors and the entire concrete owner must remain unchanged.
+    fn step(_m: Self, s: Competition, input: Attempt) -> Option<Competition> {
+        let .Ok(after) = try advance(s, input) else { return .Some(s) }
+        .Some(after)
+    }
+
+    fn check(_m: Self, s: Competition, mut broken: Vec<verify.FailureId>) {
+        if !conserved(s) {
+            broken.push(verify.FailureId.invariant("reservations", .Custom("ownership-or-order")))
+        }
+    }
+}
