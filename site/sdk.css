@@ -1,0 +1,42 @@
+.lesson, .api-group {
+  display: grid;
+  grid-template-columns: minmax(0, .86fr) minmax(0, 1.65fr);
+  gap: 7%;
+  align-items: start;
+  padding-block: clamp(3rem, 5.9vw, 5.5rem);
+}
+.lesson + .lesson, .api, .api-group { border-top: 1px solid var(--rule) }
+.lesson .snippet pre, .api pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .865rem; line-height: 1.83 }
+.lesson .eyebrow { margin-bottom: 1.35rem }
+.lesson .explanation p { margin-block: 1.45rem; line-height: 1.78 }
+.delivery { font-family: var(--monospace) }
+.api { padding-top: clamp(3rem, 6vw, 5rem) }
+.api > div { display: flex; justify-content: space-between; gap: 1rem; align-items: center; flex-wrap: wrap }
+.api .prose { margin-bottom: 2.4rem; max-width: 62ch }
+.api label { max-width: 100% }
+.api input { width: min(20rem, 100%); background: white; font: inherit; color: var(--ink); min-height: 3rem; min-width: 0; border: 1px solid #d6d4d7; border-radius: .62rem; padding-inline: 1rem }
+.api input::placeholder { color: var(--muted); opacity: 1 }
+.api .no-results button { margin-top: 1.2rem }
+.api-group { padding-block: 2.95rem }
+.api-group h3 { font: 520 1.38rem/1.26 system-ui, sans-serif; letter-spacing: -.025em }
+.api-group p { font-size: 1rem; color: var(--body); line-height: 1.7; margin-block: .85rem 1.15rem }
+.api-group .more { font-size: .96rem }
+.api details { border-bottom: 1px solid var(--rule) }
+.api details:last-child { border-bottom: 0 }
+.api summary { padding: .93rem 0; cursor: pointer; list-style: none }
+.api summary code { font-size: .935rem }
+.api summary::after { content: '+'; float: right; color: var(--rose); font-size: 1.2rem }
+.api details[open] summary::after { content: '−' }
+.api summary:hover { color: var(--rose) }
+.api .snippet { margin-bottom: 1.3rem }
+@media (max-width: 62rem) {
+  .lesson { grid-template-columns: minmax(0, 1fr); gap: 2rem }
+  .lesson .explanation { max-width: 64ch }
+  .api-group { gap: 5%; grid-template-columns: 35% minmax(0, 1fr) }
+}
+@media (max-width: 47rem) {
+  .lesson .snippet pre, .api pre { font-size: .8rem }
+  .api-group { grid-template-columns: minmax(0, 1fr); gap: 1.2rem }
+  .api > div { display: block }
+  .api input { margin-top: 1.25rem }
+}

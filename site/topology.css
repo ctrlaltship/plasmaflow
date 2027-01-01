@@ -1,0 +1,126 @@
+.architecture-split { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); align-items: start; gap: 6% }
+.topology {
+  container-type: inline-size;
+  background: var(--surface, white);
+  color: var(--ink);
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: 1rem;
+  font-size: 1rem;
+}
+.diagram-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+  border-bottom: 1px solid var(--rule);
+  padding: .95rem 1.35rem;
+}
+.diagram-toolbar strong { font-weight: 530; letter-spacing: -.02em }
+.diagram-toolbar fieldset { display: flex; padding: .21rem; background: var(--secondary); border-radius: .55rem; min-width: 0 }
+.diagram-toolbar label { position: relative; flex: 1 1 auto }
+.diagram-toolbar input { position: absolute; width: 1px; opacity: 0 }
+.diagram-toolbar span { display: block; font-size: .88rem; font-weight: 510; color: var(--body); padding: .36rem .87rem; border-radius: .4rem; cursor: pointer; text-align: center }
+.diagram-toolbar input:checked + span { background: var(--surface, white); color: var(--ink); box-shadow: 0 0 0 1px var(--rule), 0 2px 3px #201c2807 }
+.diagram-toolbar input:focus-visible + span { outline: 2px solid var(--rose) }
+.topology:has([value="embedded"]:checked) .service, .topology:has([value="service"]:checked) .embedded { display: none }
+.handoffs { margin: .95rem 0 1.85rem }
+.handoffs li { display: grid; grid-template-columns: 2.55rem 1fr; align-items: baseline; padding-block: 1.6rem }
+.handoffs li + li { border-top: 1px solid var(--rule) }
+.handoffs h3 { font-weight: 540; font-size: 1.16rem; letter-spacing: -.02em }
+.handoffs li:target h3 { color: var(--rose) }
+.handoffs p { margin-top: .48rem; font-size: 1.015rem; color: var(--body); line-height: 1.72; text-wrap: pretty }
+.process-map { padding: clamp(1.3rem, 4.3cqw, 2.25rem); background: radial-gradient(var(--rule) .72px, transparent .94px) center / 1rem 1rem }
+.control-plane, .internal-pair { display: grid; grid-template-columns: 1fr 8% 1fr 8% 1fr; align-items: center }
+.topology a.process {
+  display: flex; padding: 1.13rem .5rem; flex-direction: column; align-items: center;
+  justify-content: center; gap: .36rem; height: 100%; text-align: center;
+  border: 1px solid var(--control); border-radius: .72rem;
+  color: var(--ink); background: var(--surface); line-height: 1.4; text-decoration: none;
+  min-height: 6.4rem; overflow-wrap: anywhere;
+}
+.topology .process strong { font-size: 1.055rem; font-weight: 560; letter-spacing: -.025em }
+.process > span { color: var(--body); font-size: .887rem }
+.topology a.coordinator { border-color: var(--rose); background: var(--blush) }
+.topology a.process:hover, .topology a.process:hover strong { color: var(--rose); border-color: var(--rose) }
+.two-way { margin: 0 .4rem; position: relative; height: 1px; background: var(--muted) }
+.two-way::before, .two-way::after { content: ''; position: absolute; width: .32rem; height: .32rem; top: 50%; border: solid var(--muted); border-width: 0 1px 1px 0 }
+.two-way::before { left: 0; transform: translateY(-50%) rotate(135deg) }
+.two-way::after { right: 0; transform: translateY(-50%) rotate(-45deg) }
+.traffic { display: grid; grid-template-columns: 1fr 1fr; width: 100%; position: relative; align-items: center; min-height: 5rem }
+.traffic::before { position: absolute; content: ''; left: 50%; width: 1px; background: var(--rose); height: 100% }
+.traffic span { color: var(--body); font: 475 .865rem/1.48 system-ui,sans-serif; text-wrap: balance; padding: .8rem 1.15rem }
+.traffic span:first-child { text-align: end }
+.traffic b { color: var(--rose); font-size: 1.12em; font-weight: 500; margin-right: .18rem }
+.runner-pair { display: grid; grid-template-columns: 1fr 1fr; width: 87%; gap: 12%; margin-inline: auto; position: relative; padding-top: 1.55rem }
+.runner-pair::before { content: ''; position: absolute; width: 56%; left: 22%; border: 1px solid var(--rose); top: 0; height: 1.55rem; border-bottom: 0; border-radius: .52rem .52rem 0 0 }
+.runner-pair a::before { content: ''; width: .47rem; height: .47rem; border-radius: 50%; background: var(--track) }
+.service:has([name=transfer][value="1"]:checked) .runner-a::before,
+.service:has([name=transfer][value="3"]:checked) .runner-b::before { background: var(--rose); box-shadow: 0 0 0 .24rem var(--blush) }
+.service:has([name=transfer]:is([value="2"],[value="3"],[value="4"]):checked) .runner-a { border-style: dashed; background: var(--secondary) }
+.topology .frame { display: none }
+.service:has([name=transfer][value="0"]:checked) .f0,
+.service:has([name=transfer][value="1"]:checked) .f1,
+.service:has([name=transfer][value="2"]:checked) .f2,
+.service:has([name=transfer][value="3"]:checked) .f3,
+.service:has([name=transfer][value="4"]:checked) .f4 { display: inline }
+.transfer { border-top: 1px solid var(--rule); padding: 1.25rem 1.55rem 1.5rem }
+.transfer fieldset { display: flex; justify-content: space-between; gap: .32rem; margin-bottom: 1rem; min-width: 0 }
+.transfer label { display: inline-flex; cursor: pointer; min-width: 0 }
+.transfer input { position: absolute; opacity: 0; width: 1px }
+.transfer label span { color: var(--body); display: inline-flex; align-items: center; gap: .48rem; padding: .53rem .3rem; font-size: .88rem; font-weight: 505 }
+.transfer label span b { display: grid; place-items: center; border: 1px solid var(--control); border-radius: 50%; width: 1.35rem; height: 1.35rem; font: .78rem var(--monospace) }
+.transfer label input:checked + span { color: var(--rose) }
+.transfer label input:checked + span b { background: var(--rose); color: var(--surface); border-color: var(--rose) }
+.transfer input:focus-visible + span { outline: 2px solid var(--rose) }
+.topology .transfer p { font: 1rem/1.64 system-ui,sans-serif; color: var(--body); margin: 0; text-wrap: pretty; min-height: 4.9em }
+.transfer .more { margin-top: .9rem }
+.in-process { padding: 1rem 1.6rem 1.7rem; border-radius: .76rem; border: 1px dashed var(--track); background: var(--paper); text-align: center }
+.in-process > strong { display: block; font-size: .97rem; font-weight: 520; margin-bottom: 1rem }
+.internal-pair { grid-template-columns: 1fr 12% 1fr }
+.local-wire { display: block; margin-inline: auto; width: 1px; height: 2rem; background: var(--rose) }
+.embedded .database { width: 62%; margin-inline: auto }
+.roles { padding-top: 1.2rem }
+.roles h2 { font-size: clamp(1.4rem, 2.05vw, 1.73rem); letter-spacing: -.03em; text-wrap: balance; line-height: 1.21 }
+.roles p { color: var(--body); line-height: 1.75; margin-block: .82rem 2.12rem; font-size: 1.05rem; text-wrap: pretty }
+.responsibilities { display: grid; grid-template-columns: 39% minmax(0,1fr); gap: 10%; margin-top: 5.5rem; padding-top: 4rem; border-top: 1px solid var(--rule) }
+.responsibilities .handoffs { margin: 0 }
+.responsibilities .handoffs li:first-child { padding-top: .25rem }
+@container (width < 36rem) {
+  .process-map { padding: 1.5rem .85rem }
+  .diagram-toolbar { padding-inline: .9rem }
+  .transfer { padding: 1rem .9rem }
+  .transfer label span { flex-direction: column; font-size: .81rem; text-align: center; overflow-wrap: anywhere }
+  .topology .process strong { font-size: .91rem }
+  .topology a.process { padding: .76rem .26rem }
+  .topology .process > span { font-size: .79rem }
+  .control-plane { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 1rem }
+  .control-plane .caller, .control-plane .database { grid-row: 1; position: relative }
+  .control-plane .caller::after, .control-plane .database::after { content: ''; position: absolute; top: 100%; width: 1px; height: 1rem; background: var(--muted) }
+  .control-plane .coordinator { grid-area: 2 / 1 / 3 / -1; margin-inline: 8%; min-height: 4.4rem }
+  .control-plane .two-way { display: none }
+  .traffic span { padding-inline: .75rem; font-size: .8rem }
+  .runner-pair { width: 100% }
+  .in-process { padding-inline: .75rem }
+  .topology .transfer p { min-height: 6.5rem }
+}
+@container (width < 24rem) {
+  .diagram-toolbar { flex-direction: column; align-items: flex-start }
+  .diagram-toolbar fieldset { width: 100% }
+  .diagram-toolbar label { flex: 1 }
+  .diagram-toolbar span { padding-inline: .42rem }
+  .transfer label span { font-size: .76rem; padding-inline: 0 }
+}
+@media (max-width: 62rem) {
+  .architecture-split, .responsibilities { grid-template-columns: minmax(0, 1fr); gap: 3rem }
+  .roles { max-width: 64ch; padding-top: .3rem }
+}
+
+.topology .database small { display: block; font-size: .79rem; color: var(--body); line-height: 1.45; margin-bottom: .12rem }
+.topology .journal-guide { margin: 0; border-top: 1px solid var(--rule); padding: 1.2rem 1.55rem; font-size: .96rem; line-height: 1.64; color: var(--body); max-width: none; text-wrap: pretty }
+.journal-guide a { color: var(--rose); text-decoration: underline; text-underline-offset: .15em }
+@container (width < 24rem) {
+  .topology .database small { font-size: .72rem }
+  .topology .journal-guide { padding: 1rem; font-size: .92rem }
+}

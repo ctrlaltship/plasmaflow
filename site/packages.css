@@ -1,0 +1,57 @@
+.filters { display: grid; gap: .9rem; grid-template-columns: 1fr minmax(12rem, 22rem) 8rem; align-items: center }
+.filters input { background: white; font: inherit; color: var(--ink); min-height: 3.3rem; width: 100%; min-width: 0; border: 1px solid #d6d4d7; border-radius: .62rem; padding-inline: 1rem; letter-spacing: -.01em }
+.filters label { display: block; min-width: 0 }
+.filters .find { position: relative }
+.filters .find svg { position: absolute; top: 50%; left: 1rem; transform: translateY(-50%); color: var(--muted) }
+.filters input { padding-left: 3rem }
+.filters input::placeholder { color: var(--muted); opacity: 1 }
+.filters output { font: .9rem var(--monospace); color: var(--muted); text-align: right }
+.search-help { margin-top: .98rem; line-height: 1.65; color: var(--body); font-size: .94rem }
+.search-help small, .external small { font: .73rem var(--monospace); color: var(--rose); background: var(--blush); border-radius: .3rem; padding: .18rem .3rem }
+.package-group { margin-top: 3.5rem }
+.package-group h2, .empty-search h2 { font-size: clamp(1.55rem, 2.25vw, 2.05rem); padding-bottom: 1.4rem }
+.package-group h2 span { vertical-align: middle; font: .92rem var(--monospace); color: var(--muted); margin-left: .3rem }
+.package { border-top: 1px solid var(--rule) }
+.package:last-child { border-bottom: 1px solid var(--rule) }
+.package[open] { background: white; box-shadow: -1.2rem 0 white, 1.2rem 0 white }
+.package summary, .package-detail { display: grid; gap: 1.55rem; grid-template-columns: 25% 1fr 4rem 1.2rem; align-items: center; list-style: none }
+.package summary { cursor: pointer; min-height: 4.6rem; padding: 1rem .2rem; font-size: .98rem; color: var(--body); line-height: 1.55 }
+.package summary code { color: var(--ink); font-size: .937rem; letter-spacing: -.025em; overflow-wrap: anywhere }
+.package summary:hover code, .package[open] summary code, .package summary:hover .expand { color: var(--rose) }
+.package .expand { display: grid; place-items: center; width: 1rem; height: 1rem }
+.expand::before, .expand::after { content: ''; grid-area: 1/1; width: .86rem; height: 1.5px; background: currentColor }
+.expand::after { transform: rotate(90deg) }
+.package[open] .expand::after { display: none }
+.dep-count { color: var(--muted); text-align: right; white-space: nowrap; font: .81rem var(--monospace) }
+.package-detail { padding: .65rem .2rem 1.5rem; align-items: start; font-size: .9rem; color: var(--body) }
+.package-detail > div code { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere }
+.package-detail .more { margin-top: 1.4rem }
+.package dl { grid-column: 2/-1; margin: 0 }
+.package dl div { display: grid; grid-template-columns: 8.7rem 1fr; gap: .55rem; align-items: baseline; padding-block: .52rem }
+.package dl div:first-child { padding-top: 0 }
+.package dt { color: var(--ink); font-weight: 510 }
+.package dd { margin: 0; display: flex; flex-wrap: wrap; gap: .45rem }
+.package dd code, .edge { font: .81rem var(--monospace); background: #f5f4f4; padding: .36rem .46rem; border-radius: .3rem; overflow-wrap: anywhere }
+.edge:hover:not(.external) { background: var(--blush) }
+.external { background: none; padding-inline: .16rem }
+.no-edges { color: var(--muted) }
+.empty-search { padding-block: 4rem }
+@media (max-width: 62rem) {
+  .package summary, .package-detail { grid-template-columns: 31% 1fr 3.6rem 1.2rem; gap: 1rem }
+  .filters { grid-template-columns: 1fr minmax(12rem, 16rem) 7rem }
+  .package dl div { grid-template-columns: 7rem 1fr }
+}
+@media (max-width: 47rem) {
+  .filters { grid-template-columns: minmax(0, 1fr) auto; gap: .7rem }
+  .find { grid-column: 1/-1 }
+  .filters input { padding-left: 2.6rem; padding-right: .55rem }
+  .filters .find svg { left: .72rem }
+  .filters output { font-size: .8rem }
+  .package summary { grid-template-columns: minmax(0, 1fr) auto 1rem; gap: .5rem .85rem; padding-block: 1.25rem }
+  .package summary code { font-size: .903rem }
+  .package summary span:nth-child(2) { grid-row: 2; grid-column: 1/-1; font-size: .95rem }
+  .package-detail { display: block }
+  .package dl { margin-top: 1.35rem }
+  .package dl div { grid-template-columns: 1fr }
+  .package-group { margin-top: 2.4rem }
+}

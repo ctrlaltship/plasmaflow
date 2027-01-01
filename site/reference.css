@@ -1,0 +1,34 @@
+.page-lead { max-width: 53rem; padding: clamp(2.6rem, 5.2vw, 4.9rem) 0 clamp(2.3rem, 4.2vw, 3.9rem) }
+.page-lead h1 { font-size: clamp(2.6rem, 5vw, 4.4rem); text-wrap: balance }
+.eyebrow { color: var(--rose); margin-bottom: 1.15rem; font: 520 .86rem var(--monospace); letter-spacing: -.025em }
+.standfirst { max-width: 39em; color: var(--body); font-size: clamp(1.05rem, 1.43vw, 1.175rem); margin-top: 1.45rem; line-height: 1.62; letter-spacing: -.012em; text-wrap: pretty }
+.section-links { display: flex; flex-wrap: wrap; gap: .55rem 2rem; padding-block: 1.15rem; border-block: 1px solid var(--rule) }
+.section-links a { font-weight: 500; font-size: .95rem }
+.section-links a:hover { text-decoration: underline; text-underline-offset: .31rem }
+.snippet { border: 1px solid var(--rule); border-radius: .82rem; background: white; overflow: hidden; min-width: 0 }
+.snippet .toolbar { min-height: 3rem; padding-inline: 1.3rem .6rem }
+.snippet .toolbar span { display: inline-flex; gap: .65rem; font: .83rem var(--monospace); align-items: center }
+.snippet .toolbar span svg { color: var(--rose) }
+.snippet pre { overflow: auto; padding: 1.2rem 1.35rem; font: .827rem/1.76 var(--monospace); color: #333448; tab-size: 4 }
+.snippet pre:focus-visible { outline-offset: -.2rem }
+.comment { color: var(--muted) }
+.next-pages { display: grid; grid-template-columns: repeat(2, 1fr); margin-top: clamp(4rem, 7vw, 6rem); border-top: 1px solid var(--rule); gap: 5rem }
+.next-pages a { display: block; padding-block: clamp(2.25rem, 4.3vw, 4rem) }
+.next-pages h2 { font-size: clamp(1.55rem, 2.2vw, 2.1rem); display: flex; align-items: center; gap: .75rem }
+.next-pages h2 svg { color: var(--rose) }
+.next-pages p { color: var(--body); font-size: 1rem; line-height: 1.55; margin-top: .75rem; max-width: 31rem }
+.explanation p, .prose { font-size: 1.035rem; line-height: 1.7; letter-spacing: -.01em; color: var(--body); text-wrap: pretty; margin-block: 1.15rem }
+.explanation code, .prose code { font-size: .9em; color: var(--ink); overflow-wrap: anywhere }
+.explanation p a, .prose a { color: var(--rose); text-decoration: underline; text-underline-offset: .19rem }
+.explanation h2 { font-size: clamp(1.9rem, 3.5vw, 2.5rem); line-height: 1.14; text-wrap: balance }
+@media (max-width: 47rem) {
+  .page-lead h1 { font-size: min(11.25vw, 3.3rem) }
+  .standfirst { font-size: 1.03rem; margin-top: 1rem }
+  .page-lead { padding-block: 2.8rem 2.4rem }
+  .section-links { gap: .7rem 1.25rem }
+  .next-pages { grid-template-columns: 1fr; gap: 0 }
+  .next-pages a + a { border-top: 1px solid var(--rule) }
+  .explanation p, .prose { font-size: .99rem }
+  .snippet pre { font-size: .78rem; padding: 1rem }
+  .snippet .toolbar { padding-inline: .95rem .5rem }
+}

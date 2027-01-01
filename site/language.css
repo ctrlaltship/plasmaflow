@@ -1,0 +1,30 @@
+.other-languages { position: relative; font-size: .9rem }
+.other-languages[open] { background: var(--surface); padding: .8rem 1rem; border-radius: .6rem }
+.other-languages summary { cursor: pointer }
+.other-languages a { display: block; padding-block: .35rem; white-space: nowrap }
+:root:not(:lang(en)) .intro h1 { font-size: min(4.32vw, 3.95rem); overflow-wrap: anywhere }
+:root:not(:lang(en)) .actions { flex-wrap: wrap }
+:root:not(:lang(en)) .actions .button { font-size: .89rem; padding-inline: .92rem }
+:root:not(:lang(en)) .masthead > .site-links { gap: clamp(.85rem, 1.65vw, 1.5rem) }
+:root:not(:lang(en)) .github::before { display: none }
+:root:not(:lang(en)) .masthead .github { margin: 0 }
+:root:not(:lang(en)) .reading li a { grid-template-columns: minmax(0, 40%) minmax(0, 1fr) auto; gap: .75rem }
+:root:is(:lang(zh),:lang(ja),:lang(ko)) :is(h1,h2,h3) { letter-spacing: -.025em; line-height: 1.28 }
+:root:is(:lang(zh),:lang(ja),:lang(ko)) .guide-article p { line-height: 1.95 }
+:lang(ko) { word-break: keep-all; overflow-wrap: anywhere }
+:root:not(:lang(en)) .page-lead h1 { overflow-wrap: anywhere }
+@media (max-width: 76rem) {
+  :root:not(:lang(en)) .masthead > nav { display: none }
+  :root:not(:lang(en)) .compact-nav { display: block }
+  :root:not(:lang(en)) .preferences { margin-left: auto; margin-right: .9rem }
+}
+@media (max-width: 47rem) {
+  :root:not(:lang(en)) .intro h1 { font-size: min(9.1vw, 3.1rem) }
+  :root:not(:lang(en)) .reading li a { grid-template-columns: minmax(0, 1fr) auto; gap: .3rem }
+  .compact-nav summary { font-size: .9rem }
+}
+@media (max-width: 26rem) {
+  :root:not(:lang(en)) .preferences { margin-right: .4rem }
+  .masthead .brand img { width: min(35vw, 9.5rem) }
+  .preferences .picker-trigger { min-width: 2.27rem }
+}

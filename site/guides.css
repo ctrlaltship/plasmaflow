@@ -1,0 +1,232 @@
+.guide-layout {
+  display: grid;
+  grid-template-columns: minmax(12.5rem, 19.5%) minmax(0, 48rem);
+  align-items: start;
+  gap: 0 clamp(3rem, 8.5vw, 8rem);
+  margin-block: 3.7rem 6rem;
+}
+.guide-layout main { min-width: 0; grid-area: 1 / 2 }
+.guide-layout > details {
+  position: sticky;
+  top: 1.5rem;
+  font-size: .925rem;
+  letter-spacing: -.012em;
+  color: var(--body);
+}
+.guide-layout summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  font-weight: 580;
+  color: var(--ink);
+  list-style: none;
+  cursor: pointer;
+}
+.guide-layout summary:hover { color: var(--rose) }
+.guide-layout details[open] > summary svg { transform: rotate(180deg) }
+.guide-groups {
+  max-height: calc(100dvh - 7rem);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule) transparent;
+  padding: .3rem .38rem;
+  margin-inline: -.38rem;
+}
+.guide-index[open] > summary { display: none }
+.guide-index input {
+  display: block;
+  width: 100%;
+  border-radius: .5rem;
+  border: 1px solid var(--rule);
+  padding: .54rem .78rem;
+  background: white;
+  font: inherit;
+  color: var(--ink);
+  margin-bottom: 1.25rem;
+}
+.guide-index input::placeholder { color: var(--muted) }
+.guide-index a {
+  display: block;
+  padding: .39rem .75rem;
+  line-height: 1.38;
+  border-radius: .4rem;
+}
+.guide-index a:hover { background: var(--secondary) }
+.guide-index [aria-current] { background: var(--blush); color: var(--focus); font-weight: 540 }
+.guide-trail, .guide-overview, .guide-pager span {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  color: var(--muted);
+  font-size: .85rem;
+  letter-spacing: -.008em;
+}
+.guide-trail { flex-wrap: wrap; margin-bottom: 1.25rem }
+.guide-trail span { color: #b4b1b8 }
+.guide-trail a { font-weight: 500; color: var(--rose) }
+.guide-trail a:hover { text-decoration: underline; text-underline-offset: .2em }
+.guide-overview { margin-left: auto; gap: .32rem }
+.guide-article {
+  color: var(--body);
+  font-size: 1.075rem;
+  line-height: 1.82;
+  letter-spacing: -.008em;
+  overflow-wrap: anywhere;
+}
+.chapter-body > * + *, .scope-note > * + * { margin-top: 1.5rem }
+.guide-article :is(h1, h2, h3, strong, summary) { color: var(--ink) }
+.guide-article :is(h1, h2, h3) { text-wrap: pretty; position: relative }
+.guide-article h1 { font-size: clamp(2.45rem, 4vw, 3.55rem); line-height: 1.08; text-wrap: balance; margin-bottom: 1.55rem }
+.guide-article h2 { margin-top: 3rem; font-size: clamp(1.7rem, 2.3vw, 2.08rem); line-height: 1.2 }
+.guide-article h3 { margin-top: 2rem; font-size: 1.21rem; font-weight: 570; line-height: 1.35; letter-spacing: -.025em }
+.guide-article :is(h1, h2, h3):target { color: var(--focus) }
+.permalink {
+  position: absolute;
+  left: -1.15rem;
+  top: .13em;
+  text-align: center;
+  font: 450 1rem/1.25 var(--monospace);
+  width: 1rem;
+  color: var(--rose);
+  opacity: 0;
+}
+.guide-article h1 .permalink { top: .6em }
+.permalink::before { content: "#" }
+.guide-article :is(h1, h2, h3):hover .permalink, .permalink:focus-visible { opacity: 1 }
+.guide-article a:not(.permalink, .guide-image, .guide-diagram a, .node, .backends a) {
+  color: var(--focus);
+  text-decoration: underline;
+  text-decoration-color: #e6b6bf;
+  text-underline-offset: .2em;
+}
+.guide-article a:hover { text-decoration-color: currentColor }
+.guide-article p { line-height: 1.8; max-width: 63ch; text-wrap: pretty }
+.guide-article .related { font-size: .975rem; color: var(--muted); line-height: 2.25 }
+.guide-article .related a { display: inline-block }
+.guide-article strong { font-weight: 580 }
+.guide-article ol { list-style: decimal; padding-left: 1.55rem }
+.guide-article ul { list-style: disc; padding-left: 1.22rem }
+.guide-article li { padding-left: .25rem }
+.guide-article li + li, .guide-article li > * + * { margin-top: 1rem }
+.guide-article li::marker { color: var(--rose); font-weight: 540 }
+.guide-article blockquote {
+  border-inline-start: .18rem solid var(--rose);
+  margin-inline: 0;
+  padding-left: 1.3rem;
+}
+.guide-article :not(pre) > code {
+  font-size: .88em;
+  border-radius: .25rem;
+  padding: .12em .26em;
+  color: var(--ink);
+  background: #f0eeee;
+  box-decoration-break: clone;
+}
+.guide-article a > code { color: inherit; background: var(--blush) }
+.guide-article .snippet { letter-spacing: normal }
+.guide-article :is(.snippet, .table-scroll, .guide-diagram) { margin-block: 1.45rem }
+.chapter-body details:not(.subchapter) > summary { font-size: .96rem; justify-content: start }
+.chapter-body details:not(.subchapter) > summary::before { content: "+"; color: var(--rose) }
+.chapter-body details[open]:not(.subchapter) > summary::before { content: "−" }
+.table-scroll {
+  background: white;
+  border: 1px solid var(--rule);
+  border-radius: .73rem;
+  overflow-x: auto;
+}
+.table-scroll table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: .975rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+  text-align: start;
+  overflow-wrap: normal;
+}
+.table-scroll :is(th, td) { padding: 1.03rem 1.15rem; vertical-align: top }
+.table-scroll th { background: var(--secondary); color: var(--ink); font-size: .86rem; font-weight: 560 }
+.table-scroll td { border-top: 1px solid var(--rule) }
+.table-scroll :is(th, td)[align="right"] { white-space: nowrap }
+.table-scroll :is(th, td):not([align="right"]) { min-width: 8rem }
+.table-scroll tbody tr:hover { background: #fdfafb }
+.guide-diagram, .guide-image {
+  display: block;
+  margin-inline: 0;
+  border: 1px solid var(--rule);
+  border-radius: .72rem;
+  overflow: hidden;
+  background: white;
+  text-align: center;
+}
+.guide-article img { display: block; max-width: 100%; height: auto; margin: auto }
+.guide-diagram span {
+  border-top: 1px solid var(--rule);
+  font-size: .85rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  padding: .6rem;
+}
+.guide-pager {
+  display: flex;
+  gap: 1rem;
+  justify-content: space-between;
+  margin-top: 3.75rem;
+  padding-top: 1.6rem;
+  border-top: 1px solid var(--rule);
+}
+.guide-pager a { font-weight: 500; letter-spacing: -.012em }
+.guide-pager span { gap: .3rem; margin-bottom: .28rem; font-weight: 400 }
+.guide-pager [rel="next"] { margin-left: auto; text-align: right }
+.guide-pager [rel="next"] span { justify-content: end }
+.guide-pager [rel="prev"] span { flex-direction: row-reverse; justify-content: start }
+.guide-pager [rel="prev"] svg { transform: rotate(180deg) }
+.guide-index summary { padding: .8rem .25rem; font-weight: 500; gap: .35rem; line-height: 1.38 }
+.guide-index details[open] summary { font-weight: 580 }
+.guide-index ul { border-left: 1px solid var(--rule); padding-left: .5rem; margin: .15rem 0 1.05rem .25rem }
+.guide-index li + li { margin-top: .18rem }
+.guide-index a { padding-block: .53rem }
+.guide-article .guide-lead { margin: 0 0 2.5rem; color: var(--body); max-width: 55ch; font-size: clamp(1.13rem, 1.55vw, 1.27rem); line-height: 1.62 }
+.guide-article .chapter-bar { display: flex; align-items: baseline; justify-content: space-between; color: var(--muted); gap: .75rem; font-size: .9rem; padding-block: .95rem }
+.chapter-bar button { min-height: 2rem; text-align: end }
+.chapter, .subchapter { border-top: 1px solid var(--rule) }
+.chapter:last-child { border-bottom: 1px solid var(--rule) }
+.chapter > summary, .subchapter > summary { padding: 1.5rem 0; gap: 1rem; text-align: start }
+.guide-article .chapter > summary h2, .guide-article .subchapter > summary h3 {
+  margin: 0; font: 510 clamp(1.15rem, 1.66vw, 1.4rem)/1.42 system-ui,sans-serif; text-wrap: pretty; letter-spacing: -.03em; color: inherit;
+}
+.guide-article .subchapter > summary h3 { font-size: 1.15rem }
+.chapter > summary::after, .subchapter > summary::after { content: '+'; color: var(--rose); font-size: 1.35rem; font-weight: 410; line-height: 1 }
+.chapter[open] > summary::after, .subchapter[open] > summary::after { content: '−' }
+.chapter-body { padding: .3rem 0 2.8rem }
+.chapter-body .snippet pre { max-height: 32rem; line-height: 1.8; font-size: .875rem }
+.chapter-body .subchapter + .subchapter { margin: 0 }
+.scope-note { padding-left: 1.45rem; border-left: 2px solid var(--rose); margin-bottom: 2rem; max-width: 65ch }
+.table-scroll code { overflow-wrap: anywhere }
+.guide-article pre { tab-size: 4 }
+@media (max-width: 68rem) {
+  .guide-layout { column-gap: 5.2vw }
+}
+@media (max-width: 56rem) {
+  .guide-layout { display: block; margin-block: 0 4.5rem; max-width: 43rem }
+  .guide-layout .guide-index { position: static; border-bottom: 1px solid var(--rule); margin-bottom: 2.2rem }
+  .guide-index[open] > summary { display: flex }
+  .guide-index > summary { min-height: 3.65rem; padding-inline: 0 }
+  .guide-index nav { padding: .6rem 0 1.4rem }
+  .guide-groups { max-height: min(60dvh, 30rem) }
+  .guide-index input { font-size: 1rem }
+  .guide-index a { padding-block: .65rem; font-size: 1rem }
+  .guide-article h1 { font-size: clamp(2.35rem, 7.7vw, 3.1rem); margin-bottom: 1.2rem }
+  .guide-article h2 { margin-top: 2.3rem }
+  .guide-pager { font-size: .93rem; margin-top: 2.9rem }
+}
+@media (max-width: 34rem) {
+  .guide-overview { flex-basis: 100%; margin: 0 }
+  .guide-article { font-size: 1.03rem }
+  .table-scroll :is(th, td) { padding: .95rem .85rem }
+  .chapter > summary, .subchapter > summary { padding-block: 1.35rem }
+  .chapter-body .snippet pre { font-size: .81rem }
+  .guide-article .guide-lead { margin-bottom: 1.7rem }
+}

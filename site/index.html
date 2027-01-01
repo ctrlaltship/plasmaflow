@@ -1,0 +1,34 @@
+  <main id="main" class="wrap">
+    <section class="intro" aria-labelledby="headline">
+      <div>
+        <h1 id="headline">Durable workflows<br>in pure <em>Blood.</em></h1>
+        <p>Plasmaflow records each completed step. If a worker stops, the next one picks up where it left off.</p>
+        <div class="actions">
+          <a class="button primary" href="#start">Get started <svg width="18" height="18" aria-hidden="true"><use href="#down"/></svg></a>
+          <a class="button secondary" href="#example" data-replay><svg width="18" height="18" aria-hidden="true" hidden><use href="#play"/></svg><span>View example</span></a>
+        </div>
+      </div>
+      <img class="flow" src="flow.svg" width="640" height="396" alt="">
+    </section>
+
+    <!-- examples -->
+
+    <section class="guide" id="start" aria-labelledby="local-title">
+      <div class="guide-copy">
+        <h2 id="local-title">Run a week in seconds.</h2>
+        <p>Install <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.30">Blood 0.0.30</a> and its native toolchain. Clone <a href="https://github.com/ctrlaltship/plasmaflow">Plasmaflow</a> and run both commands from the repository root.</p>
+        <a class="more" href="docs/getting-started.html">Getting started guide <svg width="18" height="18" aria-hidden="true"><use href="#right"/></svg></a>
+      </div>
+      <div class="terminal">
+        <div class="toolbar">
+          <span>Terminal</span>
+          <button type="button" class="icon-button" data-copy="commands" aria-label="Copy commands" title="Copy commands" hidden><svg width="18" height="18" aria-hidden="true"><use href="#copy"/></svg></button>
+        </div>
+        <pre tabindex="0" aria-label="Commands to run the example"><code id="commands"><span>blood pkg fetch</span>
+<span>blood run onboarding.main --frozen</span></code></pre>
+      </div>
+      <p class="note">A virtual clock skips the week. Only the customer still on a trial gets a reminder.</p>
+    </section>
+
+    <!-- inside -->
+  </main>

@@ -1,0 +1,46 @@
+export const synopses = {
+  'getting-started': 'Run a seven-day trial on a virtual clock and see how an upgrade changes which emails the customer receives.',
+  'architecture': 'Follow a request from your application to the worker and see who decides what goes into the workflow’s history.',
+  'packages': 'Find the packages your application needs and see which ones can access the network or a database.',
+  'protocol': 'When a worker stops halfway through a step, what can its replacement do? Trace the rules for resuming a run.',
+
+  'sdk': 'Write an onboarding workflow in Blood that waits a week and sends a reminder only if the customer is still on trial.',
+  'operations': 'An inventory check may need to wait for stock. Save the requested quantity so the handler can pick up where it stopped.',
+  'inbox': 'Wait for an upload or a reviewer’s decision, even if the message arrives before your workflow asks for it.',
+  'parallel': 'Race two lookups for the first answer and see what happens if you cancel the other request.',
+  'coordination': 'When two workflows need the same stock, use a lock to decide which one can update the count.',
+  'authoring': 'Rehearse a failure with scripted replies and a virtual clock. The resulting report shows what the workflow decided at each step.',
+
+  'checks': 'Could a rejected draft still get published? Replay the shortest sequence of replies that would let it happen.',
+  'compatibility': 'Before releasing a change, check whether it would alter any decision your workflow could make for a given input.',
+  'admission': 'Choose which version of a workflow can run, what inputs it accepts and which workers may execute it.',
+
+  'supervision': 'Host a reminder workflow inside your application and let the next deadline tell you when to wake it.',
+  'executor': 'Let several operations run at once while a single task records their results in the journal.',
+  'storage': 'Connect SQLite or PostgreSQL and check what survives when a host stops in the middle of a write.',
+  'audit': 'Inspect a run at a specific point in its history without exposing private inputs or starting any work.',
+  'resolution': 'The payment service received your request, but the reply never arrived. Find out what evidence an operator needs to settle the call.',
+  'lineage': 'Your workflow reserved stock but failed to post the invoice. Learn when you can retry billing and keep the original reservation.',
+
+  'distributed-example': 'Restart the host while a shipment waits for packing. Watch a second worker finish the job using the saved timer.',
+  'agent': 'Follow a remote worker as it claims a job, checks permission to call a service and reports the result.',
+  'remote-admission': 'See how a host and a remote worker independently check the approved workflow version before a call leaves the worker.',
+  'remote-scheduling': 'Keep the queue moving when the first job is waiting for an answer from an external service.',
+  'remote-parallel': 'Give a remote worker permission to run several calls at once and recover individual results after an interruption.',
+  'remote-coordination': 'Follow an order through stock reservation and shipping, including what happens if the parent workflow stops while its child is running.',
+  'remote-recovery': 'A worker disappears after sending a request. Find out how its replacement can check what happened before trying again.',
+
+  'transport': 'Connect a client and a worker on the same machine with separate credentials for each role.',
+  'tls': 'Set up encrypted connections for a local test and see how the client handles a certificate it cannot trust.',
+  'control-frames': 'Follow a cancellation request through encoding and see why the host rejects a command for an outdated run.',
+  'concurrent-ingress': 'Keep serving workers while one connection is slow, even when a single task handles all writes to the journal.',
+  'dispatch-cache': 'Reuse recently read workflow history across requests while checking for new writes and changes in who owns the run.',
+
+  'proofs/index': 'Look up which behaviors the checker proved, the cases it explored and the assumptions behind each result.',
+  'testing': 'Choose the checks that cover your change, from a quick local run to recovery tests against a live database.',
+  'store-refinement': 'If a database saves a command but the reply disappears, will retrying return the original receipt?',
+  'powercut': 'Simulate a power failure during a SQLite write and inspect which records the workflow can recover on restart.',
+  'performance': 'Find measurements for replay, database writes and worker calls so you can investigate where a run spends its time.',
+  'queued-results': 'How much work does a queue add? This experiment isolates the handoff from two clients to one task, with database work excluded.',
+  'roadmap': 'See what you can run today and what evidence each planned feature still needs before release.',
+}

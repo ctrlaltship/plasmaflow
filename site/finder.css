@@ -1,0 +1,18 @@
+.finder { margin-bottom: clamp(4rem, 7vw, 8rem); max-width: 62rem }
+.finder .page-lead { padding-bottom: 1.65rem }
+.finder .directory { margin-top: 3.4rem }
+.directory details { padding-block: 0; border-top: 1px solid var(--rule) }
+.directory details:last-child { border-bottom: 1px solid var(--rule) }
+.directory summary { padding: 1.65rem 0; font-size: 1.4rem; letter-spacing: -.03em; font-weight: 525; list-style: none; cursor: pointer }
+.directory summary::after { content: '+'; color: var(--rose); float: right; font-weight: 430 }
+.directory details[open] summary::after { content: '−' }
+.directory summary:hover { color: var(--rose) }
+.topic-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 3.3rem; padding-bottom: 1.75rem }
+.topic-list a { padding-block: 1.2rem; display: block }
+.topic-list a span { font-size: 1.15rem; font-weight: 525; letter-spacing: -.015em }
+.topic-list a span::after { content: '→'; margin-inline-start: .65rem; color: var(--rose) }
+.topic-list a p { line-height: 1.65; color: var(--body); margin: .65rem 0; text-wrap: pretty; max-width: 42ch }
+@media (max-width: 47rem) {
+  .topic-list { grid-template-columns: 1fr }
+  .topic-list a { padding-block: .9rem }
+}

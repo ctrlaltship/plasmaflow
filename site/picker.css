@@ -1,0 +1,39 @@
+flow-picker { position: relative; display: inline-flex; min-width: 0; align-items: center }
+.picker-trigger {
+  color: var(--body); display: inline-flex; align-items: center; justify-content: center;
+  font-weight: 500; font-size: .9rem; gap: .55rem;
+  min-height: 2.65rem; min-width: 2.5rem; border-radius: .48rem;
+}
+.picker-trigger:hover, .picker-trigger[aria-expanded=true] { color: var(--ink); background: var(--secondary) }
+.picker-options {
+  position: absolute; z-index: 4; top: calc(100% + .55rem); right: 0; padding: .38rem;
+  transform: translateX(var(--offset, 0)); width: max-content; min-width: 11rem;
+  background: var(--surface); border-radius: .75rem; border: 1px solid var(--rule);
+  box-shadow: 0 .35rem 1rem #12122009, 0 1.1rem 2.1rem var(--shade);
+  max-width: min(28rem, calc(100vw - 1.5rem)); max-height: min(65dvh, 29rem); overflow: auto;
+}
+.picker-options button {
+  display: flex; padding: .6rem .8rem; align-items: center; justify-content: space-between;
+  min-height: 2.55rem; width: 100%; gap: 1.65rem; color: var(--body); border-radius: .43rem;
+  text-align: left; font-weight: 450; font-size: .927rem; letter-spacing: -.01em;
+}
+.picker-options button:hover, .picker-options button:focus-visible { background: var(--secondary); color: var(--ink); outline-offset: -2px }
+.picker-options button[aria-selected=true] { color: var(--rose); background: var(--blush); font-weight: 520 }
+.picker-options button[aria-selected=false] svg { visibility: hidden }
+.appearance .picker-options { min-width: 9.5rem }
+.languages .picker-trigger { padding-inline: .55rem }
+.languages .picker-options { min-width: 13.25rem }
+.layers .picker-trigger {
+  width: 100%; min-height: 3.3rem; padding: .55rem 1rem; text-align: left; border: 1px solid var(--field-edge);
+  border-radius: .62rem; justify-content: space-between; font-size: 1rem; color: var(--ink); font-weight: 430;
+  background: var(--surface);
+}
+.layers .picker-options { left: 0; right: auto; min-width: 100% }
+.layers [data-caption] { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+@media (max-width: 70rem) {
+  .languages .picker-trigger > :not(:first-child) { display:none }
+}
+@media (max-width: 47rem) {
+  .picker-options button { min-height: 2.85rem; font-size: 1rem }
+  .layers .picker-trigger { padding-inline: .8rem }
+}

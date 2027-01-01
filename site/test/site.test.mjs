@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { parse } from 'parse5'
+import { output, read } from '../build/io.mjs'
+import { languages } from '../build/locales.mjs'
+import { translatedHTML } from '../build/messages.mjs'
+
+const origin = 'https://plasmaflow.dev'
+const files = new Set(readdirSync(output, { recursive: true }).map(name => name.replaceAll('\\', '/')))
+const html = file => parse(readFileSync(join(output, file), 'utf8'))
+const text = node => node.value ?? node.childNodes.map(text).join('')
+
+function* elements(node) {
+  if (node.tagName) yield node
+  for (const child of node.childNodes ?? []) yield* elements(child)
+}
+
+function inspect(file) {
+  const path = '/' + file.replace(/index\.html$/, '')
+  const ids = new Set()
+  const links = []
+  const alternatives = {}
+  const switches = {}
+  let headings = 0
+  let locale, canonical
+  for (const node of elements(html(file))) {
+    const attrs = Object.fromEntries(node.attrs.map(attr => [attr.name, attr.value]))
+    if (node.tagName === 'html') locale = attrs.lang
+    if (node.tagName === 'h1') headings++
+    if (attrs.id) {
+      assert(!ids.has(attrs.id), `Duplicate id ${attrs.id} in ${path}`)
+      ids.add(attrs.id)
+    }
+    if (attrs.rel === 'canonical') canonical = attrs.href
+    if (attrs.rel === 'alternate') alternatives[attrs.hreflang] = attrs.href
+    if (attrs['data-lang']) switches[attrs['data-lang']] = new URL(attrs.href, origin + path).href
+    for (const key of ['href', 'src']) {
+      if (key in attrs) links.push(attrs[key])
+    }
+    for (const key of ['data-copy', 'aria-controls', 'aria-labelledby', 'aria-describedby']) {
+      if (attrs[key]) links.push(...attrs[key].split(' ').map(id => '#' + id))
+    }
+  }
+  assert.equal(headings, 1, path)
+  assert.equal(canonical, origin + path, file)
+  return [path, { locale, links, ids, alternatives, switches }]
+}
+
+const pages = new Map([...files].filter(name => name.endsWith('index.html')).map(inspect))
+
+test('every page has the same routes in every language', () => {
+  const locales = Object.keys(languages)
+  const english = [...pages.keys()].filter(path => pages.get(path).locale === 'en')
+  assert(english.includes('/'))
+  assert.equal(pages.size, english.length * locales.length)
+  for (const path of english) {
+    const urls = Object.fromEntries(locales.map(lang => [
+      lang, origin + (lang === 'en' ? '' : '/' + lang.toLowerCase()) + path,
+    ]))
+    for (const [locale, url] of Object.entries(urls)) {
+      const current = pages.get(new URL(url).pathname)
+      assert.equal(current?.locale, locale, url)
+      assert.deepEqual(current.switches, urls, url)
+      assert.deepEqual(current.alternatives, { ...urls, 'x-default': urls.en }, url)
+    }
+  }
+})
+
+test('links, local assets, fragments and control targets resolve', () => {
+  const missing = new Set()
+  for (const [path, page] of pages) {
+    for (const link of page.links) {
+      const target = new URL(link, origin + path)
+      if (target.origin !== origin) continue
+      const file = decodeURIComponent(target.pathname)
+      const id = decodeURIComponent(target.hash.slice(1))
+      const found = file.endsWith('/') ? pages.has(file) : files.has(file.slice(1)) && !file.endsWith('.html')
+      if (!found || (id && !pages.get(file)?.ids.has(id))) missing.add(`${path} → ${link}`)
+    }
+  }
+  assert.deepEqual([...missing], [])
+})
+
+test('workflow code matches the executable examples in every language', () => {
+  for (const locale of Object.keys(languages)) {
+    const file = locale === 'en' ? 'index.html' : locale.toLowerCase() + '/index.html'
+    const nodes = [...elements(html(file))]
+    for (const name of ['onboarding', 'publication', 'mirrors']) {
+      const code = nodes.find(node => node.attrs.some(attr => attr.name === 'id' && attr.value === 'workflow-' + name))
+      assert(code, name)
+      assert.equal(text(code), read(`examples/${name}/workflow.blood`).replaceAll('\r\n', '\n'), file)
+    }
+  }
+})
+
+test('translations preserve inline elements and reject broken placeholders', () => {
+  const snippet = '<p>Read <a href="#sdk">the guide</a> for <code>SDK</code>.</p>'
+  const result = translatedHTML(snippet, () => '{1} [0]Guía[/0] <b>')
+  assert(result.includes('<code>SDK</code> <a href="#sdk">Guía</a> &lt;b&gt;'))
+  for (const value of ['{1}', '{1}{1}', '{0}', '[0]text[/1]', '{2}']) {
+    assert.throws(() => translatedHTML(snippet, () => value), /placeholder|Unbalanced/)
+  }
+})

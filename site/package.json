@@ -1,0 +1,18 @@
+{
+  "name": "plasmaflow-site",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "beautiful-mermaid": "1.1.3",
+    "github-slugger": "2.0.0",
+    "marked": "18.4.5",
+    "parse5": "8.1.1"
+  }
+}

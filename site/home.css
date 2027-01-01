@@ -1,0 +1,57 @@
+.home-section { margin-block: clamp(4rem, 8vw, 6.75rem); border-top: 1px solid var(--rule); padding-top: clamp(3rem, 7vw, 5.75rem) }
+.section-heading { display: flex; justify-content: space-between; align-items: baseline; gap: .9rem; flex-wrap: wrap }
+.route { display: grid; grid-template-columns: repeat(4, 1fr); margin: 3.2rem 0 2.45rem }
+.route a { display: block; position: relative; padding-right: 1.65rem; height: 100% }
+.route li:last-child a { padding-right: 0 }
+.route a::before, .route a::after { content: ''; position: absolute; top: .44rem }
+.route a::before { width: 100%; border-top: 1.5px solid #bab8c1 }
+.route li:last-child a::before { display: none }
+.route a::after {
+  width: .75rem; height: .75rem; border-radius: 100%; border: .125rem solid var(--ink);
+  background: var(--paper); top: 0; box-shadow: 0 0 0 .4rem var(--paper);
+}
+.route li:nth-child(3) a::after, .route a:hover::after { background: var(--rose); border-color: var(--rose) }
+.route-role { display: block; font: .85rem var(--monospace); color: var(--rose); padding: 2rem 0 .52rem }
+.route h3 { font-weight: 535; letter-spacing: -.025em; font-size: 1.26rem }
+.route p, .recovery-footnote, .toolkit li p { color: var(--body); line-height: 1.6; margin-top: .55rem; font-size: .99rem; letter-spacing: -.011em }
+.route p { max-width: 24em }
+.recovery-footnote { border-left: 2px solid #c3325059; padding-left: 1.05rem; font-size: .95rem }
+.recovery-footnote .more { display: inline-flex; vertical-align: middle; margin-left: .25rem }
+.toolkit { display: grid; grid-template-columns: 39% 55%; gap: 6% }
+.toolkit .more { margin-top: .9rem }
+.toolkit .guide-copy { max-width: 25rem }
+.toolkit li + li { border-top: 1px solid var(--rule) }
+.toolkit li a { display: grid; grid-template-columns: minmax(10rem, 35%) 1fr auto; align-items: center; padding-block: 1.25rem; gap: 1rem }
+.toolkit li:first-child a { padding-top: .4rem }
+.toolkit strong { font-weight: 540; font-size: 1.075rem; display: block }
+.toolkit code { font-size: .8rem; color: var(--muted) }
+.toolkit li p { margin: 0; line-height: 1.48 }
+.toolkit li svg { color: var(--muted) }
+@media (max-width: 64rem) {
+  .toolkit { grid-template-columns: 36% 61%; gap: 3% }
+  .toolkit li a { grid-template-columns: minmax(9rem, 32%) 1fr auto }
+  .toolkit li p, .route p { font-size: .94rem }
+  .route h3 { font-size: 1.1rem }
+}
+@media (max-width: 56rem) {
+  .toolkit { display: block }
+  .toolkit .guide-copy { max-width: 34rem }
+  .toolkit ul { margin-top: 2.8rem }
+  .route { grid-template-columns: 1fr 1fr; gap: 2.25rem 0 }
+  .route li:nth-child(2) a::before { display: none }
+}
+@media (max-width: 47rem) {
+  .route { display: block; margin-block: 2rem }
+  .route li a { padding: 0 0 1.75rem 2rem }
+  .route li:last-child a { padding-bottom: 0 }
+  .route a::before { left: .435rem; height: 100%; border-top: 0; border-left: 1.5px solid #bab8c1; width: 0 }
+  .route a::after { left: 0; top: .085rem }
+  .route li:nth-child(2) a::before { display: block }
+  .route-role { padding: 0 0 .28rem }
+  .route p { margin-top: .28rem }
+  .toolkit li a { grid-template-columns: minmax(0, 1fr) auto; gap: .35rem }
+  .toolkit strong, .toolkit code { display: inline-block; margin-right: .55rem }
+  .toolkit li p { grid-column: 1 }
+  .toolkit li svg { grid-area: 1 / 2 / span 2 }
+  .recovery-footnote .more { margin: .4rem 0 0 }
+}

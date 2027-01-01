@@ -1,0 +1,32 @@
+.walkthrough .page-lead { padding-bottom: 1.6rem }
+.walkthrough-links { display: flex; flex-wrap: wrap; gap: .75rem 2rem; margin-bottom: 3.25rem }
+.walkthrough-body { display: grid; grid-template-columns: minmax(0, 2.45fr) minmax(16rem, 1fr); gap: 4.5%; align-items: start }
+.walkthrough-body > div { min-width: 0 }
+.walkthrough-body pre { white-space: pre-wrap; overflow-wrap: anywhere }
+.walkthrough-body li { position: relative; padding-left: 1.5rem }
+.walkthrough-body li::before { content: ''; width: .6rem; height: .6rem; background: var(--paper); border: 1.7px solid var(--rose); border-radius: 50%; position: absolute; left: 0; top: .36rem }
+.walkthrough-body li + li { margin-top: 1.5rem }
+.walkthrough-body li span { font: .86rem var(--monospace); color: var(--rose) }
+.walkthrough-body h2 { font-size: 1.32rem; margin: .4rem 0 .58rem; letter-spacing: -.025em }
+.walkthrough-body li p { color: var(--body); line-height: 1.6; font-size: .99rem }
+.walkthrough-run, .files { border-top: 1px solid var(--rule); padding-top: clamp(2.4rem, 5vw, 4.75rem); margin-top: clamp(3rem, 6vw, 5.2rem) }
+.walkthrough-run { display: grid; grid-template-columns: .9fr 1fr; gap: 7%; align-items: start }
+.walkthrough-run p:last-child { margin-bottom: 0 }
+.files details { border-top: 1px solid var(--rule) }
+.files details:last-child { border-bottom: 1px solid var(--rule) }
+.files summary { font: .94rem var(--monospace); padding: 1.3rem .1rem; cursor: pointer; list-style: none }
+.files summary::after { content: '+'; float: right; color: var(--rose); font-size: 1.2rem }
+.files details[open] summary::after { content: '−' }
+.files summary:hover { color: var(--rose) }
+.files .snippet { margin-bottom: 1.6rem }
+.files pre { max-height: 38rem }
+@media (max-width: 62rem) {
+  .walkthrough-run, .walkthrough-body { grid-template-columns: minmax(0, 1fr); gap: 2rem }
+  .walkthrough-body ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.25rem }
+  .walkthrough-body li + li { margin-top: 0 }
+}
+@media (max-width: 47rem) {
+  .walkthrough-body ol { grid-template-columns: 1fr }
+  .walkthrough-links { margin-bottom: 2rem; gap: .8rem 1.35rem }
+  .walkthrough-body pre { white-space: pre; overflow-wrap: normal }
+}

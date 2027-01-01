@@ -1,0 +1,118 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fcfbfa, #131419);
+  --surface: light-dark(#fff, #1a1b22);
+  --secondary: light-dark(#f5f4f3, #24262f);
+  --ink: light-dark(#23232e, #f1f0f4);
+  --body: light-dark(#50515f, #c9c8d2);
+  --muted: light-dark(#666673, #a9a9ba);
+  --rule: light-dark(#e2e0e1, #343640);
+  --rose: light-dark(#bd2947, #ff819a);
+  --blush: light-dark(#fff1f3, #39202b);
+  --focus: light-dark(#ab213f, #ff96ac);
+
+  --inverse: light-dark(#fff, #131419);
+  --selection: light-dark(#ffd2da, #653143);
+  --raised: light-dark(#fff, #393b48);
+  --hover: light-dark(#efeff1, #30323e);
+  --ink-hover: light-dark(#40404e, #d6d5e0);
+  --control: light-dark(#d7d6d9, #454752);
+  --control-hover: light-dark(#bdbbc2, #727582);
+  --field-edge: light-dark(#8c8a93, #727686);
+  --track: light-dark(#aaa9b1, #616475);
+  --underline: light-dark(#d698a6, #a65c70);
+  --shade: light-dark(#201c280c, #00000028);
+
+  --syntax: light-dark(#333448, #e0dfeb);
+  --syntax-keyword: light-dark(#b42b4a, #ff91a9);
+  --syntax-call: light-dark(#5549a5, #beb2ff);
+  --syntax-type: light-dark(#376880, #8ecff0);
+  --syntax-string: light-dark(#19705e, #8bdbbd);
+  --syntax-number: light-dark(#a64c27, #ffba8d);
+
+  color: var(--ink);
+  background: var(--paper);
+  accent-color: var(--rose);
+}
+
+:root[data-theme="light"] { color-scheme: light }
+:root[data-theme="dark"] { color-scheme: dark }
+::selection { color: var(--ink); background: var(--selection) }
+
+/* Keep the embedded artwork's rose details when reversing its ink and paper. */
+:root {
+  --night-logo: invert(1) hue-rotate(180deg) brightness(1.09);
+  --night-flow: invert(1) hue-rotate(180deg) brightness(1.25);
+  --night-diagram: invert(.9) hue-rotate(180deg);
+}
+:root[data-theme="dark"] {
+  --logo-filter: var(--night-logo);
+  --flow-filter: var(--night-flow);
+  --diagram-filter: var(--night-diagram);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --logo-filter: var(--night-logo);
+    --flow-filter: var(--night-flow);
+    --diagram-filter: var(--night-diagram);
+  }
+}
+.brand img { filter: var(--logo-filter, none) }
+.flow { filter: var(--flow-filter, none) }
+.guide-diagram img { filter: var(--diagram-filter, none) }
+
+:root:not([data-appearance]) .appearance,
+.appearance [data-mode] { display: none }
+[data-appearance="system"] .appearance [data-mode="system"],
+[data-appearance="light"] .appearance [data-mode="light"],
+[data-appearance="dark"] .appearance [data-mode="dark"] { display: inline }
+
+.skip-link:focus, .compact-nav nav, .example, .terminal, .snippet,
+.guide-image, .guide-diagram, .table-scroll { background-color: var(--surface) }
+.compact-nav nav { box-shadow: 0 .75rem 1.5rem var(--shade) }
+.primary, .primary:hover, .feedback:not(:empty),
+[data-status="recorded"] .event-node { color: var(--inverse) }
+.primary:hover { background: var(--ink-hover); border-color: var(--ink-hover) }
+.secondary, .example, .terminal, .toggle { border-color: var(--control) }
+.secondary:hover, .toggle:hover { border-color: var(--control-hover) }
+.secondary:hover, .toggle { background-color: var(--surface) }
+.icon-button:hover { background: var(--hover) }
+.sample [aria-disabled="true"] { color: var(--track) }
+.branch, .table-scroll tbody tr:hover { background: var(--secondary) }
+.branch input:checked + span {
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--rule), 0 1px 3px var(--shade);
+}
+.events [data-status="pending"], .events [data-status="skipped"] { --border: var(--track) }
+.playback { background: color-mix(in srgb, var(--surface), var(--secondary) 60%) }
+.route a::before { border-color: var(--track) }
+.recovery-footnote { border-color: var(--underline) }
+.guide-copy p a { text-decoration-color: var(--track) }
+
+.source, .snippet pre { color: var(--syntax) }
+.line::before { color: var(--muted) }
+.line.current { background: linear-gradient(90deg, var(--blush) 25%, var(--surface)) }
+.keyword { color: var(--syntax-keyword) }
+.call { color: var(--syntax-call) }
+.type { color: var(--syntax-type) }
+.literal { color: var(--syntax-string) }
+.value { color: var(--syntax-number) }
+
+.guide-trail span { color: var(--muted) }
+.guide-article a:not(.permalink, .guide-image, .guide-diagram a) {
+  text-decoration-color: var(--underline);
+}
+.guide-article a:hover { text-decoration-color: currentColor }
+.guide-article :not(pre, a) > code, .package dd code, .edge:not(.external) {
+  background-color: var(--secondary);
+}
+.guide-index input, .api input, .filters input {
+  color: var(--ink);
+  border-color: var(--field-edge);
+  background-color: var(--surface);
+}
+.guide-index input::placeholder { opacity: 1 }
+.package[open] {
+  background: var(--surface);
+  box-shadow: -1.2rem 0 var(--surface), 1.2rem 0 var(--surface);
+}
