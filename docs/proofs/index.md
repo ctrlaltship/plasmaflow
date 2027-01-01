@@ -12,6 +12,8 @@ The verification target is the observable behavior of every admitted workflow an
 blood pkg fetch
 BLOOD_NO_VERDICT_CACHE=1 blood test verification --engine vm --frozen
 BLOOD_NO_VERDICT_CACHE=1 blood test verification --engine native --release --frozen
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/fanoutproof --engine vm --frozen
+blood run fanoutproof.main --release --frozen
 ```
 
 Every exhaustive check requires `Proved` and an exhausted graph. Expected graph sizes are assertions. A sampled, bounded, incomplete or unknown result cannot satisfy the gate. The suite also requires counterexamples against broken rules.
@@ -52,7 +54,9 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [SDK failure propagation](../../packages/sdk/settlement_refinement_tests.blood) | Recorded response, changed call site, callback exit and unread suffix | 33 | 329 | 3 |
 | [Unhandled operation failure](../../verification/settlement_tests.blood) | Two attempts, delayed retry, cancellation, typed failure and propagation | 19 | 65 | 6 |
 | [Settled operation failure](../../verification/settlement_tests.blood) | Same evidence with an explicit handling branch | 20 | 62 | 6 |
-| [Parallel claims and replay](../../verification/fanout_tests.blood) | Claim order, cancellation and pending execution ownership across restores | 31 | 82 | 8 |
+| [Parallel claims and replay](../../integration/fanoutproof) | Claim order, cancellation and pending execution ownership across restores | 31 | 82 | 8 |
+| [Interrupted batch](../../integration/fanoutproof/model.blood) | Two tasks, one pause cycle and one ownership transfer, both optional | 647 | 2,290 | 11 |
+| [Batch reconstruction](../../integration/fanoutproof/refinement.blood) | Distinct committed prefixes, including late replies, cancellation and a stale owner | 2,980 | 8,554 | 10 |
 | [Task recovery notices](../../integration/memory/notices.blood) | Three tasks, cancellation on either side of a claim, every settlement subset and eligible worker replacement | 1 | 126 | 1 |
 | [Shared delivery model](../../packages/parallel/reservation_model_tests.blood) | Two races with aliases, one delivery, cancellation and repeated join handles | 410 | 3,690 | 8 |
 | [Reservation board](../../packages/parallel/reservation_refinement_tests.blood) | Check the winner, holds, releases and join order after replay | 506 | 4,554 | 7 |

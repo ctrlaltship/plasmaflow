@@ -51,6 +51,7 @@ blood run plasmaflow.cli.main --frozen -- compare examples/checks/review.json ex
 blood run authorproof.main --release --frozen
 blood run relationsproof.main --release --frozen
 blood run handoffproof.main --release --frozen
+blood run fanoutproof.main --release --frozen
 blood run executorcheck.main --release --frozen
 blood run transportcheck.main --release --frozen
 blood run tlscheck.main --release --frozen

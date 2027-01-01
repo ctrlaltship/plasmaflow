@@ -105,7 +105,8 @@ Run the [board examples](../packages/parallel/examples_tests.blood), [prefix rec
 
 ```sh
 BLOOD_NO_VERDICT_CACHE=1 blood test packages/parallel packages/sdk --engine vm --frozen
-BLOOD_NO_VERDICT_CACHE=1 blood test verification/fanout_tests.blood --engine vm --frozen
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/fanoutproof --engine vm --frozen
+blood run fanoutproof.main --release --frozen
 BLOOD_NO_VERDICT_CACHE=1 blood test packages/parallel packages/sdk --engine native --release --frozen
 blood bench packages/parallel --frozen --samples 21 --warmup-ms 100 --min-ms 200
 ```
@@ -119,7 +120,12 @@ Every model requires an exhausted graph and a proved `try_refine_out` verdict ag
 | [Two races](../packages/parallel/reservation_refinement_tests.blood) sharing one delivery, with aliased waits, mixed results and repeated join handles | 506 | 4,554 | 7 | Reuse a spent delivery, change its body, lose a hold or release, drop a failed result, change the winner |
 | [One batch](../packages/parallel/batch_proof_tests.blood), three inputs, width two, all success and failure orders and cancellation | 53 | 222 | 6 | Admit the spare after failure |
 | [One pool](../packages/parallel/pool_proof_tests.blood), two starts, one shared slot, fixed claim revisions, acknowledgment loss, stale reports, join and cancellation | 43 | 66 | 9 | Wake for a full queue, accept a substituted execution |
-| [Engine fold](../verification/fanout_tests.blood), two claimed or queued items, one success, one failure, lost replies, crash and cancellation | 31 | 82 | 8 | Repeat a lost claim, abandon live work, replace a stale fence |
+| [Engine fold](../integration/fanoutproof), two claimed or queued items, one success, one failure, lost replies, crash and cancellation | 31 | 82 | 8 | Repeat a lost claim, abandon live work, replace a stale fence |
+| [Interrupted batch](../integration/fanoutproof/main.blood), every committed prefix with an optional pause and handoff | 2,980 | 8,554 | 10 | Forget a pause, issue a permit for the old owner, accept a stale fence |
+
+A pause blocks new claims. A task already in flight can still finish. The [model](proofs/index.md) allows a handoff before, during or after the pause. The engine rebuilds each history and checks the queue, task identities, dispatch permissions and ordered result.
+
+Every execution in this model settles if a worker keeps making progress, outstanding tasks eventually get evidence and a paused batch eventually resumes or is cancelled. [Removing any one assumption](../integration/fanoutproof/progress.blood) produces a repeatable stall.
 
 These are separate finite proofs. Arbitrary widths, nested groups, unbounded payloads, mailbox transactions, cross-run interference, external evidence and distributed execution require additional arguments. The executable prefix checks exercise JSON encoding and reconstruction separately.
 

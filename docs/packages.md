@@ -129,6 +129,7 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`resolutioncheck`](../integration/resolution/package.blood) | Require exact evidence and preserve a sibling’s deferred wake | None |
 | [`lineagecheck`](../integration/lineage/package.blood) | Reopen an eligible failure and retain its earlier results | None |
 | [`fanoutcheck`](../integration/fanout/package.blood) | Race, join and reconcile independent claims | None |
+| [`fanoutproof`](../integration/fanoutproof/package.blood) | Check batch recovery and progress across a pause or handoff | None |
 | [`coordinationcheck`](../integration/coordination/package.blood) | Recover coordinator state, leases, capacity and delivery intents | None |
 | [`relationscheck`](../integration/relations/package.blood) | Recover real child runs and lock obligations across journals | None |
 | [`supervisioncheck`](../integration/supervision/package.blood) | Schedule checked and callback workflows across restarts | None |

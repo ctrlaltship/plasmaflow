@@ -86,4 +86,4 @@ The exercise also covers a typed failure with a live sibling, workflow cancellat
 
 Three cases interrupt the second claim while the first callback is running. They lose the commit response, close the coordinator or cancel the host after commit and before dispatch. All three settle the second claim from fenced evidence of absence. The [admission checks](../integration/executor/admission.blood) also cover a blocked lock acquisition and host cancellation during an immediate serial retry.
 
-These are native scheduling checks. The [separate finite engine proof](../verification/fanout_tests.blood) covers the specified two-item event domain independently of the host scheduler.
+These are native scheduling checks. The [separate finite engine proof](../integration/fanoutproof) covers the specified two-item event domain independently of the host scheduler.

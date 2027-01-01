@@ -3908,5 +3908,14 @@
   "Four negative controls hide an overflow, accept an early wake, lose a deadline on handoff or expose a paused timer. The [0]reopen tests[/0] check absolute and relative timers on memory, SQLite and PostgreSQL.": "네 가지 음성 대조군은 오버플로를 숨기거나, 이른 재개를 허용하거나, 인계 중 기한을 잃거나, 일시 중지된 타이머를 노출합니다. [0]다시 열기 테스트[/0]에서는 메모리, SQLite, PostgreSQL에서 절대 시각 및 상대 시간 타이머를 확인합니다.",
   "CI checks the [0]expected result[/0] of each benchmark and fails if a workload disappears. When changing a workload, verify its new result independently before updating the checksum.": "CI는 각 벤치마크의 [0]예상 결과[/0]를 확인하며, 측정 항목이 하나라도 빠지면 실패합니다. 항목을 변경한 경우 체크섬을 갱신하기 전에 다른 방법으로 새 결과를 검증하세요.",
   "The [0]64-report benchmark[/0] recorded 10 allocations per history, down from 74. Checking [1]address length[/1] without rendering the path saved 4,096 bytes per history.": "[0]보고서 64개를 사용한 벤치마크[/0]에서 기록당 메모리 할당 횟수가 74회에서 10회로 줄었습니다. 경로 문자열을 만들지 않고 [1]주소 길이[/1]를 확인해 기록당 4,096바이트를 절약했습니다.",
-  "All nine pairs favored the new check. Median time fell from 8.33 to 6.05 µs. The timer-only control was faster in four pairs.": "아홉 쌍 모두에서 새 검사가 더 빨랐습니다. 중앙값은 8.33µs에서 6.05µs로 줄었습니다. 타이머만 사용하는 대조 실험은 네 쌍에서 더 빨랐습니다."
+  "All nine pairs favored the new check. Median time fell from 8.33 to 6.05 µs. The timer-only control was faster in four pairs.": "아홉 쌍 모두에서 새 검사가 더 빨랐습니다. 중앙값은 8.33µs에서 6.05µs로 줄었습니다. 타이머만 사용하는 대조 실험은 네 쌍에서 더 빨랐습니다.",
+  "Check batch recovery and progress across a pause or handoff": "일시 중지나 인계 시 배치 복구와 진행 여부 확인",
+  "[0]Interrupted batch[/0], every committed prefix with an optional pause and handoff": "[0]중단된 배치[/0]에서 일시 중지와 인계 여부에 따른 모든 커밋된 이력 접두부",
+  "Forget a pause, issue a permit for the old owner, accept a stale fence": "일시 중지 상태 누락, 이전 소유자에게 실행 권한 발급, 오래된 펜스 허용",
+  "A pause blocks new claims. A task already in flight can still finish. The [0]model[/0] allows a handoff before, during or after the pause. The engine rebuilds each history and checks the queue, task identities, dispatch permissions and ordered result.": "일시 중지 중에는 새 작업을 가져올 수 없습니다. 진행 중인 작업은 완료할 수 있습니다. [0]모델[/0]은 일시 중지 전과 중간, 재개 후에 인계를 허용합니다. 엔진은 이력을 재구성하고 큐, 작업 ID, 실행 권한, 결과 순서를 확인합니다.",
+  "Every execution in this model settles if a worker keeps making progress, outstanding tasks eventually get evidence and a paused batch eventually resumes or is cancelled. [0]Removing any one assumption[/0] produces a repeatable stall.": "워커가 계속 진행하고, 대기 중인 작업에 대한 증거가 도착하며, 일시 중지된 배치가 재개되거나 취소되면 모델의 모든 실행이 종료됩니다. [0]가정 중 하나라도 제거하면[/0] 진행이 멈추는 상황을 재현할 수 있습니다.",
+  "Interrupted batch": "중단된 배치",
+  "Two tasks, one pause cycle and one ownership transfer, both optional": "작업 두 개에 일시 중지와 재개, 소유권 이전이 각각 최대 한 번씩 발생",
+  "Batch reconstruction": "배치 재구성",
+  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "늦은 응답, 취소, 이전 소유자의 작업을 포함한 서로 다른 커밋 이력 접두부"
 }

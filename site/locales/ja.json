@@ -3908,5 +3908,14 @@
   "Four negative controls hide an overflow, accept an early wake, lose a deadline on handoff or expose a paused timer. The [0]reopen tests[/0] check absolute and relative timers on memory, SQLite and PostgreSQL.": "4 つの負の対照では、オーバーフローの隠蔽、早すぎる再開の許可、引き継ぎ時の期限の消失、一時停止中のタイマーの公開を試します。[0]再オープンテスト[/0]では、メモリ、SQLite、PostgreSQL で絶対時刻と相対時間のタイマーを確認します。",
   "CI checks the [0]expected result[/0] of each benchmark and fails if a workload disappears. When changing a workload, verify its new result independently before updating the checksum.": "CI は各ベンチマークの[0]期待値[/0]を照合し、測定項目が 1 つでも欠けると失敗します。項目を変更した場合は、チェックサムを更新する前に別の方法で新しい結果を検証してください。",
   "The [0]64-report benchmark[/0] recorded 10 allocations per history, down from 74. Checking [1]address length[/1] without rendering the path saved 4,096 bytes per history.": "[0]64 件のレポートを使ったベンチマーク[/0]では、履歴ごとのメモリ割り当てが 74 回から 10 回に減りました。パスを文字列にせずに[1]アドレスの長さ[/1]を確認することで、履歴あたり 4,096 バイトを削減しました。",
-  "All nine pairs favored the new check. Median time fell from 8.33 to 6.05 µs. The timer-only control was faster in four pairs.": "9 組すべてで新しい検査の方が速く、中央値は 8.33 µs から 6.05 µs に下がりました。比較用のタイマーのみの処理が速くなったのは 4 組です。"
+  "All nine pairs favored the new check. Median time fell from 8.33 to 6.05 µs. The timer-only control was faster in four pairs.": "9 組すべてで新しい検査の方が速く、中央値は 8.33 µs から 6.05 µs に下がりました。比較用のタイマーのみの処理が速くなったのは 4 組です。",
+  "Check batch recovery and progress across a pause or handoff": "一時停止や引き継ぎを挟んだバッチの復旧と進行を検証",
+  "[0]Interrupted batch[/0], every committed prefix with an optional pause and handoff": "[0]中断されたバッチ[/0]。一時停止と引き継ぎがそれぞれ任意の確定済み履歴を各時点で検証",
+  "Forget a pause, issue a permit for the old owner, accept a stale fence": "一時停止を忘れる、以前の所有者に実行権限を与える、古いフェンスを受け入れる",
+  "A pause blocks new claims. A task already in flight can still finish. The [0]model[/0] allows a handoff before, during or after the pause. The engine rebuilds each history and checks the queue, task identities, dispatch permissions and ordered result.": "一時停止中は新たにタスクを取得できません。実行中のタスクは完了できます。[0]モデル[/0]では一時停止の前、停止中、再開後に引き継げます。エンジンは履歴を再構築し、キュー、タスク ID、実行権限、結果の順序を検証します。",
+  "Every execution in this model settles if a worker keeps making progress, outstanding tasks eventually get evidence and a paused batch eventually resumes or is cancelled. [0]Removing any one assumption[/0] produces a repeatable stall.": "ワーカーの処理が進み、未完了タスクの証拠が届き、停止したバッチが再開またはキャンセルされる場合、このモデルのすべての実行は決着します。[0]仮定をどれか一つ外す[/0]と、処理が停止したままになる状況を再現できます。",
+  "Interrupted batch": "中断されたバッチ",
+  "Two tasks, one pause cycle and one ownership transfer, both optional": "タスクは 2 件。一時停止と再開、所有権の移転は各 1 回まで",
+  "Batch reconstruction": "バッチの再構築",
+  "Distinct committed prefixes, including late replies, cancellation and a stale owner": "遅延応答、キャンセル、以前の所有者による操作を含む、各時点で確定した個別の履歴"
 }
