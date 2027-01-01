@@ -1,0 +1,94 @@
+namespace plasmaflow.durable
+
+/// A read-only prefix. An absent page means the head may be read, but
+/// trying to replay the journal is observable as a storage error.
+@derive(Copy, Eq)
+priv enum StatusRows { HeadOnly, Admission, Complete, ChangedCommand }
+
+priv layer StatusSource(
+    current: Result<Option<plasmaflow.types.Fence>, plasmaflow.store.Fault>,
+    rows: StatusRows,
+): plasmaflow.store.Journal {
+    fn head(_run: u64) -> Option<plasmaflow.types.Fence> fails { plasmaflow.store.Fault } {
+        match current {
+            .Ok(result) => result,
+            .Err(reason) => fail reason,
+        }
+    }
+
+    fn page(_run: u64, after: u64) -> Vec<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        if rows == .HeadOnly || after != 0 { fail .Unavailable }
+        let first = open_row() catch { _ => fail .InvalidData }
+        if rows == .Admission { return [move first] }
+        let last = entry(first.committed, 0, .Propose(.Complete), .None) catch { _ => fail .InvalidData }
+        if rows == .ChangedCommand { last.command += 1 }
+        [move first, move last]
+    }
+
+    fn lookup(_run: u64, _key: u64) -> Option<plasmaflow.store.Record> fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+
+    fn append(_change: plasmaflow.store.Change, _create: bool) -> plasmaflow.store.Commit
+        fails { plasmaflow.store.Fault } {
+        fail .InvalidData
+    }
+}
+
+priv fn checked_status(row: plasmaflow.store.Record) -> ObservedStatus fails { Error } {
+    provide { StatusSource(.Ok(.Some(row.committed)), .Admission) } {
+        observe_status(initial().handle)?
+    }
+}
+
+test "status reuse requires a fresh head with matching identity, epoch and revision" {
+    let row = open_row()?
+    let base = row.committed
+    let known = checked_status(row)?
+    let handle = initial().handle
+    provide { StatusSource(.Ok(.Some(base)), .HeadOnly) } {
+        assert observe_status(handle, .Some(known))?.status() == .Ready
+        assert (try observe_status(handle)) is .Err(.Storage(.Unavailable))
+    }
+    provide { StatusSource(.Err(.Unavailable), .HeadOnly) } {
+        assert (try observe_status(handle, .Some(known))) is .Err(.Storage(.Unavailable))
+    }
+    provide { StatusSource(.Ok(.None), .HeadOnly) } {
+        assert (try observe_status(handle, .Some(known))) is .Err(.UnknownRun)
+    }
+    provide { StatusSource(.Ok(.Some(.{ epoch: 1, ..base })), .HeadOnly) } {
+        assert (try observe_status(handle, .Some(known))) is .Err(.Corrupt)
+    }
+    provide { StatusSource(.Ok(.Some(.{ revision: 2, ..base })), .HeadOnly) } {
+        assert (try observe_status(handle, .Some(known))) is .Err(.Storage(.Unavailable))
+    }
+    let different = plasmaflow.types.Fence { run: base.run + 1, ..base }
+    provide { StatusSource(.Ok(.Some(different)), .HeadOnly) } {
+        let other = plasmaflow.api.Handle { run: different.run, program: different.program }
+        assert (try observe_status(other, .Some(known))) is .Err(.Storage(.Unavailable))
+    }
+    let changed = plasmaflow.types.Fence { program: base.program + 1, ..base }
+    provide { StatusSource(.Ok(.Some(changed)), .HeadOnly) } {
+        assert (try observe_status(handle, .Some(known))) is .Err(.WrongProgram)
+        let other = plasmaflow.api.Handle { run: changed.run, program: changed.program }
+        assert (try observe_status(other, .Some(known))) is .Err(.Storage(.Unavailable))
+    }
+}
+
+test "a changed status replays the pinned prefix and refuses rollback" {
+    let row = open_row()?
+    let known = checked_status(row)?
+    let handle = initial().handle
+    let complete = entry(row.committed, 0, .Propose(.Complete), .None)?
+    let closed = provide { StatusSource(.Ok(.Some(complete.committed)), .Complete) } {
+        observe_status(handle, .Some(known))?
+    }
+    assert closed.status() == .Complete
+    provide { StatusSource(.Ok(.Some(row.committed)), .Complete) } {
+        assert (try observe_status(handle, .Some(closed))) is .Err(.Corrupt)
+        assert observe_status(handle)?.status() == .Ready
+    }
+    provide { StatusSource(.Ok(.Some(complete.committed)), .ChangedCommand) } {
+        assert (try observe_status(handle, .Some(known))) is .Err(.Corrupt)
+    }
+}

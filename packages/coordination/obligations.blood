@@ -34,9 +34,24 @@ priv fn check_reservations(session: Session, owner: Owner, at_ms: u64) fails { E
 /// Check this before accepting new external work from a yielded lock body.
 pub fn Session.assert_active(session: Session, owner: Owner, at_ms: u64)
     needs { plasmaflow.store.Journal } fails { Error } {
+    let ancestors = Ancestors { retain: false }
+    check_active(session, owner, at_ms, mut ancestors)?
+}
+
+/// Retain validated ancestor statuses across repeated checks on this
+/// projection. No permission, head read or reservation check is reusable.
+pub fn Session.authorize_work(mut session: Session, owner: Owner, at_ms: u64)
+    needs { plasmaflow.store.Journal } fails { Error } {
+    let ancestors = std.mem.replace(mut session.ancestors, Ancestors {})
+    check_active(session, owner, at_ms, mut ancestors)?
+    session.ancestors = move ancestors
+}
+
+priv fn check_active(session: Session, owner: Owner, at_ms: u64, mut ancestors: Ancestors)
+    needs { plasmaflow.store.Journal } fails { Error } {
     check_prefix(session, at_ms)?
     check_owner(session, owner)?
-    check_owners(session, owner.handle)?
+    check_owners(session.runs, owner.handle, mut ancestors)?
     check_reservations(session, owner, at_ms)?
 }
 
@@ -112,7 +127,7 @@ pub fn Session.invoke(mut session: Session, call: Invocation, at_ms: u64)
     -> Ack needs { plasmaflow.store.Journal } fails { Error } {
     check_prefix(session, at_ms)?
     check_owner(session, call.owner)?
-    check_owners(session, call.owner.handle)?
+    check_owners(session.runs, call.owner.handle, mut session.ancestors)?
     if prior_call(session, call)? is .Some(saved) {
         let _ = expire_due(mut session, at_ms)?
         return saved

@@ -50,7 +50,7 @@ priv fn verify_history(handle: plasmaflow.api.Handle, records: u64)
 
 priv fn authorize_leaf(mut log: plasmaflow.coordination.Session, owner: plasmaflow.coordination.Owner)
     needs { plasmaflow.store.Journal } fails { plasmaflow.coordination.Error } {
-    log.assert_active(owner, NOW)?
+    log.authorize_work(owner, NOW)?
 }
 
 /// Report exact totals across the batch. The separate read probes each
@@ -71,6 +71,7 @@ priv fn measure_owners(depth: u64, records: u64) -> OwnerSample
     let elapsed_ns = std.perf.now_ns() - start
     let allocs = std.perf.heap_allocs() - allocations
     let bytes = std.perf.heap_bytes() - heap
+    require(allocs == 0 && bytes == 0, "warm ancestor checks allocated memory")?
     let warm_reads = trace_owner(mut log, owner, depth, records, false)?
     for level in 0..depth { verify_history(at_level(level), records)? }
     verify_history(owner.handle, 1)?

@@ -56,11 +56,9 @@ priv fn owner_pages(records: u64) -> u64 {
 }
 
 priv fn expected_reads(depth: u64, records: u64, cancelled: bool) -> OwnerReads {
-    let root = if cancelled { records + 1 } else { records }
+    let changed = if cancelled { records + 1 } else { 0 }
     OwnerReads {
-        coordinator_heads: 1, ancestor_heads: depth,
-        pages: (depth - 1) * owner_pages(records) + owner_pages(root),
-        records: (depth - 1) * records + root,
+        coordinator_heads: 1, ancestor_heads: depth, pages: owner_pages(changed), records: changed,
     }
 }
 

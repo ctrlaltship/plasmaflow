@@ -44,7 +44,10 @@ priv fn probe_owner_chain(mut checks: OwnerChecks, depth: u64, detached: u64)
             let _ = plasmaflow.api.Gateway.send(.{ key: 1, at_ms: NOW, request: .{ expected, command: .Cancel } })?
             require(plasmaflow.api.Gateway.inspect(handle)?.status == .Cancelled, "owner did not cancel")?
         }
-        let actual = try log.assert_active(.{ handle: leaf, epoch: 0 }, NOW)
+        let owner = plasmaflow.coordination.Owner { handle: leaf, epoch: 0 }
+        let actual = try log.assert_active(owner, NOW)
+        let retained = try log.authorize_work(owner, NOW)
+        require(retained == actual, "retained ancestor check disagreed at $detached and $count cancellations")?
         let blocked = count > detached
         let expected = if blocked { actual is .Err(.Closed) } else { actual.is_ok() }
         require(expected, "wrong admission for detached level $detached and $count cancellations")?

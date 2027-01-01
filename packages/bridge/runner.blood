@@ -53,7 +53,8 @@ pub fn confirm_authority(session: plasmaflow.durable.Session, mut coordinator: p
 priv fn confirm_current(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.coordination.Session,
     now_ms: u64) needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
     follow_current(session, mut coordinator, now_ms)?
-    assert_active(coordinator, session.fence(), now_ms) catch {
+    let claimant = owner(session.fence()) catch { error => fail coordination_error(error) }
+    coordinator.authorize_work(claimant, now_ms) catch {
         error => fail coordination_error(error),
     }
 }
