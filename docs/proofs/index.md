@@ -34,6 +34,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Memory journal](../../integration/profiles/store_refinement_tests.blood) | Rebuild each committed snapshot and compare every legal observation with the same model | 6 | 37 | 3 |
 | [Tied queue model](../store-refinement.md#tied-deadlines) | Three runs at one deadline, two writers, a lost reply and a reopen | 25 | 176 | 3 |
 | [Queue implementation](../../integration/profiles/store_queue_tests.blood) | Compare pages, journal prefixes and receipts after each move or retry | 25 | 176 | 2 |
+| [Retained status](../../packages/durable/status_refinement_tests.blood) | Nine prefixes across two runs, worker handoff, cancellation, completion and missing or inconsistent heads | 10 | 246 | 2 |
 | [Checkpoint import](../../packages/audit/partition_tests.blood) | All checkpoint chains through six records, per order of cancellation and takeover | 64 | 213 | 6 |
 | [Paged export](../audit.md#evidence) | Page splits and interrupted reads for each order of the same two events | 7 | 141 | 2 |
 | [Child driver](../../integration/remotecoordination/driver_proof.blood) | Two launch intents, grant withdrawal, notification, restart and stop | 14 | 70 | 7 |

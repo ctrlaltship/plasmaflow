@@ -29,6 +29,8 @@ Propagate every error to the host. A failed operation-context write supplies no 
 
 The [runner contract](../integration/operationcheck/runner.blood) shows a workflow and worker layer using the same API. The [lookup handler](../integration/operationcheck/lookup.blood) exercises kept values, bounded pages, polling and binary retention across an owner restart. Blood uses the escaped spellings `r#defer` and `r#service` for keywords.
 
+A resumed operation can keep its identity and worker epoch. The [runner](../packages/runner/execution.blood) also checks which dispatch produced the reply. A late reply from before the resume cannot settle the new dispatch or authorize a retry. Ordinary context writes leave the dispatch unchanged.
+
 ## Bind a host
 
 An execution request originates in `Permit.into_request`. Its dispatch fence is absent from `Session.pending()`. The trusted host checks the worker's authenticated ID and constructs the grant in a scope providing `plasmaflow.store.Journal` and `plasmaflow.api.Clock`.

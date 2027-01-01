@@ -59,6 +59,10 @@ The child start intent and parent address are one coordinator record. The bridge
 
 Before a new launch or a workflow operation, the [coordinator](../packages/coordination/active_owner.blood) checks each owned ancestor in its run journal. A cancellation can already be durable there while the immediate parent is still waiting. The check stops at the first detached link. A parent waiting for its children during normal completion can still let them finish.
 
+For direct [host commands](../packages/coordination/journal.blood), a managed holder must also be running, unpaused and in the recorded epoch. Its lock can still be released during cleanup. Exact retries recover the original receipt even when cancellation arrives before the reply. The host manages the lifetime of an external holder without a run journal.
+
+The runner keeps one [status observation](../packages/durable/status.blood) per ancestor level and one for the direct caller. Each check reads fresh heads. Only an unchanged run ID, program, revision and epoch can skip replay. Keep the session in one append-only journal namespace. Discard it when switching stores or rolling back a transaction.
+
 If a child never launched, `session.outcome(handle)` keeps the refused or withdrawn result for its parent. The ID remains unavailable to another coordinated launch. An independent durable run at that ID can register its own root and acquire locks. Its current ownership takes precedence in `session.state(handle)`. Joining or cancelling the old child cannot affect that root.
 
 `ctx.latest(name, subject, start)` admits an independent run for a fixed subject. The active run continues. Only the newest pending input survives, with each discarded run pointing to its successor through `Superseded`. Releasing the active subject and promoting the successor share a coordinator transaction. A subject never promotes before attached children drain.

@@ -50,6 +50,8 @@ An embedded runner checks the run revision again before handing a fresh permit t
 
 A [supervised turn](../integration/supervision/interrupted_turns.blood) reports `.NeedsEvidence` if the same attempt still needs reconciliation. It checks the epoch, operation identity and dispatch revision again. A worker that lost the claim or the lease cannot issue this notice. The dispatch count includes only calls that reached the handler.
 
+The same rule applies if a [later task claim](../integration/supervision/interrupted_tasks.blood) loses a race after an earlier send. The turn reports only its own unresolved tasks. Another worker’s claims and tasks already settled during the race do not count.
+
 A replacement supervisor can recover the receipt for an authorized launch even after the destination registration disappears. It compares the original admission without sending a second request. An unsent child stays parked until a parent turn withdraws it or a permitted host can launch it.
 
 ## Evidence

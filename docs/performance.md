@@ -61,6 +61,10 @@ The [paired measurements](results/owner-checks.json) compare release builds on a
 
 An independent workflow now checks the coordinator head before granting work. A fresh send checks both heads again. The 1,024-step run makes 1,537 coordinator reads and 512 run-head reads across its measured slices. An owned child also requires a live parent at each attached level. The serial timings exclude that additional work.
 
+The [ancestor workload](../integration/remotecoordination/owner_bench.blood) measures repeated authorization after one warm-up. In [21 alternating pairs](results/ancestor-status.json), all nine cases needed zero pages and zero heap allocations with unchanged heads. A check at depth 32 with 129 records per ancestor previously read 160 pages and allocated 11,719,168 bytes.
+
+The same check still reads 32 ancestor heads and the coordinator head. Cancelling the root reads its 130 records across five pages and blocks the child. These figures cover the in-memory ownership check alone.
+
 ## Worker dispatch
 
 ```sh

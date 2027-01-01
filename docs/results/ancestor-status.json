@@ -1,0 +1,756 @@
+{
+  "format": 1,
+  "compiler": "Blood 0.0.30",
+  "compiler_revision": "76630ce8",
+  "host": "Apple M4 Pro, macOS 26.7.5 arm64",
+  "mode": "release",
+  "sources": {
+    "cold_replay": "a8d4c0b76a906a0a5f6903ab6cb8d2c0358ba555",
+    "retained": "a9ede8aaa1f9cb5cd83553bd474d59fcc913be94"
+  },
+  "command": "blood build remotecoordinationcheck.main --release --frozen -o \"$PWD/.blood/read-fence\" && .blood/read-fence",
+  "pairs": 21,
+  "checks_per_batch": 32,
+  "sampling": "Warm each release binary once. Alternate process order for each pair. The first pair starts with cold_replay. Each cell warms its own projection once before timing 32 work checks. Timings include shared-host scheduling.",
+  "counts": "Each read probe measures one separate call outside timing. Allocations and bytes are totals for each 32-call batch. All counts matched in every pair. A cancellation at the root must close the leaf on the next check.",
+  "checks": [
+    {
+      "depth": 1,
+      "records_per_ancestor": 1,
+      "cold_replay": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 1,
+          "records": 1
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 1,
+          "records": 2
+        },
+        "allocations": 160,
+        "heap_bytes": 57600,
+        "batch_ns": [
+          59500,
+          59625,
+          56000,
+          56083,
+          59458,
+          56041,
+          55458,
+          59416,
+          59375,
+          56250,
+          59750,
+          56917,
+          59750,
+          56083,
+          55500,
+          226584,
+          59584,
+          56166,
+          59458,
+          55666,
+          59417
+        ]
+      },
+      "retained": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 0,
+          "records": 0
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 1,
+          "records": 2
+        },
+        "allocations": 0,
+        "heap_bytes": 0,
+        "batch_ns": [
+          2583,
+          2750,
+          2458,
+          2625,
+          2500,
+          2542,
+          2625,
+          2458,
+          2416,
+          2375,
+          2542,
+          2666,
+          2666,
+          2500,
+          2417,
+          2459,
+          2750,
+          2375,
+          2458,
+          2416,
+          2500
+        ]
+      }
+    },
+    {
+      "depth": 1,
+      "records_per_ancestor": 33,
+      "cold_replay": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 2,
+          "records": 33
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 2,
+          "records": 34
+        },
+        "allocations": 5568,
+        "heap_bytes": 2914560,
+        "batch_ns": [
+          1554584,
+          1537500,
+          1441000,
+          1445625,
+          1536416,
+          1448292,
+          58000708,
+          1536458,
+          1532167,
+          1459458,
+          1544833,
+          1448542,
+          5079792,
+          1584125,
+          1447000,
+          4278291,
+          1544500,
+          1448750,
+          1547583,
+          1446666,
+          1544833
+        ]
+      },
+      "retained": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 0,
+          "records": 0
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 2,
+          "records": 34
+        },
+        "allocations": 0,
+        "heap_bytes": 0,
+        "batch_ns": [
+          2583,
+          2625,
+          2417,
+          2333,
+          2500,
+          2583,
+          2542,
+          2375,
+          2500,
+          2500,
+          2458,
+          2584,
+          2375,
+          2375,
+          2417,
+          2625,
+          2666,
+          2459,
+          2125,
+          2375,
+          2459
+        ]
+      }
+    },
+    {
+      "depth": 1,
+      "records_per_ancestor": 129,
+      "cold_replay": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 5,
+          "records": 129
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 5,
+          "records": 130
+        },
+        "allocations": 21152,
+        "heap_bytes": 11689984,
+        "batch_ns": [
+          5997750,
+          5924667,
+          22692917,
+          5557167,
+          5939500,
+          5583459,
+          103279417,
+          5960583,
+          5917375,
+          5589000,
+          5958625,
+          5845792,
+          13138416,
+          5571958,
+          5601750,
+          7809166,
+          5939709,
+          5591250,
+          5921791,
+          5562625,
+          5940542
+        ]
+      },
+      "retained": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 0,
+          "records": 0
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 1,
+          "pages": 5,
+          "records": 130
+        },
+        "allocations": 0,
+        "heap_bytes": 0,
+        "batch_ns": [
+          2708,
+          2833,
+          2334,
+          2333,
+          2875,
+          2417,
+          2583,
+          2375,
+          2458,
+          2417,
+          2417,
+          2500,
+          2500,
+          2333,
+          2375,
+          2500,
+          2459,
+          2333,
+          2292,
+          2375,
+          2500
+        ]
+      }
+    },
+    {
+      "depth": 8,
+      "records_per_ancestor": 1,
+      "cold_replay": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 8,
+          "records": 8
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 8,
+          "records": 9
+        },
+        "allocations": 1280,
+        "heap_bytes": 460800,
+        "batch_ns": [
+          464542,
+          465417,
+          723500,
+          435667,
+          463500,
+          434375,
+          448041,
+          468125,
+          465542,
+          438750,
+          465792,
+          473500,
+          437417,
+          437625,
+          434583,
+          439500,
+          462000,
+          434875,
+          463958,
+          434833,
+          465875
+        ]
+      },
+      "retained": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 0,
+          "records": 0
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 1,
+          "records": 2
+        },
+        "allocations": 0,
+        "heap_bytes": 0,
+        "batch_ns": [
+          10542,
+          21083,
+          9792,
+          9666,
+          9750,
+          9833,
+          10375,
+          9417,
+          9625,
+          9959,
+          9459,
+          10375,
+          9750,
+          9708,
+          9667,
+          9500,
+          10333,
+          9667,
+          9041,
+          9625,
+          9708
+        ]
+      }
+    },
+    {
+      "depth": 8,
+      "records_per_ancestor": 33,
+      "cold_replay": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 16,
+          "records": 264
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 16,
+          "records": 265
+        },
+        "allocations": 44544,
+        "heap_bytes": 23308288,
+        "batch_ns": [
+          11975458,
+          12213000,
+          64855500,
+          255494791,
+          12287375,
+          11527875,
+          120151041,
+          229644542,
+          12272458,
+          11606458,
+          12319209,
+          11846834,
+          188007375,
+          229234042,
+          11559708,
+          13323375,
+          12298333,
+          12286125,
+          11616167,
+          11588708,
+          12297125
+        ]
+      },
+      "retained": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 0,
+          "records": 0
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 2,
+          "records": 34
+        },
+        "allocations": 0,
+        "heap_bytes": 0,
+        "batch_ns": [
+          10458,
+          9916,
+          10125,
+          10250,
+          10042,
+          9709,
+          10500,
+          9792,
+          9584,
+          9667,
+          9791,
+          10291,
+          9708,
+          9834,
+          9667,
+          9667,
+          10291,
+          10291,
+          9334,
+          10042,
+          9875
+        ]
+      }
+    },
+    {
+      "depth": 8,
+      "records_per_ancestor": 129,
+      "cold_replay": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 40,
+          "records": 1032
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 40,
+          "records": 1033
+        },
+        "allocations": 169216,
+        "heap_bytes": 93511680,
+        "batch_ns": [
+          107287042,
+          48117125,
+          46607917,
+          386697542,
+          79293208,
+          265577750,
+          325475708,
+          93786750,
+          123186083,
+          248315041,
+          572815459,
+          118271541,
+          102834375,
+          156836333,
+          534010833,
+          47561250,
+          47777459,
+          316915250,
+          381441459,
+          536556833,
+          47872917
+        ]
+      },
+      "retained": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 0,
+          "records": 0
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 8,
+          "pages": 5,
+          "records": 130
+        },
+        "allocations": 0,
+        "heap_bytes": 0,
+        "batch_ns": [
+          10958,
+          9916,
+          9875,
+          10834,
+          10625,
+          9958,
+          10375,
+          9875,
+          9667,
+          10375,
+          9709,
+          10666,
+          9833,
+          9875,
+          9958,
+          9541,
+          10416,
+          10625,
+          9500,
+          10042,
+          10166
+        ]
+      }
+    },
+    {
+      "depth": 32,
+      "records_per_ancestor": 1,
+      "cold_replay": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 32,
+          "records": 32
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 32,
+          "records": 33
+        },
+        "allocations": 5120,
+        "heap_bytes": 1843200,
+        "batch_ns": [
+          1861708,
+          1883542,
+          1850625,
+          1756416,
+          73701500,
+          1864584,
+          1751208,
+          1752167,
+          1867042,
+          191350209,
+          63104291,
+          76896375,
+          1748417,
+          1736209,
+          1865584,
+          1859167,
+          1851458,
+          13358458,
+          1754041,
+          1738375,
+          1855167
+        ]
+      },
+      "retained": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 0,
+          "records": 0
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 1,
+          "records": 2
+        },
+        "allocations": 0,
+        "heap_bytes": 0,
+        "batch_ns": [
+          35500,
+          33167,
+          33792,
+          35416,
+          33417,
+          33084,
+          33041,
+          33000,
+          33292,
+          33416,
+          33125,
+          35375,
+          103083,
+          33167,
+          32791,
+          35916,
+          35291,
+          35375,
+          31458,
+          33250,
+          33041
+        ]
+      }
+    },
+    {
+      "depth": 32,
+      "records_per_ancestor": 33,
+      "cold_replay": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 64,
+          "records": 1056
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 64,
+          "records": 1057
+        },
+        "allocations": 178176,
+        "heap_bytes": 94199808,
+        "batch_ns": [
+          362002458,
+          427119875,
+          384185833,
+          254106500,
+          250847042,
+          48555125,
+          48449666,
+          419444250,
+          424127625,
+          47214209,
+          138703834,
+          47880209,
+          430113625,
+          52604916,
+          280113375,
+          49126041,
+          49410750,
+          334310542,
+          453063917,
+          107572167,
+          416982000
+        ]
+      },
+      "retained": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 0,
+          "records": 0
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 2,
+          "records": 34
+        },
+        "allocations": 0,
+        "heap_bytes": 0,
+        "batch_ns": [
+          37042,
+          34000,
+          34416,
+          36542,
+          33583,
+          35583,
+          34292,
+          34000,
+          35166,
+          35125,
+          36000,
+          36250,
+          74667,
+          33875,
+          34167,
+          37250,
+          36875,
+          36958,
+          33417,
+          34667,
+          34000
+        ]
+      }
+    },
+    {
+      "depth": 32,
+      "records_per_ancestor": 129,
+      "cold_replay": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 160,
+          "records": 4128
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 160,
+          "records": 4129
+        },
+        "allocations": 676864,
+        "heap_bytes": 375013376,
+        "batch_ns": [
+          1007377125,
+          1067415791,
+          1193446667,
+          913372708,
+          981474541,
+          947226333,
+          1100510750,
+          1105300292,
+          803467083,
+          994870542,
+          703188459,
+          874982959,
+          802455250,
+          1328934750,
+          1326404833,
+          753336625,
+          1241678833,
+          848619333,
+          1186969750,
+          891068833,
+          413742583
+        ]
+      },
+      "retained": {
+        "warm_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 0,
+          "records": 0
+        },
+        "cancelled_reads": {
+          "coordinator_heads": 1,
+          "ancestor_heads": 32,
+          "pages": 5,
+          "records": 130
+        },
+        "allocations": 0,
+        "heap_bytes": 0,
+        "batch_ns": [
+          37000,
+          36500,
+          36416,
+          38500,
+          36875,
+          36959,
+          38459,
+          37125,
+          37292,
+          35791,
+          37708,
+          38167,
+          35750,
+          38542,
+          38458,
+          40292,
+          38875,
+          37708,
+          34917,
+          36875,
+          37042
+        ]
+      }
+    }
+  ]
+}
