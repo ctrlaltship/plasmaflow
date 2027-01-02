@@ -128,7 +128,7 @@ Each graph uses `verify.Sut` against production preparation and application and 
 
 ## Operation workloads
 
-Two optimized 21-sample runs on a shared Apple M4 Pro with Blood 0.0.28 measured entire [in-memory workloads](../packages/operations/benchmarks.blood). The first used the command above without JSON output. The second captured timing and allocation statistics. The spread between runs reflects a busy host. These batch timings exclude journal I/O, network calls and service latency.
+Two optimized 21-sample runs on a shared Apple M4 Pro with Blood 0.0.28 measured entire [in-memory workloads](../packages/operations/bench_tests.blood). The first used the command above without JSON output. The second captured timing and allocation statistics. The spread between runs reflects a busy host. These batch timings exclude journal I/O, network calls and service latency.
 
 | Workload | First median / p95 (ns) | Second median / p95 (ns) |
 | --- | ---: | ---: |

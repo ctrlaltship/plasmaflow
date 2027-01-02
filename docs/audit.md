@@ -76,4 +76,4 @@ blood test packages/audit --engine native --release --frozen
 blood bench packages/audit --frozen --samples 21 --warmup-ms 100 --min-ms 200
 ```
 
-The [benchmarks](../packages/audit/performance.blood) separate full verification of 64 records from reading a checked image. The latter has a zero-allocation regression test.
+The [benchmarks](../packages/audit/bench_tests.blood) separate full verification of 64 records from reading a checked image. The latter has a zero-allocation regression test.

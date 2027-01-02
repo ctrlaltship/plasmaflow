@@ -118,7 +118,7 @@ blood bench packages/certify -k compatibility --samples 21 --warmup-ms 100 --min
 
 The refinement exhausts 64 actions from one model state. It crosses all four Boolean response functions on each side with two candidate layouts and two binding versions. The independent oracle checks equality, an entry mismatch or the first differing reply. Omitting a version change or ignoring a changed true result must each produce a conformance failure.
 
-Each [benchmark](../packages/certify/compatibility_bench.blood) includes validation and all 63 worker activations on each release, followed by the paired search. Five Boolean gates produce 32 terminal histories per side. The equivalent case checks seven pairs and ten transitions. The mismatch case additionally replays both five-step witnesses. The measured section excludes catalog lookup and start encoding.
+Each [benchmark](../packages/certify/bench_compatibility_tests.blood) includes validation and all 63 worker activations on each release, followed by the paired search. Five Boolean gates produce 32 terminal histories per side. The equivalent case checks seven pairs and ten transitions. The mismatch case additionally replays both five-step witnesses. The measured section excludes catalog lookup and start encoding.
 
 | Workload | Median per comparison | p95 per comparison |
 | --- | ---: | ---: |

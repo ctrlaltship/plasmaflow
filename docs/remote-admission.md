@@ -128,7 +128,7 @@ The refinement covers the finite delivery matrix. It does not prove transport de
 
 ## Measure one guarded lookup
 
-The [benchmark](../packages/checkedagent/bench.blood) uses one worker, four finite instructions and a pending operation with an unsigned input and Boolean output. Both paths check the current grant before and after the provider returns and assert the exact result. One reuses the lease admission. The other reconstructs the same admission on every lookup. The measurement excludes compilation, registry publication, history loading, network and journal access.
+The [benchmark](../packages/checkedagent/bench_tests.blood) uses one worker, four finite instructions and a pending operation with an unsigned input and Boolean output. Both paths check the current grant before and after the provider returns and assert the exact result. One reuses the lease admission. The other reconstructs the same admission on every lookup. The measurement excludes compilation, registry publication, history loading, network and journal access.
 
 Blood 0.0.28 ran 21 release samples on an Apple M4 Pro with macOS arm64. The figures below are per lookup.
 

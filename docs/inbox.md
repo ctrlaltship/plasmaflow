@@ -132,7 +132,7 @@ These finite checks assume serialized commits, trusted clock inputs and authenti
 
 ## Release workloads
 
-The [native harness](../packages/inbox/workloads.blood) sampled 21 batches on a shared Apple M4 Pro with 48 GiB of RAM, macOS 26.7.5 on ARM64 and Blood 0.0.28 (`43475fb3`, `-O3`). Timings vary with other workloads on this machine. Each row describes an entire iteration. The p95 measures the distribution of batch averages.
+The [native harness](../packages/inbox/bench_tests.blood) sampled 21 batches on a shared Apple M4 Pro with 48 GiB of RAM, macOS 26.7.5 on ARM64 and Blood 0.0.28 (`43475fb3`, `-O3`). Timings vary with other workloads on this machine. Each row describes an entire iteration. The p95 measures the distribution of batch averages.
 
 | Workload | Median (ns) | p95 (ns) | Heap allocations |
 | --- | ---: | ---: | ---: |

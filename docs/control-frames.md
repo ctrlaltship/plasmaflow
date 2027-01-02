@@ -49,7 +49,7 @@ BLOOD_NO_VERDICT_CACHE=1 blood test packages/codec packages/wire tests --engine 
 
 ## Baseline cost of canonical framing
 
-The [round-trip benchmark](../packages/wire/bench.blood) checks a 100-byte pause frame and rejection of a signal whose payload contains 32,768 newline bytes. These measurements compare the previous implementation with the canonical reader and a counting pass for every control, before the fixed-command optimization. Both variants check every result. The signal measurement includes a copy of the input owned by each call.
+The [round-trip benchmark](../packages/wire/bench_tests.blood) checks a 100-byte pause frame and rejection of a signal whose payload contains 32,768 newline bytes. These measurements compare the previous implementation with the canonical reader and a counting pass for every control, before the fixed-command optimization. Both variants check every result. The signal measurement includes a copy of the input owned by each call.
 
 | Workload | Median ns | Range ns | Allocations | Heap bytes |
 | --- | ---: | ---: | ---: | ---: |
@@ -66,7 +66,7 @@ blood bench packages/wire --samples 21 --warmup-ms 100 --min-ms 500 --frozen --j
 
 ## Cost of selecting the encoding bound
 
-The [paired benchmark](../packages/wire/encode_bench.blood) measures encoding a prepared envelope. It compares each emitted frame with the standard encoder's bytes. Request construction and decoding are outside the timed section. Each path made one heap allocation with zero buffer copies per call.
+The [paired benchmark](../packages/wire/bench_encode_tests.blood) measures encoding a prepared envelope. It compares each emitted frame with the standard encoder's bytes. Request construction and decoding are outside the timed section. Each path made one heap allocation with zero buffer copies per call.
 
 The [raw results](results/control-encoding.json) include 101 release samples per case with Blood 0.0.28 on the same host. Times are medians, with the full range in parentheses. Other jobs shared the machine and some batches experienced long delays.
 
