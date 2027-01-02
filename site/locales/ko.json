@@ -3980,5 +3980,8 @@
   "Decision replies": "결정에 대한 응답",
   "29 proposals and 19 possible reply shapes": "제안 29가지와 가능한 응답 형태 19가지",
   "The [0]worker check[/0] covers recorded steps, subscriptions, immediate returns and rejections. For each of three possible decision times it considers buffered messages, scheduled signals, cursor changes and expired waits.": "[0]워커 검증[/0]은 기록된 단계, 구독, 즉시 반환, 거부를 다룹니다. 결정 가능한 세 시점 각각에서 대기 중인 메시지, 예약 신호, 커서 변경, 대기 시간 만료를 고려합니다.",
-  "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "음성 대조군 10개는 기록, 작업, 게이트, 기한 또는 결과를 바꿉니다. 워커는 응답에 표시된 필드를 확인합니다. 보류된 결과는 마지막 작업이나 조정자의 처리가 끝날 때까지 공개되지 않습니다."
+  "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "음성 대조군 10개는 기록, 작업, 게이트, 기한 또는 결과를 바꿉니다. 워커는 응답에 표시된 필드를 확인합니다. 보류된 결과는 마지막 작업이나 조정자의 처리가 끝날 때까지 공개되지 않습니다.",
+  "Preparing a grant check": "권한 확인 준비",
+  "The [0]worker[/0] keeps the original request until it checks the reply. Borrowing the submitted operation saves one allocation and 65,544 bytes for a 64 KiB argument.": "[0]워커[/0]는 응답을 확인할 때까지 원래 요청을 보관합니다. 제출한 작업을 빌려 쓰면 인수가 64 KiB일 때 할당 1회와 65,544바이트를 절약합니다.",
+  "The [0]nine paired runs[/0] time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.": "[0]9쌍의 실행[/0]에서는 준비 시간만 측정합니다. 인코딩, 전송, 반환된 바이트 비교, 제공자 실행에 드는 비용은 별도입니다."
 }

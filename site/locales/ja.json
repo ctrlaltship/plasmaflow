@@ -3980,5 +3980,8 @@
   "Decision replies": "判断に対する応答",
   "29 proposals and 19 possible reply shapes": "29 種類の提案と 19 通りの応答形式",
   "The [0]worker check[/0] covers recorded steps, subscriptions, immediate returns and rejections. For each of three possible decision times it considers buffered messages, scheduled signals, cursor changes and expired waits.": "[0]ワーカーの検証[/0]では、記録されたステップ、購読、即時の戻り値、拒否を扱います。判断を下し得る 3 つの時点それぞれで、保留中のメッセージ、予約済みシグナル、カーソルの変化、待機期限の経過を考慮します。",
-  "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "10 種類の負の対照は、記録、タスク、ゲート、期限、結果のいずれかを変更します。ワーカーは応答に含まれるフィールドを検証します。保留中の結果は最後のタスクまたはコーディネーターの処理が終わるまで非公開です。"
+  "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "10 種類の負の対照は、記録、タスク、ゲート、期限、結果のいずれかを変更します。ワーカーは応答に含まれるフィールドを検証します。保留中の結果は最後のタスクまたはコーディネーターの処理が終わるまで非公開です。",
+  "Preparing a grant check": "許可の確認準備",
+  "The [0]worker[/0] keeps the original request until it checks the reply. Borrowing the submitted operation saves one allocation and 65,544 bytes for a 64 KiB argument.": "[0]ワーカー[/0]は応答を検証するまで元のリクエストを保持します。送信済みの操作を借用すると、64 KiB の引数でメモリ割り当てを 1 回、使用量を 65,544 バイト削減できます。",
+  "The [0]nine paired runs[/0] time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.": "[0]9 組の比較測定[/0]は準備時間のみを対象とします。エンコード、転送、返されたバイト列の比較、プロバイダーの実行には別途時間がかかります。"
 }

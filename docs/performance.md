@@ -187,6 +187,20 @@ The [dispatch workload](dispatch-cache.md#check-the-behavior-and-measure-it) use
 
 The table shows medians of batch medians. A [typed frame comparison](../packages/codec/json.blood) uses the canonical encoder in a 512-byte stack buffer for small inputs. Only the [first parent binding](storage.md#parent-binding) changes the journal envelope. Every pair used fewer allocations in all twelve cases. Timing ranges overlap. The journal was in memory with no registered parent, and the measurements exclude network and SQL latency.
 
+### Preparing a grant check
+
+The [worker](../packages/agent/authority.blood) keeps the original request until it checks the reply. Borrowing the submitted operation saves one allocation and 65,544 bytes for a 64 KiB argument.
+
+```sh
+blood bench packages/agent -k prepare_grant_64k --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
+```
+
+| Input | Median (ns) | p95 (ns) | Heap allocations |
+| :--- | ---: | ---: | ---: |
+| 64 KiB | 893.41 → 1.78 | 3,456.76 → 9.40 | 1 → 0 |
+
+The [nine paired runs](results/grant.json) time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.
+
 ## Finite workflow checks
 
 ```sh

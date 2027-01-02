@@ -1,0 +1,318 @@
+{
+  "source": {
+    "before": "6fea46d208c4ac8fcbab82e485dd86583d3b279b",
+    "after": "e527ad1ce97930af6b37917eb426ef8b3ee13a4c"
+  },
+  "compiler": "blood 0.0.30 (#76630ce8, store vintage #0a10e4f8)",
+  "platform": "Apple M4 Pro, 48 GiB, macOS 26.7.5 arm64",
+  "command": "blood bench packages/agent -k prepare_grant_64k --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json",
+  "measurement": "Nine alternating process pairs on one shared host. The benchmark prepares the expected operation from a 64 KiB JSON input and observes its length. It excludes encoding, transport, response comparisons and provider calls. The table uses the median of the nine per-process statistics for each side.",
+  "workloads": {
+    "prepare_grant_64k": {
+      "before": {
+        "median_ns_per_iter": 893.4122924804688,
+        "p95_ns_per_iter": 3456.7591552734375,
+        "allocs_per_iter": 1.0,
+        "heap_bytes_per_iter": 65544.0,
+        "buffer_copies_per_iter": 0.0
+      },
+      "after": {
+        "median_ns_per_iter": 1.7794668674468994,
+        "p95_ns_per_iter": 9.40127170085907,
+        "allocs_per_iter": 0.0,
+        "heap_bytes_per_iter": 0.0,
+        "buffer_copies_per_iter": 0.0
+      }
+    }
+  },
+  "runs": [
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 16384,
+            "checksum": 196608,
+            "batch_ns": [24034041, 50212333, 22112792, 58196708, 63377875, 13588334, 13775291, 14548458, 60900292, 50949792, 36450250, 14498917, 15292250, 41069125, 37061334, 14653667, 14740166, 79214583, 63443000, 14092083, 14300708],
+            "median_ns_per_iter": 1466.9214477539062,
+            "p95_ns_per_iter": 3872.25341796875,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 65544.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 8388608,
+            "checksum": 196608,
+            "batch_ns": [12309000, 12465125, 11928125, 12156291, 11923250, 12131000, 12466292, 78863583, 29559459, 44593875, 11696375, 12911583, 57195625, 17887333, 11697708, 11696375, 11696791, 11696834, 11696833, 113256042, 34662292],
+            "median_ns_per_iter": 1.4673471450805664,
+            "p95_ns_per_iter": 9.40127170085907,
+            "allocs_per_iter": 0.0,
+            "heap_bytes_per_iter": 0.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "series": {
+        "after": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 8388608,
+            "checksum": 196608,
+            "batch_ns": [89631666, 28409625, 56206792, 18168208, 12013459, 11698333, 115478708, 12314875, 11696750, 11697750, 11710917, 141042500, 17801084, 59776209, 12470125, 12465708, 12467167, 12297000, 146807291, 25397125, 32477542],
+            "median_ns_per_iter": 2.1220545768737793,
+            "p95_ns_per_iter": 16.813576221466064,
+            "allocs_per_iter": 0.0,
+            "heap_bytes_per_iter": 0.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "before": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 8192,
+            "checksum": 196608,
+            "batch_ns": [7297000, 7292958, 7288000, 7277833, 7293500, 28493916, 33345625, 27156708, 15586792, 36441834, 26986375, 13118166, 8564625, 7270125, 7253125, 7245125, 7251125, 7272417, 8714250, 98319041, 48464375],
+            "median_ns_per_iter": 1045.4864501953125,
+            "p95_ns_per_iter": 5916.0614013671875,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 65544.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 16384,
+            "checksum": 196608,
+            "batch_ns": [14529125, 15520333, 56372209, 20087250, 13762458, 14637667, 56635542, 47845625, 24542875, 34131667, 14542208, 14781250, 14653458, 14618542, 14567708, 123356833, 13701250, 13715500, 14272417, 14542333, 14551167],
+            "median_ns_per_iter": 893.4122924804688,
+            "p95_ns_per_iter": 3456.7591552734375,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 65544.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 8388608,
+            "checksum": 196608,
+            "batch_ns": [11865500, 11695792, 12301750, 12467334, 42530166, 84845000, 19849000, 48631208, 42130959, 29379000, 16944458, 11702750, 11697167, 29957583, 18022208, 12677292, 53023792, 16088333, 11696917, 11698917, 11695375],
+            "median_ns_per_iter": 1.9178787469863892,
+            "p95_ns_per_iter": 6.320928573608398,
+            "allocs_per_iter": 0.0,
+            "heap_bytes_per_iter": 0.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "series": {
+        "after": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 8388608,
+            "checksum": 196608,
+            "batch_ns": [14104542, 16504625, 16343209, 15366250, 14449125, 12258292, 11695917, 11697041, 11734542, 12465750, 12469916, 11717000, 19679500, 11697042, 16995167, 17109542, 19970417, 12139125, 11700042, 11699250, 11803375],
+            "median_ns_per_iter": 1.4860332012176514,
+            "p95_ns_per_iter": 2.3459792137145996,
+            "allocs_per_iter": 0.0,
+            "heap_bytes_per_iter": 0.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "before": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 16384,
+            "checksum": 196608,
+            "batch_ns": [15407375, 22256166, 14094625, 15591083, 14208333, 14250417, 14397667, 14318500, 14572542, 14847709, 14579917, 26386625, 19552625, 19804875, 14037958, 14033000, 14120375, 14276625, 31427125, 28606125, 17194459],
+            "median_ns_per_iter": 889.8875122070312,
+            "p95_ns_per_iter": 1745.9793090820312,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 65544.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 16384,
+            "checksum": 196608,
+            "batch_ns": [14531125, 14533916, 14631542, 14647709, 15091000, 14613917, 14954250, 17331958, 14034791, 14855583, 14255958, 14139959, 14562750, 15826208, 14491833, 14473000, 14433000, 14458667, 14552292, 14490250, 14499750],
+            "median_ns_per_iter": 887.079833984375,
+            "p95_ns_per_iter": 965.955078125,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 65544.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 4194304,
+            "checksum": 196608,
+            "batch_ns": [5889625, 5849292, 6113166, 6231959, 6234333, 6234583, 6232542, 6235083, 6083542, 40428959, 5853333, 5846875, 5850500, 5846875, 5849375, 5848542, 5847041, 5849459, 5847416, 5849584, 5992291],
+            "median_ns_per_iter": 1.3955433368682861,
+            "p95_ns_per_iter": 1.4865596294403076,
+            "allocs_per_iter": 0.0,
+            "heap_bytes_per_iter": 0.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "series": {
+        "after": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 4194304,
+            "checksum": 196608,
+            "batch_ns": [5849208, 5850834, 29074333, 5857708, 14235291, 5852209, 5846750, 35597375, 35603959, 5849875, 19331000, 37352792, 8801750, 10038916, 6946417, 5847083, 36761500, 8782250, 15624917, 20947208, 9922750],
+            "median_ns_per_iter": 2.3657679557800293,
+            "p95_ns_per_iter": 8.76462459564209,
+            "allocs_per_iter": 0.0,
+            "heap_bytes_per_iter": 0.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "before": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 16384,
+            "checksum": 196608,
+            "batch_ns": [17041375, 14645375, 14358500, 13669375, 18619875, 13680250, 13883208, 13817500, 14118792, 13664458, 15581583, 13791042, 21616125, 13754833, 13935791, 13694792, 14050750, 14060125, 13917375, 16036041, 19754709],
+            "median_ns_per_iter": 857.5897216796875,
+            "p95_ns_per_iter": 1205.7317504882812,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 65544.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 16384,
+            "checksum": 196608,
+            "batch_ns": [176041084, 14728625, 14715625, 14704250, 14651208, 14715083, 161595750, 14905458, 14595917, 14695792, 14771541, 14941750, 14629750, 86780875, 19464667, 14556750, 14628125, 169597833, 22584083, 51240916, 14630959],
+            "median_ns_per_iter": 898.9639282226562,
+            "p95_ns_per_iter": 10351.430236816406,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 65544.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 8388608,
+            "checksum": 196608,
+            "batch_ns": [12460458, 39311125, 73570541, 37125375, 50881167, 26788917, 27737083, 12221458, 55579833, 79224083, 29198250, 32768583, 53946875, 41901917, 31070917, 68624208, 23692417, 11698208, 21413458, 11699709, 83674917],
+            "median_ns_per_iter": 3.906319499015808,
+            "p95_ns_per_iter": 9.444246649742126,
+            "allocs_per_iter": 0.0,
+            "heap_bytes_per_iter": 0.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "series": {
+        "after": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 8388608,
+            "checksum": 196608,
+            "batch_ns": [11697208, 11698958, 11696042, 11696291, 11696959, 131381833, 14927250, 15057833, 15760125, 11700167, 25286292, 34651334, 17271250, 11819375, 110161000, 75648875, 24388125, 12468791, 81537625, 12471083, 12467292],
+            "median_ns_per_iter": 1.7794668674468994,
+            "p95_ns_per_iter": 13.132214546203613,
+            "allocs_per_iter": 0.0,
+            "heap_bytes_per_iter": 0.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "before": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 16384,
+            "checksum": 196608,
+            "batch_ns": [13145291, 13245542, 13198167, 13265542, 13131958, 13963167, 13121167, 13400084, 13281875, 13343250, 13118041, 19646458, 21428292, 37818709, 14335584, 14256209, 14201209, 14098584, 13999875, 102752625, 22430375],
+            "median_ns_per_iter": 852.2440795898438,
+            "p95_ns_per_iter": 2308.2708129882812,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 65544.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 16384,
+            "checksum": 196608,
+            "batch_ns": [139141750, 65749458, 14640667, 138898334, 52155292, 95178583, 54589583, 49941750, 98566666, 14409709, 14690709, 15081625, 186226916, 145406125, 14519000, 58905958, 15008708, 87332209, 14948458, 14675000, 62981375],
+            "median_ns_per_iter": 3331.8837280273438,
+            "p95_ns_per_iter": 8874.885559082031,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 65544.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "prepare_grant_64k": {
+            "iterations_per_batch": 8388608,
+            "checksum": 196608,
+            "batch_ns": [12467834, 20560875, 12469500, 12468000, 12467209, 12470125, 203777500, 12469417, 11887750, 11697125, 11698625, 187426959, 63882083, 28740708, 89967917, 113631250, 31748291, 107542084, 28475791, 13087042, 11695625],
+            "median_ns_per_iter": 1.5600969791412354,
+            "p95_ns_per_iter": 22.343034625053406,
+            "allocs_per_iter": 0.0,
+            "heap_bytes_per_iter": 0.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    }
+  ]
+}

@@ -3980,5 +3980,8 @@
   "Decision replies": "决策回复",
   "29 proposals and 19 possible reply shapes": "29 种提案和 19 种可能的回复形式",
   "The [0]worker check[/0] covers recorded steps, subscriptions, immediate returns and rejections. For each of three possible decision times it considers buffered messages, scheduled signals, cursor changes and expired waits.": "[0]Worker 检查[/0]涵盖步骤记录、订阅、立即返回和拒绝。对于三个可能的决策时刻，检查都会考虑已缓冲的消息、定时信号、游标变化和等待超时。",
-  "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "十个负向对照会改变记录、任务、关卡、截止时间或结果。Worker 检查回复中可见的字段。暂存的结果在最后一个任务或协调器完成之前不会公开。"
+  "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "十个负向对照会改变记录、任务、关卡、截止时间或结果。Worker 检查回复中可见的字段。暂存的结果在最后一个任务或协调器完成之前不会公开。",
+  "Preparing a grant check": "准备校验授权",
+  "The [0]worker[/0] keeps the original request until it checks the reply. Borrowing the submitted operation saves one allocation and 65,544 bytes for a 64 KiB argument.": "[0]Worker[/0] 会保留原始请求，直到检查完回复。对于 64 KiB 的参数，借用已提交的操作可以节省一次内存分配和 65,544 字节。",
+  "The [0]nine paired runs[/0] time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.": "[0]九组配对运行[/0]只测量准备时间。编码、传输、比较返回的字节以及执行提供方操作的开销另计。"
 }
