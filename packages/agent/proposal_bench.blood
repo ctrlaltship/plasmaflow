@@ -1,0 +1,21 @@
+namespace plasmaflow.agent
+
+priv const PROPOSAL_BYTES: u64 = 65536
+
+priv fn lookup_proposal() -> plasmaflow.tasks.Action {
+    let input = std.json.encode(std.text.repeat("x", PROPOSAL_BYTES - 2))
+    let operation = plasmaflow.definition.Operation { name: "read", input, recovery: .Reconcile }
+    .Propose(.Request(.{ name: "lookup", action: .Call(move operation) }))
+}
+
+/// Prepare the expectation used to check a remote grant. Encoding the
+/// request, sending it and comparing the reply are outside this interval.
+pub fn bench_prepare_grant_64k(mut b: std.perf.Bencher) -> u64 {
+    let action = lookup_proposal()
+    let bytes = 0u64
+    while b.step() {
+        let expected = expectation(action)
+        if expected is .First(operation) { bytes = bytes.wrapping_add(operation.input.len().black_box()) }
+    }
+    bytes
+}
