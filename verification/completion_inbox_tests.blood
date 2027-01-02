@@ -1,0 +1,28 @@
+namespace plasmaflow.proofs.completion
+
+test "inbox receipts preserve the prior history and install the exact reply once" {
+    let graph = receipt_graph()
+    let paths = InboxPath.values()
+    assert paths.len() == 12
+    for path in paths {
+        let proof = verify_receipts(graph, inbox_fixture(path, .None), .None)
+        proof.assert_proved()
+        assert proof is .Proved { stats: .Graph { states: 10, edges: 84, depth: 3, .. } }
+    }
+}
+
+priv fn changed_inbox_row(graph: verify.Space<State, Input, verify.Exact<Commit, State>>,
+    path: InboxPath, fault: Fault) needs { std.test.Asserts } {
+    let proof = verify_receipts(graph, inbox_fixture(path, fault), fault)
+    verify.breaks("$path", proof, op: .Some(Input.Fresh.name().clone()), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "inbox receipt controls catch substituted payloads and changed request occurrences" {
+    let graph = receipt_graph()
+    for path in [InboxPath.Scheduled, .Questions, .Messages, .Approval, .Position] {
+        changed_inbox_row(graph, path, .SubstituteReply)
+    }
+    for path in [InboxPath.Timeout, .Participant, .Resume, .Answer, .Post, .End, .News] {
+        changed_inbox_row(graph, path, .SubstituteRequest)
+    }
+}

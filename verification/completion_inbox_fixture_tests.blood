@@ -1,0 +1,114 @@
+namespace plasmaflow.proofs.completion
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum InboxPath {
+    Scheduled, Timeout, Approval, Participant, Resume, Questions, Answer, Messages, Post, End, News, Position,
+}
+
+priv fn handle() -> plasmaflow.inbox.Handle { .{ session: 1, generation: 1 } }
+
+priv fn post(changed: bool) -> plasmaflow.inbox.Post {
+    .{ id: "p", handle: handle(), author: "Sam", body: if changed { "Revise" } else { "Ready" } }
+}
+
+priv fn question(changed: bool) -> plasmaflow.inbox.Question {
+    .{ id: "q", handle: handle(), prompt: if changed { "Hold?" } else { "Ship?" }, schema: .Bool }
+}
+
+priv fn scheduled(changed: bool) -> plasmaflow.inbox.Delivery {
+    let item = message()
+    item.available_ms = NOW
+    if changed { item.payload = "false" }
+    move item
+}
+
+priv fn decision(changed: bool) -> plasmaflow.inbox.Decision {
+    .{
+        id: "d", approval: "review", actor: "Ada", choice: "allow",
+        output: if changed { "false" } else { "true" },
+    }
+}
+
+priv fn publication() -> plasmaflow.engine.Event {
+    .Control(.Inbox(.Publish(.{ id: "notice", key: "release" })))
+}
+
+priv fn inbox_request(path: InboxPath) -> plasmaflow.inbox.Step {
+    match path {
+        .Scheduled => .Signal(.{ channel: "vote" }),
+        .Timeout => .Signal(.{ channel: "vote", deadline_ms: .Some(NOW) }),
+        .Approval => .Approval(.{
+            id: "review", choices: ["allow"], reviewers: ["Ada"], schema: .Bool,
+        }),
+        .Participant => .Participant(.{ id: "editor", kind: .Human }),
+        .Resume => .Resume(handle()),
+        .Questions => .Asks(handle()),
+        .Answer => .Answer(.{ id: "a", handle: handle(), question: "q", payload: "true" }),
+        .Messages => .Messages(.{ handle: handle() }),
+        .Post => .Post(post(false)),
+        .End => .End(handle()),
+        .News => .News(.{ key: "release", after: 0 }),
+        .Position => .Position("release"),
+    }
+}
+
+priv fn inbox_reply(path: InboxPath) -> plasmaflow.inbox.Reply {
+    match path {
+        .Scheduled => .Signal(scheduled(false)),
+        .Timeout => .Timeout,
+        .Approval => .Approved(decision(false)),
+        .Participant => .Participant(handle()),
+        .Resume => .Participant(.{ session: 1, generation: 2 }),
+        .Questions => .Asks([question(false)]),
+        .Answer => .Answer(.Delivered),
+        .Messages => .Messages([.{ ordinal: 1, post: post(false) }]),
+        .Post => .Posted(1),
+        .End => .Ended,
+        .News | .Position => .News(1),
+    }
+}
+
+priv fn inbox_row(path: InboxPath) -> plasmaflow.history.Entry {
+    .{
+        step: .{ name: "$path", action: .Inbox(inbox_request(path)) },
+        result: .Value(std.json.encode(inbox_reply(path))),
+    }
+}
+
+/// A participant operation has a real, observable prefix before the
+/// measured row. The same prefix must survive every rejected receipt.
+priv fn participant_prefix(mut sample: Fixture, path: InboxPath, changed: bool) {
+    let prior = inbox_row(.Participant)
+    sample.setup.push(.Propose(.Request(prior.step.clone())))
+    sample.prefix.push(move prior)
+    match path {
+        .Messages => sample.setup.push(.Control(.Inbox(.Post(post(changed))))),
+        .Questions | .Answer => sample.setup.push(.Control(.Inbox(.Ask(question(changed))))),
+        _ => (),
+    }
+}
+
+priv fn inbox_fixture(path: InboxPath, fault: Fault) -> Fixture {
+    let entry = inbox_row(path)
+    let request = entry.step.clone()
+    if fault == .SubstituteRequest { request.occurrence += 1 }
+    let changed = fault == .SubstituteReply
+    let sample = Fixture {
+        name: "$path", request: move entry.step, result: move entry.result, event: .Propose(.Request(move request)),
+    }
+    match path {
+        .Scheduled | .Timeout | .Approval | .News => {
+            if path == .Scheduled { sample.setup.push(.Control(.Inbox(.Signal(scheduled(changed))))) }
+            let event: plasmaflow.engine.Event = match path {
+                .Approval => .Control(.Inbox(.Decide(decision(changed)))),
+                .News => publication(),
+                _ => .Wake,
+            }
+            sample.setup.push(std.mem.replace(mut sample.event, move event))
+        },
+        .Position => { if !changed { sample.setup.push(publication()) } },
+        .Participant => (),
+        _ => participant_prefix(mut sample, path, changed),
+    }
+    move sample
+}
