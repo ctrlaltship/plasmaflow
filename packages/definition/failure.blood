@@ -1,19 +1,5 @@
 namespace plasmaflow.definition
 
-/// The first execution counts as an attempt. The run can impose a smaller ceiling.
-@derive(Copy, Eq, std.Json)
-pub struct Retry {
-    pub attempts: u32,
-    pub initial_ms: u64 = 1000,
-    pub maximum_ms: u64 = 60000,
-    pub multiplier: u32 = 2,
-}
-
-pub fn Retry.valid(policy: Retry) -> bool {
-    policy.attempts > 0 && policy.initial_ms > 0
-        && policy.maximum_ms >= policy.initial_ms && policy.multiplier > 0
-}
-
 @derive(Copy, Eq, Show, std.Json)
 pub enum Disposition { Final, Retryable, Refused, Exhausted, Child }
 

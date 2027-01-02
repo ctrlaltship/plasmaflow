@@ -1,0 +1,39 @@
+namespace plasmaflow.definition
+
+/// The first execution counts as an attempt. The run can impose a smaller ceiling.
+@derive(Copy, Eq, std.Json)
+pub struct Retry {
+    pub attempts: u32,
+    pub initial_ms: u64 = 1000,
+    pub maximum_ms: u64 = 60000,
+    pub multiplier: u32 = 2,
+}
+
+pub fn Retry.valid(policy: Retry) -> bool {
+    policy.attempts > 0 && valid_backoff(policy.initial_ms, policy.maximum_ms, policy.multiplier)
+}
+
+priv fn valid_backoff(initial_ms: u64, maximum_ms: u64, multiplier: u32) -> bool {
+    initial_ms > 0 && maximum_ms >= initial_ms && multiplier > 0
+}
+
+/// Return the delay following this attempt, subject to the operation's own limit.
+pub fn Retry.delay_ms(policy: Retry, attempt: u32) -> Option<u64> {
+    if attempt >= policy.attempts { return .None }
+    backoff_ms(attempt, policy.initial_ms, policy.maximum_ms, policy.multiplier)
+}
+
+/// Retry and polling intervals use the same one-based, capped growth.
+/// Multipliers above one reach the cap in at most 64 iterations.
+pub fn backoff_ms(ordinal: u32, initial_ms: u64, maximum_ms: u64, multiplier: u32) -> Option<u64> {
+    if ordinal == 0 || !valid_backoff(initial_ms, maximum_ms, multiplier) { return .None }
+    if ordinal == 1 || multiplier == 1 { return .Some(initial_ms) }
+    let factor = multiplier.to_u64()
+    let last_safe = maximum_ms / factor
+    let delay = initial_ms
+    for _ in 1..ordinal {
+        if delay > last_safe { return .Some(maximum_ms) }
+        delay *= factor
+    }
+    .Some(delay)
+}

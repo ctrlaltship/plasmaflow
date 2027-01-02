@@ -9,17 +9,9 @@ pub struct Backoff {
 }
 
 pub fn Backoff.delay(policy: Backoff, ordinal: u32) -> u64 fails { Error } {
-    if ordinal == 0 || policy.initial_ms == 0 || policy.maximum_ms < policy.initial_ms
-        || policy.multiplier == 0 { fail .InvalidPolicy }
-    if policy.multiplier == 1 { return policy.initial_ms }
-    let factor = policy.multiplier.to_u64()
-    let last_safe = policy.maximum_ms / factor
-    let delay = policy.initial_ms
-    for _ in 1..ordinal {
-        if delay > last_safe { return policy.maximum_ms }
-        delay *= factor
-    }
-    delay
+    let delay = plasmaflow.definition.backoff_ms(ordinal, policy.initial_ms, policy.maximum_ms, policy.multiplier)
+    let .Some(ms) = delay else { fail .InvalidPolicy }
+    ms
 }
 
 priv fn deadline(now_ms: u64, delay_ms: u64) -> u64 fails { Error } {

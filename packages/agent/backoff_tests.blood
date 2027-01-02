@@ -1,0 +1,35 @@
+namespace plasmaflow.agent
+
+priv fn delayed_receipt(due: u64, now: u64) -> plasmaflow.tasks.Receipt {
+    let next = scheduled(due)
+    append_frame(mut next)
+    next.retry = .Some(delayed())
+    next.now_ms = now
+    .{ state: move next }
+}
+
+test "a scheduled provider retry must use the actual backoff inside the decision interval" {
+    provide { At(100) } {
+        let session = owner(prior(.Delayed))?
+        defer session.close()
+        let submitted = action(.Delayed)
+        let target = successor(session.state.view.fence, false)?
+        for due in [110u64, 111, 112] {
+            validate_successor(session, submitted, target, delayed_receipt(due, 102))?
+        }
+        for due in [109u64, 113, std.i64.MAX.to_u64()] {
+            assert (try validate_successor(session, submitted, target, delayed_receipt(due, 102))) is .Err(.Corrupt)
+        }
+        assert (try validate_successor(session, submitted, target, delayed_receipt(110, 99))) is .Err(.Stale)
+    }
+}
+
+test "a long retry response may arrive after the correctly scheduled deadline" {
+    provide { At(100) } {
+        let session = owner(prior(.Delayed))?
+        defer session.close()
+        let target = successor(session.state.view.fence, false)?
+        validate_successor(session, action(.Delayed), target, delayed_receipt(110, 125))?
+        assert (try validate_successor(session, action(.Delayed), target, delayed_receipt(100, 125))) is .Err(.Corrupt)
+    }
+}

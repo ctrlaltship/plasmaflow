@@ -1,0 +1,40 @@
+namespace plasmaflow.definition
+
+/// The small domain fits in u64 even before capping. Grow by addition to
+/// check the production multiplication and its preflight independently.
+priv fn next_delay(delay: u64, ceiling: u64, factor: u32) -> u64 {
+    let next = 0u64
+    for _ in 0..factor { next += delay }
+    if next > ceiling { return ceiling }
+    next
+}
+
+test "capped retry growth agrees with repeated addition through all 792 small intervals" {
+    let checked = 0u32
+    for initial in 1u64..=6 {
+        for ceiling in initial..=8 {
+            for factor in 1u32..=4 {
+                let expected = initial
+                for ordinal in 1u32..=6 {
+                    assert backoff_ms(ordinal, initial, ceiling, factor) == .Some(expected)
+                    expected = next_delay(expected, ceiling, factor)
+                    checked += 1
+                }
+            }
+        }
+    }
+    assert checked == 792
+}
+
+test "retry delay distinguishes the last attempt from a large saturated delay" {
+    let policy = Retry { attempts: std.u32.MAX, initial_ms: 1, maximum_ms: std.u64.MAX }
+    assert policy.delay_ms(0) == .None
+    assert policy.delay_ms(64) == .Some(std.u64.MAX / 2 + 1)
+    assert policy.delay_ms(65) == .Some(std.u64.MAX)
+    assert policy.delay_ms(std.u32.MAX - 1) == .Some(std.u64.MAX)
+    assert policy.delay_ms(std.u32.MAX) == .None
+    assert backoff_ms(std.u32.MAX, 11, std.u64.MAX, 1) == .Some(11)
+    assert backoff_ms(2, std.u64.MAX, std.u64.MAX, std.u32.MAX) == .Some(std.u64.MAX)
+    assert Retry { attempts: 2 }.delay_ms(3) == .None
+    assert Retry { attempts: 1 }.delay_ms(1) == .None
+}

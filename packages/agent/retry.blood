@@ -26,11 +26,25 @@ priv fn validate_schedule(session: Session, expected: Expected, next: plasmaflow
             .Scheduled => {
                 let .Some(scheduled) = next.retry else { fail .Corrupt }
                 if scheduled != work { fail .Corrupt }
-                return
+                return validate_backoff(session.state, next, work)?
             },
             .Immediate => { if next.pending.is_none() { fail .Corrupt } },
             .None => (),
         }
     }
     if next.retry.is_some() { fail .Corrupt }
+}
+
+/// A pause can defer an otherwise immediate retry with a zero deadline.
+/// Explicit backoff starts at the host's decision, inside the two time samples.
+priv fn validate_backoff(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State,
+    work: plasmaflow.activation.Pending) fails { plasmaflow.api.Error } {
+    let .Some(due) = next.view.deadline_ms else { fail .Corrupt }
+    let .Some(policy) = work.operation.retry else {
+        if !previous.view.paused || due != 0 { fail .Corrupt }
+        return
+    }
+    if next.now_ms < previous.now_ms { fail .Stale }
+    let .Some(delay) = policy.delay_ms(work.identity.attempt) else { fail .Corrupt }
+    if !can_park(.After(delay), due, previous.now_ms, next.now_ms) { fail .Corrupt }
 }
