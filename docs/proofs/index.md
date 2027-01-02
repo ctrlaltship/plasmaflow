@@ -32,7 +32,10 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
 | [Leased journal progress](../../packages/agent/progress_model_tests.blood) | Nine worker and coordinator actions, six byte counts, pause changes and retry branches | 4 | 216 | 1 |
 | [Decision replies](../../packages/agent/decision_model_tests.blood) | 29 proposals and 19 possible reply shapes | 3 | 551 | 1 |
-| [Delayed results](../../packages/agent/held_model_tests.blood) | 36 ways to finish a run and nine final replies | 5 | 324 | 1 |
+| [Serial observations](../../packages/agent/observation_model_tests.blood) | Eight call states, five provider reports and 16 replies | 3 | 640 | 1 |
+| [Final task](../../packages/agent/held_model_tests.blood) | 14 paths and eleven final replies | 5 | 154 | 1 |
+| [Coordinator close](../../packages/agent/held_model_tests.blood) | 23 paths and eleven final replies | 5 | 253 | 1 |
+| [Task then close](../../packages/agent/held_model_tests.blood) | 23 paths and eleven final replies | 5 | 253 | 1 |
 | [Remote deadlines](../../packages/agent/deadline_model_tests.blood) | Five wait types with independent worker and host clocks | 1 | 1,344 | 1 |
 | [Timer proposals](../../packages/agent/timer_model_tests.blood) | Absolute dates and five delay units across three possible decision times | 27 | 282 | 2 |
 | [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
@@ -107,11 +110,17 @@ The [worker check](../../packages/agent/decision_conformance_tests.blood) covers
 
 Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.
 
+### Serial observations
+
+The [worker check](../../packages/agent/observation_conformance_tests.blood) covers immediate and delayed retries, pause, cancellation, settlement and both attempt limits. Twelve negative controls change the recorded step, the deadline, the grant or the outcome.
+
+The [engine test](../../packages/engine/observation_tests.blood) commits 48 reports, including inconclusive evidence. The [delay test](../../packages/definition/retry_tests.blood) checks 792 small intervals by repeated addition and exercises the largest counters separately.
+
 ### Delayed results
 
-Each [case](../../packages/agent/held_conformance_tests.blood) runs a proposal through its final task, its coordinator or both on one worker session. It can include a lease renewal, a fresh read or a cancellation. A lost reply leaves the result uncertain.
+Each [case](../../packages/agent/held_conformance_tests.blood) follows a decision or provider report through the final task, coordinator close or both. The same worker can renew its lease, refresh the run or observe a cancellation. A lost reply leaves the result uncertain.
 
-Eight negative controls change a value, a failure, a cancellation, a pending state or the delivery of the reply. A [separate check](../../packages/agent/extension_tests.blood) bounds the bytes and completed steps across two intervening revisions.
+Twelve negative controls change the result, failure cause, cancellation, waiting state or delivery of the reply. A [separate check](../../packages/agent/extension_tests.blood) bounds the bytes and completed steps across two intervening revisions.
 
 The [child workflow test](../../integration/remotecoordination/publication.blood) changes or drops the final reply after the host commits. The worker must discard the session and the journal must contain the original result exactly once.
 

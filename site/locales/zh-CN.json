@@ -3986,8 +3986,18 @@
   "The [0]nine paired runs[/0] time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.": "[0]九组配对运行[/0]只测量准备时间。编码、传输、比较返回的字节以及执行提供方操作的开销另计。",
   "When a result must wait for another task or the coordinator, the submitting worker keeps it until publication. Cancellation can still replace a pending success. This check ends when the session closes. A replacement worker relies on the host’s journal.": "当结果需要等待其他任务或协调器时，提交结果的 Worker 会将其保留到发布时。此时取消操作仍可覆盖尚未发布的成功结果。这项检查随会话关闭而结束。接手的 Worker 依赖主机日志。",
   "Delayed results": "延迟发布的结果",
-  "36 ways to finish a run and nine final replies": "36 种结束运行的方式和九种最终回复",
-  "Each [0]case[/0] runs a proposal through its final task, its coordinator or both on one worker session. It can include a lease renewal, a fresh read or a cancellation. A lost reply leaves the result uncertain.": "每个[0]用例[/0]都在同一个 Worker 会话中让提案经过最后一个任务、协调器或两者。中间可包括续租、重新读取或取消。回复丢失会导致结果无法确定。",
-  "Eight negative controls change a value, a failure, a cancellation, a pending state or the delivery of the reply. A [0]separate check[/0] bounds the bytes and completed steps across two intervening revisions.": "八个负向对照会改变值、失败、取消、待处理状态或回复的交付方式。[0]另一项检查[/0]会验证中间两个修订的字节数和完成步骤数是否在范围内。",
-  "The [0]child workflow test[/0] changes or drops the final reply after the host commits. The worker must discard the session and the journal must contain the original result exactly once.": "[0]子工作流测试[/0]在主机提交后更改或丢弃最终回复。Worker 必须丢弃会话，日志中必须有且仅有一份原始结果。"
+  "The [0]child workflow test[/0] changes or drops the final reply after the host commits. The worker must discard the session and the journal must contain the original result exactly once.": "[0]子工作流测试[/0]在主机提交后更改或丢弃最终回复。Worker 必须丢弃会话，日志中必须有且仅有一份原始结果。",
+  "The worker checks the execution identity and the number of records added. During cancellation, a confirmation still adds one record. A fenced absence adds none.": "工作节点会检查执行标识和新增记录数。即使正在取消，确认操作已执行后仍会添加一条记录。如果确认操作未执行，且之后也不可能执行，则不会添加记录。",
+  "For an explicit backoff, the deadline must match the configured delay from a possible decision time between the two host timestamps. A late reply can arrive after that deadline.": "如果显式配置了退避时间，那么在主机给出的两个时间戳之间，必须存在一个可能的决策时刻，使该时刻加上配置的延迟恰好等于截止时间。回复可以在截止时间之后到达。",
+  "Serial observations": "串行调用的观测",
+  "Eight call states, five provider reports and 16 replies": "八种调用状态、五种提供方报告和 16 种回复",
+  "Final task": "最后一个任务",
+  "14 paths and eleven final replies": "14 条路径和 11 种最终回复",
+  "Coordinator close": "协调器关闭",
+  "23 paths and eleven final replies": "23 条路径和 11 种最终回复",
+  "Task then close": "任务完成后关闭",
+  "The [0]worker check[/0] covers immediate and delayed retries, pause, cancellation, settlement and both attempt limits. Twelve negative controls change the recorded step, the deadline, the grant or the outcome.": "[0]工作节点检查[/0]涵盖立即重试、延迟重试、暂停、取消、将失败作为结果处理以及两种尝试次数上限。12 项反向对照会改变已记录的步骤、截止时间、许可或结果。",
+  "The [0]engine test[/0] commits 48 reports, including inconclusive evidence. The [1]delay test[/1] checks 792 small intervals by repeated addition and exercises the largest counters separately.": "[0]引擎测试[/0]提交 48 份报告，其中包括证据不足的情况。[1]延迟测试[/1]通过重复加法核对 792 个小区间，并单独检查计数器的最大值。",
+  "Each [0]case[/0] follows a decision or provider report through the final task, coordinator close or both. The same worker can renew its lease, refresh the run or observe a cancellation. A lost reply leaves the result uncertain.": "每个[0]用例[/0]都会跟踪一项决策或一份提供方报告，直至最后一个任务完成、协调器关闭，或两者都完成。同一工作节点可以续租、重新读取运行状态或发现取消操作。如果回复丢失，结果仍不确定。",
+  "Twelve negative controls change the result, failure cause, cancellation, waiting state or delivery of the reply. A [0]separate check[/0] bounds the bytes and completed steps across two intervening revisions.": "12 项反向对照会改变结果、失败原因、取消操作、等待状态或回复的交付方式。[0]另一项检查[/0]限定了中间两个修订版本中新增的字节数和完成的步骤数。"
 }

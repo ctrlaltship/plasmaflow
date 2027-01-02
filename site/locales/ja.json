@@ -3986,8 +3986,18 @@
   "The [0]nine paired runs[/0] time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.": "[0]9 組の比較測定[/0]は準備時間のみを対象とします。エンコード、転送、返されたバイト列の比較、プロバイダーの実行には別途時間がかかります。",
   "When a result must wait for another task or the coordinator, the submitting worker keeps it until publication. Cancellation can still replace a pending success. This check ends when the session closes. A replacement worker relies on the host’s journal.": "別のタスクやコーディネーターの処理を待つ必要がある場合、結果を送信したワーカーが公開まで保持します。公開前の成功はまだキャンセルできます。この検証はセッションの終了時に終わります。引き継いだワーカーはホストのジャーナルを参照します。",
   "Delayed results": "公開を保留した結果",
-  "36 ways to finish a run and nine final replies": "実行を終了する 36 通りの経路と 9 通りの最終応答",
-  "Each [0]case[/0] runs a proposal through its final task, its coordinator or both on one worker session. It can include a lease renewal, a fresh read or a cancellation. A lost reply leaves the result uncertain.": "各[0]ケース[/0]では、同一ワーカーのセッションで、最後のタスク、コーディネーター、またはその両方を経て提案を処理します。途中でリース更新、状態の再読み取り、キャンセルが発生する場合もあります。応答が失われると結果は不確かなままです。",
-  "Eight negative controls change a value, a failure, a cancellation, a pending state or the delivery of the reply. A [0]separate check[/0] bounds the bytes and completed steps across two intervening revisions.": "8 種類の負の対照は、値、失敗、キャンセル、保留状態、応答の配信のいずれかを変更します。[0]別の検証[/0]では、間にある 2 つのリビジョンで追加できるバイト数と完了ステップ数の範囲を確認します。",
-  "The [0]child workflow test[/0] changes or drops the final reply after the host commits. The worker must discard the session and the journal must contain the original result exactly once.": "[0]子ワークフローのテスト[/0]では、ホストのコミット後に最終応答を変更または破棄します。ワーカーはセッションを破棄し、ジャーナルには元の結果が 1 回だけ記録されている必要があります。"
+  "The [0]child workflow test[/0] changes or drops the final reply after the host commits. The worker must discard the session and the journal must contain the original result exactly once.": "[0]子ワークフローのテスト[/0]では、ホストのコミット後に最終応答を変更または破棄します。ワーカーはセッションを破棄し、ジャーナルには元の結果が 1 回だけ記録されている必要があります。",
+  "The worker checks the execution identity and the number of records added. During cancellation, a confirmation still adds one record. A fenced absence adds none.": "ワーカーは実行の識別子と追加された記録の件数を確認します。キャンセル中でも、実行が確認されると 1 件が追加されます。未実行で、後から実行される可能性もないと確認できた場合は、何も追加されません。",
+  "For an explicit backoff, the deadline must match the configured delay from a possible decision time between the two host timestamps. A late reply can arrive after that deadline.": "バックオフを明示した場合、ホストの 2 つの時刻の間に、設定した遅延を足すと期限と一致する判断時刻が存在する必要があります。応答が届くのは期限を過ぎてからでも構いません。",
+  "Serial observations": "逐次呼び出しの観測",
+  "Eight call states, five provider reports and 16 replies": "8 つの呼び出し状態、5 種類のプロバイダー報告、16 種類の応答",
+  "Final task": "最後のタスク",
+  "14 paths and eleven final replies": "14 経路と 11 種類の最終応答",
+  "Coordinator close": "コーディネーターの終了処理",
+  "23 paths and eleven final replies": "23 経路と 11 種類の最終応答",
+  "Task then close": "タスク後の終了処理",
+  "The [0]worker check[/0] covers immediate and delayed retries, pause, cancellation, settlement and both attempt limits. Twelve negative controls change the recorded step, the deadline, the grant or the outcome.": "[0]ワーカーの検証[/0]は、即時再試行と遅延再試行、一時停止、キャンセル、失敗を結果として扱う場合、および 2 種類の試行上限を対象とします。12 件の負の対照では、記録されたステップ、期限、許可または結果を変更します。",
+  "The [0]engine test[/0] commits 48 reports, including inconclusive evidence. The [1]delay test[/1] checks 792 small intervals by repeated addition and exercises the largest counters separately.": "[0]エンジンのテスト[/0]では、結果を確定できない観測を含む 48 件の報告をコミットします。[1]遅延のテスト[/1]では加算を繰り返して 792 個の小さな区間を検証し、カウンターの最大値も別途確認します。",
+  "Each [0]case[/0] follows a decision or provider report through the final task, coordinator close or both. The same worker can renew its lease, refresh the run or observe a cancellation. A lost reply leaves the result uncertain.": "各[0]ケース[/0]では、判断またはプロバイダーの報告を、最後のタスク、コーディネーターの終了処理、またはその両方まで追跡します。同じワーカーがリースを更新し、実行状態を読み直し、キャンセルを検知できます。応答が失われると結果は未確定のままです。",
+  "Twelve negative controls change the result, failure cause, cancellation, waiting state or delivery of the reply. A [0]separate check[/0] bounds the bytes and completed steps across two intervening revisions.": "12 件の負の対照では、結果、失敗の原因、キャンセル、待機状態または応答の配信を変更します。[0]別の検証[/0]で、途中の 2 リビジョンにおけるバイト数と完了ステップ数の上限を確認します。"
 }

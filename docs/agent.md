@@ -109,6 +109,10 @@ Use `.Confirmed` for durable evidence, `.FencedAbsent` only when the old executi
 
 For a serial operation, the first execution counts toward both attempt ceilings. The smaller attempt ceiling applies. A retryable failure or fenced absence can authorize another attempt while room remains. Without an explicit delay policy, that replacement can be immediate. If the current turn has already spent its provider budget, the agent leaves the previous obligation pending for an explicit lookup. It still reports evidence that schedules a delay or exhausts the ceiling.
 
+The worker checks the execution identity and the number of records added. During cancellation, a confirmation still adds one record. A fenced absence adds none.
+
+For an explicit backoff, the deadline must match the configured delay from a possible decision time between the two host timestamps. A late reply can arrive after that deadline.
+
 A delayed retry appears as `.Sleeping` with a deadline, an empty `pending` and a `retry` descriptor for the closed attempt. A later wake can grant only the next attempt of that exact operation at the acknowledged revision. A timer without the descriptor cannot grant an operation. After a lost wake reply, recover by reading the leased run. If it is executing, use `reconcile` to obtain evidence instead of sending again.
 
 On exhaustion, a typed retryable failure retains its reason and partial result. A workflow using `ctx.settle` can handle the recorded failure. An unhandled failure must match the history ordinal, scoped step address and cause before the host accepts a terminal failure proposal. An ordinary unsettled call that exhausts through fenced absence fails immediately without appending a workflow reply.
