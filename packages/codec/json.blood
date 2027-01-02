@@ -4,7 +4,7 @@ pub const MAX_DEPTH: u64 = 48
 pub const MAX_PAYLOAD_BYTES: u64 = 262144
 pub const MAX_FIELDS: u64 = 4096
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub enum Error { TooLarge, Malformed, DuplicateField, NonCanonical }
 
 /// The canonical form of a typed frame is its exact Blood encoder output.
@@ -30,7 +30,32 @@ priv fn canonical<T: std.Json>(text: str, value: T) -> bool {
 }
 
 pub fn validate(text: str) fails { Error } {
+    if text.len() <= MAX_PAYLOAD_BYTES && canonical_scalar(text) { return }
     let _ = document(text)?
+}
+
+/// Accept only exact encoder spellings. The document parser still handles
+/// Unicode escapes, alternate forms, structured values and every error.
+priv fn canonical_scalar(text: str) -> bool {
+    if text == "true" || text == "false" || text == "null" { return true }
+    let n = text.len()
+    if n < 2 || text.byte(0) != '"' || text.byte(n - 1) != '"' { return false }
+
+    // Blood strings are valid UTF-8. Both delimiters and short escapes are ASCII.
+    let end = n - 1
+    let at = std.json.find_escape(text, 1)
+    while at < end {
+        if text.byte(at) != '\\' || at + 1 >= end || !short_escape(text.byte(at + 1)) { return false }
+        at = std.json.find_escape(text, at + 2)
+    }
+    at == end
+}
+
+priv fn short_escape(byte: u8) -> bool {
+    match byte {
+        '"' | '\\' | 'b' | 'f' | 'n' | 'r' | 't' => true,
+        _ => false,
+    }
 }
 
 /// Return the already validated document to readers that need structural access.

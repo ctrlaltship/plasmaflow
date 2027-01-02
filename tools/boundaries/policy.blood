@@ -11,6 +11,7 @@ priv fn policy() -> Vec<Rule> {
         .{
             name: "plasmaflow.codec",
             path: "packages/codec",
+            test_deps: ["verify"],
         },
         .{
             name: "plasmaflow.reports",

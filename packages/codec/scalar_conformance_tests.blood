@@ -1,0 +1,63 @@
+namespace plasmaflow.codec
+
+@derive(Copy)
+priv struct Validator {
+    priv state: Validation = .Pending,
+    priv substitute: Option<Validation> = .None,
+}
+
+impl verify.Sut<Validation, Sample> for Validator {
+    fn reset(mut probe: Self) { probe.state = .Pending }
+    fn observe(probe: Self) -> Validation { probe.state }
+
+    fn apply(mut probe: Self, item: Sample) fails { verify.Refused } {
+        let input = sample_text(item)?
+        let result: Validation = match try validate(input) {
+            .Ok(_) => .Accepted,
+            .Err(error) => .Rejected(error),
+        }
+        probe.state = probe.substitute.unwrap_or(result)
+    }
+}
+
+priv fn check_validation(domain: Corpus, substitute: Option<Validation> = .None)
+    -> verify.Proof<Sample> needs { std.test.Asserts } {
+    let spec = verify.spec<Corpus, Validation, Sample>(domain)
+    let graph = spec.try_explore(.{ name: "canonical document" })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    if domain is .Full {
+        assert graph.verdict is .Proved { stats: .Graph { states: 6, edges: 4637, depth: 1, .. } }
+    } else {
+        assert graph.verdict is .Proved { stats: .Graph { states: 2, edges: 1, depth: 1, .. } }
+    }
+    let probe = Validator { substitute }
+    spec.try_conform(graph.space, mut probe, .{ name: "opaque JSON validation" })
+}
+
+test "opaque validation matches the canonical document on raw and escaped ASCII, fixed examples and size limits" {
+    let proof = check_validation(.Full)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 6, edges: 4637, .. } }
+}
+
+priv fn catch_validation_drift(item: Sample, wrong: Validation) needs { std.test.Asserts } {
+    let domain = Corpus.Witness(item)
+    check_validation(domain).assert_proved()
+    let proof = check_validation(domain, .Some(wrong))
+    verify.breaks("validation drift", proof, op: .Some("$item"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "opaque controls detect acceptance, rejection and error classification drift" {
+    catch_validation_drift(.Byte { offset: 7, byte: 0, escaped: false, interior: false }, .Accepted)
+    catch_validation_drift(.Byte { offset: 15, byte: 34, escaped: false, interior: false }, .Accepted)
+    catch_validation_drift(.Byte { offset: 127, byte: 92, escaped: false, interior: false }, .Accepted)
+    catch_validation_drift(.Byte { offset: 128, byte: 127, escaped: false, interior: false }, .Rejected(.Malformed))
+    catch_validation_drift(.Byte { offset: 15, byte: 47, escaped: true, interior: true }, .Accepted)
+    catch_validation_drift(.Byte { offset: 127, byte: 110, escaped: true, interior: true }, .Rejected(.Malformed))
+    catch_validation_drift(.Fixed(.OverLimit), .Accepted)
+    catch_validation_drift(.Fixed(.ShortUnicode), .Accepted)
+    catch_validation_drift(.Fixed(.Unpaired), .Rejected(.NonCanonical))
+    catch_validation_drift(.Fixed(.EscapedQuote), .Rejected(.Malformed))
+    catch_validation_drift(.Fixed(.Duplicate), .Rejected(.Malformed))
+}

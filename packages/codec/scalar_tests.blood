@@ -1,0 +1,34 @@
+namespace plasmaflow.codec
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn validate_scalar(text: str) fails { Error } {
+    validate(text)?
+}
+
+priv fn boundary_string(extra: str) -> str {
+    let body = std.text.repeat("é", (MAX_PAYLOAD_BYTES - 2) / 2)
+    "\"$extra$body\""
+}
+
+test "opaque literals and plain strings need no heap space at the payload limit" {
+    for value in ["true", "false", "null", r#""""#, r#""plain / text""#, r#""λ🇯🇵🐝""#] {
+        validate_scalar(value)?
+    }
+    let exact = boundary_string("")
+    assert exact.len() == MAX_PAYLOAD_BYTES
+    validate_scalar(exact)?
+    let over = boundary_string("x")
+    assert (try validate(over)) is .Err(.TooLarge)
+    assert (try document(over)) is .Err(.TooLarge)
+}
+
+test "short escapes compose with multibyte text without building a document" {
+    let repeated = std.text.repeat(r#"\"\\\b\f\n\r\t🐝"#, 300)
+    let text = "\"$repeated\""
+    validate_scalar(text)?
+    let _ = document(text)?
+    for tail in ["\"", "\\", "\t", "\u{0000}", "\\x", "\\uD800", "\\/"] {
+        let changed = "\"$repeated$tail\""
+        assert (try validate(changed)).is_err()
+    }
+}
