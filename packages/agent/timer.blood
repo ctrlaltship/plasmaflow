@@ -11,7 +11,7 @@ priv fn validate_timer(request: TimerRequest, previous: plasmaflow.tasks.State, 
     if current.now_ms < previous.now_ms { fail .Stale }
     if current.view.status == .Ready {
         if !can_elapse(request, current.now_ms) { fail .Corrupt }
-        return validate_elapsed(previous, current)?
+        return validate_recorded(previous, current)?
     }
     if current.view.status != .Sleeping || current.view.steps != previous.view.steps { fail .Corrupt }
     let .Some(due) = current.view.deadline_ms else { fail .Corrupt }

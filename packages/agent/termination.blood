@@ -1,0 +1,39 @@
+namespace plasmaflow.agent
+
+/// A held result stays private while active tasks drain. Coordinated runs
+/// require a separate close even when the last task has already finished.
+priv fn validate_return(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State, value: str)
+    fails { plasmaflow.api.Error } {
+    if !same_queue(previous.group, next.group) { fail .Corrupt }
+    if previous.group.is_some() {
+        if next.view.status != .Waiting || next.coordination != previous.coordination { fail .Corrupt }
+        return
+    }
+    if previous.coordination.is_some() {
+        if next.view.status != .Waiting || next.coordination != .Some(.Closing) { fail .Corrupt }
+        return
+    }
+    let .Some(actual) = next.view.output else { fail .Corrupt }
+    if next.view.status != .Complete || actual != value { fail .Corrupt }
+}
+
+/// Rejection withdraws queued work. Claimed operations must settle before
+/// the coordinator can close or the host can expose the terminal failure.
+priv fn validate_failure(session: Session, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
+    let previous = session.state
+    if previous.group is .Some(prior) && !prior.claims.is_empty() {
+        let .Some(group) = next.group else { fail .Corrupt }
+        if next.view.status != .Cancelling || next.coordination != previous.coordination
+            || group.active != prior.claims.len() { fail .Corrupt }
+        return
+    }
+    if next.group.is_some() { fail .Corrupt }
+    if previous.coordination.is_some() {
+        if next.view.status != .Cancelling || next.coordination != .Some(.Closing) { fail .Corrupt }
+        return
+    }
+    if next.view.status != .Failed { fail .Corrupt }
+    if next.view.failure is .Some(failure) {
+        if !session.history.proves(failure) { fail .Corrupt }
+    } else if session.history.unhandled().is_some() { fail .Corrupt }
+}

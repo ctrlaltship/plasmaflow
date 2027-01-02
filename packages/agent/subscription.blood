@@ -1,0 +1,27 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq)
+priv enum Subscription { Signal, Approval, News }
+
+/// A buffered signal or newer publication can already be available. A new
+/// approval can finish in its own revision only when the deadline has passed.
+priv fn validate_inbox_wait(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State,
+    kind: Subscription, deadline: Option<u64>) fails { plasmaflow.api.Error } {
+    if next.now_ms < previous.now_ms { fail .Stale }
+    if next.view.status == .Ready {
+        if kind == .Approval {
+            let .Some(due) = deadline else { fail .Corrupt }
+            if due > next.now_ms { fail .Corrupt }
+        }
+        return validate_recorded(previous, next)?
+    }
+    let wake = next.view.deadline_ms
+    if wake is .Some(at) && at <= previous.now_ms { fail .Corrupt }
+    // A scheduled signal can wake before the caller's timeout, even when
+    // the caller supplied no timeout at all.
+    if kind == .Signal && wake is .Some(at) {
+        if deadline is .Some(limit) && at > limit { fail .Corrupt }
+        return validate_parked(previous, next, wake)?
+    }
+    validate_parked(previous, next, deadline)?
+}

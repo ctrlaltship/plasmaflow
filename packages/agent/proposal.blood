@@ -1,0 +1,60 @@
+namespace plasmaflow.agent
+
+/// The receipt describes a state transition. The exact entry becomes visible
+/// on the next history read. Check the fields that the reply exposes now.
+priv fn validate_proposal(session: Session, decision: plasmaflow.definition.Decision, next: plasmaflow.tasks.State)
+    fails { plasmaflow.api.Error } {
+    let previous = session.state
+    if previous.view.status != .Ready || previous.view.paused { fail .Corrupt }
+    if decision is .Fail(claimed) {
+        if !session.history.proves(claimed) { fail .Corrupt }
+    } else if !(decision is .Reject(_)) && session.history.unhandled().is_some() {
+        fail .Corrupt
+    }
+    if !(decision is .Request(_)) && (next.view.steps != previous.view.steps || next.view.deadline_ms.is_some()) {
+        fail .Corrupt
+    }
+    match decision {
+        .Return(value) => validate_return(previous, next, value)?,
+        .Complete => validate_return(previous, next, "null")?,
+        .Reject(_) | .Fail(_) => validate_failure(session, next)?,
+        .Request(step) => validate_step(previous, step.action, next)?,
+    }
+}
+
+priv fn validate_step(previous: plasmaflow.tasks.State, action: plasmaflow.definition.Action,
+    next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
+    if !(action is .Coordinate(_)) && next.coordination != previous.coordination { fail .Corrupt }
+    if !(action is .Parallel(_) | .Coordinate(_)) && !same_queue(previous.group, next.group) { fail .Corrupt }
+    match action {
+        .Call(_) => {
+            if next.view.steps != previous.view.steps { fail .Corrupt }
+        },
+        .Record(_) | .Now | .Publish(_) => validate_recorded(previous, next)?,
+        .Sleep(delay) => validate_timer(.After(delay.milliseconds()), previous, next)?,
+        .SleepUntil(deadline) => validate_timer(.At(deadline), previous, next)?,
+        .Signal(_) => validate_parked(previous, next, .None)?,
+        .Inbox(.Signal(wait)) => validate_inbox_wait(previous, next, .Signal, wait.deadline_ms)?,
+        .Inbox(.Approval(offer)) => validate_inbox_wait(previous, next, .Approval, offer.deadline_ms)?,
+        .Inbox(.News(news)) => validate_inbox_wait(previous, next, .News, news.deadline_ms)?,
+        .Inbox(_) => validate_recorded(previous, next)?,
+        .Coordinate(_) => {
+            if next.coordination != .Some(.Request) || !preserves_group(previous.group, next.group) { fail .Corrupt }
+            validate_parked(previous, next, .None)?
+        },
+        .Parallel(_) if next.view.status == .Ready => validate_recorded(previous, next)?,
+        .Parallel(_) => validate_parked(previous, next, .None)?,
+    }
+}
+
+priv fn validate_recorded(previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State)
+    fails { plasmaflow.api.Error } {
+    let view = current.view
+    if view.status != .Ready || view.paused || view.steps != previous.view.steps + 1 { fail .Corrupt }
+}
+
+priv fn validate_parked(previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State, deadline: Option<u64>)
+    fails { plasmaflow.api.Error } {
+    let view = current.view
+    if view.status != .Waiting || view.steps != previous.view.steps || view.deadline_ms != deadline { fail .Corrupt }
+}

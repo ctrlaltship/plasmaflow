@@ -161,7 +161,7 @@ test "ordinary state omits coordination and a lease renewal cannot change it" {
     let changed = state.clone()
     changed.coordination = .None
     assert (try validate_lease(state, changed, .Renew(20))) is .Err(.Corrupt)
-    assert (try validate_coordinator_transition(state, changed, false)) is .Err(.Corrupt)
+    assert (try validate_coordinator_transition(state, changed)) is .Err(.Corrupt)
     assert (try validate_coordination(state, .Finite)) is .Err(.Corrupt)
     state.view.deadline_ms = .Some(0)
     assert (try validate_state(state, request())) is .Err(.Corrupt)

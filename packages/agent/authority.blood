@@ -7,25 +7,17 @@ priv enum Expected {
     None,
     Lease(plasmaflow.leases.Action),
     First(view plasmaflow.definition.Operation),
-    Timer(TimerRequest),
     Retry(plasmaflow.activation.Identity),
     Wake,
     Resume(plasmaflow.activation.Identity),
-    Fail,
     ClaimTask(u64),
     ReportTask(plasmaflow.activation.Identity),
     DriveGroup,
 }
 
 priv fn expectation(action: plasmaflow.tasks.Action) -> Expected {
-    if action is .Propose(.Request(step)) {
-        if step.action is .Call(operation) { return .First(operation) }
-        if step.action is .Sleep(delay) { return .Timer(.After(delay.milliseconds())) }
-        if step.action is .SleepUntil(deadline) { return .Timer(.At(deadline)) }
-        return .None
-    }
+    if action is .Propose(.Request(step)) && step.action is .Call(operation) { return .First(operation) }
     match action {
-        .Propose(.Fail(_)) => .Fail,
         .Observe { identity, outcome } => {
             if identity.step >= plasmaflow.activation.TASK_BASE { return .ReportTask(identity) }
             if outcome.retryable() { .Retry(identity) } else { .None }
@@ -60,7 +52,7 @@ priv fn matches_attempt(expected: Expected, previous: plasmaflow.tasks.State, cu
             let .Some(prior) = previous.pending else { return false }
             identity == reported && work.operation == prior.operation
         },
-        .Lease(_) | .Fail | .None | .Timer(_) | .ClaimTask(_) | .ReportTask(_) | .DriveGroup => false,
+        .Lease(_) | .None | .ClaimTask(_) | .ReportTask(_) | .DriveGroup => false,
     }
 }
 

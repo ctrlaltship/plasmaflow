@@ -14,10 +14,7 @@ priv fn advance(mut session: Session, move action: plasmaflow.tasks.Action)
     let request = plasmaflow.tasks.Request { method: .Act { expected: base, action } }
     let receipt = request.receipt(session.config.worker)?
     let .Act { action: submitted, .. } = request.method else { fail .Corrupt }
-    let requesting = submitted is .Propose(.Request(step)) && step.action is .Coordinate(_)
-    let expected = expectation(submitted)
-    validate_successor(session, expected, target, receipt)?
-    validate_coordinator_transition(session.state, receipt.state, requesting)?
+    validate_successor(session, submitted, target, receipt)?
     session.high_water_ms = observed_time(session, receipt.state.now_ms)
     if !release && !terminal(receipt.state.view.status) {
         validate_owner(receipt.state, session.config.worker, session.high_water_ms)?
@@ -31,20 +28,21 @@ priv fn observed_time(session: Session, remote_ms: u64) -> u64 needs { plasmaflo
     std.num.max(session.high_water_ms, std.num.max(remote_ms, plasmaflow.api.Clock.now_ms()))
 }
 
-priv fn validate_successor(session: Session, expected: Expected, target: plasmaflow.types.Fence,
+priv fn validate_successor(session: Session, submitted: plasmaflow.tasks.Action, target: plasmaflow.types.Fence,
     receipt: plasmaflow.tasks.Receipt) fails { plasmaflow.api.Error } {
     let next = receipt.state
     if next.view.fence != target { fail .Stale }
     if receipt.start.is_some() { fail .Corrupt }
     validate_revision(session, next)?
-    validate_timing(expected, session.state, next)?
+    if submitted is .Propose(decision) {
+        validate_proposal(session, decision, next)?
+    } else {
+        validate_coordinator_transition(session.state, next)?
+    }
+    let expected = expectation(submitted)
+    validate_due_action(expected, session.state, next)?
     validate_schedule(session, expected, next)?
     validate_group_change(session.state, expected, next)?
-    let withdrawing = next.view.status == .Cancelling && (next.coordination.is_some() || next.group.is_some())
-    if expected is .Fail && !withdrawing {
-        let .Some(failure) = next.view.failure else { fail .Corrupt }
-        if !session.history.proves(failure) { fail .Corrupt }
-    }
     if expected is .ReportTask(_) && next.view.status == .Failed && session.history.unhandled() is .Some(failure)
         && next.view.failure != .Some(failure.to_owned()) { fail .Corrupt }
     validate_dispatch(expected, session.state, receipt)?

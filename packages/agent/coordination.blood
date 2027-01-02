@@ -16,12 +16,8 @@ priv fn validate_coordination(state: plasmaflow.tasks.State, profile: plasmaflow
 }
 
 /// An ordinary acknowledgment cannot clear an established ownership gate.
-priv fn validate_coordinator_transition(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State,
-    requesting: bool) fails { plasmaflow.api.Error } {
-    if requesting {
-        if next.coordination != .Some(.Request) || next.view.steps != previous.view.steps { fail .Corrupt }
-        return
-    }
+priv fn validate_coordinator_transition(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State)
+    fails { plasmaflow.api.Error } {
     if next.coordination.is_some() != previous.coordination.is_some() { fail .Corrupt }
     if next.coordination == .Some(.Request) && previous.coordination != next.coordination { fail .Corrupt }
 }

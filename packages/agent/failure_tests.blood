@@ -46,9 +46,9 @@ test "terminal receipts bind the exact recorded failure and allow immediate fenc
         next.lease = .None
         next.view.status = .Failed
         next.view.failure = .Some(negative(.Final))
-        validate_successor(session, .Fail, target, .{ state: next.clone() })?
+        validate_successor(session, .Propose(.Fail(negative(.Final))), target, .{ state: next.clone() })?
         next.view.failure = .Some(negative(.Refused))
-        assert (try validate_successor(session, .Fail, target, .{ state: next.clone() })) is .Err(.Corrupt)
+        assert (try validate_successor(session, .Propose(.Fail(negative(.Final))), target, .{ state: next.clone() })) is .Err(.Corrupt)
         next.view.steps = 2
         assert (try validate_state(next, session.start)) is .Err(.Corrupt)
         next.view.steps = 0
@@ -121,17 +121,16 @@ test "a withheld grant cannot substitute the target of an explicit provider look
             defer session.close()
             let target = successor(session.state.view.fence, false)?
             let submitted = action(intent)
-            let expected = expectation(submitted)
             let clean = candidate(.{ intent, fault: .NoGrant })
-            validate_successor(session, expected, target, clean)?
+            validate_successor(session, submitted, target, clean)?
             for fault in [Fault.SubstitutedOperation, .ChangedPolicy, .WrongAttempt, .WrongExecution] {
                 let forged = candidate(.{ intent, fault })
                 forged.fresh = .None
-                assert (try validate_successor(session, expected, target, forged)) is .Err(.Corrupt)
+                assert (try validate_successor(session, submitted, target, forged)) is .Err(.Corrupt)
             }
             let omitted = ready()
             stamp(mut omitted, target)
-            assert (try validate_successor(session, expected, target, .{ state: move omitted })) is .Err(.Corrupt)
+            assert (try validate_successor(session, submitted, target, .{ state: move omitted })) is .Err(.Corrupt)
         }
     }
 }

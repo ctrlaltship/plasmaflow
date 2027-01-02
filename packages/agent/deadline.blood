@@ -23,19 +23,12 @@ priv fn due_wait(state: plasmaflow.tasks.State, at: u64) -> Option<plasmaflow.ta
     .None
 }
 
-priv fn validate_timing(expected: Expected, previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State)
+priv fn validate_due_action(expected: Expected, previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State)
     fails { plasmaflow.api.Error } {
-    if expected is .Timer(request) { return validate_timer(request, previous, current)? }
     if !(expected is .Wake | .Resume(_)) { return }
     let .Some(action) = due_wait(previous, current.now_ms) else { fail .Corrupt }
     if expected is .Resume(identity) && action is .Resume(active) && identity == active { return }
     if !(expected is .Wake && action is .Wake) { fail .Corrupt }
     // A scheduled retry reopens the same step. An ordinary wake records one reply.
-    if previous.retry.is_none() { validate_elapsed(previous, current)? }
-}
-
-priv fn validate_elapsed(previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State)
-    fails { plasmaflow.api.Error } {
-    let view = current.view
-    if view.status != .Ready || view.paused || view.steps != previous.view.steps + 1 { fail .Corrupt }
+    if previous.retry.is_none() { validate_recorded(previous, current)? }
 }

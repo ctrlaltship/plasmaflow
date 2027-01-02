@@ -20,17 +20,16 @@ test "a worker acknowledgment can neither pause the run nor skip a charged journ
         next.view.steps += 1
         let receipt = plasmaflow.tasks.Receipt { state: move next }
         let submitted = action(.Record)
-        let expected = expectation(submitted)
         for charge in [base + 1, base + plasmaflow.store.MAX_EVENT_BYTES] {
             receipt.state.view.bytes = charge
-            validate_successor(session, expected, target, receipt)?
+            validate_successor(session, submitted, target, receipt)?
         }
         receipt.state.view.paused = true
-        assert (try validate_successor(session, expected, target, receipt)) is .Err(.Corrupt)
+        assert (try validate_successor(session, submitted, target, receipt)) is .Err(.Corrupt)
         receipt.state.view.paused = false
         for charge in [base - 1, base, base + plasmaflow.store.MAX_EVENT_BYTES + 1, std.u64.MAX] {
             receipt.state.view.bytes = charge
-            assert (try validate_successor(session, expected, target, receipt)) is .Err(.Corrupt)
+            assert (try validate_successor(session, submitted, target, receipt)) is .Err(.Corrupt)
         }
     }
 }

@@ -1,0 +1,47 @@
+namespace plasmaflow.agent
+
+priv fn finish_receipt(move output: str) -> plasmaflow.tasks.Receipt {
+    let state = ready()
+    append_frame(mut state)
+    state.view.status = .Complete
+    state.view.output = .Some(move output)
+    state.lease = .None
+    .{ state }
+}
+
+priv fn check_decision(session: Session, move decision: plasmaflow.definition.Decision,
+    receipt: plasmaflow.tasks.Receipt) fails { plasmaflow.api.Error } {
+    let proposal = plasmaflow.tasks.Action.Propose(move decision)
+    let target = successor(session.state.view.fence, false)?
+    validate_successor(session, proposal, target, receipt)?
+}
+
+test "a terminal return must carry the submitted result and no invented step" {
+    provide { At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        let receipt = finish_receipt("42")
+        check_decision(session, .Return("42"), receipt)?
+        check_decision(session, .Complete, finish_receipt("null"))?
+        assert (try check_decision(session, .Return("43"), receipt)) is .Err(.Corrupt)
+        assert (try check_decision(session, .Complete, receipt)) is .Err(.Corrupt)
+        assert (try check_decision(session, .Reject(.InvalidExit), receipt)) is .Err(.Corrupt)
+        receipt.state.view.steps += 1
+        assert (try check_decision(session, .Return("42"), receipt)) is .Err(.Corrupt)
+    }
+}
+
+test "a recorded step cannot finish a run or disappear from its history" {
+    provide { At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        let record = plasmaflow.definition.Decision.Request(.{ name: "record", action: .Record("1") })
+        let next = ready()
+        append_frame(mut next)
+        let receipt = plasmaflow.tasks.Receipt { state: move next }
+        assert (try check_decision(session, record.clone(), receipt)) is .Err(.Corrupt)
+        receipt.state.view.steps += 1
+        check_decision(session, record.clone(), receipt)?
+        assert (try check_decision(session, move record, finish_receipt("42"))) is .Err(.Corrupt)
+    }
+}

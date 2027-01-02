@@ -21,8 +21,7 @@ priv fn timer_reply(now: u64, deadline: Option<u64>) -> plasmaflow.tasks.Receipt
 priv fn check_timer_reply(session: Session, move proposal: plasmaflow.definition.Action,
     receipt: plasmaflow.tasks.Receipt) fails { plasmaflow.api.Error } {
     let submitted = propose_time(move proposal)
-    let expected = expectation(submitted)
-    validate_successor(session, expected, receipt.state.view.fence, receipt)?
+    validate_successor(session, submitted, receipt.state.view.fence, receipt)?
 }
 
 test "an absolute timer cannot acknowledge a substituted date or a premature completion" {
