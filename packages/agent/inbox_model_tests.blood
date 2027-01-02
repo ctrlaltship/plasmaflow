@@ -1,0 +1,49 @@
+namespace plasmaflow.agent
+
+/// An already recorded approval need not have completed in the proposal
+/// revision. Its reviewer and output still belong to the requested offer.
+priv fn possible_inbox_row(item: InboxRow) -> bool {
+    let answer = item.answer
+    match item.request {
+        .Signal => answer is .Delivery | .Expired,
+        .TimedSignal => answer is .Delivery | .Timeout,
+        .Approval => answer == .Decision,
+        .TimedApproval => answer is .Decision | .Timeout,
+        .Participant => answer == .FirstSession,
+        .Resume => answer == .SecondSession,
+        .Asks => answer == .Questions,
+        .Answer => answer == .Answered,
+        .Messages => answer == .Page,
+        .Post => answer == .Posted,
+        .End => answer == .Ended,
+        .News => answer == .Publication,
+        .TimedNews => answer is .Publication | .Timeout,
+        .Position => answer is .Publication | .OldPosition,
+    }
+}
+
+@derive(Copy)
+priv enum InboxDomain { Full, Witness(InboxRow) }
+
+impl verify.Named<InboxRow> for InboxDomain {
+    fn action_name(_model: Self, item: InboxRow) -> str { "$item" }
+}
+
+impl verify.Model<DecisionResult, InboxRow> for InboxDomain {
+    fn init(_model: Self, mut out: Vec<DecisionResult>) { out.push(.Open) }
+
+    fn actions(domain: Self, state: DecisionResult, mut out: Vec<InboxRow>) {
+        if state != .Open { return }
+        if domain is .Witness(item) { out.push(item); return }
+        for request in InboxRequest.values() {
+            for answer in InboxAnswer.values() { out.push(.{ request, answer }) }
+        }
+    }
+
+    fn step(_model: Self, state: DecisionResult, item: InboxRow) -> Option<DecisionResult> {
+        if state != .Open { return .None }
+        if possible_inbox_row(item) { .Some(.Accepted) } else { .Some(.Rejected) }
+    }
+
+    fn check(_model: Self, _state: DecisionResult, mut _bad: Vec<verify.FailureId>) {}
+}

@@ -1,0 +1,75 @@
+namespace plasmaflow.agent
+
+priv fn inbox_entry(item: InboxRow) -> plasmaflow.history.Entry {
+    .{
+        step: .{ name: "activity", action: .Inbox(inbox_step(item.request)) },
+        result: .Value(std.json.encode(inbox_answer(item.answer))),
+    }
+}
+
+priv layer InboxPages(item: InboxRow): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Invalid }
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let .Page { expected, offset, limit } = request.method else { fail .Invalid }
+        if expected != fence() || offset != 0 || limit != 1 { fail .Invalid }
+        std.json.encode(plasmaflow.tasks.Response.Page(.{ fence: expected, offset, entries: [inbox_entry(item)] }))
+    }
+}
+
+/// A corrupt reply must invalidate the lease view without appending a row.
+/// A valid reply can be used again without another RPC.
+priv fn read_inbox_page(item: InboxRow) fails { plasmaflow.api.Error } {
+    provide { At(100), Running, InboxPages(item) } {
+        let state = ready()
+        state.view.steps = 1
+        let session = owner(move state)?
+        defer session.close()
+        load_history(mut session) catch {
+            error => {
+                if session.usable || session.history.len() != 0 { fail .Invalid }
+                if !((try session.renew(200)) is .Err(.Stale)) { fail .Invalid }
+                fail error
+            },
+        }
+        let .Some(actual) = session.history.at(0) else { fail .Invalid }
+        if !session.usable || actual != inbox_entry(item) { fail .Invalid }
+        provide { Lost } { load_history(mut session)? }
+    }
+}
+
+test "a remote inbox page must carry a reply for its actual request" {
+    read_inbox_page(.{ request: .Signal, answer: .Delivery })?
+    assert (try read_inbox_page(.{ request: .Signal, answer: .WrongKey })) is .Err(.Corrupt)
+    assert (try read_inbox_page(.{ request: .Signal, answer: .Timeout })) is .Err(.Corrupt)
+    assert (try read_inbox_page(.{ request: .Approval, answer: .WrongActor })) is .Err(.Corrupt)
+    assert (try read_inbox_page(.{ request: .Resume, answer: .WrongGeneration })) is .Err(.Corrupt)
+    assert (try read_inbox_page(.{ request: .Asks, answer: .DuplicateQuestion })) is .Err(.Corrupt)
+    assert (try read_inbox_page(.{ request: .Messages, answer: .SkippedMessage })) is .Err(.Corrupt)
+    assert (try read_inbox_page(.{ request: .News, answer: .OldPosition })) is .Err(.Corrupt)
+}
+
+test "a remote inbox page applies canonical spelling to the nested result" {
+    let entry = inbox_entry(.{ request: .Signal, answer: .Delivery })
+    let encoded = std.json.encode(inbox_answer(.Delivery))
+    for value in ["", "null", "$encoded ", " $encoded", "[", r#"{"Timeout":null,"Timeout":null}"#] {
+        entry.result = .Value(value.clone())
+        assert (try verify_row(entry, 0, request(), .None)) is .Err(.Corrupt)
+    }
+}
+
+test "an aggregate inbox reply can exceed the limit for a single opaque payload" {
+    let handle = inbox_handle()
+    let messages: Vec<plasmaflow.inbox.Message> = []
+    let body = std.text.repeat("x", 4096)
+    for ordinal in 1u64..=64 {
+        messages.push(.{ ordinal, post: .{ id: "p-$ordinal", handle, author: "Lee", body: body.clone() } })
+    }
+    let encoded = std.json.encode(plasmaflow.inbox.Reply.Messages(move messages))
+    assert encoded.len() > plasmaflow.codec.MAX_PAYLOAD_BYTES && encoded.len() < plasmaflow.inbox.MAX_FRAME_BYTES
+    let row = plasmaflow.history.Entry {
+        step: .{ name: "log", action: .Inbox(.Messages(.{ handle })) },
+        result: .Value(move encoded),
+    }
+    assert !verify_row(row, 0, request(), .None)?
+}

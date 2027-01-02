@@ -300,6 +300,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.codec",
                 "plasmaflow.definition",
                 "plasmaflow.history",
+                "plasmaflow.inbox",
                 "plasmaflow.leases",
                 "plasmaflow.store",
                 "plasmaflow.tasks",

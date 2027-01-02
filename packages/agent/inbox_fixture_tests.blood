@@ -1,0 +1,82 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum InboxRequest {
+    Signal, TimedSignal, Approval, TimedApproval, Participant, Resume, Asks, Answer, Messages, Post,
+    End, News, TimedNews, Position,
+}
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum InboxAnswer {
+    Delivery, WrongKey, Expired, InvalidPayload, Decision, WrongActor, WrongSchema, Timeout,
+    FirstSession, SecondSession, WrongGeneration, Questions, DuplicateQuestion, Answered,
+    Page, SkippedMessage, FutureGeneration, Posted, ZeroOrdinal, Ended, Publication, OldPosition,
+}
+
+@derive(Copy, Eq, Show)
+priv struct InboxRow {
+    priv request: InboxRequest,
+    priv answer: InboxAnswer,
+}
+
+priv fn inbox_handle() -> plasmaflow.inbox.Handle { .{ session: 4, generation: 1 } }
+
+priv fn inbox_post() -> plasmaflow.inbox.Post {
+    .{ id: "p", handle: inbox_handle(), author: "Lee", body: "Ready" }
+}
+
+priv fn inbox_step(kind: InboxRequest) -> plasmaflow.inbox.Step {
+    let timed = kind is .TimedSignal | .TimedApproval | .TimedNews
+    let deadline_ms: Option<u64> = if timed { .Some(95) } else { .None }
+    match kind {
+        .Signal | .TimedSignal => .Signal(.{ channel: "upload", key: .Some("spec"), deadline_ms }),
+        .Approval | .TimedApproval => .Approval(.{
+            id: "review", choices: ["yes"], reviewers: ["Ada"], schema: .Bool, deadline_ms,
+        }),
+        .Participant => .Participant(.{ id: "editor", kind: .Human }),
+        .Resume => .Resume(inbox_handle()),
+        .Asks => .Asks(inbox_handle()),
+        .Answer => .Answer(.{ id: "a", handle: inbox_handle(), question: "q", payload: "1" }),
+        .Messages => .Messages(.{ handle: inbox_handle(), after: 3, limit: 1 }),
+        .Post => .Post(inbox_post()),
+        .End => .End(inbox_handle()),
+        .News | .TimedNews => .News(.{ key: "release", after: 3, deadline_ms }),
+        .Position => .Position("release"),
+    }
+}
+
+priv fn inbox_message(kind: InboxAnswer) -> plasmaflow.inbox.Message {
+    let post = inbox_post()
+    if kind == .FutureGeneration { post.handle.generation += 1 }
+    .{ post, ordinal: if kind == .SkippedMessage { 5 } else { 4 } }
+}
+
+priv fn inbox_answer(kind: InboxAnswer) -> plasmaflow.inbox.Reply {
+    match kind {
+        .Delivery | .WrongKey | .Expired | .InvalidPayload => .Signal(.{
+            id: "s", channel: "upload", key: .Some(if kind == .WrongKey { "draft" } else { "spec" }),
+            payload: if kind == .InvalidPayload { "[" } else { "42" },
+            available_ms: if kind == .Expired { 95 } else { 94 },
+        }),
+        .Decision | .WrongActor | .WrongSchema => .Approved(.{
+            id: "d", approval: "review", actor: if kind == .WrongActor { "Lee" } else { "Ada" },
+            choice: "yes", output: if kind == .WrongSchema { "1" } else { "true" },
+        }),
+        .Timeout => .Timeout,
+        .FirstSession => .Participant(inbox_handle()),
+        .SecondSession => .Participant(.{ session: 4, generation: 2 }),
+        .WrongGeneration => .Participant(.{ session: 4, generation: 3 }),
+        .Questions | .DuplicateQuestion => {
+            let item = plasmaflow.inbox.Question { id: "q", handle: inbox_handle(), prompt: "Ready?" }
+            if kind == .DuplicateQuestion { return .Asks([item.clone(), move item]) }
+            .Asks([move item])
+        },
+        .Answered => .Answer(.Delivered),
+        .Page | .SkippedMessage | .FutureGeneration => .Messages([inbox_message(kind)]),
+        .Posted => .Posted(1),
+        .ZeroOrdinal => .Posted(0),
+        .Ended => .Ended,
+        .Publication => .News(4),
+        .OldPosition => .News(3),
+    }
+}

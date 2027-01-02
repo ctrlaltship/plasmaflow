@@ -76,8 +76,10 @@ priv fn validate_reply(entry: plasmaflow.history.Entry, ordinal: u64, profile: p
 priv fn validate_value(action: plasmaflow.definition.Action, value: str, expected: Option<view ExpectedResult>)
     fails { plasmaflow.api.Error } {
     match action {
-        // Aggregate replies can contain multiple individually bounded payloads.
-        .Inbox(_) => (),
+        // Aggregate replies have their own frame limit and request-specific schema.
+        .Inbox(request) => {
+            let _ = request.decode_reply(value) catch { _ => fail .Corrupt }
+        },
         .Record(_) | .Publish(_) => { if value != "null" { fail .Corrupt } },
         .Now => {
             let at = plasmaflow.codec.decode<u64>(value, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch { _ => fail .Corrupt }

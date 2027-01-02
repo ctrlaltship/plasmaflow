@@ -1,0 +1,67 @@
+namespace plasmaflow.agent
+
+@derive(Copy)
+priv struct InboxProbe {
+    priv state: DecisionResult = .Open,
+    priv substitute: Option<InboxAnswer> = .None,
+}
+
+impl verify.Sut<DecisionResult, InboxRow> for InboxProbe {
+    fn reset(mut probe: Self) { probe.state = .Open }
+    fn observe(probe: Self) -> DecisionResult { probe.state }
+
+    fn apply(mut probe: Self, item: InboxRow) fails { verify.Refused } {
+        let answer = probe.substitute.unwrap_or(item.answer)
+        probe.state = match try read_inbox_page(.{ answer, ..item }) {
+            .Ok(_) => .Accepted,
+            .Err(.Corrupt) => .Rejected,
+            _ => fail verify.Refused {},
+        }
+    }
+}
+
+priv fn check_inbox_rows(domain: InboxDomain, substitute: Option<InboxAnswer> = .None)
+    -> verify.Proof<InboxRow> needs { std.test.Asserts } {
+    let spec = verify.spec<InboxDomain, DecisionResult, InboxRow>(domain)
+    let graph = spec.try_explore(.{ name: "inbox step and matching reply" })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    if domain is .Full {
+        assert graph.verdict is .Proved { stats: .Graph { states: 3, edges: 308, depth: 1, .. } }
+    } else {
+        assert graph.verdict is .Proved { stats: .Graph { states: 2, edges: 1, depth: 1, .. } }
+    }
+    let probe = InboxProbe { substitute }
+    spec.try_conform(graph.space, mut probe, .{ name: "remote inbox page" })
+}
+
+test "all 308 remote inbox pages either enter the cache or invalidate the session" {
+    let proof = check_inbox_rows(.Full)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 3, edges: 308, .. } }
+}
+
+priv fn inbox_witness(request: InboxRequest, answer: InboxAnswer, substitute: InboxAnswer) needs { std.test.Asserts } {
+    let item = InboxRow { request, answer }
+    let domain = InboxDomain.Witness(item)
+    check_inbox_rows(domain).assert_proved()
+    let proof = check_inbox_rows(domain, .Some(substitute))
+    verify.breaks("inbox mismatch", proof, op: .Some("$item"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "remote inbox controls catch changed routes, choices, generations, cursors and timeouts" {
+    inbox_witness(.Signal, .Delivery, .WrongKey)
+    inbox_witness(.TimedSignal, .Expired, .Delivery)
+    inbox_witness(.Approval, .Decision, .WrongActor)
+    inbox_witness(.TimedApproval, .WrongSchema, .Timeout)
+    inbox_witness(.Participant, .FirstSession, .SecondSession)
+    inbox_witness(.Resume, .SecondSession, .WrongGeneration)
+    inbox_witness(.Asks, .Questions, .DuplicateQuestion)
+    inbox_witness(.Answer, .Answered, .Ended)
+    inbox_witness(.Messages, .Page, .FutureGeneration)
+    inbox_witness(.Post, .Posted, .ZeroOrdinal)
+    inbox_witness(.End, .Ended, .Posted)
+    inbox_witness(.News, .Publication, .OldPosition)
+    inbox_witness(.TimedNews, .OldPosition, .Timeout)
+    inbox_witness(.Position, .OldPosition, .Timeout)
+}
