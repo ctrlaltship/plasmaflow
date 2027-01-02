@@ -1,0 +1,40 @@
+namespace remotecoordinationcheck
+
+@derive(Copy, Eq)
+priv enum FinalReply { Original, Changed, Lost }
+
+/// Let the real coordinator commit before altering the final reply.
+priv layer AfterPublication(mode: FinalReply): plasmaflow.transport.Workers needs { plasmaflow.transport.Workers } {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let wire = plasmaflow.transport.Workers.dispatch(worker, payload)?
+        if mode == .Original { return move wire }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        if !(call.method is .Coordinate(_)) { fail .Invalid }
+        let response = std.json.decode<plasmaflow.tasks.Response>(wire) catch { _ => fail .Invalid }
+        let .Receipt(receipt) = move response else { fail .Invalid }
+        if receipt.state.view.output != .Some("1") { fail .Invalid }
+        if mode == .Lost { fail .UnknownCommit }
+        receipt.state.view.output = .Some("2")
+        std.json.encode(plasmaflow.tasks.Response.Receipt(move receipt))
+    }
+}
+
+priv fn publish_parent(mut session: plasmaflow.agent.Session, mode: FinalReply)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.worker.Operations,
+        plasmaflow.agent.Halt, plasmaflow.api.Gateway } fails { plasmaflow.api.Error, Failure } {
+    let before = session.state().view.fence
+    let result = provide { AfterPublication(mode) } { try drive(mut session) }
+    if mode == .Original {
+        require(result is .Ok(progress) && progress.reason == .Terminal && session.state().view.output == .Some("1"),
+            "closing gate lost the parent result")?
+    } else {
+        let expected: plasmaflow.api.Error = if mode == .Lost { .UnknownCommit } else { .Corrupt }
+        require(result is .Err(reason) && reason == expected, "worker accepted an invalid publication")?
+        require(session.state().view.fence == before && session.state().view.output.is_none(),
+            "worker installed an uncertain publication")?
+        require((try drive(mut session)) is .Err(.Stale), "invalidated worker attempted a second close")?
+    }
+    let restored = plasmaflow.api.Gateway.inspect(parent())?
+    require(restored.status == .Complete && restored.output == .Some("1")
+        && restored.fence.revision == before.revision + 1, "journal lost or repeated the committed publication")?
+}

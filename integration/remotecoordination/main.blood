@@ -2,7 +2,7 @@ namespace remotecoordinationcheck
 
 @derive(Copy, Eq, Show, std.Variants)
 priv enum Scenario {
-    DirectHost, CachedHost, Closing, Withdraw, Cancel, Denied, Interrupt, Replacement, Expiry, Contention, LeaseLoss, TransferCut,
+    DirectHost, CachedHost, Closing, ChangedResult, LostResult, Withdraw, Cancel, Denied, Interrupt, Replacement, Expiry, Contention, LeaseLoss, TransferCut,
     InterruptedChild, LegacyChild, AdoptedChild, MissingParent, ChildCancelled, ChildReplaced, ChildConfirmed,
     DriverAgents, DriverCut, DriverRefusal, DriverExpiry, DriverCancelled,
 }
@@ -18,7 +18,9 @@ priv fn exercise(scenario: Scenario) fails { plasmaflow.api.Error, Failure } {
             provide { plasmaflow.dispatch.CachedHost(.{ coordinator_bytes: CACHE_BYTES }) } {
                 match scenario {
                     .DirectHost | .CachedHost => fulfil_order()?,
-                    .Closing => complete_after_child()?,
+                    .Closing => complete_after_child(.Original)?,
+                    .ChangedResult => complete_after_child(.Changed)?,
+                    .LostResult => complete_after_child(.Lost)?,
                     .Withdraw => withdraw()?,
                     .Cancel => cancel_launch()?,
                     .Denied => reject_unregistered()?,
