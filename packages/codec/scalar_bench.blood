@@ -1,0 +1,42 @@
+namespace plasmaflow.codec
+
+priv const STRING_BYTES: u64 = 65536
+
+/// Validate a complete opaque value. Input allocation and encoding happen
+/// before timing. A failed validation or a size mismatch breaks the checksum.
+priv fn measure_string(mut b: std.perf.Bencher, text: str) -> u64 {
+    if text.len() != STRING_BYTES { return 0 }
+    let bytes = 0u64
+    while b.step() {
+        if (try validate(text)).is_err().black_box() { return 0 }
+        bytes = bytes.wrapping_add(text.len())
+    }
+    bytes
+}
+
+pub fn bench_json_ascii_64k(mut b: std.perf.Bencher) -> u64 {
+    measure_string(mut b, std.json.encode(std.text.repeat("x", STRING_BYTES - 2)))
+}
+
+pub fn bench_json_utf8_64k(mut b: std.perf.Bencher) -> u64 {
+    measure_string(mut b, std.json.encode(std.text.repeat("é", (STRING_BYTES - 2) / 2)))
+}
+
+/// The final newline requires an escape after the entire plain prefix.
+pub fn bench_json_escape_64k(mut b: std.perf.Bencher) -> u64 {
+    let prefix = std.text.repeat("x", STRING_BYTES - 4)
+    measure_string(mut b, std.json.encode("${prefix}\n"))
+}
+
+pub fn bench_json_literals(mut b: std.perf.Bencher) -> u64 {
+    let values = ["true", "false", "null"]
+    let bytes = 0u64
+    while b.step() {
+        for index in 0u64..values.len {
+            let value = values[index.black_box()]
+            if (try validate(value)).is_err().black_box() { return 0 }
+            bytes = bytes.wrapping_add(value.len())
+        }
+    }
+    bytes
+}

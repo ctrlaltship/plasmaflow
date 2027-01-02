@@ -26,6 +26,10 @@ plasmaflow.certify.bench_replay_64_cases	6240
 plasmaflow.certify.bench_replay_64_violations	1440
 plasmaflow.checkedagent.bench_leased_lookup	15
 plasmaflow.checkedagent.bench_reopened_lookup	15
+plasmaflow.codec.bench_json_ascii_64k	196608
+plasmaflow.codec.bench_json_escape_64k	196608
+plasmaflow.codec.bench_json_literals	39
+plasmaflow.codec.bench_json_utf8_64k	196608
 plasmaflow.coordination.bench_grants_256	192
 plasmaflow.coordination.bench_pool_96	288
 plasmaflow.dispatch.bench_registered_locks_256	384
