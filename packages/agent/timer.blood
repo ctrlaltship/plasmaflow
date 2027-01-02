@@ -1,0 +1,37 @@
+namespace plasmaflow.agent
+
+@derive(Copy)
+priv enum TimerRequest { At(u64), After(u64) }
+
+/// A decision can predate its reply. The two host samples bound the
+/// decision instant as long as that clock advances monotonically.
+priv fn validate_timer(request: TimerRequest, previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State)
+    fails { plasmaflow.api.Error } {
+    if previous.view.status != .Ready || previous.view.paused || current.view.paused { fail .Corrupt }
+    if current.now_ms < previous.now_ms { fail .Stale }
+    if current.view.status == .Ready {
+        if !can_elapse(request, current.now_ms) { fail .Corrupt }
+        return validate_elapsed(previous, current)?
+    }
+    if current.view.status != .Sleeping || current.view.steps != previous.view.steps { fail .Corrupt }
+    let .Some(due) = current.view.deadline_ms else { fail .Corrupt }
+    if !can_park(request, due, previous.now_ms, current.now_ms) { fail .Corrupt }
+}
+
+priv fn can_elapse(request: TimerRequest, latest: u64) -> bool {
+    match request {
+        .At(deadline) => deadline <= latest,
+        .After(delay) => delay == 0,
+    }
+}
+
+priv fn can_park(request: TimerRequest, due: u64, earliest: u64, latest: u64) -> bool {
+    match request {
+        .At(deadline) => due == deadline && deadline > earliest,
+        .After(delay) => {
+            if delay == 0 || due < delay { return false }
+            let decision = due - delay
+            earliest <= decision && decision <= latest
+        },
+    }
+}

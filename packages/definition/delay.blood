@@ -1,0 +1,21 @@
+namespace plasmaflow.definition
+
+@derive(Copy, Eq, std.Json)
+pub enum Delay { Milliseconds(u64), Seconds(u32), Minutes(u32), Hours(u32), Days(u32) }
+
+priv const MILLIS_PER_SECOND: u64 = 1000
+priv const MILLIS_PER_MINUTE: u64 = 60 * MILLIS_PER_SECOND
+priv const MILLIS_PER_HOUR: u64 = 60 * MILLIS_PER_MINUTE
+priv const MILLIS_PER_DAY: u64 = 24 * MILLIS_PER_HOUR
+
+/// Milliseconds already use u64. The largest other unit is a u32 day
+/// count, so its scaled value fits without rounding or saturation.
+pub fn Delay.milliseconds(delay: Delay) -> u64 {
+    match delay {
+        .Milliseconds(n) => n,
+        .Seconds(n) => n.to_u64() * MILLIS_PER_SECOND,
+        .Minutes(n) => n.to_u64() * MILLIS_PER_MINUTE,
+        .Hours(n) => n.to_u64() * MILLIS_PER_HOUR,
+        .Days(n) => n.to_u64() * MILLIS_PER_DAY,
+    }
+}

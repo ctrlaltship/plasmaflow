@@ -1,0 +1,83 @@
+namespace plasmaflow.agent
+
+priv fn propose_time(move action: plasmaflow.definition.Action) -> plasmaflow.tasks.Action {
+    .Propose(.Request(.{ name: "release", action }))
+}
+
+priv fn timer_reply(now: u64, deadline: Option<u64>) -> plasmaflow.tasks.Receipt {
+    let next = ready()
+    next.now_ms = now
+    next.view.fence.revision += 1
+    next.view.deadline_ms = deadline
+    if deadline.is_some() {
+        next.view.status = .Sleeping
+    } else {
+        next.view.steps += 1
+    }
+    .{ state: move next }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn check_timer_reply(session: Session, move proposal: plasmaflow.definition.Action,
+    receipt: plasmaflow.tasks.Receipt) fails { plasmaflow.api.Error } {
+    let expected = expectation(propose_time(move proposal))
+    validate_successor(session, expected, receipt.state.view.fence, receipt)?
+}
+
+test "an absolute timer cannot acknowledge a substituted date or a premature completion" {
+    provide { At(110) } {
+        let session = owner(ready())?
+        defer session.close()
+        check_timer_reply(session, .SleepUntil(120), timer_reply(110, .Some(120)))?
+        assert (try check_timer_reply(session, .SleepUntil(120), timer_reply(110, .Some(119)))) is .Err(.Corrupt)
+        assert (try check_timer_reply(session, .SleepUntil(120), timer_reply(110, .None))) is .Err(.Corrupt)
+        assert (try check_timer_reply(session, .SleepUntil(100), timer_reply(110, .Some(100)))) is .Err(.Corrupt)
+    }
+}
+
+test "a relative timer has a possible decision instant between host observations" {
+    provide { At(110) } {
+        let session = owner(ready())?
+        defer session.close()
+        for deadline in [1100u64, 1105, 1110] {
+            check_timer_reply(session, .Sleep(.Seconds(1)), timer_reply(110, .Some(deadline)))?
+        }
+        for deadline in [999u64, 1099, 1111] {
+            let receipt = timer_reply(110, .Some(deadline))
+            assert (try check_timer_reply(session, .Sleep(.Seconds(1)), receipt)) is .Err(.Corrupt)
+        }
+        check_timer_reply(session, .Sleep(.Minutes(0)), timer_reply(110, .None))?
+        assert (try check_timer_reply(session, .Sleep(.Milliseconds(1)), timer_reply(110, .None))) is .Err(.Corrupt)
+    }
+}
+
+test "a timer may come due between the decision and the reply without changing the commit" {
+    provide { At(125) } {
+        let session = owner(ready())?
+        defer session.close()
+        check_timer_reply(session, .SleepUntil(105), timer_reply(110, .Some(105)))?
+        check_timer_reply(session, .SleepUntil(105), timer_reply(110, .None))?
+        check_timer_reply(session, .Sleep(.Milliseconds(2)), timer_reply(110, .Some(102)))?
+        let regressed = timer_reply(99, .Some(105))
+        assert (try check_timer_reply(session, .SleepUntil(105), regressed)) is .Err(.Stale)
+    }
+}
+
+test "a timer receipt cannot invent progress, a suspension or a new pause" {
+    provide { At(110) } {
+        let session = owner(ready())?
+        defer session.close()
+        let next = timer_reply(110, .Some(120))
+        next.state.view.steps += 1
+        assert (try check_timer_reply(session, .SleepUntil(120), next)) is .Err(.Corrupt)
+        next.state.view.steps -= 1
+        next.state.view.status = .Waiting
+        assert (try check_timer_reply(session, .SleepUntil(120), next)) is .Err(.Corrupt)
+        next.state.view.status = .Sleeping
+        next.state.view.paused = true
+        assert (try check_timer_reply(session, .SleepUntil(120), next)) is .Err(.Corrupt)
+        let immediate = timer_reply(110, .None)
+        immediate.state.view.steps -= 1
+        assert (try check_timer_reply(session, .SleepUntil(100), immediate)) is .Err(.Corrupt)
+    }
+}

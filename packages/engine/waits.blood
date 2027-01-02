@@ -1,20 +1,5 @@
 namespace plasmaflow.engine
 
-priv const MILLIS_PER_SECOND: u64 = 1000
-priv const MILLIS_PER_MINUTE: u64 = 60 * MILLIS_PER_SECOND
-priv const MILLIS_PER_HOUR: u64 = 60 * MILLIS_PER_MINUTE
-priv const MILLIS_PER_DAY: u64 = 24 * MILLIS_PER_HOUR
-
-priv fn milliseconds(delay: plasmaflow.definition.Delay) -> u64 {
-    match delay {
-        .Milliseconds(n) => n,
-        .Seconds(n) => n.to_u64() * MILLIS_PER_SECOND,
-        .Minutes(n) => n.to_u64() * MILLIS_PER_MINUTE,
-        .Hours(n) => n.to_u64() * MILLIS_PER_HOUR,
-        .Days(n) => n.to_u64() * MILLIS_PER_DAY,
-    }
-}
-
 priv fn schedule(run: Run, target: plasmaflow.types.Fence, move step: plasmaflow.definition.Step, now: u64)
     -> Change fails { Error } {
     if run.completed_steps() >= run.limits.steps || step.depth > run.limits.nesting { fail .StepLimit }
@@ -24,7 +9,7 @@ priv fn schedule(run: Run, target: plasmaflow.types.Fence, move step: plasmaflow
             run: target.run, step: run.completed_steps(), attempt: 1, execution: target.revision,
         }),
         .Sleep(delay) => {
-            let timer = plasmaflow.scheduler.Timer.after(now, milliseconds(delay)) catch { _ => fail .DeadlineOverflow }
+            let timer = plasmaflow.scheduler.Timer.after(now, delay.milliseconds()) catch { _ => fail .DeadlineOverflow }
             park(move step, now, timer)
         },
         .SleepUntil(at) => {

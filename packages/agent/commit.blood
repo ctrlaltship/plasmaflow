@@ -36,6 +36,7 @@ priv fn validate_successor(session: Session, expected: Expected, target: plasmaf
     if receipt.start.is_some() || next.view.steps < session.state.view.steps
         || next.view.steps - session.state.view.steps > 1 { fail .Corrupt }
     validate_state(next, session.start)?
+    validate_timing(expected, session.state, next)?
     validate_schedule(session, expected, next)?
     validate_group_change(session.state, expected, next)?
     let withdrawing = next.view.status == .Cancelling && (next.coordination.is_some() || next.group.is_some())
