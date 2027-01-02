@@ -6,6 +6,8 @@ A shipping workflow requests a postage quote, waits for a one-second packing win
 
 ## Run the restart check
 
+Run `blood run distribution.main --release --frozen` after fetching the packages. With no arguments the example runs the restart check in a temporary directory.
+
 From the repository root with the pinned Blood toolchain installed, run
 
 ```sh

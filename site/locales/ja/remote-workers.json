@@ -729,5 +729,6 @@
   "For an explicit backoff, the deadline must match the configured delay from a possible decision time between the two host timestamps. A late reply can arrive after that deadline.": "バックオフを明示した場合、ホストの 2 つの時刻の間に、設定した遅延を足すと期限と一致する判断時刻が存在する必要があります。応答が届くのは期限を過ぎてからでも構いません。",
   "Read the next history page": "次の履歴ページを読む",
   "The worker keeps one unread step until the next snapshot. It compares the step and any confirmed value or failure with the journal entry. A clock sample must fall between the host timestamps for that decision.": "ワーカーは次のスナップショットまで、未読のステップを 1 件保持します。ステップと、確認済みの値または失敗をジャーナルの記録と照合します。記録された時刻は、その判断に対するホストの 2 つのタイムスタンプの間にある必要があります。",
-  "A worker that recovered a pending call can check the operation and its result. The original step name and scope are available only from history. If a page contradicts the evidence, discard the session and reopen the run.": "保留中の呼び出しを引き継いだワーカーは、操作とその結果を検証できます。元のステップ名とスコープは履歴からのみ取得できます。ページの内容が手元の証拠と矛盾する場合は、セッションを破棄して実行を開き直してください。"
+  "A worker that recovered a pending call can check the operation and its result. The original step name and scope are available only from history. If a page contradicts the evidence, discard the session and reopen the run.": "保留中の呼び出しを引き継いだワーカーは、操作とその結果を検証できます。元のステップ名とスコープは履歴からのみ取得できます。ページの内容が手元の証拠と矛盾する場合は、セッションを破棄して実行を開き直してください。",
+  "Run {0} after fetching the packages. With no arguments the example runs the restart check in a temporary directory.": "パッケージを取得したら {0} を実行します。引数を指定しない場合、この例は一時ディレクトリで再起動を検証します。"
 }

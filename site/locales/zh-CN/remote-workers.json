@@ -729,5 +729,6 @@
   "For an explicit backoff, the deadline must match the configured delay from a possible decision time between the two host timestamps. A late reply can arrive after that deadline.": "如果显式配置了退避时间，那么在主机给出的两个时间戳之间，必须存在一个可能的决策时刻，使该时刻加上配置的延迟恰好等于截止时间。回复可以在截止时间之后到达。",
   "Read the next history page": "读取下一页历史记录",
   "The worker keeps one unread step until the next snapshot. It compares the step and any confirmed value or failure with the journal entry. A clock sample must fall between the host timestamps for that decision.": "工作节点会保留一个尚未读取的步骤，直到生成下一个快照。它会将该步骤以及已确认的值或失败与日志条目核对。时钟采样值必须位于主机为该决策提供的两个时间戳之间。",
-  "A worker that recovered a pending call can check the operation and its result. The original step name and scope are available only from history. If a page contradicts the evidence, discard the session and reopen the run.": "接手待处理调用的工作节点可以检查操作及其结果。原始步骤名称和作用域只能从历史记录获取。如果页面内容与已有证据矛盾，请丢弃会话并重新打开该次运行。"
+  "A worker that recovered a pending call can check the operation and its result. The original step name and scope are available only from history. If a page contradicts the evidence, discard the session and reopen the run.": "接手待处理调用的工作节点可以检查操作及其结果。原始步骤名称和作用域只能从历史记录获取。如果页面内容与已有证据矛盾，请丢弃会话并重新打开该次运行。",
+  "Run {0} after fetching the packages. With no arguments the example runs the restart check in a temporary directory.": "获取依赖包后，运行 {0}。如果不传参数，示例会在临时目录中验证重启流程。"
 }

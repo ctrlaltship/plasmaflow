@@ -880,7 +880,7 @@ priv fn policy() -> Vec<Rule> {
         },
         .{
             name: "testidentity",
-            path: "examples/testidentity",
+            path: "integration/testidentity",
             deps: ["tls"],
             caps: ["Fs"],
         },
