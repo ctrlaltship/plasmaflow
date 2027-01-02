@@ -25,7 +25,7 @@ priv fn close_and_publish(item: ClosingCase) fails { plasmaflow.api.Error } {
         let session = owner(before_close(item))?
         defer session.close()
         if item.decision == .Fail { append_entries(mut session, [failed_entry(negative(.Final))])? }
-        submit_held(mut session, item)?
+        submit_held(mut session, item) catch { _ => fail .Invalid }
         let previous = session.state.view.fence
         finish_held(mut session, item.path) catch {
             error => {

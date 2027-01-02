@@ -1,0 +1,56 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Hash)
+priv enum Publication { Open, Accepted, Rejected, Stale, Uncertain }
+
+priv fn promised(item: ClosingCase) -> PublishedEnd {
+    if item.interlude == .Cancel { return .Cancel }
+    match item.decision {
+        .Value => .Value,
+        .Null => .Null,
+        .Reject => .Reject,
+        .Fail => .Fail,
+    }
+}
+
+priv fn available_interlude(path: Drain, decision: SubmittedEnd, action: Interlude) -> bool {
+    match action {
+        .Direct | .Renew => true,
+        .Refresh => path != .Task,
+        .Cancel => path != .Task && decision is .Value | .Null,
+    }
+}
+
+@derive(Copy)
+priv enum ClosingDomain { Full, Witness(ClosingCase) }
+
+impl verify.Named<ClosingCase> for ClosingDomain {
+    fn action_name(_model: Self, item: ClosingCase) -> str { "$item" }
+}
+
+impl verify.Model<Publication, ClosingCase> for ClosingDomain {
+    fn init(_model: Self, mut out: Vec<Publication>) { out.push(.Open) }
+
+    fn actions(domain: Self, state: Publication, mut out: Vec<ClosingCase>) {
+        if state != .Open { return }
+        if domain is .Witness(item) { out.push(item); return }
+        for path in Drain.values() {
+            for decision in SubmittedEnd.values() {
+                for interlude in Interlude.values() {
+                    if !available_interlude(path, decision, interlude) { continue }
+                    for reply in PublishedEnd.values() { out.push(.{ path, decision, reply, interlude }) }
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: Publication, item: ClosingCase) -> Option<Publication> {
+        if state != .Open { return .None }
+        if item.reply == .Lost { return .Some(.Uncertain) }
+        if item.reply == .Stale { return .Some(.Stale) }
+        if item.reply == promised(item) { return .Some(.Accepted) }
+        .Some(.Rejected)
+    }
+
+    fn check(_model: Self, _state: Publication, mut _bad: Vec<verify.FailureId>) {}
+}

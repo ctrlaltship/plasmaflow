@@ -1,0 +1,39 @@
+namespace plasmaflow.agent
+
+priv layer NewPrefix(count: u64, bytes: u64, steps: u64): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        if worker != WORKER || call.method != .Read(target()) { fail .Invalid }
+        let state = parked()
+        state.view.fence.revision += count
+        state.view.bytes += bytes
+        state.view.steps += steps
+        std.json.encode(plasmaflow.tasks.Response.Receipt(restored(move state)))
+    }
+}
+
+priv fn refresh_two(bytes: u64, steps: u64) fails { plasmaflow.api.Error } {
+    provide { At(100), Running, NewPrefix(2, bytes, steps) } {
+        let session = owner(parked())?
+        defer session.close()
+        refresh_owner(mut session) catch {
+            error => {
+                if session.state != parked() { fail .Invalid }
+                fail error
+            },
+        }
+        let view = session.state.view
+        if view.fence.revision != fence().revision + 2 || view.bytes != parked().view.bytes + bytes
+            || view.steps != steps { fail .Invalid }
+    }
+}
+
+test "an owner refresh accounts for each intervening frame before accepting a new prefix" {
+    let full = 2 * plasmaflow.store.MAX_EVENT_BYTES
+    refresh_two(2, 0)?
+    refresh_two(full, 2)?
+    assert (try refresh_two(0, 0)) is .Err(.Corrupt)
+    assert (try refresh_two(1, 0)) is .Err(.Corrupt)
+    assert (try refresh_two(full + 1, 1)) is .Err(.Corrupt)
+    assert (try refresh_two(2, 3)) is .Err(.Corrupt)
+}

@@ -1,0 +1,64 @@
+namespace plasmaflow.agent
+
+// Each model edge runs the proposal and all following RPCs on the same
+// concrete session. A refusal at any intermediate stage invalidates the run.
+@derive(Copy)
+priv struct ClosingProbe {
+    priv state: Publication = .Open,
+    priv substitute: Option<PublishedEnd>,
+}
+
+impl verify.Sut<Publication, ClosingCase> for ClosingProbe {
+    fn reset(mut probe: Self) { probe.state = .Open }
+    fn observe(probe: Self) -> Publication { probe.state }
+
+    fn apply(mut probe: Self, item: ClosingCase) fails { verify.Refused } {
+        let reply = probe.substitute.unwrap_or(item.reply)
+        probe.state = match try close_and_publish(.{ reply, ..item }) {
+            .Ok(_) => .Accepted,
+            .Err(.UnknownCommit) => .Uncertain,
+            .Err(.Stale) => .Stale,
+            .Err(.Corrupt) => .Rejected,
+            _ => fail verify.Refused {},
+        }
+    }
+}
+
+priv fn verify_closing(domain: ClosingDomain, substitute: Option<PublishedEnd> = .None)
+    -> verify.Proof<ClosingCase> needs { std.test.Asserts } {
+    let spec = verify.spec<ClosingDomain, Publication, ClosingCase>(domain)
+    let graph = spec.try_explore(.{ name: "delayed results" })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    if domain is .Full {
+        assert graph.verdict is .Proved { stats: .Graph { states: 5, edges: 324, depth: 1, .. } }
+    } else {
+        assert graph.verdict is .Proved { stats: .Graph { states: 2, edges: 1, depth: 1, .. } }
+    }
+    let probe = ClosingProbe { substitute }
+    spec.try_conform(graph.space, mut probe, .{ name: "publish after drain" })
+}
+
+test "delayed results survive renewal, refresh, control cancellation and mixed ownership" {
+    let proof = verify_closing(.Full)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 5, edges: 324, .. } }
+}
+
+priv fn closing_witness(item: ClosingCase, substitute: PublishedEnd) needs { std.test.Asserts } {
+    let domain = ClosingDomain.Witness(item)
+    verify_closing(domain).assert_proved()
+    let proof = verify_closing(domain, .Some(substitute))
+    verify.breaks("publication drift", proof, op: .Some("$item"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "delayed result checks distinguish wrong output, refusal, cancellation, stale and lost replies" {
+    closing_witness(.{ path: .Task, decision: .Value, reply: .Other }, .Value)
+    closing_witness(.{ path: .Both, decision: .Null, reply: .Value, interlude: .Renew }, .Null)
+    closing_witness(.{ path: .Both, decision: .Fail, reply: .Reject, interlude: .Refresh }, .Fail)
+    closing_witness(.{ path: .Coordinator, decision: .Reject, reply: .Cancel }, .Reject)
+    closing_witness(.{ path: .Coordinator, decision: .Value, reply: .Value, interlude: .Cancel }, .Cancel)
+    closing_witness(.{ path: .Task, decision: .Value, reply: .Waiting }, .Value)
+    closing_witness(.{ path: .Both, decision: .Value, reply: .Stale }, .Value)
+    closing_witness(.{ path: .Coordinator, decision: .Null, reply: .Lost }, .Null)
+}
