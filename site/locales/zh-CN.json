@@ -4010,5 +4010,21 @@
   "History after acknowledgment": "确认后的历史记录",
   "Eight sources, changed rows and clock samples across three read paths": "三种读取路径下的八种来源、被修改的记录和时钟采样值",
   "The [0]page check[/0] reads the acknowledged step directly, after renewal or after access is restored. A short page may end before the expected row. Twelve negative controls change a step, clock sample, operation or result.": "[0]分页检查[/0]会立即读取已确认的步骤，或在续租或恢复访问权限后读取。较短的页面可能在目标条目之前结束。12 项反向对照会改变步骤、时钟采样值、操作或结果。",
-  "The [0]loopback test[/0] changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.": "[0]回环测试[/0]在核对后更改返回值。重新读取时必须得到原始结果，错误的页面不得导致再次调用提供方或写入日志。"
+  "The [0]loopback test[/0] changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.": "[0]回环测试[/0]在核对后更改返回值。重新读取时必须得到原始结果，错误的页面不得导致再次调用提供方或写入日志。",
+  "Opaque JSON": "不透明 JSON",
+  "Raw and escaped ASCII at nine offsets, nested values, keywords and size limits": "九个位置的原始和转义 ASCII 字符、嵌套值、关键字与大小限制",
+  "The [0]validator[/0] accepts exact keywords and strings with plain text or short escapes directly. It relies on Blood strings being valid UTF-8. Unicode escapes, alternate spellings and structured values still go through the document parser.": "[0]验证器[/0]直接接受拼写完全匹配的关键字，以及只包含普通文本和短转义序列的字符串。它假设 Blood 字符串均为有效的 UTF-8。Unicode 转义、其他拼写形式和结构化值仍由文档解析器处理。",
+  "The [0]comparison[/0] checks acceptance and the exact error against that parser for 4,608 generated strings and 29 fixed inputs.": "[0]对比检查[/0]使用 4,608 个生成的字符串和 29 个固定输入，核对是否接受及具体错误类型与解析器的结果一致。",
+  "Eleven negative controls change a verdict or its error. The [0]boundary tests[/0] cover a 256 KiB string, one byte over the limit and repeated escapes.": "11 项负对照会更改判定或错误类型。[0]边界测试[/0]覆盖 256 KiB 的字符串、超出上限一个字节的字符串和重复的转义序列。",
+  "The result covers this input set and assumes the document parser and encoder are correct.": "结果仅适用于这组输入，并假设文档解析器和编码器的行为正确。",
+  "Checking opaque JSON": "验证不透明 JSON",
+  "The [0]validator[/0] scans common strings and keywords in place. The first four rows measure validation on prepared inputs. The last two include the engine work needed to prepare a journal entry.": "[0]验证器[/0]直接在原缓冲区中扫描常见字符串和关键字。前四行测量对预先准备好的输入进行验证的开销。最后两行还包括引擎准备日志条目的工作。",
+  "ASCII, 64 KiB": "ASCII，64 KiB",
+  "UTF-8, 64 KiB": "UTF-8，64 KiB",
+  "Final newline, 64 KiB": "末尾换行，64 KiB",
+  "Three keywords": "三个关键字",
+  "Failure with partial result, 64 KiB": "含部分结果的失败，64 KiB",
+  "Parallel confirmation, 64 KiB": "并行确认，64 KiB",
+  "The [0]nine pairs[/0] alternate which revision runs first. One keyword iteration checks {1}, {2} and {3}. Both serial confirmation controls stayed near 184 ns. The failure path still allocates the fresh provider payload.": "[0]九组配对测试[/0]交替调整两个版本的运行顺序。每轮关键字测试检查 {1}、{2} 和 {3}。两项串行确认对照的耗时均保持在 184 ns 左右。失败时仍会为提供方的新载荷分配内存。",
+  "A separate run prepared 16,384 failures per process. Median CPU time fell from 140.1 to 73.9 ms. CPU and elapsed time fell in all 30 pairs on this shared host.": "另一项测试在每个进程中准备了 16,384 次失败。CPU 时间中位数从 140.1 毫秒降至 73.9 毫秒。在这台共享主机上，全部 30 组测试的 CPU 时间和实际耗时均缩短。"
 }

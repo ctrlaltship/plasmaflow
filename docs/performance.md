@@ -142,6 +142,27 @@ blood bench packages/engine -k failure_64k --frozen --samples 21 --warmup-ms 100
 
 In all nine [pairs](results/failure.json), heap use fell from 502,920 to 437,376 bytes and the median fell. The p95 rose in five pairs on the shared host. A separate test prepared 16,384 failures per process. Median CPU time fell from 154.4 to 141.3 ms, with lower CPU time in all 30 pairs and lower elapsed time in 27.
 
+### Checking opaque JSON
+
+The [validator](../packages/codec/json.blood) scans common strings and keywords in place. The first four rows measure validation on prepared inputs. The last two include the engine work needed to prepare a journal entry.
+
+```sh
+blood bench packages/codec packages/engine --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
+```
+
+| Input | Median (ns) | p95 (ns) | Heap bytes |
+| :--- | ---: | ---: | ---: |
+| ASCII, 64 KiB | 6,217.86 → 2,029.92 | 29,721.19 → 3,345.60 | 371,832 → 0 |
+| UTF-8, 64 KiB | 6,206.46 → 2,033.57 | 35,393.03 → 2,275.78 | 371,832 → 0 |
+| Final newline, 64 KiB | 10,187.34 → 2,030.43 | 58,536.58 → 3,850.68 | 699,457 → 0 |
+| Three keywords | 234.75 → 6.47 | 1,087.61 → 10.59 | 1,104 → 0 |
+| Failure with partial result, 64 KiB | 10,827.78 → 4,113.99 | 23,116.82 → 7,031.03 | 437,376 → 65,544 |
+| Parallel confirmation, 64 KiB | 335.93 → 252.99 | 1,016.49 → 374.19 | 368 → 0 |
+
+The [nine pairs](results/scalar.json) alternate which revision runs first. One keyword iteration checks `true`, `false` and `null`. Both serial confirmation controls stayed near 184 ns. The failure path still allocates the fresh provider payload.
+
+A separate run prepared 16,384 failures per process. Median CPU time fell from 140.1 to 73.9 ms. CPU and elapsed time fell in all 30 pairs on this shared host.
+
 ## Acknowledged journal writes
 
 Each [storage run](../integration/conformance/measure.blood) first passes the [live contract](storage.md#run-the-contracts). It uses an open connection, a fresh run ID, ten warm-up commits and 100 measured commits in sequence. Timing begins immediately before `commit` and ends when the transaction returns. Each call must acknowledge a fresh event. The client sorts elapsed times and reports nearest-rank percentiles. Connection setup, schema creation and fixture checks are outside the timed interval.

@@ -4010,5 +4010,21 @@
   "History after acknowledgment": "확인 응답 이후 이력",
   "Eight sources, changed rows and clock samples across three read paths": "세 가지 읽기 경로에서 출처 8가지, 변경된 행과 시계 샘플을 확인",
   "The [0]page check[/0] reads the acknowledged step directly, after renewal or after access is restored. A short page may end before the expected row. Twelve negative controls change a step, clock sample, operation or result.": "[0]페이지 검증[/0]은 확인된 단계를 즉시 읽거나 리스 갱신 또는 접근 권한 복구 후에 읽습니다. 짧은 페이지는 예상한 행이 나타나기 전에 끝날 수 있습니다. 음성 대조군 12개에서는 단계, 시각, 작업 또는 결과를 변경합니다.",
-  "The [0]loopback test[/0] changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.": "[0]루프백 테스트[/0]는 대조 후 반환되는 값을 바꿉니다. 다시 읽으면 원래 결과가 나와야 합니다. 잘못된 페이지 때문에 제공자를 다시 호출하거나 저널에 기록해서는 안 됩니다."
+  "The [0]loopback test[/0] changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.": "[0]루프백 테스트[/0]는 대조 후 반환되는 값을 바꿉니다. 다시 읽으면 원래 결과가 나와야 합니다. 잘못된 페이지 때문에 제공자를 다시 호출하거나 저널에 기록해서는 안 됩니다.",
+  "Opaque JSON": "불투명 JSON",
+  "Raw and escaped ASCII at nine offsets, nested values, keywords and size limits": "아홉 위치의 원시 ASCII와 이스케이프된 ASCII, 중첩 값, 키워드, 크기 제한",
+  "The [0]validator[/0] accepts exact keywords and strings with plain text or short escapes directly. It relies on Blood strings being valid UTF-8. Unicode escapes, alternate spellings and structured values still go through the document parser.": "[0]검증기[/0]는 표기가 정확한 키워드와 일반 문자 또는 짧은 이스케이프로 구성된 문자열을 바로 허용합니다. Blood 문자열은 유효한 UTF-8이라고 가정합니다. 유니코드 이스케이프, 다른 표기, 구조화된 값은 계속 문서 파서로 처리합니다.",
+  "The [0]comparison[/0] checks acceptance and the exact error against that parser for 4,608 generated strings and 29 fixed inputs.": "[0]비교 검사[/0]는 생성한 문자열 4,608개와 고정 입력 29개에서 허용 여부와 정확한 오류 유형이 파서의 결과와 일치하는지 확인합니다.",
+  "Eleven negative controls change a verdict or its error. The [0]boundary tests[/0] cover a 256 KiB string, one byte over the limit and repeated escapes.": "음성 대조군 11개는 판정이나 오류를 바꿉니다. [0]경계 테스트[/0]는 256 KiB 문자열, 한도를 1바이트 초과한 문자열, 반복되는 이스케이프를 다룹니다.",
+  "The result covers this input set and assumes the document parser and encoder are correct.": "이 결과는 해당 입력 집합에 적용되며 문서 파서와 인코더가 올바르게 동작한다고 가정합니다.",
+  "Checking opaque JSON": "불투명 JSON 검증",
+  "The [0]validator[/0] scans common strings and keywords in place. The first four rows measure validation on prepared inputs. The last two include the engine work needed to prepare a journal entry.": "[0]검증기[/0]는 일반 문자열과 키워드를 원본 버퍼에서 바로 검사합니다. 처음 네 행은 준비된 입력의 검증을 측정합니다. 마지막 두 행은 엔진이 저널 항목을 준비하는 작업도 포함합니다.",
+  "ASCII, 64 KiB": "ASCII, 64 KiB",
+  "UTF-8, 64 KiB": "UTF-8, 64 KiB",
+  "Final newline, 64 KiB": "끝에 줄 바꿈이 있는 문자열, 64 KiB",
+  "Three keywords": "키워드 세 개",
+  "Failure with partial result, 64 KiB": "부분 결과가 있는 실패, 64 KiB",
+  "Parallel confirmation, 64 KiB": "병렬 확인, 64 KiB",
+  "The [0]nine pairs[/0] alternate which revision runs first. One keyword iteration checks {1}, {2} and {3}. Both serial confirmation controls stayed near 184 ns. The failure path still allocates the fresh provider payload.": "[0]아홉 쌍[/0]에서 먼저 실행할 버전을 번갈아 바꿉니다. 키워드 반복 한 번에 {1}, {2}, {3}을 검사합니다. 직렬 확인 대조군 둘 다 약 184 ns를 유지했습니다. 실패 시 공급자의 새 페이로드를 위한 메모리는 계속 할당합니다.",
+  "A separate run prepared 16,384 failures per process. Median CPU time fell from 140.1 to 73.9 ms. CPU and elapsed time fell in all 30 pairs on this shared host.": "별도 실행에서는 프로세스마다 실패 16,384건을 준비했습니다. CPU 시간 중앙값은 140.1 ms에서 73.9 ms로 줄었습니다. 이 공유 호스트에서 30쌍 모두 CPU 시간과 경과 시간이 줄었습니다."
 }

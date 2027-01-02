@@ -38,6 +38,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Coordinator close](../../packages/agent/held_model_tests.blood) | 23 paths and eleven final replies | 5 | 253 | 1 |
 | [Task then close](../../packages/agent/held_model_tests.blood) | 23 paths and eleven final replies | 5 | 253 | 1 |
 | [Remote deadlines](../../packages/agent/deadline_model_tests.blood) | Five wait types with independent worker and host clocks | 1 | 1,344 | 1 |
+| [Opaque JSON](../../packages/codec/scalar_model_tests.blood) | Raw and escaped ASCII at nine offsets, nested values, keywords and size limits | 6 | 4,637 | 1 |
 | [Timer proposals](../../packages/agent/timer_model_tests.blood) | Absolute dates and five delay units across three possible decision times | 27 | 282 | 2 |
 | [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
 | [Worker budget](../../packages/agent/group_drive_tests.blood) | Twelve work conditions, four budget states and both shutdown states | 1 | 96 | 1 |
@@ -246,6 +247,12 @@ The [production resolver](../../packages/effects/effects.blood) is called by a `
 ### Store agreement
 
 The [finite histories](../store-refinement.md) span every modeled edge. Six negative controls change a receipt, fence, accepted key, committed prefix or wake row. All must fail. The [live checks](../../integration/profiles/store_histories.blood) compare each complete observation before and after reopening storage. They test fixed serial orders. Database isolation, physical durability and arbitrary races require separate evidence.
+
+### Opaque JSON
+
+The [validator](../../packages/codec/json.blood) accepts exact keywords and strings with plain text or short escapes directly. It relies on Blood strings being valid UTF-8. Unicode escapes, alternate spellings and structured values still go through the document parser.
+
+The [comparison](../../packages/codec/scalar_conformance_tests.blood) checks acceptance and the exact error against that parser for 4,608 generated strings and 29 fixed inputs. Eleven negative controls change a verdict or its error. The [boundary tests](../../packages/codec/scalar_tests.blood) cover a 256 KiB string, one byte over the limit and repeated escapes. The result covers this input set and assumes the document parser and encoder are correct.
 
 ### Journal encoding
 

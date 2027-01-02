@@ -4010,5 +4010,21 @@
   "History after acknowledgment": "確認応答後の履歴",
   "Eight sources, changed rows and clock samples across three read paths": "8 種類の情報源、変更された行、時計の値を 3 つの読み取り経路で確認",
   "The [0]page check[/0] reads the acknowledged step directly, after renewal or after access is restored. A short page may end before the expected row. Twelve negative controls change a step, clock sample, operation or result.": "[0]ページの検証[/0]では、確認済みのステップをそのまま、リース更新後、またはアクセス回復後に読みます。短いページは目的の行に達する前に終わる場合があります。12 件の負の対照で、ステップ、時刻、操作または結果を変更します。",
-  "The [0]loopback test[/0] changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.": "[0]ループバックテスト[/0]では、照合後に返される値を変更します。再読み取りでは元の結果を取得できる必要があります。不正なページが原因でプロバイダーの再呼び出しやジャーナルへの書き込みが発生してはいけません。"
+  "The [0]loopback test[/0] changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.": "[0]ループバックテスト[/0]では、照合後に返される値を変更します。再読み取りでは元の結果を取得できる必要があります。不正なページが原因でプロバイダーの再呼び出しやジャーナルへの書き込みが発生してはいけません。",
+  "Opaque JSON": "不透明な JSON",
+  "Raw and escaped ASCII at nine offsets, nested values, keywords and size limits": "9 か所の通常およびエスケープ付き ASCII 文字、入れ子の値、キーワード、サイズ上限",
+  "The [0]validator[/0] accepts exact keywords and strings with plain text or short escapes directly. It relies on Blood strings being valid UTF-8. Unicode escapes, alternate spellings and structured values still go through the document parser.": "[0]バリデーター[/0]は、表記が完全に一致するキーワード、通常の文字と短いエスケープだけからなる文字列を直接受け入れます。Blood の文字列が有効な UTF-8 であることを前提とします。Unicode エスケープ、別の表記、構造を持つ値は引き続きドキュメントパーサーで解析します。",
+  "The [0]comparison[/0] checks acceptance and the exact error against that parser for 4,608 generated strings and 29 fixed inputs.": "[0]比較テスト[/0]では、生成した文字列 4,608 件と固定入力 29 件について、受理の可否とエラーの種類がパーサーの結果と一致することを確認します。",
+  "Eleven negative controls change a verdict or its error. The [0]boundary tests[/0] cover a 256 KiB string, one byte over the limit and repeated escapes.": "11 件の負の対照では判定またはエラーを変更します。[0]境界テスト[/0]は 256 KiB の文字列、上限を 1 バイト超える文字列、連続するエスケープを扱います。",
+  "The result covers this input set and assumes the document parser and encoder are correct.": "この結果の対象は上記の入力集合です。ドキュメントパーサーとエンコーダーが正しいことを前提とします。",
+  "Checking opaque JSON": "不透明な JSON の検証",
+  "The [0]validator[/0] scans common strings and keywords in place. The first four rows measure validation on prepared inputs. The last two include the engine work needed to prepare a journal entry.": "[0]バリデーター[/0]は一般的な文字列やキーワードを元の入力上で走査します。最初の 4 行は用意済みの入力の検証を測定し、最後の 2 行はエンジンがジャーナルの記録を準備する処理も含みます。",
+  "ASCII, 64 KiB": "ASCII、64 KiB",
+  "UTF-8, 64 KiB": "UTF-8、64 KiB",
+  "Final newline, 64 KiB": "末尾に改行、64 KiB",
+  "Three keywords": "キーワード 3 個",
+  "Failure with partial result, 64 KiB": "部分結果を伴う失敗、64 KiB",
+  "Parallel confirmation, 64 KiB": "並列タスクの確認、64 KiB",
+  "The [0]nine pairs[/0] alternate which revision runs first. One keyword iteration checks {1}, {2} and {3}. Both serial confirmation controls stayed near 184 ns. The failure path still allocates the fresh provider payload.": "[0]9 組の測定[/0]では先に実行するバージョンを交互に入れ替えます。キーワードの 1 反復で {1}、{2}、{3} を検証します。直列処理の確認を測った 2 つの対照はいずれも約 184 ns でした。失敗時はプロバイダーから届いた新しいペイロードにメモリを割り当てます。",
+  "A separate run prepared 16,384 failures per process. Median CPU time fell from 140.1 to 73.9 ms. CPU and elapsed time fell in all 30 pairs on this shared host.": "別の測定ではプロセスごとに 16,384 件の失敗を準備しました。CPU 時間の中央値は 140.1 ms から 73.9 ms に短縮しました。この共有ホストでは全 30 組で CPU 時間と経過時間が短縮しました。"
 }
