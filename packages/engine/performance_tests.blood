@@ -72,3 +72,24 @@ test "a late confirmation records its original request while cancellation drains
     let assert .Some(row) = run.history().at(0)
     assert row.step == lookup_step(large_argument()) && row.result == .Value("true")
 }
+
+test "a large partial result stays private until the provider failure is committed" {
+    let run = awaiting_lookup("1")?
+    defer run.close()
+    let identity = identity_for(run)?
+    let partial = large_argument()
+    let cause = plasmaflow.definition.Cause {
+        disposition: .Final, reason: "refused", partial: .Some(partial.clone()),
+    }
+    let event = Event.Observe { identity, outcome: .Failed(move cause) }
+    let update = run.prepare(run.fence(), 1, move event)?
+    assert run.completed_steps() == 0 && run.pending().is_some()
+    let target = update.target()
+    run.restore(move update, target)?
+    assert run.completed_steps() == 1 && run.pending().is_none()
+    let assert .Some(row) = run.history().at(0)
+    let assert .Failed(failure) = row.result
+    assert failure.valid_for(row.step, 0)
+    assert failure.cause.disposition == .Final && failure.cause.reason == "refused"
+    assert failure.cause.partial == .Some(move partial)
+}

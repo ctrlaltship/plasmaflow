@@ -73,3 +73,24 @@ pub fn bench_task_confirmation_64k(mut b: std.perf.Bencher) -> u64 {
     let .Some(identity) = run.task_identity(1) else { return 0 }
     measure_observation(mut b, run, identity)
 }
+
+/// Include one owned provider payload and its canonical JSON validation.
+/// Measuring the complete preparation path also counts any redundant copy
+/// made while transforming that evidence into a history entry.
+pub fn bench_failure_64k(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(run) = try awaiting_lookup("1") else { return 0 }
+    defer run.close()
+    let .Ok(identity) = try identity_for(run) else { return 0 }
+    let partial = large_argument()
+    let sum = 0u64
+    while b.step() {
+        let cause = plasmaflow.definition.Cause {
+            disposition: .Final, reason: "refused", partial: .Some(partial.clone()),
+        }
+        let event = Event.Observe { identity, outcome: .Failed(move cause) }
+        let .Ok(update) = try run.prepare(run.fence(), 1, move event) else { return 0 }
+        if update.wake_at() != .Some(0) { return 0 }
+        sum = sum.wrapping_add(update.target().revision.black_box())
+    }
+    sum
+}
