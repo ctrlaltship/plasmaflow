@@ -128,6 +128,20 @@ blood bench packages/engine -k task_confirmation_ --frozen --samples 21 --warmup
 
 The [measurements](results/task-reply.json) cover preparation of a Boolean result before the journal write. In a separate CPU test, each process prepared 65,536 results. Median CPU time fell from 90.4 to 25.9 ms. Both CPU and elapsed time fell in all 30 process pairs.
 
+### Recording a provider failure
+
+The [engine](../packages/engine/operations.blood) moves a 64 KiB partial result into the prepared failure. The measurement includes a fresh provider payload, JSON validation and the scoped step address. It ends before the journal write.
+
+```sh
+blood bench packages/engine -k failure_64k --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
+```
+
+| Input | Median (ns) | p95 (ns) | Heap allocations |
+| :--- | ---: | ---: | ---: |
+| 64 KiB | 9,179.69 → 8,496.70 | 20,708.33 → 34,603.17 | 5 → 4 |
+
+In all nine [pairs](results/failure.json), heap use fell from 502,920 to 437,376 bytes and the median fell. The p95 rose in five pairs on the shared host. A separate test prepared 16,384 failures per process. Median CPU time fell from 154.4 to 141.3 ms, with lower CPU time in all 30 pairs and lower elapsed time in 27.
+
 ## Acknowledged journal writes
 
 Each [storage run](../integration/conformance/measure.blood) first passes the [live contract](storage.md#run-the-contracts). It uses an open connection, a fresh run ID, ten warm-up commits and 100 measured commits in sequence. Timing begins immediately before `commit` and ends when the transaction returns. Each call must acknowledge a fresh event. The client sorts elapsed times and reports nearest-rank percentiles. Connection setup, schema creation and fixture checks are outside the timed interval.
