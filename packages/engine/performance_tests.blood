@@ -73,8 +73,7 @@ test "a late confirmation records its original request while cancellation drains
     assert row.step == lookup_step(large_argument()) && row.result == .Value("true")
 }
 
-// Two allocations validate JSON and one owns the scoped step address.
-@budget(max_heap_allocs: 3)
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn stage_failure(run: Run, move event: Event) -> Update fails { Error } {
     run.prepare(run.fence(), 1, move event)?
 }

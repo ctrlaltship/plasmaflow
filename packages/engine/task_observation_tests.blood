@@ -5,8 +5,7 @@ priv fn stage_task_probe(run: Run, identity: plasmaflow.activation.Identity) -> 
     run.prepare(run.fence(), 1, .Observe { identity, outcome: .Inconclusive })?
 }
 
-// The two allocations validate the provider's JSON reply.
-@budget(max_heap_allocs: 2)
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn stage_task_result(run: Run, identity: plasmaflow.activation.Identity) -> Update fails { Error } {
     confirm_lookup(run, identity)?
 }
