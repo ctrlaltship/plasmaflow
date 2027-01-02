@@ -1,0 +1,95 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show)
+priv enum RowEdit { None, Step, Scope, Depth, Occurrence, Argument, Result, Cause, Partial, ReplyType, Tick(u64) }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Remembered { Record, Clock, Timer, Fresh, Confirmed, Final, Retryable, Absent }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum ReadPath { Direct, Renewal, AccessRestored }
+
+@derive(Copy, Eq, Show)
+priv struct Reading {
+    priv source: Remembered,
+    priv edit: RowEdit = .None,
+    priv path: ReadPath = .Direct,
+}
+
+/// Reconciliation can finish before a worker has loaded the old prefix.
+priv fn row_ordinal(source: Remembered) -> u64 {
+    if source is .Record | .Clock | .Timer | .Fresh { 0 } else { 2 }
+}
+
+priv fn row_attempt(source: Remembered) -> plasmaflow.activation.Pending {
+    let descriptor = match source {
+        .Absent => serial_work(.Settled),
+        .Retryable => serial_work(.Last),
+        _ => work(),
+    }
+    descriptor.identity.step = row_ordinal(source)
+    if source == .Fresh { descriptor.identity.execution += 1 }
+    move descriptor
+}
+
+priv fn submitted_row(source: Remembered) -> plasmaflow.history.Entry {
+    match source {
+        .Record => recorded(0),
+        .Clock => .{ step: .{ name: "check", action: .Now }, result: .Value("101") },
+        .Timer => .{ step: .{ name: "due", action: .SleepUntil(99) }, result: .Elapsed },
+        _ => {
+            let step = plasmaflow.definition.Step { name: "scale", action: .Call(row_attempt(source).operation.clone()) }
+            let cause: plasmaflow.definition.Cause = match source {
+                .Final => .{ disposition: .Final, reason: "declined" },
+                .Retryable => .{ disposition: .Exhausted, reason: "busy", partial: .Some("5") },
+                .Absent => .{ disposition: .Exhausted, reason: "fenced absence" },
+                _ => return .{ step, result: .Value("42") },
+            }
+            let result = plasmaflow.definition.Reply.Failed(.{ ordinal: 2, address: step.address(), cause })
+            .{ step, result }
+        },
+    }
+}
+
+priv fn change_argument(mut step: plasmaflow.definition.Step) {
+    match step.action {
+        .Record(_) => { step.action = .Record("2") },
+        .SleepUntil(_) => { step.action = .SleepUntil(98) },
+        .Call(current) => {
+            let operation = current.clone()
+            operation.input = "22"
+            step.action = .Call(move operation)
+        },
+        _ => { step.action = .Signal("other") },
+    }
+}
+
+priv fn page_entry(item: Reading) -> plasmaflow.history.Entry {
+    let row = submitted_row(item.source)
+    match item.edit {
+        .None => (),
+        .Step => { row.step.name = "elsewhere" },
+        .Scope => { row.step.scope = "s1:a@0/"; row.step.depth = 1 },
+        .Depth => { row.step.depth = 1 },
+        .Occurrence => { row.step.occurrence = 1 },
+        .Argument => change_argument(mut row.step),
+        .Result => { row.result = .Value(if item.source == .Clock { "103" } else { "43" }) },
+        .Tick(at) => { row.result = .Value("$at") },
+        .Cause | .Partial => {
+            let cause = if row.result is .Failed(previous) { previous.cause.clone() } else { negative(.Final).cause.clone() }
+            if item.edit == .Partial { cause.partial = .Some("22") }
+            else { cause.reason = "changed" }
+            row.result = .Failed(.{ ordinal: row_ordinal(item.source), address: row.step.address(), cause })
+        },
+        .ReplyType => {
+            row.result = if item.source == .Timer { .Value("null") } else { .Elapsed }
+        },
+    }
+    // A changed site is still self-consistent on the wire.
+    if row.result is .Failed(original) && item.edit is .Step | .Scope | .Occurrence {
+        let adjusted = original.clone()
+        adjusted.address = row.step.address()
+        row.result = .Failed(move adjusted)
+    }
+    move row
+}

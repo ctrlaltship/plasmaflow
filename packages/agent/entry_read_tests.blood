@@ -1,0 +1,53 @@
+namespace plasmaflow.agent
+
+priv fn commit_row(mut session: Session, move change: plasmaflow.tasks.Action)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if advance(mut session, move change)? is .Some(work) {
+        let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+        fail .Invalid
+    }
+}
+
+priv fn acknowledge_row(mut session: Session, source: Remembered)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if row_ordinal(source) == 0 {
+        let submitted = submitted_row(source)
+        commit_row(mut session, .Propose(.Request(move submitted.step)))?
+    }
+    if !(source is .Record | .Clock | .Timer) { commit_row(mut session, row_evidence(source))? }
+}
+
+priv fn interrupt_read(mut session: Session, path: ReadPath)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    match path {
+        .Direct => (),
+        .Renewal => session.renew(200)?,
+        .AccessRestored => {
+            provide { ReadDenied } {
+                let attempt = try load_history(mut session)
+                if !(attempt is .Err(.Denied)) || !session.replay_denied || !session.usable { fail .Invalid }
+            }
+        },
+    }
+}
+
+priv fn read_acknowledged(item: Reading) fails { plasmaflow.api.Error } {
+    provide { At(100), Running, EntryHost(item) } {
+        let session = owner(initial_read(item.source))?
+        defer session.close()
+        acknowledge_row(mut session, item.source) catch { _ => fail .Invalid }
+        interrupt_read(mut session, item.path) catch { _ => fail .Invalid }
+        let count = row_ordinal(item.source)
+        let snapshot = session.snapshot() catch {
+            error => {
+                if session.usable || session.history.len() != count { fail .Invalid }
+                fail error
+            },
+        }
+        let .Some(actual) = snapshot.history.at(count) else { fail .Invalid }
+        if actual != page_entry(item) || snapshot.history.len() != count + 1 { fail .Invalid }
+        if !session.usable || session.replay_denied || session.expected_entry.is_some() { fail .Invalid }
+        // No subsequent read of the same prefix can ask for this row again.
+        provide { Lost } { load_history(mut session)? }
+    }
+}

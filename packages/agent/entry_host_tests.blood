@@ -1,0 +1,86 @@
+namespace plasmaflow.agent
+
+priv fn initial_read(source: Remembered) -> plasmaflow.tasks.State {
+    if row_ordinal(source) == 0 { return ready() }
+    let state = pending()
+    state.view.steps = row_ordinal(source)
+    state.pending = .Some(row_attempt(source))
+    move state
+}
+
+priv fn row_evidence(source: Remembered) -> plasmaflow.tasks.Action {
+    let identity = row_attempt(source).identity
+    let outcome: plasmaflow.activation.Outcome = match source {
+        .Final => .Failed(.{ disposition: .Final, reason: "declined" }),
+        .Retryable => .Failed(.{ disposition: .Retryable, reason: "busy", partial: .Some("5") }),
+        .Absent => .FencedAbsent,
+        _ => .Confirmed("42"),
+    }
+    .Observe { identity, outcome }
+}
+
+priv fn row_commit(source: Remembered, base: plasmaflow.types.Fence, action: plasmaflow.tasks.Action)
+    -> plasmaflow.tasks.State fails { plasmaflow.api.Error } {
+    let state = visible_state(.Recorded)
+    state.view.steps = row_ordinal(source) + 1
+    let initial = fence()
+    if source == .Fresh && base == initial {
+        if action != .Propose(.Request(submitted_row(source).step.clone())) { fail .Invalid }
+        state = pending()
+        state.pending = .Some(row_attempt(source))
+        append_frame(mut state)
+        return move state
+    }
+    if source == .Fresh { initial = successor(initial, false)? }
+    if action is .Lease(.Renew(200)) {
+        if base != successor(initial, false)? { fail .Invalid }
+        state.lease = .Some(.{ worker: WORKER, expires_ms: 300 })
+        state.now_ms = 115
+    } else {
+        if base != initial { fail .Invalid }
+        if source is .Record | .Clock | .Timer {
+            if action != .Propose(.Request(submitted_row(source).step.clone())) { fail .Invalid }
+        } else if action != row_evidence(source) { fail .Invalid }
+    }
+    stamp(mut state, successor(base, false)?)
+    move state
+}
+
+priv fn history_page(item: Reading, expected: plasmaflow.types.Fence, offset: u64, limit: u32)
+    -> plasmaflow.tasks.Page fails { plasmaflow.api.Error } {
+    let target = successor(fence(), false)?
+    if item.source == .Fresh { target = successor(target, false)? }
+    if item.path == .Renewal { target = successor(target, false)? }
+    if expected != target { fail .Invalid }
+    let page = plasmaflow.tasks.Page { fence: expected, offset, entries: [] }
+    if row_ordinal(item.source) == 0 {
+        if offset != 0 || limit != 1 { fail .Invalid }
+    } else {
+        if offset > 1 || limit != 2 { fail .Invalid }
+        page.entries.push(recorded(offset))
+        if offset == 0 { return move page }
+    }
+    page.entries.push(page_entry(item))
+    move page
+}
+
+priv layer EntryHost(item: Reading): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Invalid }
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let result: plasmaflow.tasks.Response = match request.method {
+            .Act { expected, action } => .Receipt(.{ state: row_commit(item.source, expected, action)? }),
+            .Page { expected, offset, limit } => .Page(history_page(item, expected, offset, limit)?),
+            _ => fail .Invalid,
+        }
+        std.json.encode(result)
+    }
+}
+
+priv layer ReadDenied: plasmaflow.transport.Workers {
+    fn dispatch(_worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        let request = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        if request.method is .Page { .. } { fail .Denied }
+        fail .Invalid
+    }
+}

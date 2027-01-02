@@ -1,0 +1,44 @@
+namespace plasmaflow.agent
+
+/// A leased read knows the operation, not the original name or scope.
+/// The fixture updates failure addresses too, keeping those pages valid.
+priv fn possible_read(item: Reading) -> bool {
+    match item.edit {
+        .None => true,
+        .Tick(at) => item.source == .Clock && at >= 100 && at <= 102,
+        .Step | .Scope | .Occurrence => item.source is .Confirmed | .Final | .Retryable | .Absent,
+        .Argument | .Depth | .Result | .Cause | .Partial | .ReplyType => false,
+    }
+}
+
+@derive(Copy)
+priv enum PageDomain { Full, Witness(Reading) }
+
+impl verify.Named<Reading> for PageDomain {
+    fn action_name(_model: Self, item: Reading) -> str { "$item" }
+}
+
+impl verify.Model<DecisionResult, Reading> for PageDomain {
+    fn init(_model: Self, mut out: Vec<DecisionResult>) { out.push(.Open) }
+
+    fn actions(domain: Self, state: DecisionResult, mut out: Vec<Reading>) {
+        if state != .Open { return }
+        if domain is .Witness(item) { out.push(item); return }
+        for path in ReadPath.values() {
+            for source in Remembered.values() {
+                for edit in [RowEdit.None, .Step, .Scope, .Depth, .Occurrence, .Argument, .Result, .Cause,
+                    .Partial, .ReplyType] {
+                    out.push(.{ path, source, edit })
+                }
+            }
+            for at in 99u64..=103 { out.push(.{ path, source: .Clock, edit: .Tick(at) }) }
+        }
+    }
+
+    fn step(_model: Self, state: DecisionResult, item: Reading) -> Option<DecisionResult> {
+        if state != .Open { return .None }
+        if possible_read(item) { .Some(.Accepted) } else { .Some(.Rejected) }
+    }
+
+    fn check(_model: Self, _state: DecisionResult, mut _bad: Vec<verify.FailureId>) {}
+}

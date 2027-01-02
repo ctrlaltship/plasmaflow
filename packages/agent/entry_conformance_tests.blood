@@ -1,0 +1,64 @@
+namespace plasmaflow.agent
+
+@derive(Copy)
+priv struct PageProbe {
+    priv state: DecisionResult = .Open,
+    priv substitute: Option<RowEdit> = .None,
+}
+
+impl verify.Sut<DecisionResult, Reading> for PageProbe {
+    fn reset(mut probe: Self) { probe.state = .Open }
+    fn observe(probe: Self) -> DecisionResult { probe.state }
+
+    fn apply(mut probe: Self, item: Reading) fails { verify.Refused } {
+        let edit = probe.substitute.unwrap_or(item.edit)
+        probe.state = match try read_acknowledged(.{ edit, ..item }) {
+            .Ok(_) => .Accepted,
+            .Err(.Corrupt) => .Rejected,
+            _ => fail verify.Refused {},
+        }
+    }
+}
+
+priv fn verify_reads(domain: PageDomain, substitute: Option<RowEdit> = .None)
+    -> verify.Proof<Reading> needs { std.test.Asserts } {
+    let spec = verify.spec<PageDomain, DecisionResult, Reading>(domain)
+    let graph = spec.try_explore(.{ name: "history after receipt" })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    if domain is .Full {
+        assert graph.verdict is .Proved { stats: .Graph { states: 3, edges: 255, depth: 1, .. } }
+    } else {
+        assert graph.verdict is .Proved { stats: .Graph { states: 2, edges: 1, depth: 1, .. } }
+    }
+    let probe = PageProbe { substitute }
+    spec.try_conform(graph.space, mut probe, .{ name: "acknowledged history pages" })
+}
+
+test "acknowledged history survives a short page, lease renewal and restored access" {
+    let proof = verify_reads(.Full)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 3, edges: 255, .. } }
+}
+
+priv fn page_witness(item: Reading, substitute: RowEdit = .None) needs { std.test.Asserts } {
+    let domain = PageDomain.Witness(item)
+    verify_reads(domain).assert_proved()
+    let proof = verify_reads(domain, .Some(substitute))
+    verify.breaks("page drift", proof, op: .Some("$item"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "page controls catch substitutions after proposals, renewal and a denied history read" {
+    page_witness(.{ source: .Record, edit: .Argument })
+    page_witness(.{ source: .Record, edit: .Step, path: .Renewal })
+    page_witness(.{ source: .Timer, edit: .Scope, path: .AccessRestored })
+    page_witness(.{ source: .Fresh, edit: .Occurrence })
+    page_witness(.{ source: .Fresh, edit: .Result, path: .Renewal })
+    page_witness(.{ source: .Clock, edit: .Tick(103), path: .Renewal }, .Tick(102))
+    page_witness(.{ source: .Clock, edit: .Tick(99), path: .AccessRestored }, .Tick(100))
+    page_witness(.{ source: .Confirmed, edit: .Result, path: .AccessRestored })
+    page_witness(.{ source: .Final, edit: .Partial })
+    page_witness(.{ source: .Retryable, edit: .Cause, path: .Renewal })
+    page_witness(.{ source: .Absent, edit: .Argument })
+    page_witness(.{ source: .Confirmed, edit: .Scope }, .Argument)
+}

@@ -1,0 +1,22 @@
+namespace plasmaflow.agent
+
+test "a history page cannot replace the acknowledged record with a different valid step" {
+    read_acknowledged(.{ source: .Record })?
+    assert (try read_acknowledged(.{ source: .Record, edit: .Argument })) is .Err(.Corrupt)
+    assert (try read_acknowledged(.{ source: .Record, edit: .Result })) is .Err(.Corrupt)
+}
+
+test "a recorded clock sample must fall inside the acknowledged host interval" {
+    read_acknowledged(.{ source: .Clock })?
+    assert (try read_acknowledged(.{ source: .Clock, edit: .Result })) is .Err(.Corrupt)
+}
+
+test "a recovered provider result cannot be replaced by different canonical JSON" {
+    read_acknowledged(.{ source: .Confirmed })?
+    assert (try read_acknowledged(.{ source: .Confirmed, edit: .Result })) is .Err(.Corrupt)
+}
+
+test "the paged failure must carry the submitted cause and its exact partial result" {
+    read_acknowledged(.{ source: .Final })?
+    assert (try read_acknowledged(.{ source: .Final, edit: .Partial })) is .Err(.Corrupt)
+}
