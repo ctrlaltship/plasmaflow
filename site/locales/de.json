@@ -4074,5 +4074,6 @@
   "Show that nested children, locks, retries and signals preserve ownership and progress under contention.": "Nachweisen, dass bei verschachtelten Kindläufen, Sperren, Wiederholungsversuchen und Signalen auch unter Konkurrenz die Zuständigkeit eindeutig bleibt und die Ausführung vorankommt.",
   "Measured workloads": "Gemessene Arbeitslasten",
   "Set repeatable latency, throughput and memory targets for recovery and sustained end-to-end traffic.": "Reproduzierbare Ziele für Latenz, Durchsatz und Speicherverbrauch bei der Wiederherstellung und unter dauerhafter Ende-zu-Ende-Last festlegen.",
-  "The [0]verification ledger[/0] separates finite proofs from live tests and lists the assumptions each deployment must satisfy.": "Das [0]Verifikationsverzeichnis[/0] unterscheidet Beweise für endliche Modelle von Tests im laufenden System und nennt die Voraussetzungen für jede Bereitstellung."
+  "The [0]verification ledger[/0] separates finite proofs from live tests and lists the assumptions each deployment must satisfy.": "Das [0]Verifikationsverzeichnis[/0] unterscheidet Beweise für endliche Modelle von Tests im laufenden System und nennt die Voraussetzungen für jede Bereitstellung.",
+  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "Führe diese Befehle im Stammverzeichnis deines Blood-Projekts aus, um das SDK zu installieren. Nimm {0} und {1} in die Versionsverwaltung auf, um die aufgelöste Revision festzuhalten."
 }

@@ -4074,5 +4074,6 @@
   "Show that nested children, locks, retries and signals preserve ownership and progress under contention.": "중첩된 하위 실행, 잠금, 재시도, 신호 간에 경합이 생겨도 소유권과 진행성이 유지됨을 보입니다.",
   "Measured workloads": "측정된 워크로드",
   "Set repeatable latency, throughput and memory targets for recovery and sustained end-to-end traffic.": "복구 및 지속적인 종단 간 트래픽에 대한 지연 시간, 처리량, 메모리 사용량의 목표를 재현 가능한 방식으로 정합니다.",
-  "The [0]verification ledger[/0] separates finite proofs from live tests and lists the assumptions each deployment must satisfy.": "[0]검증 대장[/0]은 유한 모델의 증명과 실제 환경 테스트를 구분하고 배포별로 충족해야 할 전제 조건을 나열합니다."
+  "The [0]verification ledger[/0] separates finite proofs from live tests and lists the assumptions each deployment must satisfy.": "[0]검증 대장[/0]은 유한 모델의 증명과 실제 환경 테스트를 구분하고 배포별로 충족해야 할 전제 조건을 나열합니다.",
+  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "자신의 Blood 프로젝트 루트에서 다음 명령을 실행해 SDK를 설치하세요. 선택된 리비전을 유지하려면 {0}과 {1}을 커밋하세요."
 }

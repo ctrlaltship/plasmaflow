@@ -4074,5 +4074,6 @@
   "Show that nested children, locks, retries and signals preserve ownership and progress under contention.": "证明嵌套子运行、锁、重试和信号在资源争用下仍能保持所有权并持续推进。",
   "Measured workloads": "已测量的工作负载",
   "Set repeatable latency, throughput and memory targets for recovery and sustained end-to-end traffic.": "为恢复和持续的端到端流量设定可重复验证的延迟、吞吐量及内存目标。",
-  "The [0]verification ledger[/0] separates finite proofs from live tests and lists the assumptions each deployment must satisfy.": "[0]验证台账[/0]区分有限模型证明与实际运行测试，并列出每种部署必须满足的前提。"
+  "The [0]verification ledger[/0] separates finite proofs from live tests and lists the assumptions each deployment must satisfy.": "[0]验证台账[/0]区分有限模型证明与实际运行测试，并列出每种部署必须满足的前提。",
+  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "在你自己的 Blood 项目根目录中运行以下命令来安装 SDK。提交 {0} 和 {1}，以保留解析得到的版本。"
 }

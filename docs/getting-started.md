@@ -40,6 +40,13 @@ Try changing the sleep to `.Hours(12)` and run the example again. Each branch wi
 
 ## Use it in an application
 
+Run these commands from the root of your own Blood project to install the SDK. Commit `package.blood` and `package.lock` to keep the resolved revision.
+
+```sh
+blood pkg add https://github.com/ctrlaltship/plasmaflow.git --name=plasmaflow --path=packages/sdk --branch=main
+blood check --frozen
+```
+
 Start with the [SDK](../packages/sdk) for the function and [testing](../packages/testing) for a rehearsal. Within this workspace, declare direct dependencies by package name.
 
 ```blood

@@ -4074,5 +4074,6 @@
   "Show that nested children, locks, retries and signals preserve ownership and progress under contention.": "入れ子の子実行、ロック、再試行、シグナルで競合が起きても、所有権と進行性が保たれることを示します。",
   "Measured workloads": "測定済みのワークロード",
   "Set repeatable latency, throughput and memory targets for recovery and sustained end-to-end traffic.": "復旧時およびエンドツーエンドで継続的に負荷をかけた場合のレイテンシ、スループット、メモリ使用量に再現可能な目標を設定します。",
-  "The [0]verification ledger[/0] separates finite proofs from live tests and lists the assumptions each deployment must satisfy.": "[0]検証台帳[/0]では有限モデルの証明と実環境テストを分け、各デプロイで満たすべき前提条件を示しています。"
+  "The [0]verification ledger[/0] separates finite proofs from live tests and lists the assumptions each deployment must satisfy.": "[0]検証台帳[/0]では有限モデルの証明と実環境テストを分け、各デプロイで満たすべき前提条件を示しています。",
+  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "自分の Blood プロジェクトのルートで次のコマンドを実行し、SDK をインストールします。解決済みのリビジョンを固定するには、{0} と {1} をコミットしてください。"
 }

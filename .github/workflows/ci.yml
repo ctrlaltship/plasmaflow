@@ -54,6 +54,33 @@ jobs:
           blood lint --frozen
           blood run boundaries.main --frozen
 
+      - name: Install the SDK in a separate Blood project
+        if: matrix.suite == 'workspace'
+        run: |
+          set -euo pipefail
+          export BLOOD_PKG_ALLOW_LOCAL=1
+          cd "$RUNNER_TEMP"
+          blood new storefront --lib
+          cd storefront
+          blood pkg add "file://$GITHUB_WORKSPACE" --rev="$GITHUB_SHA" --name=plasmaflow --path=packages/sdk
+          cat > reminders.blood <<'BLOOD'
+          namespace storefront
+
+          pub fn remind(mut ctx: plasmaflow.Context, email: str) fails { plasmaflow.Exit } {
+              ctx.sleep("first-week", .Days(7))?
+              ctx.step("reminder", plasmaflow.command("mail.reminder", .Reconcile, email))?
+          }
+
+          test "build a request with the installed SDK" {
+              let reminder = plasmaflow.command("mail.reminder", .Reconcile, 42u64)
+              let request = reminder.describe()
+              assert request.name == "mail.reminder"
+              assert request.input == "42"
+          }
+          BLOOD
+          blood check --frozen
+          blood test --frozen
+
       - name: Run VM tests and finite proofs
         if: matrix.suite == 'workspace'
         run: blood test --engine vm --frozen --slowest 10
