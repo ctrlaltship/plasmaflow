@@ -1,0 +1,103 @@
+namespace plasmaflow.engine
+
+@derive(Copy, Eq, std.Variants)
+priv enum CallWindow { Open, Backoff, Paused, PausedBackoff, Cancelled, Last, Settled, PolicyLimit }
+
+priv fn start_call(window: CallWindow) -> Run fails { Error } {
+    let run = Run.admitted(1, 1, .{ attempts: 2 })
+    errdefer run.close()
+    let op = plasmaflow.definition.Operation { name: "read", input: "1", recovery: .Reconcile }
+    if window is .Backoff | .PausedBackoff { op.retry = .Some(.{ attempts: 3, initial_ms: 10 }) }
+    if window == .PolicyLimit { op.retry = .Some(.{ attempts: 1 }) }
+    if window == .Settled { op.settle = .Some(true) }
+    let step = plasmaflow.definition.Step { name: "lookup", action: .Call(move op) }
+    install_event(mut run, .Propose(.Request(move step)))?
+    if window is .Last | .Settled {
+        let identity = identity_for(run)?
+        install_event(mut run, .Observe { identity, outcome: .FencedAbsent })?
+    }
+    if window is .Paused | .PausedBackoff { install_event(mut run, .Control(.Pause))? }
+    if window == .Cancelled { install_event(mut run, .Control(.Cancel))? }
+    move run
+}
+
+priv fn check_entry(run: Run, outcome: plasmaflow.activation.Outcome) needs { std.test.Asserts } {
+    let assert .Some(row) = run.history().at(0)
+    if outcome is .Confirmed(value) {
+        assert row.result == .Value(value.clone())
+        return
+    }
+    let assert .Failed(failure) = row.result
+    assert failure.valid_for(row.step, 0)
+    if outcome is .Failed(negative) {
+        let expected = negative.clone()
+        if expected.disposition == .Retryable { expected.disposition = .Exhausted }
+        assert failure.cause == expected
+        return
+    }
+    assert outcome is .FencedAbsent
+    assert failure.cause == plasmaflow.definition.Cause { disposition: .Exhausted, reason: "fenced absence" }
+}
+
+priv fn check_negative(run: Run, window: CallWindow, original: plasmaflow.activation.Pending,
+    absent: bool) needs { std.test.Asserts } {
+    assert run.completed_steps() == 0
+    if window == .Cancelled { assert run.status() == .Cancelled; return }
+    if window == .Open {
+        let assert .Some(next) = run.pending()
+        assert next.identity.attempt == 2 && next.identity.execution == run.fence().revision
+        assert next.operation == original.operation
+        return
+    }
+    if window is .Paused | .Backoff | .PausedBackoff {
+        let deadline: u64 = if window == .Paused { 0 } else { 110 }
+        assert run.status() == .Sleeping && run.retry() == .Some(original.clone())
+        assert run.deadline() == .Some(deadline)
+        return
+    }
+    assert absent && (window is .Last | .PolicyLimit)
+    let assert .Some(failure) = run.failure()
+    assert failure.ordinal == 0 && failure.address == "s6:lookup@0/"
+    assert failure.cause == plasmaflow.definition.Cause { disposition: .Exhausted, reason: "fenced absence" }
+}
+
+priv fn report_call(window: CallWindow, outcome: plasmaflow.activation.Outcome)
+    needs { std.test.Asserts } fails { Error } {
+    let run = start_call(window)?
+    defer run.close()
+    let assert .Some(original) = run.pending()
+    let retryable = outcome is .FencedAbsent || (outcome is .Failed(cause) && cause.disposition == .Retryable)
+    let report = plasmaflow.activation.Observation { base: run.fence(), outcome: outcome.clone() }
+    let grant = run.observe(move report, 100)?
+    let issued = false
+    if move grant is .Some(permit) {
+        let request = plasmaflow.activation.Permit.into_request(move permit)
+        assert request.operation == original.operation && request.dispatch == .Some(run.fence())
+        issued = true
+    }
+    assert issued == (retryable && window == .Open)
+    if outcome is .Inconclusive {
+        assert run.completed_steps() == 0 && run.pending() == .Some(original.clone())
+        return
+    }
+    let record = !retryable || window == .Settled || ((window is .Last | .PolicyLimit) && outcome is .Failed(_))
+    if !record { return check_negative(run, window, original, outcome is .FencedAbsent) }
+    assert run.completed_steps() == 1 && run.pending().is_none()
+    let expected: plasmaflow.api.Status = if window == .Cancelled { .Cancelled } else { .Ready }
+    assert run.status() == expected
+    check_entry(run, outcome)
+}
+
+test "all 48 serial reports install the exact history, grant, failure or waiting obligation" {
+    let checked = 0u32
+    for window in CallWindow.values() {
+        for outcome in [plasmaflow.activation.Outcome.Confirmed("42"), .FencedAbsent, .Inconclusive,
+            .Failed(.{ disposition: .Retryable, reason: "busy", partial: .Some("5") }),
+            .Failed(.{ disposition: .Final, reason: "declined", partial: .Some("6") }),
+            .Failed(.{ disposition: .Refused, reason: "denied", partial: .Some("7") })] {
+            report_call(window, outcome)?
+            checked += 1
+        }
+    }
+    assert checked == 48
+}

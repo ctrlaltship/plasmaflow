@@ -73,6 +73,12 @@ test "a late confirmation records its original request while cancellation drains
     assert row.step == lookup_step(large_argument()) && row.result == .Value("true")
 }
 
+// Two allocations validate JSON and one owns the scoped step address.
+@budget(max_heap_allocs: 3)
+priv fn stage_failure(run: Run, move event: Event) -> Update fails { Error } {
+    run.prepare(run.fence(), 1, move event)?
+}
+
 test "a large partial result stays private until the provider failure is committed" {
     let run = awaiting_lookup("1")?
     defer run.close()
@@ -82,7 +88,7 @@ test "a large partial result stays private until the provider failure is committ
         disposition: .Final, reason: "refused", partial: .Some(partial.clone()),
     }
     let event = Event.Observe { identity, outcome: .Failed(move cause) }
-    let update = run.prepare(run.fence(), 1, move event)?
+    let update = stage_failure(run, move event)?
     assert run.completed_steps() == 0 && run.pending().is_some()
     let target = update.target()
     run.restore(move update, target)?
