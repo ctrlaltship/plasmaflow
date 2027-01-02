@@ -3946,5 +3946,8 @@
   "The [0]retry check[/0] asks whether a report needs permission to send again. It compares the answer with the permit returned by a [1]fresh commit[/1]. Four cases send immediately and eight schedule a retry.": "[0]再試行の検証[/0]では、報告を受けて再送許可が必要になるかを判定し、[1]新しいコミット[/1]が返す許可と照合します。4 件で即時に送信し、8 件で再試行を予約します。",
   "The [0]fixtures[/0] cover active, deferred, resumed, paused and cancelling calls, plus a call with a recorded receipt.": "[0]テストケース[/0]は実行中、延期中、再開後、一時停止中、キャンセル中の呼び出しに加え、受領記録が保存済みの呼び出しも対象にします。",
   "They include changed identities, an invalid failure and an uncertain result. Eight controls omit permission or request it when a constraint forbids another send.": "識別子の変更、不正な失敗報告、結果が不明な場合を含みます。8 つの対照試験で、許可の取り忘れや制約で再送できない場合の許可要求を試します。",
-  "This comparison covers one serial call under a local owner. It assumes the journal accepts each valid proposal.": "この比較はローカル所有者が管理する 1 件の逐次呼び出しを対象とします。ジャーナルが有効な提案をすべて受け入れることを前提とします。"
+  "This comparison covers one serial call under a local owner. It assumes the journal accepts each valid proposal.": "この比較はローカル所有者が管理する 1 件の逐次呼び出しを対象とします。ジャーナルが有効な提案をすべて受け入れることを前提とします。",
+  "Checking retry permission": "再試行の許可を確認する",
+  "An observation can lead to another provider call. The [0]preflight[/0] checks the active attempt and the recorded evidence. It leaves the argument on the run. With a 64 KiB argument, this saved 65,544 heap bytes per check.": "観測結果によってはプロバイダーを再度呼び出せます。[0]事前チェック[/0]では進行中の試行と記録済みの証拠を確認します。引数は実行側に保持されます。引数が 64 KiB の場合、チェック 1 回あたりのヒープ使用量が 65,544 バイト減りました。",
+  "The [0]measurements[/0] cover one eligible replacement before a commit. In a separate CPU test, each process checked the same request 262,144 times. Median CPU time fell from 232.6 to 4.0 ms. Both CPU and elapsed time fell in all 30 process pairs.": "[0]測定[/0]の対象はコミット前に許可された 1 回の再試行です。別の CPU テストでは、各プロセスが同じリクエストを 262,144 回チェックしました。CPU 時間の中央値は 232.6 ms から 4.0 ms に短縮されました。全 30 組のプロセスで CPU 時間と経過時間の両方が短縮されました。"
 }

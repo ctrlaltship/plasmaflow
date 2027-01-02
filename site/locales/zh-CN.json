@@ -3946,5 +3946,8 @@
   "The [0]retry check[/0] asks whether a report needs permission to send again. It compares the answer with the permit returned by a [1]fresh commit[/1]. Four cases send immediately and eight schedule a retry.": "[0]重试检查[/0]判定处理报告是否需要再次发送的许可，并与[1]首次提交[/1]返回的许可进行比较。四个用例立即发送，八个用例安排重试。",
   "The [0]fixtures[/0] cover active, deferred, resumed, paused and cancelling calls, plus a call with a recorded receipt.": "[0]测试用例[/0]涵盖执行中、已延迟、已恢复、已暂停和取消中的调用，以及已记录回执的调用。",
   "They include changed identities, an invalid failure and an uncertain result. Eight controls omit permission or request it when a constraint forbids another send.": "它们还包括身份标识变化、无效的失败报告和结果不确定的情况。八项对照检查模拟遗漏许可或在约束禁止再次发送时申请许可。",
-  "This comparison covers one serial call under a local owner. It assumes the journal accepts each valid proposal.": "此比较仅涵盖本地所有者管理的一次串行调用，假设日志会接受所有有效提案。"
+  "This comparison covers one serial call under a local owner. It assumes the journal accepts each valid proposal.": "此比较仅涵盖本地所有者管理的一次串行调用，假设日志会接受所有有效提案。",
+  "Checking retry permission": "检查重试权限",
+  "An observation can lead to another provider call. The [0]preflight[/0] checks the active attempt and the recorded evidence. It leaves the argument on the run. With a 64 KiB argument, this saved 65,544 heap bytes per check.": "一次观测可能触发对提供方的再次调用。[0]预检[/0]会检查当前尝试和已记录的证据。参数仍由运行实例持有。参数大小为 64 KiB 时，每次检查可节省 65,544 字节的堆内存。",
+  "The [0]measurements[/0] cover one eligible replacement before a commit. In a separate CPU test, each process checked the same request 262,144 times. Median CPU time fell from 232.6 to 4.0 ms. Both CPU and elapsed time fell in all 30 process pairs.": "[0]测量[/0]涵盖提交前一次符合条件的替代尝试。在单独的 CPU 测试中，每个进程对同一请求检查了 262,144 次。CPU 耗时中位数从 232.6 毫秒降至 4.0 毫秒。全部 30 对进程的 CPU 耗时和实际耗时均有下降。"
 }

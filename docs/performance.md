@@ -100,6 +100,20 @@ The larger input was faster in eight pairs and the smaller input in five.
 
 We also measured CPU time in 30 process pairs per input. For 65,536 large confirmations, the median fell from 85.7 to 21.0 ms. CPU time fell in all 30 pairs. For 262,144 small confirmations, the median fell from 71.7 to 66.0 ms, with 26 pairs improving.
 
+### Checking retry permission
+
+An observation can lead to another provider call. The [preflight](../packages/engine/call.blood) checks the active attempt and the recorded evidence. It leaves the argument on the run. With a 64 KiB argument, this saved 65,544 heap bytes per check.
+
+```sh
+blood bench packages/durable -k retry_preflight_ --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
+```
+
+| Input | Median (ns) | p95 (ns) | Heap allocations |
+| :--- | ---: | ---: | ---: |
+| 64 KiB | 895.80 → 10.86 | 7,090.28 → 22.44 | 1 → 0 |
+
+The [measurements](results/retry.json) cover one eligible replacement before a commit. In a separate CPU test, each process checked the same request 262,144 times. Median CPU time fell from 232.6 to 4.0 ms. Both CPU and elapsed time fell in all 30 process pairs.
+
 ## Acknowledged journal writes
 
 Each [storage run](../integration/conformance/measure.blood) first passes the [live contract](storage.md#run-the-contracts). It uses an open connection, a fresh run ID, ten warm-up commits and 100 measured commits in sequence. Timing begins immediately before `commit` and ends when the transaction returns. Each call must acknowledge a fresh event. The client sorts elapsed times and reports nearest-rank percentiles. Connection setup, schema creation and fixture checks are outside the timed interval.
