@@ -31,6 +31,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Checked provider access](../remote-admission.md#verify-the-boundary) | Two calls, four authority sources, twelve request conditions and six provider replies | 1 | 576 | 1 |
 | [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
 | [Remote deadlines](../../packages/agent/deadline_model_tests.blood) | Five wait types with independent worker and host clocks | 1 | 1,344 | 1 |
+| [Timer proposals](../../packages/agent/timer_model_tests.blood) | Absolute dates and five delay units across three possible decision times | 27 | 282 | 2 |
 | [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
 | [Worker budget](../../packages/agent/group_drive_tests.blood) | Twelve work conditions, four budget states and both shutdown states | 1 | 96 | 1 |
 | [Store model](../store-refinement.md) | One run, four keys, both orders of two contenders, loss before or after a write and reopen | 6 | 37 | 4 |
@@ -92,6 +93,10 @@ authorize → send → expire → lookup miss → authorize again
 Two packets can both land. The broken rules for immediate cancellation and retry on an ordinary miss must each produce their own expected invariant failure.
 
 ### Remote deadlines
+
+The [timer model](../../packages/agent/timer_conformance_tests.blood) checks 207 proposal replies and 75 subsequent wakes. It enumerates the possible scheduling instants between two host samples, assuming a monotonic host clock. A valid reply establishes that a decision was possible. The journal records the actual instant.
+
+Five faulty variants change the date, complete a future timer, drop a delay, confuse units or wake early. The [SDK test](../../integration/agent/timers.blood) checks all five recorded replies through a lease transfer and a worker restart with both dispatch hosts.
 
 The [worker check](../../packages/agent/deadline_refinement_tests.blood) compares request selection and reply acceptance for a timer, an inbox wait, two kinds of retry and a deferred provider call. It checks one reply against the previous state. It assumes the host reports its actual clock.
 

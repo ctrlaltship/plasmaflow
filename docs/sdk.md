@@ -83,6 +83,8 @@ A timer holds no worker slot and consumes no operation attempt. Waiting directly
 
 Engine clock arguments, stored wake times, rehearsal `start_ms` and `elapsed_ms` use **Unix milliseconds** or elapsed milliseconds. Before absolute timers were introduced, bare engine timestamps used seconds. Multiply those values by 1,000 when updating a caller. The meaning of `.Days(7)` is unchanged.
 
+`Delay.milliseconds()` converts any supported delay to a `u64` count. This pure conversion cannot fail and allocates nothing. The engine checks the deadline when it adds the delay to the host time.
+
 A wake must fit in a nonnegative signed 64-bit timestamp. If it exceeds that range, the engine reports `DeadlineOverflow` before committing the step. [Rehearsal](../packages/testing/timers_tests.blood) applies the same limit.
 
 ## Complete SDK contract
