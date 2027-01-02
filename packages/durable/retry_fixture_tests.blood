@@ -1,0 +1,64 @@
+namespace plasmaflow.durable
+
+priv const REPORT_AT: u64 = 20
+
+priv fn charge_for(budget: Budget) -> Session fails { Error } {
+    match budget {
+        .Default | .LastAttempt => pending_charge("1")?,
+        .Single => pending_charge("1", .None, 1)?,
+        .Backoff => pending_charge("1", .Some(.{ attempts: 2 }))?,
+        .PolicyLimit => pending_charge("1", .Some(.{ attempts: 1 }))?,
+        .RunLimit => pending_charge("1", .Some(.{ attempts: 3 }), 1)?,
+    }
+}
+
+priv fn stage(mut session: Session, at: u64, move event: plasmaflow.engine.Event) fails { verify.Refused } {
+    let update = session.run.prepare(session.fence(), at, move event) catch { _ => fail verify.Refused {} }
+    let target = update.target()
+    session.run.restore(move update, target) catch { _ => fail verify.Refused {} }
+}
+
+/// Exercise reissued and resumed calls separately. Only reissue changes
+/// the attempt and execution, while resuming advances the dispatch fence.
+priv fn configure(mut session: Session, input: RetryCase) fails { verify.Refused } {
+    if input.budget == .LastAttempt {
+        let .Some(first) = session.pending() else { fail verify.Refused {} }
+        stage(mut session, 1, .Observe { identity: first.identity, outcome: .FencedAbsent })?
+    }
+    let .Some(work) = session.pending() else { fail verify.Refused {} }
+    let identity = work.identity
+    match input.gate {
+        .Live => (),
+        .Deferred | .Resumed => {
+            stage(mut session, 2, .Operation(.{ identity, command: .Defer(.{ until_ms: .Some(10) }) }))?
+            if input.gate == .Resumed { stage(mut session, 10, .Operation(.{ identity, command: .Resume }))? }
+        },
+        .Receipt => stage(mut session, 2, .Operation(.{
+            identity, command: .WriteReceipt(.{ schema: "provider", json: "true" }),
+        }))?,
+        .Paused => stage(mut session, 2, .Control(.Pause))?,
+        .Cancelling => stage(mut session, 2, .Control(.Cancel))?,
+    }
+}
+
+priv fn reported(identity: plasmaflow.activation.Identity, report: Evidence) -> plasmaflow.activation.Identity {
+    match report {
+        .WrongRun => .{ run: identity.run + 1, ..identity },
+        .WrongStep => .{ step: identity.step + 1, ..identity },
+        .WrongAttempt => .{ attempt: identity.attempt + 1, ..identity },
+        .WrongExecution => .{ execution: identity.execution + 1, ..identity },
+        .Task => .{ step: plasmaflow.activation.TASK_BASE + 1, ..identity },
+        _ => identity,
+    }
+}
+
+priv fn evidence(report: Evidence) -> plasmaflow.activation.Outcome {
+    match report {
+        .Confirmed => .Confirmed("true"),
+        .Uncertain => .Inconclusive,
+        .Final => .Failed(.{ disposition: .Final, reason: "declined" }),
+        .Retryable => .Failed(.{ disposition: .Retryable, reason: "busy" }),
+        .Malformed => .Failed(.{ disposition: .Retryable, reason: "" }),
+        _ => .FencedAbsent,
+    }
+}

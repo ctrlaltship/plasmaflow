@@ -1,0 +1,56 @@
+namespace plasmaflow.durable
+
+priv fn refusal(reason: plasmaflow.engine.Error) -> Route fails { verify.Refused } {
+    match reason {
+        .WrongExecution => .Stale,
+        .Operation(.Deferred) => .Deferred,
+        .Operation(.ReceiptConflict) => .Conflict,
+        .InvalidStep => .Invalid,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn route_after(session: Session, prior: plasmaflow.activation.Pending,
+    move permit: Option<plasmaflow.activation.Permit>) -> Route fails { verify.Refused } {
+    if move permit is .Some(grant) {
+        let expected = plasmaflow.activation.Identity {
+            attempt: prior.identity.attempt + 1, execution: session.fence().revision, ..prior.identity
+        }
+        let exact = grant.base == session.fence() && grant.identity == expected && grant.operation == prior.operation
+        let _ = plasmaflow.activation.Permit.consume(move grant, .Inconclusive)
+        let .Some(work) = session.pending() else { fail verify.Refused {} }
+        if !exact || work.identity != expected || work.operation != prior.operation || work.cancelling {
+            fail verify.Refused {}
+        }
+        return .Immediate
+    }
+    if session.retry() is .Some(scheduled) {
+        let deadline = if prior.operation.retry is .Some(policy) { REPORT_AT + policy.initial_ms } else { 0 }
+        if scheduled != prior || session.pending().is_some() || session.deadline() != .Some(deadline) {
+            fail verify.Refused {}
+        }
+        return .Scheduled
+    }
+    if session.pending() is .Some(current) {
+        if current != prior { fail verify.Refused {} }
+        return .Waiting
+    }
+    .Closed
+}
+
+priv fn installed_route(mut session: Session, prior: plasmaflow.activation.Pending,
+    identity: plasmaflow.activation.Identity, move outcome: plasmaflow.activation.Outcome)
+    -> Route fails { verify.Refused } {
+    let before = session.fence()
+    let event = plasmaflow.engine.Event.Observe { identity, outcome }
+    let change = session.run.prepare(before, REPORT_AT, move event) catch {
+        reason => {
+            let .Some(current) = session.pending() else { fail verify.Refused {} }
+            if session.fence() != before || current != prior { fail verify.Refused {} }
+            return refusal(reason)?
+        },
+    }
+    let receipt = plasmaflow.store.Commit.Fresh(change.target())
+    let permit = session.run.accept(move change, receipt) catch { _ => fail verify.Refused {} }
+    route_after(session, prior, move permit)?
+}

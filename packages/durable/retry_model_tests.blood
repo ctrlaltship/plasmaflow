@@ -1,0 +1,67 @@
+namespace plasmaflow.durable
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Gate { Live, Deferred, Resumed, Receipt, Paused, Cancelling }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Budget { Default, Single, Backoff, PolicyLimit, RunLimit, LastAttempt }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Evidence {
+    Absent, Retryable, Confirmed, Uncertain, Final, Malformed, WrongRun, WrongStep, WrongAttempt, WrongExecution, Task,
+}
+
+@derive(Copy, Eq, Show)
+priv struct RetryCase {
+    priv gate: Gate,
+    priv budget: Budget,
+    priv report: Evidence,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Route { Initial, Stale, Deferred, Conflict, Invalid, Closed, Waiting, Immediate, Scheduled }
+
+/// The table describes observable routes. It does not call either the
+/// preflight predicate or the engine's resolution and backoff policies.
+priv fn expected_route(input: RetryCase) -> Route {
+    let report = input.report
+    if report is .WrongRun | .WrongStep | .WrongAttempt | .WrongExecution | .Task { return .Stale }
+    if input.gate == .Deferred { return .Deferred }
+    if report == .Malformed { return .Invalid }
+    if report == .Uncertain { return .Waiting }
+    if report == .Confirmed { return .Closed }
+    if input.gate == .Receipt { return .Conflict }
+    if report == .Final || input.gate == .Cancelling { return .Closed }
+    match input.budget {
+        .Single | .PolicyLimit | .RunLimit | .LastAttempt => .Closed,
+        .Backoff => .Scheduled,
+        .Default => if input.gate == .Paused { .Scheduled } else { .Immediate },
+    }
+}
+
+@derive(Copy)
+priv struct RetryModel {}
+
+impl verify.Named<RetryCase> for RetryModel {
+    fn action_name(_model: Self, input: RetryCase) -> str { "${input.gate} ${input.budget} ${input.report}" }
+}
+
+impl verify.Model<Route, RetryCase> for RetryModel {
+    fn init(_model: Self, mut out: Vec<Route>) { out.push(.Initial) }
+
+    fn actions(_model: Self, state: Route, mut out: Vec<RetryCase>) {
+        if state != .Initial { return }
+        for gate in Gate.values() {
+            for budget in Budget.values() {
+                for report in Evidence.values() { out.push(.{ gate, budget, report }) }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: Route, input: RetryCase) -> Option<Route> {
+        if state != .Initial { return .None }
+        .Some(expected_route(input))
+    }
+
+    fn check(_model: Self, _state: Route, mut _violations: Vec<verify.FailureId>) {}
+}

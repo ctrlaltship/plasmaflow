@@ -1,0 +1,105 @@
+namespace plasmaflow.durable
+
+@derive(Copy, Eq)
+priv enum Mistake { None, Omit, IgnoreWait, IgnoreReceipt, IgnoreExecution, IgnoreBackoff, IgnorePause, IgnoreStop, IgnoreLimit }
+
+@derive(Copy)
+priv struct RetryProbe {
+    priv route: Route = .Initial,
+    priv reserved: bool = false,
+    priv mistake: Mistake,
+}
+
+/// Simulate individual invalid shortcuts at the authority boundary.
+/// The following commit always receives the actual reported identity.
+priv fn predicted(session: Session, work: plasmaflow.activation.Pending, input: RetryCase,
+    mistake: Mistake) -> bool {
+    let identity = reported(work.identity, input.report)
+    let outcome = evidence(input.report)
+    if mistake == .Omit { return false }
+    if mistake == .IgnoreExecution && input.report == .WrongExecution {
+        return session.immediate_retry(work.identity, outcome)
+    }
+    if (mistake == .IgnoreWait && input.gate == .Deferred)
+        || (mistake == .IgnoreReceipt && input.gate == .Receipt)
+        || (mistake == .IgnoreBackoff && input.budget == .Backoff)
+        || (mistake == .IgnorePause && input.gate == .Paused)
+        || (mistake == .IgnoreStop && input.gate == .Cancelling)
+        || (mistake == .IgnoreLimit && input.budget == .PolicyLimit) {
+        return outcome.retryable() && identity == work.identity
+    }
+    session.immediate_retry(identity, outcome)
+}
+
+impl verify.Snapshot<Route> for RetryProbe {
+    fn save(probe: Self) -> Route { probe.route }
+    fn restore(mut probe: Self, move route: Route) {
+        probe.route = route
+        probe.reserved = false
+    }
+}
+
+impl verify.Sut<Route, RetryCase> for RetryProbe {
+    fn reset(mut probe: Self) { verify.Snapshot.restore(mut probe, .Initial) }
+
+    fn apply(mut probe: Self, input: RetryCase) fails { verify.Refused } {
+        if probe.route != .Initial { fail verify.Refused {} }
+        let session = charge_for(input.budget) catch { _ => fail verify.Refused {} }
+        defer session.close()
+        configure(mut session, input)?
+        let .Some(work) = session.pending() else { fail verify.Refused {} }
+        if session.active_attempt() != .Some(work.attempt()) { fail verify.Refused {} }
+        probe.reserved = predicted(session, work, input, probe.mistake)
+        let identity = reported(work.identity, input.report)
+        probe.route = installed_route(mut session, work, identity, evidence(input.report))?
+    }
+
+    fn observe(probe: Self) -> Route { probe.route }
+}
+
+priv fn check_retry(model: verify.Space<Route, RetryCase, verify.Exact<RetryModel, Route>>,
+    mistake: Mistake) -> verify.Proof<RetryCase> {
+    let spec = verify.spec<RetryModel, Route, RetryCase>(RetryModel {})
+    let probe = RetryProbe { mistake }
+    spec.try_refine_out(
+        model, mut probe, .{ name: "immediate retry and fresh permits" },
+        { state => state },
+        { _state, _input, sut => sut.reserved == (sut.route == .Immediate) },
+    )
+}
+
+priv fn retry_cases() -> verify.Space<Route, RetryCase, verify.Exact<RetryModel, Route>>
+    needs { std.test.Asserts } {
+    let spec = verify.spec<RetryModel, Route, RetryCase>(RetryModel {})
+    let graph = spec.try_explore(.{ name: "retry cases" })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    assert graph.verdict is .Proved { stats: .Graph { states: 9, edges: 396, depth: 1, .. } }
+    move graph.space
+}
+
+test "preflight reserves a send exactly when the reported attempt receives a fresh permit" {
+    let graph = retry_cases()
+    let proof = check_retry(graph, .None)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 9, edges: 396, depth: 1, .. } }
+}
+
+priv fn shortcut(graph: verify.Space<Route, RetryCase, verify.Exact<RetryModel, Route>>,
+    mistake: Mistake, gate: Gate, budget: Budget = .Default, report: Evidence = .Absent)
+    needs { std.test.Asserts } {
+    let evidence = check_retry(graph, mistake)
+    verify.breaks("retry", evidence, op: .Some("$gate $budget $report"), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "preflight checks catch missing and excessive reservations" {
+    let graph = retry_cases()
+    shortcut(graph, .Omit, .Live)
+    shortcut(graph, .IgnoreWait, .Deferred)
+    shortcut(graph, .IgnoreReceipt, .Receipt)
+    shortcut(graph, .IgnoreExecution, .Live, .Default, .WrongExecution)
+    shortcut(graph, .IgnoreBackoff, .Live, .Backoff)
+    shortcut(graph, .IgnorePause, .Paused)
+    shortcut(graph, .IgnoreStop, .Cancelling)
+    shortcut(graph, .IgnoreLimit, .Live, .PolicyLimit)
+}
