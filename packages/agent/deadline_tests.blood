@@ -1,0 +1,50 @@
+namespace plasmaflow.agent
+
+priv fn resume_with_clock_ahead(deadline: Option<u64>) -> bool fails { plasmaflow.api.Error } {
+    let item = Case { intent: .Resume, fault: .Clean }
+    provide { Delivery(item), ObserveOnly, Running, At(105) } {
+        let state = prior(.Resume)
+        state.view.deadline_ms = deadline
+        let session = owner(move state)?
+        defer session.close()
+        let permit = advance(mut session, action(.Resume))?
+        dispatch(mut session, move permit, 1)? == 1
+    }
+}
+
+test "a local clock ahead of the host cannot authorize an early resume" {
+    assert resume_with_clock_ahead(.Some(100))?
+    assert (try resume_with_clock_ahead(.Some(101))) is .Err(.Corrupt)
+    assert (try resume_with_clock_ahead(.None)) is .Err(.Corrupt)
+}
+
+test "a plain timer acknowledgment is due by the clock on the host receipt" {
+    provide { At(105) } {
+        let session = owner(boundary_state(.FutureTimer))?
+        defer session.close()
+        let next = ready()
+        next.view.fence.revision += 1
+        next.view.steps += 1
+        let target = next.view.fence
+        let receipt = plasmaflow.tasks.Receipt { state: move next }
+        assert (try validate_successor(session, .Wake, target, receipt)) is .Err(.Corrupt)
+        receipt.state.now_ms = 101
+        validate_successor(session, .Wake, target, receipt)?
+    }
+}
+
+test "every restored deadline fits the journal and belongs to a waiting phase" {
+    let state = prior(.Timer)
+    state.view.paused = true
+    let last = std.i64.MAX.to_u64()
+    state.view.deadline_ms = .Some(last)
+    validate_state(state, request())?
+    state.view.deadline_ms = .Some(last + 1)
+    assert (try validate_state(state, request())) is .Err(.Corrupt)
+    state.view.deadline_ms = .Some(0)
+    state.view.status = .Ready
+    assert (try validate_state(state, request())) is .Err(.Corrupt)
+    let active = pending()
+    active.view.deadline_ms = .Some(100)
+    assert (try validate_state(active, request())) is .Err(.Corrupt)
+}

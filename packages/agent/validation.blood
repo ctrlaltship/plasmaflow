@@ -23,10 +23,9 @@ priv fn validate_state(state: plasmaflow.tasks.State, start: plasmaflow.api.Star
     validate_result(state.view)?
     validate_coordination(state, start.profile)?
     if state.group is .Some(group) { validate_group(group, state.view, start)? }
-    if status == .Sleeping && state.view.deadline_ms.is_none() { fail .Corrupt }
+    validate_wait(state)?
     if status == .Executing && state.pending.is_none() { fail .Corrupt }
     if state.pending.is_some() && !(status is .Executing | .Cancelling) { fail .Corrupt }
-    if state.deferred && status != .Executing { fail .Corrupt }
     if state.pending is .Some(work) { validate_work(work, state.view, start)? }
     if state.retry is .Some(prior) { validate_retry(prior, state.view, start)? }
 }
@@ -67,5 +66,5 @@ priv fn validate_retry(prior: plasmaflow.activation.Pending, view: plasmaflow.ap
     if prior.identity.attempt >= prior.attempt_limit(start.limits.attempts) { fail .Corrupt }
     let .Some(deadline) = view.deadline_ms else { fail .Corrupt }
     // A paused immediate retry has zero delay. Explicit backoff is positive.
-    if deadline > std.i64.MAX.to_u64() || (deadline == 0) != prior.operation.retry.is_none() { fail .Corrupt }
+    if (deadline == 0) != prior.operation.retry.is_none() { fail .Corrupt }
 }

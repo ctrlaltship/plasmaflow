@@ -1,0 +1,81 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum WaitKind { Timer, Inbox, Backoff, AfterPause, Provider }
+
+@derive(Copy, Eq, Show)
+priv struct WaitCase {
+    priv kind: WaitKind,
+    priv deadline: Option<u64>,
+    priv paused: bool,
+    priv worker_ms: u64,
+    priv host_ms: u64,
+    priv grant: bool,
+}
+
+@derive(Copy, Eq)
+priv enum WaitDecision { InvalidState, InvalidReceipt, Accepted, Granted }
+
+@derive(Copy, Eq)
+priv struct WaitResult {
+    priv selected: bool = false,
+    priv decision: WaitDecision,
+}
+
+priv fn readable(item: WaitCase) -> bool {
+    let .Some(deadline) = item.deadline else { return item.kind is .Inbox | .Provider }
+    if deadline > std.i64.MAX.to_u64() { return false }
+    match item.kind {
+        .AfterPause => deadline == 0,
+        .Backoff => deadline > 0,
+        _ => true,
+    }
+}
+
+/// A worker can lag or lead the host. Selection and acceptance answer
+/// different questions, even when both clocks refer to the same run.
+priv fn expected_wait(item: WaitCase) -> WaitResult {
+    if !readable(item) { return .{ decision: .InvalidState } }
+    let .Some(deadline) = item.deadline else { return .{ decision: .InvalidReceipt } }
+    if item.paused { return .{ decision: .InvalidReceipt } }
+    let decision: WaitDecision = if item.host_ms < deadline { .InvalidReceipt }
+        else if item.grant { .Granted } else { .Accepted }
+    .{ selected: item.worker_ms >= deadline, decision }
+}
+
+priv fn clock_pairs(kind: WaitKind, deadline: Option<u64>, paused: bool, mut out: Vec<WaitCase>) {
+    for worker_ms in [95u64, 105] {
+        for host_ms in [99u64, 100, 101] {
+            let item = WaitCase { kind, deadline, paused, worker_ms, host_ms, grant: false }
+            out.push(item)
+            if kind is .Backoff | .AfterPause | .Provider { out.push(.{ grant: true, ..item }) }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct WaitContract {}
+
+impl verify.Named<WaitCase> for WaitContract {
+    fn action_name(_spec: Self, item: WaitCase) -> str { "$item" }
+}
+
+impl verify.Model<bool, WaitCase> for WaitContract {
+    fn init(_spec: Self, mut out: Vec<bool>) { out.push(false) }
+
+    fn actions(_spec: Self, _state: bool, mut out: Vec<WaitCase>) {
+        let last = std.i64.MAX.to_u64()
+        let deadlines: Vec<Option<u64>> = [
+            .None, .Some(0), .Some(99), .Some(100), .Some(101), .Some(last), .Some(last + 1),
+        ]
+        for kind in WaitKind.values() {
+            for deadline in deadlines {
+                clock_pairs(kind, deadline, false, mut out)
+                clock_pairs(kind, deadline, true, mut out)
+            }
+        }
+    }
+
+    fn step(_spec: Self, state: bool, _item: WaitCase) -> Option<bool> { .Some(state) }
+    fn check(_spec: Self, _state: bool, mut _bad: Vec<verify.FailureId>) {}
+}

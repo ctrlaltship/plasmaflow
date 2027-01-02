@@ -1,0 +1,78 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq)
+priv enum WaitFault { None, WorkerTime, DropPause, Clamp, InventTime, InventGrant }
+
+priv fn alter(item: WaitCase, fault: WaitFault) -> WaitCase {
+    let last = std.i64.MAX.to_u64()
+    match fault {
+        .WorkerTime => .{ host_ms: item.worker_ms, ..item },
+        .DropPause => .{ paused: false, ..item },
+        .Clamp if item.deadline == .Some(last + 1) => .{ deadline: .Some(last), ..item },
+        .InventTime if item.deadline.is_none() => .{ deadline: .Some(0), ..item },
+        .InventGrant if item.kind == .Provider => .{ grant: true, ..item },
+        _ => item,
+    }
+}
+
+@derive(Copy)
+priv struct WaitProbe {
+    priv fault: WaitFault,
+    priv result: Option<WaitResult> = .None,
+}
+
+impl verify.Sut<bool, WaitCase> for WaitProbe {
+    fn reset(mut probe: Self) { probe.result = .None }
+    fn apply(mut probe: Self, item: WaitCase) fails { verify.Refused } {
+        probe.result = .Some(inspect_wait(alter(item, probe.fault))?)
+    }
+    fn observe(_probe: Self) -> bool { false }
+}
+
+impl verify.Snapshot<bool> for WaitProbe {
+    fn save(_probe: Self) -> bool { false }
+    fn restore(mut probe: Self, move _snap: bool) { probe.result = .None }
+}
+
+priv fn wait_graph() -> verify.Space<bool, WaitCase, verify.Exact<WaitContract, bool>> needs { std.test.Asserts } {
+    let spec = verify.spec<WaitContract, bool, WaitCase>(WaitContract {})
+    let found = spec.try_explore(.{ name: "worker and host clocks" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 672, depth: 1, .. } }
+    move found.space
+}
+
+priv fn verify_wait(graph: verify.Space<bool, WaitCase, verify.Exact<WaitContract, bool>>,
+    fault: WaitFault) -> verify.Proof<WaitCase> {
+    let spec = verify.spec<WaitContract, bool, WaitCase>(WaitContract {})
+    let probe = WaitProbe { fault }
+    spec.try_refine_out(
+        graph, mut probe, .{ name: "worker wake receipts" },
+        { state => state },
+        { _prior, item, sut => sut.result == .Some(expected_wait(item)) },
+    )
+}
+
+test "the local clock selects waits and the host clock governs accepted receipts" {
+    let graph = wait_graph()
+    let proof = verify_wait(graph, .None)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 1, edges: 672, depth: 0, .. } }
+}
+
+priv fn wait_witness(graph: verify.Space<bool, WaitCase, verify.Exact<WaitContract, bool>>,
+    fault: WaitFault, deadline: Option<u64>, paused: bool = false, kind: WaitKind = .Timer) needs { std.test.Asserts } {
+    let item = WaitCase { kind, deadline, paused, worker_ms: 95, host_ms: 99, grant: false }
+    let proof = verify_wait(graph, fault)
+    verify.breaks("wait timing", proof, op: .Some("$item"), kind: .Some(.ConformOutput)).assert_caught()
+}
+
+test "clock refinement catches substituted dates, clocks, pauses and permissions" {
+    let graph = wait_graph()
+    wait_witness(graph, .WorkerTime, .Some(99))
+    wait_witness(graph, .DropPause, .Some(0), true)
+    wait_witness(graph, .Clamp, .Some(std.i64.MAX.to_u64() + 1))
+    wait_witness(graph, .InventTime, .None)
+    wait_witness(graph, .InventGrant, .Some(0), false, .Provider)
+}

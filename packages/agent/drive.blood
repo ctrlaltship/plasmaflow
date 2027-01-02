@@ -111,11 +111,7 @@ priv fn due_action(session: Session) -> Option<plasmaflow.tasks.Action> {
         if group.drive { return .Some(.DriveGroup) }
         if group.offer is .Some(offer) { return .Some(.ClaimTask(offer.id)) }
     }
-    let .Some(deadline) = session.state.view.deadline_ms else { return .None }
-    if deadline > session.high_water_ms { return .None }
-    if session.state.deferred && session.state.pending is .Some(work) { return .Some(.Resume(work.identity)) }
-    if session.state.view.status is .Waiting | .Sleeping { return .Some(.Wake) }
-    .None
+    due_wait(session.state, session.high_water_ms)
 }
 
 priv fn needs_evidence(session: Session) -> bool {

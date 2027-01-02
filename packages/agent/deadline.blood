@@ -1,0 +1,33 @@
+namespace plasmaflow.agent
+
+/// The host can leave a news subscription without a date. A timer or a
+/// scheduled retry always has one, even when a pause hides the queue entry.
+priv fn validate_wait(state: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
+    let status = state.view.status
+    if state.deferred && status != .Executing { fail .Corrupt }
+    let .Some(at) = state.view.deadline_ms else {
+        if status == .Sleeping { fail .Corrupt }
+        return
+    }
+    if !plasmaflow.store.valid_time_ms(at) { fail .Corrupt }
+    if !(status is .Waiting | .Sleeping) && !state.deferred { fail .Corrupt }
+}
+
+/// The local clock selects a request. The response must also be due on
+/// the host's clock, using the deadline from the previous committed state.
+priv fn due_wait(state: plasmaflow.tasks.State, at: u64) -> Option<plasmaflow.tasks.Action> {
+    let .Some(deadline) = state.view.deadline_ms else { return .None }
+    if state.view.paused || deadline > at { return .None }
+    if state.deferred && state.pending is .Some(work) { return .Some(.Resume(work.identity)) }
+    if state.view.status is .Waiting | .Sleeping { return .Some(.Wake) }
+    .None
+}
+
+priv fn validate_wake(expected: Expected, previous: plasmaflow.tasks.State, at: u64)
+    fails { plasmaflow.api.Error } {
+    if !(expected is .Wake | .Resume(_)) { return }
+    let .Some(action) = due_wait(previous, at) else { fail .Corrupt }
+    if expected is .Wake && action is .Wake { return }
+    if expected is .Resume(identity) && action is .Resume(current) && identity == current { return }
+    fail .Corrupt
+}

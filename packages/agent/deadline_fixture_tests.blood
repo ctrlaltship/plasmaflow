@@ -1,0 +1,88 @@
+namespace plasmaflow.agent
+
+priv fn wait_source(item: WaitCase) -> plasmaflow.tasks.State {
+    let state = match item.kind {
+        .Timer => prior(.Timer),
+        .Inbox => boundary_state(.DueWait),
+        .Backoff => scheduled(10),
+        .AfterPause => {
+            let waiting = scheduled(0)
+            let previous = work()
+            previous.identity.execution -= 1
+            waiting.retry = .Some(move previous)
+            move waiting
+        },
+        .Provider => prior(.Resume),
+    }
+    state.view.deadline_ms = item.deadline
+    state.view.paused = item.paused
+    state.now_ms = 90
+    move state
+}
+
+priv fn request_wait(kind: WaitKind) -> plasmaflow.tasks.Action {
+    if kind == .Provider { .Resume(work().identity) } else { .Wake }
+}
+
+priv fn wait_receipt(item: WaitCase) -> plasmaflow.tasks.Receipt {
+    let state = ready()
+    state.now_ms = item.host_ms
+    state.view.fence.revision += 1
+    if item.kind is .Timer | .Inbox {
+        state.view.steps += 1
+        return .{ state }
+    }
+    let next = if item.kind == .Backoff { delayed() } else { work() }
+    if item.kind != .Provider {
+        next.identity.attempt += 1
+        next.identity.execution = state.view.fence.revision
+    }
+    state.view.status = .Executing
+    state.pending = .Some(next.clone())
+    next.dispatch = .Some(state.view.fence)
+    let fresh: Option<plasmaflow.activation.Pending> = if item.grant { .Some(move next) } else { .None }
+    .{ state, fresh }
+}
+
+priv layer WaitHost(item: WaitCase): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let .Act { expected, action } = call.method else { fail .Invalid }
+        if expected != fence() || action != request_wait(item.kind) { fail .Invalid }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(wait_receipt(item)))
+    }
+}
+
+/// Force a receipt even when the local scheduler would not select the
+/// action. A rejected RPC must retire the session without installing it.
+priv fn inspect_wait(item: WaitCase) -> WaitResult fails { verify.Refused } {
+    provide { WaitHost(item), Running, At(item.worker_ms) } {
+        let session = owner(wait_source(item)) catch {
+            plasmaflow.api.Error.Corrupt => return .{ decision: .InvalidState },
+            _ => fail verify.Refused {},
+        }
+        defer session.close()
+        let proposed = due_action(session)
+        if proposed is .Some(action) && action != request_wait(item.kind) { fail verify.Refused {} }
+        let selected = proposed.is_some()
+        let claim = advance(mut session, request_wait(item.kind)) catch {
+            plasmaflow.api.Error.Corrupt => {
+                if session.usable || session.state.view.fence != fence() { fail verify.Refused {} }
+                return .{ selected, decision: .InvalidReceipt }
+            },
+            _ => fail verify.Refused {},
+        }
+        let decision = WaitDecision.Accepted
+        if move claim is .Some(permit) {
+            let issued = permit.base
+            let identity = permit.identity
+            let _ = plasmaflow.activation.Permit.consume(move permit, .Inconclusive)
+            let .Some(active) = session.state.pending else { fail verify.Refused {} }
+            if identity != active.identity || issued != session.state.view.fence { fail verify.Refused {} }
+            decision = .Granted
+        }
+        if !session.usable || session.state != wait_receipt(item).state { fail verify.Refused {} }
+        .{ selected, decision }
+    }
+}

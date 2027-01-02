@@ -50,12 +50,11 @@ priv fn matches_attempt(expected: Expected, previous: plasmaflow.tasks.State, cu
         },
         .Wake => {
             let .Some(prior) = previous.retry else { return false }
-            let .Some(deadline) = previous.view.deadline_ms else { return false }
-            deadline <= current.now_ms && new_execution && follows(work, prior)
+            new_execution && follows(work, prior)
         },
         .Resume(reported) => {
             let .Some(prior) = previous.pending else { return false }
-            previous.deferred && identity == reported && identity == prior.identity && work.operation == prior.operation
+            identity == reported && work.operation == prior.operation
         },
         .Lease(_) | .Fail | .None | .ClaimTask(_) | .ReportTask(_) | .DriveGroup => false,
     }
@@ -71,6 +70,7 @@ priv fn validate_dispatch(expected: Expected, previous: plasmaflow.tasks.State, 
         return
     }
     let current = receipt.state
+    validate_wake(expected, previous, current.now_ms)?
     let .Some(pending) = current.pending else {
         if receipt.fresh.is_some() || expected is .First(_) | .Resume(_)
             || (expected is .Wake && previous.retry.is_some()) { fail .Corrupt }
