@@ -5,15 +5,17 @@ namespace plasmaflow.agent
 priv fn advance(mut session: Session, move action: plasmaflow.tasks.Action)
     -> Option<plasmaflow.activation.Permit>
     needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
-    let requesting = action is .Propose(.Request(step)) && step.action is .Coordinate(_)
-    let expected = expectation(action)
-    let release = expected is .Lease(.Release)
+    let release = action is .Lease(.Release)
     if !release { check_running()? }
     live(mut session)?
     let base = session.state.view.fence
     let target = successor(base, release)?
     session.usable = false
-    let receipt = fetch(session.config.worker, .Act { expected: base, action })?
+    let request = plasmaflow.tasks.Request { method: .Act { expected: base, action } }
+    let receipt = request.receipt(session.config.worker)?
+    let .Act { action: submitted, .. } = request.method else { fail .Corrupt }
+    let requesting = submitted is .Propose(.Request(step)) && step.action is .Coordinate(_)
+    let expected = expectation(submitted)
     validate_successor(session, expected, target, receipt)?
     validate_coordinator_transition(session.state, receipt.state, requesting)?
     session.high_water_ms = observed_time(session, receipt.state.now_ms)

@@ -20,7 +20,8 @@ priv fn timer_reply(now: u64, deadline: Option<u64>) -> plasmaflow.tasks.Receipt
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn check_timer_reply(session: Session, move proposal: plasmaflow.definition.Action,
     receipt: plasmaflow.tasks.Receipt) fails { plasmaflow.api.Error } {
-    let expected = expectation(propose_time(move proposal))
+    let submitted = propose_time(move proposal)
+    let expected = expectation(submitted)
     validate_successor(session, expected, receipt.state.view.fence, receipt)?
 }
 

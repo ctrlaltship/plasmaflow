@@ -1,0 +1,36 @@
+namespace plasmaflow.tasks
+
+@derive(Copy, Eq)
+priv enum ReplyShape { InvalidJson, Queue }
+
+priv layer Exchange(reply: ReplyShape): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != 5 || payload != std.json.encode(read_request()) { fail .Invalid }
+        match reply {
+            .InvalidJson => "{",
+            .Queue => std.json.encode(Response.Queue([])),
+        }
+    }
+}
+
+priv fn read_request() -> Request { .{ method: .Read(.{ run: 6, program: 8 }) } }
+
+test "a receipt exchange rejects unsupported formats before dispatch" {
+    let request = read_request()
+    request.version = FORMAT + 1
+    provide { Exchange(.Queue) } {
+        assert (try request.receipt(5)) is .Err(.WrongVersion)
+    }
+}
+
+test "a receipt exchange distinguishes a malformed reply from the wrong response type" {
+    let request = read_request()
+    provide { Exchange(.InvalidJson) } {
+        assert (try request.receipt(5)) is .Err(.UnknownCommit)
+    }
+    provide { Exchange(.Queue) } {
+        assert (try request.receipt(5)) is .Err(.Corrupt)
+        assert call(5, .Read(.{ run: 6, program: 8 }))? is .Queue(_)
+    }
+    assert request == read_request()
+}

@@ -2,10 +2,11 @@ namespace plasmaflow.agent
 
 /// The response must grant precisely the operation authorized by this RPC.
 /// A restored pending value alone never authorizes any provider invocation.
+@derive(Copy)
 priv enum Expected {
     None,
     Lease(plasmaflow.leases.Action),
-    First(plasmaflow.definition.Operation),
+    First(view plasmaflow.definition.Operation),
     Timer(TimerRequest),
     Retry(plasmaflow.activation.Identity),
     Wake,
@@ -17,15 +18,13 @@ priv enum Expected {
 }
 
 priv fn expectation(action: plasmaflow.tasks.Action) -> Expected {
+    if action is .Propose(.Request(step)) {
+        if step.action is .Call(operation) { return .First(operation) }
+        if step.action is .Sleep(delay) { return .Timer(.After(delay.milliseconds())) }
+        if step.action is .SleepUntil(deadline) { return .Timer(.At(deadline)) }
+        return .None
+    }
     match action {
-        .Propose(.Request(step)) => {
-            match step.action {
-                .Call(operation) => .First(operation.clone()),
-                .Sleep(delay) => .Timer(.After(delay.milliseconds())),
-                .SleepUntil(deadline) => .Timer(.At(deadline)),
-                _ => .None,
-            }
-        },
         .Propose(.Fail(_)) => .Fail,
         .Observe { identity, outcome } => {
             if identity.step >= plasmaflow.activation.TASK_BASE { return .ReportTask(identity) }

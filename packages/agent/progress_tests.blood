@@ -19,7 +19,8 @@ test "a worker acknowledgment can neither pause the run nor skip a charged journ
         next.view.fence = target
         next.view.steps += 1
         let receipt = plasmaflow.tasks.Receipt { state: move next }
-        let expected = expectation(action(.Record))
+        let submitted = action(.Record)
+        let expected = expectation(submitted)
         for charge in [base + 1, base + plasmaflow.store.MAX_EVENT_BYTES] {
             receipt.state.view.bytes = charge
             validate_successor(session, expected, target, receipt)?

@@ -83,7 +83,21 @@ pub enum Response { Queue(Vec<plasmaflow.store.Due>), Page(Page), Receipt(Receip
 /// committed send. A subsequent read describes only the pending obligation.
 pub fn call(worker: u64, move method: Method) -> Response
     needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
-    let request = Request { method }
+    send(worker, Request { method })?
+}
+
+/// Borrow the request through the exchange so a worker can compare the
+/// acknowledged operation with the exact proposal it sent.
+pub fn Request.receipt(request: Request, worker: u64) -> Receipt
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    let response = send(worker, request)?
+    let .Receipt(receipt) = move response else { fail .Corrupt }
+    move receipt
+}
+
+priv fn send(worker: u64, request: Request) -> Response
+    needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
+    if request.version != FORMAT { fail .WrongVersion }
     let limit = plasmaflow.transport.MAX_PAYLOAD_BYTES
     if plasmaflow.codec.encoded_size(request) > limit { fail .Limit }
     let response = plasmaflow.transport.Workers.dispatch(worker, std.json.encode(request))?

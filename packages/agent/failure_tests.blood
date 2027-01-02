@@ -92,7 +92,8 @@ test "a scheduled receipt cannot substitute a retry policy or change it on renew
         let accepted = scheduled(110)
         append_frame(mut accepted)
         accepted.retry = .Some(delayed())
-        let expected = expectation(action(.Delayed))
+        let submitted = action(.Delayed)
+        let expected = expectation(submitted)
         validate_schedule(session, expected, accepted)?
         let changed = accepted.clone()
         let descriptor = delayed()
@@ -119,7 +120,8 @@ test "a withheld grant cannot substitute the target of an explicit provider look
             let session = owner(prior(intent))?
             defer session.close()
             let target = successor(session.state.view.fence, false)?
-            let expected = expectation(action(intent))
+            let submitted = action(intent)
+            let expected = expectation(submitted)
             let clean = candidate(.{ intent, fault: .NoGrant })
             validate_successor(session, expected, target, clean)?
             for fault in [Fault.SubstitutedOperation, .ChangedPolicy, .WrongAttempt, .WrongExecution] {

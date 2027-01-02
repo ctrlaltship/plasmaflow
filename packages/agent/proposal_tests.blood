@@ -1,0 +1,14 @@
+namespace plasmaflow.agent
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn check_proposal_input(action: plasmaflow.tasks.Action) -> bool {
+    let expected = expectation(action)
+    let .First(op) = expected else { return false }
+    op.input.len() == PROPOSAL_BYTES
+}
+
+test "grant preparation borrows the submitted operation without copying its input" {
+    let action = lookup_proposal()
+    assert check_proposal_input(action)
+    assert action is .Propose(.Request(step)) && step.name == "lookup"
+}

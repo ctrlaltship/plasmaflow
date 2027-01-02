@@ -53,9 +53,8 @@ pub fn read(config: Config, handle: plasmaflow.api.Handle) -> Session
 
 priv fn fetch(worker: u64, move method: plasmaflow.tasks.Method) -> plasmaflow.tasks.Receipt
     needs { plasmaflow.transport.Workers } fails { plasmaflow.api.Error } {
-    let response = plasmaflow.tasks.call(worker, move method)?
-    let .Receipt(receipt) = move response else { fail .Corrupt }
-    move receipt
+    let request = plasmaflow.tasks.Request { method }
+    request.receipt(worker)?
 }
 
 priv fn open(config: Config, handle: plasmaflow.api.Handle, move receipt: plasmaflow.tasks.Receipt)
