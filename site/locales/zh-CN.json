@@ -3954,5 +3954,10 @@
   "{0} predicts whether this observation can start another attempt in the same commit. It returns {1} for stale, deferred or conflicting evidence. Only a fresh permit from the commit authorizes a send.": "{0} 预测这次观测能否在同一次提交中启动下一次尝试。证据过期、延后处理或相互冲突时，该方法返回 {1}。只有提交时新发放的许可才能授权发送。",
   "Check benchmark allocations, heap bytes and buffer copies": "检查基准测试中的分配次数、堆字节数和缓冲区复制次数",
   "The [0]memory check[/0] compares allocations, heap bytes and buffer copies per iteration with [1]reviewed limits[/1]. Every expected workload must occur once. Lower values pass. A fractional allocation exceeds a zero limit.": "[0]内存检查[/0]会将每次迭代的分配次数、堆字节数和缓冲区复制次数与[1]已审核的上限[/1]比较。每个预期工作负载必须恰好出现一次。低于上限的值可以通过。即使平均分配次数不足一次，只要大于零，就会超过零上限。",
-  "Review the timing distribution separately in the native job summary. If a counter increases, explain the change and include before and after results before raising its limit.": "请在原生任务摘要中单独查看耗时分布。如果计数器上升，请先说明原因并列出变更前后的结果，再提高上限。"
+  "Review the timing distribution separately in the native job summary. If a counter increases, explain the change and include before and after results before raising its limit.": "请在原生任务摘要中单独查看耗时分布。如果计数器上升，请先说明原因并列出变更前后的结果，再提高上限。",
+  "The local clock tells the agent when to ask for a wake or resume. The host clock in the reply must also have reached the last committed deadline. A paused run or a subscription without a deadline cannot wake on time alone. An invalid reply closes the session. Read the leased run again before continuing.": "代理根据本地时钟决定何时请求唤醒或恢复。回复中的主机时间也必须达到上次提交的截止时间。已暂停的运行或没有截止时间的订阅不会仅因时间流逝而唤醒。无效回复会关闭会话。继续前，请重新读取持有租约的运行。",
+  "Remote deadlines": "远程截止时间",
+  "Five wait types with independent worker and host clocks": "五种等待类型，工作进程和主机各自使用独立的时钟",
+  "The [0]worker check[/0] compares request selection and reply acceptance for a timer, an inbox wait, two kinds of retry and a deferred provider call. It checks one reply against the previous state. It assumes the host reports its actual clock.": "[0]工作进程检查[/0]针对定时器、收件箱等待、两种重试和延期的提供方调用，比较请求的选择和回复的接受条件。检查将一条回复与先前的状态进行对照，并假设主机如实报告其时钟。",
+  "Five faulty variants substitute worker time, ignore a pause, clamp an invalid date, invent a deadline or grant a send without permission. Each must produce a specific counterexample.": "五种错误变体分别使用工作进程时间代替主机时间、忽略暂停、将无效日期限制在上限、虚构截止时间或在没有权限时允许发送。每种变体都必须产生特定的反例。"
 }

@@ -30,6 +30,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Repeated handoff](../../integration/handoffproof/transfers.blood) | Committed prefixes for each three-lease schedule on each dispatch host | 618 | 3,849 | 8 |
 | [Checked provider access](../remote-admission.md#verify-the-boundary) | Two calls, four authority sources, twelve request conditions and six provider replies | 1 | 576 | 1 |
 | [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
+| [Remote deadlines](../../packages/agent/deadline_model_tests.blood) | Five wait types with independent worker and host clocks | 1 | 672 | 1 |
 | [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
 | [Worker budget](../../packages/agent/group_drive_tests.blood) | Twelve work conditions, four budget states and both shutdown states | 1 | 96 | 1 |
 | [Store model](../store-refinement.md) | One run, four keys, both orders of two contenders, loss before or after a write and reopen | 6 | 37 | 4 |
@@ -89,6 +90,12 @@ authorize → send → expire → lookup miss → authorize again
 ```
 
 Two packets can both land. The broken rules for immediate cancellation and retry on an ordinary miss must each produce their own expected invariant failure.
+
+### Remote deadlines
+
+The [worker check](../../packages/agent/deadline_refinement_tests.blood) compares request selection and reply acceptance for a timer, an inbox wait, two kinds of retry and a deferred provider call. It checks one reply against the previous state. It assumes the host reports its actual clock.
+
+Five faulty variants substitute worker time, ignore a pause, clamp an invalid date, invent a deadline or grant a send without permission. Each must produce a specific counterexample.
 
 ### Remote handoff
 

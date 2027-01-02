@@ -109,6 +109,8 @@ On exhaustion, a typed retryable failure retains its reason and partial result. 
 
 ## Observe time and shutdown
 
+The local clock tells the agent when to ask for a wake or resume. The host clock in the reply must also have reached the last committed deadline. A paused run or a subscription without a deadline cannot wake on time alone. An invalid reply closes the session. Read the leased run again before continuing.
+
 The agent uses the greatest observed local and server time for expiry checks. Expiry is exclusive. No local clock rollback can revive an expired session. Renew before the next bounded turn if necessary. The default driver calls providers synchronously. The concurrent driver joins outstanding callbacks on exit. Both paths require the application to bound callback duration. A stop request cannot preempt arbitrary callback code or a blocking application service.
 
 ## Verification scope
