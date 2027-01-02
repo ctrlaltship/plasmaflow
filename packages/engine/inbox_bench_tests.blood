@@ -1,0 +1,65 @@
+namespace plasmaflow.engine
+
+@budget(max_heap_allocs: 2)
+priv fn wake_with_large_payload(run: Run) -> Update fails { Error } {
+    run.prepare(run.fence(), INBOX_DUE, .Wake)?
+}
+
+@budget(max_heap_allocs: 66)
+priv fn read_message_page(run: Run) -> Update fails { Error } {
+    run.prepare(run.fence(), INBOX_DUE, inbox_step(.Messages(.{ handle: inbox_owner() })))?
+}
+
+test "a rejected inbox wake retains the full signal for a fresh attempt" {
+    let run = scheduled_delivery(large_argument())?
+    defer run.close()
+    let base = run.fence()
+    let attempt = wake_with_large_payload(run)?
+    assert (try run.restore(move attempt, base)) is .Err(.InvalidCommit)
+    assert run.fence() == base && run.completed_steps() == 0
+    assert run.question().is_some() && run.wake_at() == .Some(INBOX_DUE)
+    let retry = wake_with_large_payload(run)?
+    let target = retry.target()
+    run.restore(move retry, target)?
+    assert run.completed_steps() == 1 && run.question().is_none()
+    let assert .Some(row) = run.history().at(0)
+    let expected = plasmaflow.inbox.Reply.Signal(.{
+        id: "s", channel: "batch", available_ms: INBOX_DUE, payload: large_argument(),
+    })
+    assert row.result == .Value(std.json.encode(expected))
+    assert run.delivery("s") == .Some(.Queued)
+}
+
+test "a cancelled inbox wait cannot publish a previously encoded signal" {
+    let run = scheduled_delivery(large_argument())?
+    defer run.close()
+    let wake = wake_with_large_payload(run)?
+    let target = wake.target()
+    install_event(mut run, .Control(.Cancel))?
+    assert (try run.restore(move wake, target)) is .Err(.InvalidCommit)
+    assert run.status() == .Cancelled && run.completed_steps() == 0
+    assert run.question().is_none() && run.wake_at().is_none()
+}
+
+test "a full inbox page owns its encoded result after the preparation is consumed" {
+    let run = message_log()?
+    defer run.close()
+    let page = read_message_page(run)?
+    assert run.completed_steps() == 1
+    let target = page.target()
+    run.restore(move page, target)?
+    assert run.completed_steps() == 2 && run.wake_at() == .Some(0)
+    let assert .Some(row) = run.history().at(1)
+    let assert .Inbox(request) = row.step.action
+    let assert .Value(encoded) = row.result
+    assert encoded.len() > plasmaflow.codec.MAX_PAYLOAD_BYTES
+    let assert .Messages(items) = request.decode_reply(encoded)?
+    assert items.len() == PAGE_SIZE
+    let body = std.text.repeat("x", MESSAGE_BYTES)
+    for index in 0u64..PAGE_SIZE {
+        let ordinal = index + 1
+        let message = items[index]
+        assert message.ordinal == ordinal && message.post.id == "post-$ordinal"
+        assert message.post.body == body && message.post.author == "Lee"
+    }
+}

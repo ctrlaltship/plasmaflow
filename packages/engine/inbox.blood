@@ -24,7 +24,7 @@ priv fn begin_wait(run: Run, at: u64, move request: plasmaflow.inbox.Step,
 
 priv fn finish_wait(move source: StepSource, move update: plasmaflow.inbox.Update) -> Change {
     let change = if update.reply() is .Some(reply) {
-        record(move source, .Value(std.json.encode(reply.to_owned())), .Ready)
+        record(move source, .Value(std.json.encode<plasmaflow.inbox.Reply>(reply)), .Ready)
     } else {
         park_unresolved(move source, { move step => .Waiting(move step) })
     }
