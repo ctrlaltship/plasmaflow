@@ -81,7 +81,7 @@ priv fn policy() -> Vec<Rule> {
         .{
             name: "plasmaflow.activation",
             path: "packages/activation",
-            deps: ["plasmaflow.definition", "plasmaflow.history", "plasmaflow.types"],
+            deps: ["plasmaflow.definition", "plasmaflow.effects", "plasmaflow.history", "plasmaflow.types"],
         },
         .{
             name: "plasmaflow.client",
@@ -114,7 +114,6 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.api",
                 "plasmaflow.codec",
                 "plasmaflow.definition",
-                "plasmaflow.effects",
                 "plasmaflow.history",
                 "plasmaflow.inbox",
                 "plasmaflow.interrun",

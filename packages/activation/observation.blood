@@ -1,0 +1,36 @@
+namespace plasmaflow.activation
+
+/// Observable results of reporting a serial operation. A record adds one
+/// history entry. Only RetryNow opens another provider execution immediately.
+@derive(Copy, Eq)
+pub enum ObservationPlan { Wait, Record, RetryNow, ScheduleRetry, Cancel, CancelWithRecord, FailExhausted }
+
+/// A confirmed failure is conclusive evidence too. Only a retryable negative
+/// and a fenced absence can authorize another execution.
+priv fn evidence(outcome: Outcome) -> plasmaflow.effects.Evidence {
+    match outcome {
+        .Inconclusive => .Inconclusive,
+        .FencedAbsent => .FencedAbsent,
+        .Failed(cause) if cause.disposition == .Retryable => .FencedAbsent,
+        .Confirmed(_) | .Failed(_) => .Confirmed,
+    }
+}
+
+/// Both the owner and the worker decide from the original pending operation.
+/// Checking the execution identity and the provider evidence belongs to the
+/// caller. This decision creates neither a deadline nor a permit.
+pub fn Attempt.observation(work: Attempt, outcome: Outcome, attempts: u32, paused: bool) -> ObservationPlan {
+    let route = work.replacement(attempts, paused)
+    let policy = plasmaflow.effects.Policy { cancelling: work.cancelling, retry_available: route != .None }
+    match plasmaflow.effects.resolve(evidence(outcome), policy) {
+        .Wait => .Wait,
+        .Complete => .Record,
+        .Cancel => .Cancel,
+        .CancelWithReceipt => .CancelWithRecord,
+        .Retry => if route == .Immediate { .RetryNow } else { .ScheduleRetry },
+        .Exhausted => {
+            if outcome is .FencedAbsent && !work.settles { return .FailExhausted }
+            .Record
+        },
+    }
+}

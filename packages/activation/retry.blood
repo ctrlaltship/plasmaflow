@@ -10,14 +10,15 @@ pub fn Outcome.retryable(outcome: Outcome) -> bool {
 pub struct Attempt {
     pub identity: Identity,
     pub cancelling: bool,
+    priv settles: bool,
     priv retry_limit: Option<u32>,
 }
 
-/// Keep only the operation's attempt ceiling. Backoff parameters stay
-/// with the operation until a scheduled retry needs its deadline.
+/// Keep only the settlement flag and the attempt ceiling. Backoff parameters
+/// stay with the operation until a scheduled retry needs its deadline.
 pub fn Attempt.of(identity: Identity, operation: plasmaflow.definition.Operation, cancelling: bool) -> Attempt {
     let retry_limit: Option<u32> = if operation.retry is .Some(policy) { .Some(policy.attempts) } else { .None }
-    .{ identity, cancelling, retry_limit }
+    .{ identity, cancelling, retry_limit, settles: operation.settles() }
 }
 
 pub fn Pending.attempt(work: Pending) -> Attempt {

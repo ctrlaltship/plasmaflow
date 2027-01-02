@@ -7,7 +7,6 @@ Package {
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.codec" }
         Dep { name: "plasmaflow.definition" }
-        Dep { name: "plasmaflow.effects" }
         Dep { name: "plasmaflow.history" }
         Dep { name: "plasmaflow.inbox" }
         Dep { name: "plasmaflow.interrun" }

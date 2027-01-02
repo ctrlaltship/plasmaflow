@@ -11,6 +11,11 @@ pub struct Cause {
     pub partial: Option<str> = .None,
 }
 
+/// The owner supplies this cause when a fenced absence exhausts the budget.
+pub fn Cause.fenced_absence() -> Cause {
+    .{ disposition: .Exhausted, reason: "fenced absence" }
+}
+
 pub fn Cause.valid(cause: Cause) -> bool {
     if !valid_name(cause.reason) { return false }
     if cause.partial is .Some(body) { return (try plasmaflow.codec.validate(body)).is_ok() }

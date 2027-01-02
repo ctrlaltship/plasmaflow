@@ -17,70 +17,53 @@ priv fn validate_outcome(run: Run, identity: plasmaflow.activation.Identity,
     }
 }
 
-/// A retryable negative is a definitive observation. Uncertain provider state
-/// is always inconclusive, even when the operation has an attempt budget.
-priv fn evidence(outcome: plasmaflow.activation.Outcome) -> plasmaflow.effects.Evidence {
-    match outcome {
-        .Confirmed(_) => .Confirmed,
-        .FencedAbsent | .Failed(_) => .FencedAbsent,
-        .Inconclusive => .Inconclusive,
-    }
-}
-
 priv fn observe(run: Run, target: plasmaflow.types.Fence, at: u64,
     reported: plasmaflow.activation.Identity, move outcome: plasmaflow.activation.Outcome)
     -> Change fails { Error } {
     if reported.step >= TASK_BASE { return observe_task(run, target, reported, move outcome)? }
     let work = checked_attempt(run, reported, outcome)?
     let .Calling { step, .. } = run.phase else { fail .WrongState }
-    let identity = work.identity
-    let cancelling = work.cancelling
-    if outcome is .Failed(cause) && cause.disposition != .Retryable {
-        return record_failure(step, identity.step, cause.clone(), cancelling)
-    }
-    let route = work.replacement(run.limits.attempts, run.paused)
-    let policy = plasmaflow.effects.Policy { cancelling, retry_available: route != .None }
-    let decision = plasmaflow.effects.resolve(evidence(outcome), policy)
-    match decision {
+    let plan = work.observation(outcome, run.limits.attempts, run.paused)
+    match plan {
         .Wait => Change { replacement: .None },
-        .Retry => retry_or_wait(run, target, at, work, route)?,
+        .RetryNow => retry(step.clone(), reported, target),
+        .ScheduleRetry => schedule_retry(step, work, at, run.limits.attempts)?,
         .Cancel => enter(.Finishing(.Cancelled)),
-        .Exhausted => exhausted(step, identity.step, move outcome),
-        .Complete | .CancelWithReceipt => {
-            let .Confirmed(value) = move outcome else { fail .WrongState }
-            let phase: Phase = if decision == .Complete { .Ready } else { .Finishing(.Cancelled) }
-            record(.Pending, .Value(move value), move phase)
+        .FailExhausted => {
+            let failure = plasmaflow.definition.Failure {
+                ordinal: reported.step, address: step.address(), cause: plasmaflow.definition.Cause.fenced_absence(),
+            }
+            enter(.Finishing(.Failed(move failure)))
+        },
+        .Record | .CancelWithRecord => {
+            let result = observed_result(step, reported.step, move outcome)?
+            let phase: Phase = if plan == .Record { .Ready } else { .Finishing(.Cancelled) }
+            record(.Pending, move result, move phase)
         },
     }
 }
 
-priv fn record_failure(step: plasmaflow.definition.Step, ordinal: u64, move cause: plasmaflow.definition.Cause,
-    cancelling: bool) -> Change {
-    let failure = plasmaflow.definition.Failure { ordinal, address: step.address(), cause }
-    let phase: Phase = if cancelling { .Finishing(.Cancelled) } else { .Ready }
-    record(.Pending, .Failed(move failure), move phase)
-}
-
-priv fn exhausted(step: plasmaflow.definition.Step, ordinal: u64,
-    move outcome: plasmaflow.activation.Outcome) -> Change {
-    if move outcome is .Failed(cause) {
-        cause.disposition = .Exhausted
-        return record_failure(step, ordinal, move cause, false)
+/// Move provider data directly into the prepared record. Reaching this
+/// branch with a retryable cause means the attempt limit was exhausted.
+priv fn observed_result(step: plasmaflow.definition.Step, ordinal: u64,
+    move outcome: plasmaflow.activation.Outcome) -> plasmaflow.definition.Reply fails { Error } {
+    let cause: plasmaflow.definition.Cause = match move outcome {
+        .Confirmed(value) => return .Value(move value),
+        .Failed(negative) => {
+            if negative.disposition == .Retryable { negative.disposition = .Exhausted }
+            move negative
+        },
+        .FencedAbsent => plasmaflow.definition.Cause.fenced_absence(),
+        .Inconclusive => fail .WrongState,
     }
-    let cause = plasmaflow.definition.Cause { disposition: .Exhausted, reason: "fenced absence" }
-    if step.action is .Call(op) && op.settles() { return record_failure(step, ordinal, move cause, false) }
-    let failure = plasmaflow.definition.Failure { ordinal, address: step.address(), cause }
-    enter(.Finishing(.Failed(move failure)))
+    .Failed(.{ ordinal, address: step.address(), cause })
 }
 
-priv fn retry_or_wait(run: Run, target: plasmaflow.types.Fence, at: u64,
-    work: plasmaflow.activation.Attempt, route: plasmaflow.activation.Replacement) -> Change fails { Error } {
-    let .Calling { step, .. } = run.phase else { fail .WrongState }
-    if route == .Immediate { return retry(step.clone(), work.identity, target) }
-    if route != .Scheduled { fail .InvalidStep }
+priv fn schedule_retry(step: plasmaflow.definition.Step, work: plasmaflow.activation.Attempt,
+    at: u64, attempts: u32) -> Change fails { Error } {
     let due_ms: u64 = 0
     if step.action is .Call(operation) && operation.retry is .Some(policy) {
-        let limit = work.limit(run.limits.attempts)
+        let limit = work.limit(attempts)
         let backoff = plasmaflow.operations.Backoff {
             initial_ms: policy.initial_ms, maximum_ms: policy.maximum_ms, multiplier: policy.multiplier,
         }
