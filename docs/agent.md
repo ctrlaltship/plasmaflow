@@ -95,6 +95,8 @@ The default history limits are 100,000 entries and 64 MiB of canonical entry dat
 
 A provider receives the exact operation, attempt and execution identity. Fresh calls additionally carry the acknowledged dispatch fence. The agent checks that grant against the prior action and the new pending obligation, reads the exact acknowledged state again, checks local expiry and consumes a linear permit through `worker.dispatch`. A changed revision stops the call. A lease can still be lost after the final check. Providers must enforce their own idempotency, fencing and reconciliation guarantees across that boundary.
 
+Each new revision must add one nonempty journal frame. A worker reply cannot change the pause flag or start a manual retry branch. If the reply violates these rules, the worker discards the session before calling a provider.
+
 A lost reply can represent a committed mutation. The agent invalidates the session before sending each mutation and restores it only after validation. On uncertainty, close it and use a new leased read or wait for a later claim. A stale release or expired lease cannot be renewed through the invalid session. The agent never replays an uncertain action.
 
 ## Report an operation outcome

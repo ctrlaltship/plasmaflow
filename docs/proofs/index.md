@@ -30,6 +30,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Repeated handoff](../../integration/handoffproof/transfers.blood) | Committed prefixes for each three-lease schedule on each dispatch host | 618 | 3,849 | 8 |
 | [Checked provider access](../remote-admission.md#verify-the-boundary) | Two calls, four authority sources, twelve request conditions and six provider replies | 1 | 576 | 1 |
 | [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
+| [Leased journal progress](../../packages/agent/progress_model_tests.blood) | Nine worker and coordinator actions, six byte counts, pause changes and retry branches | 4 | 216 | 1 |
 | [Remote deadlines](../../packages/agent/deadline_model_tests.blood) | Five wait types with independent worker and host clocks | 1 | 1,344 | 1 |
 | [Timer proposals](../../packages/agent/timer_model_tests.blood) | Absolute dates and five delay units across three possible decision times | 27 | 282 | 2 |
 | [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
@@ -91,6 +92,12 @@ authorize → send → expire → lookup miss → authorize again
 ```
 
 Two packets can both land. The broken rules for immediate cancellation and retry on an ordinary miss must each produce their own expected invariant failure.
+
+### Leased journal progress
+
+The [worker check](../../packages/agent/progress_conformance_tests.blood) covers a record, a provider grant, renewal and release with or without a pause, and three coordinator outcomes. Each rejected reply must leave the prior state intact, disable the session and issue no permit.
+
+Seven faulty variants hide invalid charges, reject a full frame or mask a pause or branch change. The check bounds the size of one append. Only the journal can establish which bytes were written.
 
 ### Remote deadlines
 

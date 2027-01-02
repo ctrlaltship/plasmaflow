@@ -3970,5 +3970,10 @@
   "Absolute dates and five delay units across three possible decision times": "在三个可能的决策时刻检查绝对日期和五种延时单位",
   "The [0]timer model[/0] checks 207 proposal replies and 75 subsequent wakes. It enumerates the possible scheduling instants between two host samples, assuming a monotonic host clock.": "[0]定时器模型[/0]检查 207 条提案回复和 75 次后续唤醒。它假设主机时钟单调递增，并枚举两次采样之间所有可能的调度时刻。",
   "A valid reply establishes that a decision was possible. The journal records the actual instant.": "有效的回复表明该决策有可能发生。日志记录了实际的决策时刻。",
-  "Five faulty variants change the date, complete a future timer, drop a delay, confuse units or wake early. The [0]SDK test[/0] checks all five recorded replies through a lease transfer and a worker restart with both dispatch hosts.": "五种错误变体分别更改日期、提前完成未来的定时器、遗漏延时、混淆单位或提前唤醒。[0]SDK 测试[/0]在两种调度主机上转移租约并重启工作进程，验证记录的全部五条回复。"
+  "Five faulty variants change the date, complete a future timer, drop a delay, confuse units or wake early. The [0]SDK test[/0] checks all five recorded replies through a lease transfer and a worker restart with both dispatch hosts.": "五种错误变体分别更改日期、提前完成未来的定时器、遗漏延时、混淆单位或提前唤醒。[0]SDK 测试[/0]在两种调度主机上转移租约并重启工作进程，验证记录的全部五条回复。",
+  "Each new revision must add one nonempty journal frame. A worker reply cannot change the pause flag or start a manual retry branch. If the reply violates these rules, the worker discards the session before calling a provider.": "每个新修订都必须向日志追加一个非空帧。给 Worker 的回复不能更改暂停状态或创建手动重试分支。如果回复违反这些规则，Worker 会在调用提供方之前丢弃会话。",
+  "Leased journal progress": "租约期间的日志推进",
+  "Nine worker and coordinator actions, six byte counts, pause changes and retry branches": "Worker 和协调器的九种操作、六种字节计数、暂停状态变更和重试分支",
+  "The [0]worker check[/0] covers a record, a provider grant, renewal and release with or without a pause, and three coordinator outcomes. Each rejected reply must leave the prior state intact, disable the session and issue no permit.": "[0]Worker 检查[/0]涵盖写入记录、授予调用提供方的权限、在暂停和未暂停时续约与释放租约，以及三种协调结果。拒绝回复时必须保留原状态，使会话失效，且不得发放许可。",
+  "Seven faulty variants hide invalid charges, reject a full frame or mask a pause or branch change. The check bounds the size of one append. Only the journal can establish which bytes were written.": "七种错误实现会掩盖无效的字节计数、拒绝最大尺寸的帧，或隐藏暂停状态或分支的变化。检查会验证单次追加的大小是否在允许范围内。只有日志能确认实际写入了哪些字节。"
 }
