@@ -12,6 +12,7 @@ priv enum Probe {
     Journal { revision: u64, point: journalfaults.Side },
     Provider,
     Leased(Stage),
+    Review { scenario: Review, revision: u64, point: journalfaults.Side },
 }
 
 @derive(std.Json)
@@ -66,5 +67,25 @@ pub fn sweep(path: str, first: u64) needs { std.sys.Process, std.sys.Stdio } fai
         id += 1
         interrupt(path, id, .Leased(stage))?
     }
-    std.sys.Stdio.write_out("Recovery passed · $embedded embedded and ${stages.len()} leased process interruptions\n")?
+    let reviews = review_sweep(path, id + 1)?
+    let leased = stages.len()
+    std.sys.Stdio.write_out("Recovery passed · $embedded embedded, $leased leased and $reviews inbox process interruptions\n")?
+}
+
+priv fn review_sweep(path: str, first: u64) -> u64
+    needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let id = first
+    for scenario in [Review.Scheduled, .DeadlineTie, .Cancel] {
+        let events = review_trace(scenario)
+        for index in 0..events.len() {
+            if events[index] is .Start | .Lease { continue }
+            // Cancellation shares the scheduled path up to the open offer.
+            if scenario == .Cancel && events[index] != .Cancel { continue }
+            for point in [journalfaults.Side.Before, .After] {
+                interrupt(path, id, .Review { scenario, revision: index + 1, point })?
+                id += 1
+            }
+        }
+    }
+    id - first
 }

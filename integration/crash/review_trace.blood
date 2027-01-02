@@ -1,0 +1,80 @@
+namespace crash
+
+// These are the writes in the uninterrupted run. Naming the boundaries
+// also lets the new process check which write actually survived the exit.
+@derive(Copy, Eq)
+priv enum Milestone {
+    Start, Lease, Queue, Register, Timeout, Receive, Offer, Approve, Subscribe, Publish, Finish, Cancel,
+}
+
+priv fn review_trace(path: Review) -> Vec<Milestone> {
+    let events: Vec<Milestone> = [.Start, .Lease, .Queue, .Register]
+    if path == .DeadlineTie { events.push(.Timeout) }
+    events.push(.Receive)
+    events.push(.Offer)
+    if path == .Cancel {
+        events.push(.Cancel)
+    } else {
+        events.push(.Approve)
+        events.push(.Subscribe)
+        events.push(.Publish)
+        events.push(.Finish)
+    }
+    move events
+}
+
+priv fn recorded(run: plasmaflow.durable.Session, ordinal: u64, name: str, expected: plasmaflow.inbox.Reply)
+    fails { plasmaflow.api.Error } {
+    let .Some(entry) = run.history().at(ordinal) else { fail .Corrupt }
+    if entry.step.name != name || entry.step.occurrence != 0
+        || entry.result != .Value(std.json.encode(expected)) { fail .Corrupt }
+}
+
+priv fn check_replies(run: plasmaflow.durable.Session, path: Review, events: [Milestone])
+    fails { plasmaflow.api.Error } {
+    let step = 0u64
+    for event in events {
+        match event {
+            .Timeout => recorded(run, step, "upload", .Timeout)?,
+            .Receive => {
+                let name = if path == .DeadlineTie { "late" } else { "upload" }
+                recorded(run, step, name, .Signal(.{
+                    id: "asset", channel: "uploaded", key: .Some("draft"), payload: "40", available_ms: AVAILABLE_MS,
+                }))?
+            },
+            .Approve => recorded(run, step, "review", .Approved(.{
+                id: "vote", approval: "request", actor: "Ada", choice: "approve", output: "1",
+            }))?,
+            .Publish => recorded(run, step, "publish", .News(1))?,
+            _ => continue,
+        }
+        step += 1
+    }
+    if run.history().len() != step { fail .Corrupt }
+}
+
+priv fn visible_state(run: plasmaflow.durable.Session, last: Milestone) -> bool {
+    let waiting = run.status() == .Waiting
+    match last {
+        .Register => waiting && run.question() is .Some(.Signal(_)) && run.deadline() == .Some(AVAILABLE_MS),
+        .Offer => waiting && run.question() is .Some(.Approval(_)) && run.deadline().is_none(),
+        .Subscribe => waiting && run.question() is .Some(.News(_)) && run.deadline().is_none(),
+        .Finish => run.status() == .Complete,
+        .Cancel => run.status() == .Cancelled,
+        _ => run.status() == .Ready && run.question().is_none() && run.deadline().is_none(),
+    }
+}
+
+priv fn check_prefix(handle: plasmaflow.api.Handle, path: Review, prior: u64)
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let run = plasmaflow.durable.open(handle) catch { reason => fail plasmaflow.durable.public_error(reason) }
+    defer run.close()
+    let events = review_trace(path)
+    if prior == 0 || prior > events.len() || run.fence().revision != prior || run.fence().epoch != 1 { fail .Corrupt }
+    let last = events[prior - 1]
+    if !visible_state(run, last) { fail .Corrupt }
+    if !(last is .Cancel | .Finish) && run.lease() != .Some(.{ worker: ORIGINAL, expires_ms: EXPIRES_MS }) {
+        fail .Corrupt
+    }
+    check_replies(run, path, events[0..prior])?
+}

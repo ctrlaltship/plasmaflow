@@ -11,11 +11,14 @@ Package {
         Dep { name: "plasmaflow.client" }
         Dep { name: "plasmaflow.dispatch" }
         Dep { name: "plasmaflow.durable" }
+        Dep { name: "plasmaflow.history" }
+        Dep { name: "plasmaflow.inbox" }
         Dep { name: "plasmaflow.runner" }
         Dep { name: "plasmaflow.sql", caps: [.Clock] }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.tasks" }
         Dep { name: "plasmaflow.transport" }
+        Dep { name: "plasmaflow.types" }
         Dep { name: "plasmaflow.worker" }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]

@@ -1,0 +1,56 @@
+namespace crash
+
+@derive(Copy, Eq, std.Variants)
+priv enum Input { Upload, Vote, News, Cancel }
+
+priv fn command_key(input: Input) -> u64 {
+    match input { .Upload => 1, .Vote => 2, .News => 3, .Cancel => 4 }
+}
+
+priv fn review_request(input: Input, base: plasmaflow.types.Fence) -> plasmaflow.api.Request {
+    match input {
+        .Upload => plasmaflow.client.deliver(base, .{
+            id: "asset", channel: "uploaded", key: .Some("draft"), available_ms: AVAILABLE_MS,
+        }, 40u64),
+        .Vote => plasmaflow.client.decide(base, .{
+            id: "vote", approval: "request", actor: "Ada", choice: "approve",
+        }, 1u64),
+        .News => plasmaflow.client.publish(base, .{ id: "notice", key: "release" }),
+        .Cancel => plasmaflow.client.cancel(base),
+    }
+}
+
+priv fn send_review(handle: plasmaflow.api.Handle, input: Input)
+    needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let view = plasmaflow.client.inspect(handle)?
+    let ack = plasmaflow.client.send(command_key(input), 0, review_request(input, view.fence))?
+    if ack.duplicate { fail .Corrupt }
+}
+
+// A client can lose its response with the host. Replay every committed
+// command at the later clock using the exact key and original fence.
+priv fn replay_inputs(handle: plasmaflow.api.Handle)
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let before = plasmaflow.client.inspect(handle)?
+    for input in Input.values() {
+        let key = command_key(input)
+        let saved = plasmaflow.store.Journal.lookup(handle.run, key) catch { _ => fail .Unavailable }
+        let .Some(row) = saved else { continue }
+        let ack = plasmaflow.client.send(key, 0, review_request(input, row.prior))?
+        if !ack.duplicate || ack.fence != row.committed { fail .Corrupt }
+    }
+    if plasmaflow.client.inspect(handle)? != before { fail .Corrupt }
+}
+
+priv fn pending_input(handle: plasmaflow.api.Handle, path: Review) -> Option<Input>
+    needs { plasmaflow.store.Journal } fails { plasmaflow.api.Error } {
+    let run = plasmaflow.durable.open(handle) catch { reason => fail plasmaflow.durable.public_error(reason) }
+    defer run.close()
+    if run.delivery("asset").is_none() { return .Some(.Upload) }
+    match run.question() {
+        .Some(.Approval(_)) => if path == .Cancel { .Some(.Cancel) } else { .Some(.Vote) },
+        .Some(.News(_)) => .Some(.News),
+        .Some(.Signal(_)) | .None => .None,
+        _ => fail .Corrupt,
+    }
+}

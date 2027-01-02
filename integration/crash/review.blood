@@ -1,0 +1,61 @@
+namespace crash
+
+// Hold the first lease past signal availability. A replacement catches up
+// after the signal is due, before the ordinary wait's timeout.
+priv const AVAILABLE_MS: u64 = START_MS + LEASE_MS / 2
+priv const EXPIRES_MS: u64 = START_MS + LEASE_MS
+priv const TIMEOUT_MS: u64 = EXPIRES_MS + LEASE_MS
+
+@derive(Copy, Eq, Show, std.Json)
+priv enum Review { Scheduled, DeadlineTie, Cancel }
+
+priv fn review_upload(mut ctx: plasmaflow.Context, deadline: u64) -> u64 fails { plasmaflow.Exit } {
+    let signal = ctx.wait_signal<u64>("upload", .{
+        channel: "uploaded", key: .Some("draft"), deadline_ms: .Some(deadline),
+    })?
+    let result = if signal == .Timeout {
+        ctx.wait_signal<u64>("late", .{ channel: "uploaded", key: .Some("draft") })?
+    } else { signal }
+    let .Delivered(size) = result else { fail plasmaflow.Exit {} }
+    let decision = ctx.approval<u64>("review", .{
+        id: "request", choices: ["approve"], reviewers: ["Ada"], schema: .Number,
+    })?
+    let .Delivered(vote) = decision else { fail plasmaflow.Exit {} }
+    let notice = ctx.wait_news("publish", .{ key: "release", after: 0 })?
+    let .Delivered(position) = notice else { fail plasmaflow.Exit {} }
+    size + vote.output + position
+}
+
+priv fn review_worker(worker: u64, id: u64) -> plasmaflow.agent.Config {
+    .{ worker, program: id, workflow: "review", version: "1", page_size: 1 }
+}
+
+priv fn review_program(agent: plasmaflow.agent.Config) -> plasmaflow.dispatch.Program {
+    .{ worker: agent.worker, program: agent.program, workflow: agent.workflow.clone(), version: agent.version.clone() }
+}
+
+priv fn run_review(move session: plasmaflow.agent.Session) -> plasmaflow.agent.Stop
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt, plasmaflow.worker.Operations }
+    fails { plasmaflow.api.Error } {
+    let owner = move session
+    defer owner.close()
+    let progress = plasmaflow.agent.drive<u64, u64>(mut owner, BUDGET,
+        { mut ctx, deadline => try review_upload(mut ctx, deadline) })?
+    if progress.dispatches != 0 || !(progress.reason is .Blocked | .Terminal) { fail .Corrupt }
+    progress.reason
+}
+
+priv fn start_review(handle: plasmaflow.api.Handle, path: Review, agent: plasmaflow.agent.Config)
+    needs { plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.api.Clock, plasmaflow.agent.Halt,
+        plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    let deadline = if path == .DeadlineTie { AVAILABLE_MS } else { TIMEOUT_MS }
+    let start = plasmaflow.client.start(handle, agent.workflow, agent.version, deadline)
+    let _ = plasmaflow.client.launch(start)?
+    let owner = acquire(agent, 0)?
+    owner.close()
+    send_review(handle, .Upload)?
+    let status = run_review(plasmaflow.agent.read(agent, handle)?)?
+    let view = plasmaflow.client.inspect(handle)?
+    if status != .Blocked || view.steps != 0 || view.status != .Waiting
+        || view.deadline_ms != .Some(AVAILABLE_MS) { fail .Corrupt }
+}

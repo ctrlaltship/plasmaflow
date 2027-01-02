@@ -16,6 +16,9 @@ pub fn execute(job: Job) needs { sql.Db, std.sys.Process, std.sys.Stdio } fails 
     let expected = provide { plasmaflow.sql.Journal } {
         if job.probe is .Leased(stage) {
             leased(job, stage) catch { reason => fail Failure { rule: "leased workflow stopped: $reason" } }
+        } else if job.probe is .Review { scenario, revision, point } {
+            review(job, scenario, revision, point) catch { reason => fail Failure { rule: "review stopped: $reason" } }
+            0u64
         } else {
             embedded(job) catch { reason => fail Failure { rule: "embedded workflow stopped: $reason" } }
             1u64

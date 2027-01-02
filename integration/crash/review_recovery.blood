@@ -1,0 +1,84 @@
+namespace crash
+
+// One turn can stop at an approval, at a news subscription or at completion.
+// The client can resolve a wait even when no worker holds a live lease.
+priv const REVIEW_TURNS: u64 = 3
+
+priv fn finish_review(handle: plasmaflow.api.Handle, path: Review, agent: plasmaflow.agent.Config)
+    needs { plasmaflow.api.Gateway, plasmaflow.store.Journal, plasmaflow.transport.Workers, plasmaflow.api.Clock,
+        plasmaflow.agent.Halt, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
+    let claim = agent.worker == REPLACEMENT
+    for _turn in 0..REVIEW_TURNS {
+        if pending_input(handle, path)? is .Some(input) { send_review(handle, input)? }
+        let status = plasmaflow.client.inspect(handle)?.status
+        if status is .Cancelled | .Complete { return }
+        let owner = if claim { acquire(agent, 1)? } else { plasmaflow.agent.read(agent, handle)? }
+        if claim && !((try plasmaflow.tasks.call(ORIGINAL, .Read(handle))) is .Err(.Stale)) {
+            owner.close()
+            fail .Corrupt
+        }
+        claim = false
+        if run_review(move owner)? == .Terminal { return }
+    }
+    fail .Corrupt
+}
+
+priv fn check_review(handle: plasmaflow.api.Handle, path: Review)
+    needs { plasmaflow.store.Journal, plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
+    let run = plasmaflow.durable.open(handle) catch { reason => fail plasmaflow.durable.public_error(reason) }
+    defer run.close()
+    let view = run.query()
+    let events = review_trace(path)
+    check_replies(run, path, events[0..events.len()])?
+    if run.lease().is_some() || run.question().is_some() || run.wake_at().is_some()
+        || run.delivery("asset") != .Some(.Queued) { fail .Corrupt }
+    if path == .Cancel {
+        if view.status != .Cancelled || view.steps != 1 || view.output.is_some()
+            || run.delivery("vote").is_some() || run.delivery("notice").is_some() { fail .Corrupt }
+        let late = try send_review(handle, .Vote)
+        if !(late is .Err(.Invalid)) || plasmaflow.client.inspect(handle)? != view { fail .Corrupt }
+        return
+    }
+    let count = if path == .DeadlineTie { 4u64 } else { 3u64 }
+    if view.status != .Complete || view.output != .Some("42") || view.steps != count
+        || run.delivery("vote") != .Some(.Delivered) || run.delivery("notice") != .Some(.Delivered) { fail .Corrupt }
+}
+
+priv fn resume_review(handle: plasmaflow.api.Handle, path: Review, agent: plasmaflow.agent.Config, prior: u64)
+    needs { plasmaflow.store.Journal, plasmaflow.store.Queue, plasmaflow.agent.Halt, plasmaflow.worker.Operations,
+        plasmaflow.dispatch.Access } fails { plasmaflow.api.Error } {
+    provide { Clock(EXPIRES_MS - 1), plasmaflow.dispatch.CachedHost(.{}) } {
+        if !plasmaflow.agent.poll(agent, 1)?.is_empty() { fail .Corrupt }
+    }
+    provide { Clock(EXPIRES_MS), plasmaflow.durable.TimedGateway, plasmaflow.dispatch.CachedHost(.{}) } {
+        check_prefix(handle, path, prior)?
+        replay_inputs(handle)?
+        finish_review(handle, path, agent)?
+        if !plasmaflow.agent.poll(agent, 1)?.is_empty() { fail .Corrupt }
+        check_review(handle, path)?
+    }
+}
+
+priv fn review(job: Job, path: Review, revision: u64, point: journalfaults.Side)
+    needs { sql.Db, std.sys.Process, std.sys.Stdio, plasmaflow.store.Journal, plasmaflow.store.Queue }
+    fails { plasmaflow.api.Error } {
+    let handle = plasmaflow.api.Handle { run: job.run, program: job.run }
+    let first = review_worker(ORIGINAL, job.run)
+    let second = review_worker(REPLACEMENT, job.run)
+    let programs: Vec<plasmaflow.dispatch.Program> = [review_program(first), review_program(second)]
+    provide { plasmaflow.dispatch.Registered(programs), plasmaflow.agent.Running, Provider(false) } {
+        if job.resume {
+            let prior = if point == .Before { revision - 1 } else { revision }
+            return resume_review(handle, path, second, prior)?
+        }
+        let cut = journalfaults.Boundary { run: job.run, revision, side: point }
+        provide { journalfaults.Terminate(.Some(cut)) } {
+            provide { Clock(START_MS), plasmaflow.durable.TimedGateway, plasmaflow.dispatch.CachedHost(.{}) } {
+                start_review(handle, path, first)?
+            }
+            provide { Clock(AVAILABLE_MS), plasmaflow.durable.TimedGateway, plasmaflow.dispatch.CachedHost(.{}) } {
+                finish_review(handle, path, first)?
+            }
+        }
+    }
+}
