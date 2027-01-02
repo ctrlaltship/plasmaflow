@@ -1,0 +1,87 @@
+namespace plasmaflow.agent
+
+priv fn serial_work(mode: CallMode) -> plasmaflow.activation.Pending {
+    let descriptor = if mode is .Delayed | .PausedDelayed { delayed() } else { work() }
+    if mode == .PolicyLimit { descriptor.operation.retry = .Some(.{ attempts: 1 }) }
+    if mode is .Last | .Settled { descriptor.identity.attempt = 2 }
+    if mode == .Settled { descriptor.operation.settle = .Some(true) }
+    descriptor.cancelling = mode == .Cancelling
+    move descriptor
+}
+
+priv fn serial_before(mode: CallMode) -> plasmaflow.tasks.State {
+    let state = pending()
+    state.pending = .Some(serial_work(mode))
+    if mode == .Cancelling { state.view.status = .Cancelling }
+    state.view.paused = mode is .Paused | .PausedDelayed
+    move state
+}
+
+priv fn serial_report(item: SerialCase) -> plasmaflow.tasks.Action {
+    let identity = serial_work(item.mode).identity
+    let outcome: plasmaflow.activation.Outcome = match item.report {
+        .Confirmed => .Confirmed("42"),
+        .Absent => .FencedAbsent,
+        .Retryable => .Failed(.{ disposition: .Retryable, reason: "busy" }),
+        .Final => .Failed(.{ disposition: .Final, reason: "declined" }),
+        .Refused => .Failed(.{ disposition: .Refused, reason: "denied" }),
+    }
+    .Observe { identity, outcome }
+}
+
+priv fn serial_state(item: SerialCase) -> plasmaflow.tasks.State {
+    let state = visible_state(.Unchanged)
+    state.view.paused = item.mode is .Paused | .PausedDelayed
+    match item.reply {
+        .Unchanged => (),
+        .Recorded => { state.view.steps = 1 },
+        .Complete => {
+            state.view.status = .Complete
+            state.view.output = .Some("42")
+        },
+        .Cancelled | .CancelledWithRecord => {
+            state.view.status = .Cancelled
+            if item.reply == .CancelledWithRecord { state.view.steps = 1 }
+        },
+        .Failed | .Exhausted | .AlteredCause => {
+            state.view.status = .Failed
+            if item.reply != .Failed {
+                let reason = if item.reply == .Exhausted { "fenced absence" } else { "busy" }
+                state.view.failure = .Some(.{
+                    ordinal: 0, address: "s5:scale@0/", cause: .{ disposition: .Exhausted, reason },
+                })
+            }
+        },
+        .Grant | .Withheld => {
+            let next = serial_work(item.mode)
+            next.identity.attempt += 1
+            next.identity.execution = state.view.fence.revision
+            next.cancelling = false
+            state.view.status = .Executing
+            state.pending = .Some(move next)
+        },
+        .Scheduled(due) => {
+            state.view.status = .Sleeping
+            state.view.deadline_ms = .Some(due)
+            state.retry = .Some(serial_work(item.mode))
+        },
+    }
+    if state.view.status is .Cancelled | .Complete | .Failed { state.lease = .None }
+    move state
+}
+
+priv layer SerialHost(item: SerialCase): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Invalid }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let .Act { expected, action: submitted } = call.method else { fail .Invalid }
+        if expected != fence() || submitted != serial_report(item) { fail .Invalid }
+        let receipt = plasmaflow.tasks.Receipt { state: serial_state(item) }
+        if item.reply == .Grant {
+            let .Some(grant) = receipt.state.pending.clone() else { fail .Invalid }
+            grant.dispatch = .Some(receipt.state.view.fence)
+            receipt.fresh = .Some(move grant)
+        }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(move receipt))
+    }
+}

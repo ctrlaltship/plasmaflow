@@ -1,0 +1,74 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum CallMode { Immediate, Delayed, Paused, PausedDelayed, Cancelling, Last, Settled, PolicyLimit }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum CallEvidence { Confirmed, Final, Refused, Absent, Retryable }
+
+@derive(Copy, Eq, Show)
+priv enum SerialReply {
+    Unchanged, Recorded, Complete, Cancelled, CancelledWithRecord,
+    Failed, Exhausted, AlteredCause, Grant, Withheld, Scheduled(u64),
+}
+
+@derive(Copy, Eq, Show)
+priv struct SerialCase { priv mode: CallMode, priv report: CallEvidence, priv reply: SerialReply }
+
+/// Specify legal replies by case without consulting the operation policy,
+/// the worker validator or the engine. A host may withhold a retry grant.
+priv fn possible_report(item: SerialCase) -> bool {
+    let definitive = item.report is .Confirmed | .Final | .Refused
+    let reply = item.reply
+    if item.mode == .Cancelling {
+        return if definitive { reply == .CancelledWithRecord } else { reply == .Cancelled }
+    }
+    if definitive { return reply == .Recorded }
+    match item.mode {
+        .Immediate => reply is .Grant | .Withheld,
+        .Paused => reply == .Scheduled(0),
+        .Delayed | .PausedDelayed => {
+            for at in ASKED_AT..=REPLIED_AT {
+                if reply == .Scheduled(at + 10) { return true }
+            }
+            false
+        },
+        .Last | .PolicyLimit => {
+            if item.report == .Absent { reply == .Exhausted } else { reply == .Recorded }
+        },
+        .Settled => reply == .Recorded,
+        .Cancelling => false,
+    }
+}
+
+@derive(Copy)
+priv enum SerialDomain { Full, Witness(SerialCase) }
+
+impl verify.Named<SerialCase> for SerialDomain {
+    fn action_name(_model: Self, item: SerialCase) -> str { "$item" }
+}
+
+impl verify.Model<DecisionResult, SerialCase> for SerialDomain {
+    fn init(_model: Self, mut out: Vec<DecisionResult>) { out.push(.Open) }
+
+    fn actions(model: Self, state: DecisionResult, mut out: Vec<SerialCase>) {
+        if state != .Open { return }
+        if model is .Witness(item) { out.push(item); return }
+        for mode in CallMode.values() {
+            for report in CallEvidence.values() {
+                for reply in [SerialReply.Unchanged, .Recorded, .Complete, .Cancelled, .CancelledWithRecord,
+                    .Failed, .Exhausted, .AlteredCause, .Grant, .Withheld, .Scheduled(0)] {
+                    out.push(.{ mode, report, reply })
+                }
+                for at in 109u64..=113 { out.push(.{ mode, report, reply: .Scheduled(at) }) }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: DecisionResult, item: SerialCase) -> Option<DecisionResult> {
+        if state != .Open { return .None }
+        if possible_report(item) { .Some(.Accepted) } else { .Some(.Rejected) }
+    }
+
+    fn check(_model: Self, _state: DecisionResult, mut _bad: Vec<verify.FailureId>) {}
+}

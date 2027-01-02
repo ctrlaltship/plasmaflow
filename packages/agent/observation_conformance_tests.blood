@@ -1,0 +1,89 @@
+namespace plasmaflow.agent
+
+priv fn exercise_report(item: SerialCase) -> DecisionResult fails { verify.Refused } {
+    provide { At(ASKED_AT), Running, SerialHost(item) } {
+        let session = owner(serial_before(item.mode)) catch { _ => fail verify.Refused {} }
+        defer session.close()
+        let permit = advance(mut session, serial_report(item)) catch {
+            error => {
+                if error != .Corrupt || session.usable || session.state != serial_before(item.mode) {
+                    fail verify.Refused {}
+                }
+                return .Rejected
+            },
+        }
+        let issued = false
+        if move permit is .Some(work) {
+            let grant = plasmaflow.activation.Permit.into_request(move work)
+            let .Some(next) = session.state.pending else { fail verify.Refused {} }
+            if grant.identity != next.identity || grant.operation != next.operation
+                || grant.dispatch != .Some(session.state.view.fence) { fail verify.Refused {} }
+            issued = true
+        }
+        if issued != (item.reply == .Grant) || !session.usable || session.state != serial_state(item) {
+            fail verify.Refused {}
+        }
+        .Accepted
+    }
+}
+
+@derive(Copy)
+priv struct SerialProbe {
+    priv state: DecisionResult = .Open,
+    priv substitute: Option<SerialReply> = .None,
+}
+
+impl verify.Sut<DecisionResult, SerialCase> for SerialProbe {
+    fn reset(mut probe: Self) { probe.state = .Open }
+    fn observe(probe: Self) -> DecisionResult { probe.state }
+
+    fn apply(mut probe: Self, item: SerialCase) fails { verify.Refused } {
+        let reply = probe.substitute.unwrap_or(item.reply)
+        probe.state = exercise_report(.{ reply, ..item })?
+    }
+}
+
+priv fn verify_reports(domain: SerialDomain, substitute: Option<SerialReply> = .None)
+    -> verify.Proof<SerialCase> needs { std.test.Asserts } {
+    let spec = verify.spec<SerialDomain, DecisionResult, SerialCase>(domain)
+    let found = spec.try_explore(.{ name: "serial observations" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    if domain is .Full {
+        assert found.verdict is .Proved { stats: .Graph { states: 3, edges: 640, depth: 1, .. } }
+    } else {
+        assert found.verdict is .Proved { stats: .Graph { states: 2, edges: 1, depth: 1, .. } }
+    }
+    let probe = SerialProbe { substitute }
+    spec.try_conform(found.space, mut probe, .{ name: "serial observation replies" })
+}
+
+test "serial observations refine the provider evidence and attempt policy in all 640 cases" {
+    let proof = verify_reports(.Full)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 3, edges: 640, .. } }
+}
+
+priv fn report_witness(mode: CallMode, report: CallEvidence, reply: SerialReply, substitute: SerialReply)
+    needs { std.test.Asserts } {
+    let item = SerialCase { mode, report, reply }
+    let domain = SerialDomain.Witness(item)
+    verify_reports(domain).assert_proved()
+    let proof = verify_reports(domain, .Some(substitute))
+    verify.breaks("provider drift", proof, op: .Some("$item"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "serial controls detect lost evidence, premature retry, substituted failure and cancellation drift" {
+    report_witness(.Immediate, .Confirmed, .Unchanged, .Recorded)
+    report_witness(.Immediate, .Final, .Complete, .Recorded)
+    report_witness(.Immediate, .Absent, .Recorded, .Withheld)
+    report_witness(.Paused, .Retryable, .Grant, .Scheduled(0))
+    report_witness(.Delayed, .Absent, .Scheduled(113), .Scheduled(112))
+    report_witness(.PausedDelayed, .Retryable, .Scheduled(109), .Scheduled(110))
+    report_witness(.Cancelling, .Refused, .Cancelled, .CancelledWithRecord)
+    report_witness(.Cancelling, .Absent, .CancelledWithRecord, .Cancelled)
+    report_witness(.Last, .Absent, .AlteredCause, .Exhausted)
+    report_witness(.Last, .Retryable, .Exhausted, .Recorded)
+    report_witness(.Settled, .Absent, .Exhausted, .Recorded)
+    report_witness(.PolicyLimit, .Absent, .Grant, .Exhausted)
+}
