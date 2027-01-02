@@ -38,6 +38,9 @@ plasmaflow.durable.bench_retry_preflight_64k	3
 plasmaflow.engine.bench_confirm_64k	9
 plasmaflow.engine.bench_confirm_small	9
 plasmaflow.engine.bench_failure_64k	9
+plasmaflow.engine.bench_inbox_reply_64k	196875
+plasmaflow.engine.bench_inbox_reply_messages	806022
+plasmaflow.engine.bench_inbox_reply_small	273
 plasmaflow.engine.bench_task_confirmation_64k	12
 plasmaflow.extensions.bench_claim_release_64	385
 plasmaflow.extensions.bench_compare_256	768

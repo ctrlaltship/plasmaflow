@@ -1,0 +1,66 @@
+namespace plasmaflow.engine
+
+priv const INBOX_DUE: u64 = 10
+priv const PAGE_SIZE: u64 = 64
+priv const MESSAGE_BYTES: u64 = 4096
+
+priv fn inbox_step(move request: plasmaflow.inbox.Step) -> Event {
+    .Propose(.Request(.{ name: "receive", action: .Inbox(move request) }))
+}
+
+priv fn scheduled_delivery(move payload: str) -> Run fails { Error } {
+    let run = Run.admitted(1, 1, .{})
+    errdefer run.close()
+    install_event(mut run, .Control(.Inbox(.Signal(.{
+        id: "s", channel: "batch", available_ms: INBOX_DUE, payload,
+    }))))?
+    install_event(mut run, inbox_step(.Signal(.{ channel: "batch" })))?
+    move run
+}
+
+priv fn inbox_owner() -> plasmaflow.inbox.Handle { .{ session: 1, generation: 1 } }
+
+priv fn message_log() -> Run fails { Error } {
+    let run = Run.admitted(1, 1, .{})
+    errdefer run.close()
+    install_event(mut run, inbox_step(.Participant(.{ id: "editor", kind: .Human })))?
+    let body = std.text.repeat("x", MESSAGE_BYTES)
+    for i in 1u64..=PAGE_SIZE {
+        install_event(mut run, .Control(.Inbox(.Post(.{
+            id: "post-$i", handle: inbox_owner(), author: "Lee", body: body.clone(),
+        }))))?
+    }
+    move run
+}
+
+/// The inbox and original journal stay with the run. Each iteration
+/// prepares and discards a candidate containing the complete encoded reply.
+priv fn measure_reply(mut b: std.perf.Bencher, run: Run, event: Event) -> u64 {
+    let bytes = 0u64
+    while b.step() {
+        let .Ok(update) = try run.prepare(run.fence(), INBOX_DUE, event.clone()) else { return 0 }
+        if update.wake_at() != .Some(0) { return 0 }
+        let .Some(entry) = update.change.append else { return 0 }
+        let .Value(encoded) = entry.result else { return 0 }
+        bytes = bytes.wrapping_add(encoded.len().black_box())
+    }
+    bytes
+}
+
+pub fn bench_inbox_reply_small(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(run) = try scheduled_delivery("true") else { return 0 }
+    defer run.close()
+    measure_reply(mut b, run, .Wake)
+}
+
+pub fn bench_inbox_reply_64k(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(run) = try scheduled_delivery(large_argument()) else { return 0 }
+    defer run.close()
+    measure_reply(mut b, run, .Wake)
+}
+
+pub fn bench_inbox_reply_messages(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(run) = try message_log() else { return 0 }
+    defer run.close()
+    measure_reply(mut b, run, inbox_step(.Messages(.{ handle: inbox_owner() })))
+}
