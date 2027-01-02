@@ -36,60 +36,44 @@ impl verify.Snapshot<bool> for WaitProbe {
     fn restore(mut probe: Self, move _snap: bool) { probe.result = .None }
 }
 
-priv fn wait_graph() -> verify.Space<bool, WaitCase, verify.Exact<WaitContract, bool>> needs { std.test.Asserts } {
-    let spec = verify.spec<WaitContract, bool, WaitCase>(WaitContract {})
+priv fn verify_wait(domain: WaitContract, fault: WaitFault) -> verify.Proof<WaitCase> needs { std.test.Asserts } {
+    let spec = verify.spec<WaitContract, bool, WaitCase>(domain)
     let found = spec.try_explore(.{ name: "worker and host clocks" })
     found.verdict.assert_proved()
     assert found.space.is_exhausted()
-    assert found.verdict is .Proved { stats: .Graph { states: 1, edges: 1344, depth: 1, .. } }
-    move found.space
-}
-
-priv fn verify_wait(graph: verify.Space<bool, WaitCase, verify.Exact<WaitContract, bool>>,
-    fault: WaitFault) -> verify.Proof<WaitCase> {
-    let spec = verify.spec<WaitContract, bool, WaitCase>(WaitContract {})
+    let count: u64 = if domain is .Exhaustive { 1344 } else { 1 }
+    assert found.verdict is .Proved { stats: .Graph { states: 1, edges, depth: 1, .. } } && edges == count
     let probe = WaitProbe { fault }
     spec.try_refine_out(
-        graph, mut probe, .{ name: "worker wake receipts" },
+        found.space, mut probe, .{ name: "worker wake receipts" },
         { state => state },
         { _prior, item, sut => sut.result == .Some(expected_wait(item)) },
     )
 }
 
 test "the local clock selects waits and the host clock governs accepted receipts" {
-    let graph = wait_graph()
-    let proof = verify_wait(graph, .None)
+    let proof = verify_wait(.Exhaustive, .None)
     proof.assert_proved()
     assert proof is .Proved { stats: .Graph { states: 1, edges: 1344, depth: 0, .. } }
 }
 
-priv fn wait_witness(graph: verify.Space<bool, WaitCase, verify.Exact<WaitContract, bool>>,
-    fault: WaitFault, deadline: Option<u64>, paused: bool = false, kind: WaitKind = .Timer,
-    reply: WaitReply = .Recorded) needs { std.test.Asserts } {
+// Replay each named counterexample against both implementations. The full
+// search above covers the real worker, including every negative receipt.
+priv fn wait_witness(fault: WaitFault, deadline: Option<u64>, paused: bool = false,
+    kind: WaitKind = .Timer, reply: WaitReply = .Recorded) needs { std.test.Asserts } {
     let item = WaitCase { kind, deadline, paused, worker_ms: 95, host_ms: 99, reply }
-    let proof = verify_wait(graph, fault)
+    let domain = WaitContract.Replay(item)
+    verify_wait(domain, .None).assert_proved()
+    let proof = verify_wait(domain, fault)
     verify.breaks("wait timing", proof, op: .Some("$item"), kind: .Some(.ConformOutput)).assert_caught()
 }
 
-test "clock refinement catches clock substitution and lost pauses" {
-    let graph = wait_graph()
-    wait_witness(graph, .WorkerTime, .Some(99))
-    wait_witness(graph, .DropPause, .Some(0), true)
-}
-
-test "clock refinement catches invalid or invented dates" {
-    let graph = wait_graph()
-    wait_witness(graph, .Clamp, .Some(std.i64.MAX.to_u64() + 1))
-    wait_witness(graph, .InventTime, .None)
-}
-
-test "clock refinement detects skipped entries and unrelated cancellation" {
-    let graph = wait_graph()
-    wait_witness(graph, .IgnoreMissing, .Some(0), false, .Timer, .MissingEntry)
-    wait_witness(graph, .IgnoreStop, .Some(0), false, .Timer, .Cancelled)
-}
-
-test "clock refinement detects dispatch without a fresh permit" {
-    let graph = wait_graph()
-    wait_witness(graph, .InventGrant, .Some(0), false, .Provider)
+test "clock refinement catches wrong clocks, dates, wake results and permissions" {
+    wait_witness(.WorkerTime, .Some(99))
+    wait_witness(.DropPause, .Some(0), true)
+    wait_witness(.Clamp, .Some(std.i64.MAX.to_u64() + 1))
+    wait_witness(.InventTime, .None)
+    wait_witness(.InventGrant, .Some(0), false, .Provider)
+    wait_witness(.IgnoreMissing, .Some(0), false, .Timer, .MissingEntry)
+    wait_witness(.IgnoreStop, .Some(0), false, .Timer, .Cancelled)
 }

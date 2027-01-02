@@ -68,7 +68,7 @@ priv fn clock_pairs(kind: WaitKind, deadline: Option<u64>, paused: bool, mut out
 }
 
 @derive(Copy)
-priv struct WaitContract {}
+priv enum WaitContract { Exhaustive, Replay(WaitCase) }
 
 impl verify.Named<WaitCase> for WaitContract {
     fn action_name(_spec: Self, item: WaitCase) -> str { "$item" }
@@ -77,7 +77,11 @@ impl verify.Named<WaitCase> for WaitContract {
 impl verify.Model<bool, WaitCase> for WaitContract {
     fn init(_spec: Self, mut out: Vec<bool>) { out.push(false) }
 
-    fn actions(_spec: Self, _state: bool, mut out: Vec<WaitCase>) {
+    fn actions(spec: Self, _state: bool, mut out: Vec<WaitCase>) {
+        if spec is .Replay(item) {
+            out.push(item)
+            return
+        }
         let last = std.i64.MAX.to_u64()
         let deadlines: Vec<Option<u64>> = [
             .None, .Some(0), .Some(99), .Some(100), .Some(101), .Some(last), .Some(last + 1),
