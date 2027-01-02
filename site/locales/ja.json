@@ -4003,5 +4003,12 @@
   "Recording a provider failure": "プロバイダーの失敗を記録する",
   "The [0]engine[/0] moves a 64 KiB partial result into the prepared failure. The measurement includes a fresh provider payload, JSON validation and the scoped step address. It ends before the journal write.": "[0]エンジン[/0]は 64 KiB の部分結果を準備中の失敗記録へ移動します。計測には新しいプロバイダーペイロード、JSON の検証、スコープを含むステップアドレスの生成が含まれます。ジャーナルへの書き込み前に計測を終えます。",
   "In all nine [0]pairs[/0], heap use fell from 502,920 to 437,376 bytes and the median fell. The p95 rose in five pairs on the shared host. A separate test prepared 16,384 failures per process.": "9 [0]組[/0]すべてでヒープ使用量が 502,920 バイトから 437,376 バイトに減り、中央値も低下しました。共有ホストでは 5 組で p95 が上昇しました。別のテストではプロセスごとに 16,384 件の失敗を準備しました。",
-  "Median CPU time fell from 154.4 to 141.3 ms, with lower CPU time in all 30 pairs and lower elapsed time in 27.": "CPU 時間の中央値は 154.4 ms から 141.3 ms に短縮されました。30 組すべてで CPU 時間が、27 組で経過時間が短縮されました。"
+  "Median CPU time fell from 154.4 to 141.3 ms, with lower CPU time in all 30 pairs and lower elapsed time in 27.": "CPU 時間の中央値は 154.4 ms から 141.3 ms に短縮されました。30 組すべてで CPU 時間が、27 組で経過時間が短縮されました。",
+  "Read the next history page": "次の履歴ページを読む",
+  "The worker keeps one unread step until the next snapshot. It compares the step and any confirmed value or failure with the journal entry. A clock sample must fall between the host timestamps for that decision.": "ワーカーは次のスナップショットまで、未読のステップを 1 件保持します。ステップと、確認済みの値または失敗をジャーナルの記録と照合します。記録された時刻は、その判断に対するホストの 2 つのタイムスタンプの間にある必要があります。",
+  "A worker that recovered a pending call can check the operation and its result. The original step name and scope are available only from history. If a page contradicts the evidence, discard the session and reopen the run.": "保留中の呼び出しを引き継いだワーカーは、操作とその結果を検証できます。元のステップ名とスコープは履歴からのみ取得できます。ページの内容が手元の証拠と矛盾する場合は、セッションを破棄して実行を開き直してください。",
+  "History after acknowledgment": "確認応答後の履歴",
+  "Eight sources, changed rows and clock samples across three read paths": "8 種類の情報源、変更された行、時計の値を 3 つの読み取り経路で確認",
+  "The [0]page check[/0] reads the acknowledged step directly, after renewal or after access is restored. A short page may end before the expected row. Twelve negative controls change a step, clock sample, operation or result.": "[0]ページの検証[/0]では、確認済みのステップをそのまま、リース更新後、またはアクセス回復後に読みます。短いページは目的の行に達する前に終わる場合があります。12 件の負の対照で、ステップ、時刻、操作または結果を変更します。",
+  "The [0]loopback test[/0] changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.": "[0]ループバックテスト[/0]では、照合後に返される値を変更します。再読み取りでは元の結果を取得できる必要があります。不正なページが原因でプロバイダーの再呼び出しやジャーナルへの書き込みが発生してはいけません。"
 }

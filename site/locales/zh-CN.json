@@ -4003,5 +4003,12 @@
   "Recording a provider failure": "记录提供方的失败",
   "The [0]engine[/0] moves a 64 KiB partial result into the prepared failure. The measurement includes a fresh provider payload, JSON validation and the scoped step address. It ends before the journal write.": "[0]引擎[/0]将 64 KiB 的部分结果移入待提交的失败记录。测量包括准备新的提供方载荷、验证 JSON 和生成带作用域的步骤地址，计时在写入日志前结束。",
   "In all nine [0]pairs[/0], heap use fell from 502,920 to 437,376 bytes and the median fell. The p95 rose in five pairs on the shared host. A separate test prepared 16,384 failures per process.": "九组[0]配对测试[/0]中的堆内存用量都从 502,920 字节降至 437,376 字节，中位数也都下降。在共享主机上，有五组的 p95 上升。另一项测试让每个进程准备 16,384 条失败记录。",
-  "Median CPU time fell from 154.4 to 141.3 ms, with lower CPU time in all 30 pairs and lower elapsed time in 27.": "CPU 时间中位数从 154.4 毫秒降至 141.3 毫秒。全部 30 组的 CPU 时间都有所下降，其中 27 组的实际耗时也有所下降。"
+  "Median CPU time fell from 154.4 to 141.3 ms, with lower CPU time in all 30 pairs and lower elapsed time in 27.": "CPU 时间中位数从 154.4 毫秒降至 141.3 毫秒。全部 30 组的 CPU 时间都有所下降，其中 27 组的实际耗时也有所下降。",
+  "Read the next history page": "读取下一页历史记录",
+  "The worker keeps one unread step until the next snapshot. It compares the step and any confirmed value or failure with the journal entry. A clock sample must fall between the host timestamps for that decision.": "工作节点会保留一个尚未读取的步骤，直到生成下一个快照。它会将该步骤以及已确认的值或失败与日志条目核对。时钟采样值必须位于主机为该决策提供的两个时间戳之间。",
+  "A worker that recovered a pending call can check the operation and its result. The original step name and scope are available only from history. If a page contradicts the evidence, discard the session and reopen the run.": "接手待处理调用的工作节点可以检查操作及其结果。原始步骤名称和作用域只能从历史记录获取。如果页面内容与已有证据矛盾，请丢弃会话并重新打开该次运行。",
+  "History after acknowledgment": "确认后的历史记录",
+  "Eight sources, changed rows and clock samples across three read paths": "三种读取路径下的八种来源、被修改的记录和时钟采样值",
+  "The [0]page check[/0] reads the acknowledged step directly, after renewal or after access is restored. A short page may end before the expected row. Twelve negative controls change a step, clock sample, operation or result.": "[0]分页检查[/0]会立即读取已确认的步骤，或在续租或恢复访问权限后读取。较短的页面可能在目标条目之前结束。12 项反向对照会改变步骤、时钟采样值、操作或结果。",
+  "The [0]loopback test[/0] changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.": "[0]回环测试[/0]在核对后更改返回值。重新读取时必须得到原始结果，错误的页面不得导致再次调用提供方或写入日志。"
 }

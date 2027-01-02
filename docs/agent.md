@@ -103,6 +103,12 @@ When a result must wait for another task or the coordinator, the submitting work
 
 A lost reply can represent a committed mutation. The agent invalidates the session before sending each mutation and restores it only after validation. On uncertainty, close it and use a new leased read or wait for a later claim. A stale release or expired lease cannot be renewed through the invalid session. The agent never replays an uncertain action.
 
+## Read the next history page
+
+The worker keeps one unread step until the next snapshot. It compares the step and any confirmed value or failure with the journal entry. A clock sample must fall between the host timestamps for that decision.
+
+A worker that recovered a pending call can check the operation and its result. The original step name and scope are available only from history. If a page contradicts the evidence, discard the session and reopen the run.
+
 ## Report an operation outcome
 
 Use `.Confirmed` for durable evidence, `.FencedAbsent` only when the old execution cannot later take effect and `.Inconclusive` when evidence is unavailable. A missing lookup alone gives no authority. Use `.Failed(cause)` for a definitive negative outcome. Providers can report `.Final`, `.Refused` or `.Retryable`, with a reason and an optional canonical JSON partial result. The host reserves `.Exhausted` and `.Child` for its own conclusions.

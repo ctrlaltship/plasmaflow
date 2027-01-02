@@ -4003,5 +4003,12 @@
   "Recording a provider failure": "제공자 실패 기록",
   "The [0]engine[/0] moves a 64 KiB partial result into the prepared failure. The measurement includes a fresh provider payload, JSON validation and the scoped step address. It ends before the journal write.": "[0]엔진[/0]은 64 KiB의 부분 결과를 준비 중인 실패 기록으로 이동합니다. 측정에는 새 제공자 페이로드, JSON 검증과 범위를 포함한 단계 주소 생성이 포함됩니다. 저널에 쓰기 직전에 측정을 마칩니다.",
   "In all nine [0]pairs[/0], heap use fell from 502,920 to 437,376 bytes and the median fell. The p95 rose in five pairs on the shared host. A separate test prepared 16,384 failures per process.": "아홉 [0]쌍[/0] 모두에서 힙 사용량이 502,920바이트에서 437,376바이트로 줄고 중앙값도 낮아졌습니다. 공유 호스트에서 다섯 쌍은 p95가 증가했습니다. 별도 테스트에서는 프로세스마다 실패 16,384건을 준비했습니다.",
-  "Median CPU time fell from 154.4 to 141.3 ms, with lower CPU time in all 30 pairs and lower elapsed time in 27.": "CPU 시간 중앙값은 154.4ms에서 141.3ms로 줄었습니다. 30쌍 모두에서 CPU 시간이 줄었고 27쌍에서는 경과 시간도 줄었습니다."
+  "Median CPU time fell from 154.4 to 141.3 ms, with lower CPU time in all 30 pairs and lower elapsed time in 27.": "CPU 시간 중앙값은 154.4ms에서 141.3ms로 줄었습니다. 30쌍 모두에서 CPU 시간이 줄었고 27쌍에서는 경과 시간도 줄었습니다.",
+  "Read the next history page": "다음 이력 페이지 읽기",
+  "The worker keeps one unread step until the next snapshot. It compares the step and any confirmed value or failure with the journal entry. A clock sample must fall between the host timestamps for that decision.": "워커는 다음 스냅샷까지 아직 읽지 않은 단계 하나를 보관합니다. 단계와 확인된 값 또는 실패를 저널 항목과 대조합니다. 기록된 시각은 해당 결정에 대한 호스트의 두 타임스탬프 사이에 있어야 합니다.",
+  "A worker that recovered a pending call can check the operation and its result. The original step name and scope are available only from history. If a page contradicts the evidence, discard the session and reopen the run.": "대기 중인 호출을 복구한 워커는 작업과 결과를 확인할 수 있습니다. 원래 단계 이름과 범위는 이력에서만 확인할 수 있습니다. 페이지 내용이 증거와 일치하지 않으면 세션을 폐기하고 실행을 다시 여세요.",
+  "History after acknowledgment": "확인 응답 이후 이력",
+  "Eight sources, changed rows and clock samples across three read paths": "세 가지 읽기 경로에서 출처 8가지, 변경된 행과 시계 샘플을 확인",
+  "The [0]page check[/0] reads the acknowledged step directly, after renewal or after access is restored. A short page may end before the expected row. Twelve negative controls change a step, clock sample, operation or result.": "[0]페이지 검증[/0]은 확인된 단계를 즉시 읽거나 리스 갱신 또는 접근 권한 복구 후에 읽습니다. 짧은 페이지는 예상한 행이 나타나기 전에 끝날 수 있습니다. 음성 대조군 12개에서는 단계, 시각, 작업 또는 결과를 변경합니다.",
+  "The [0]loopback test[/0] changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.": "[0]루프백 테스트[/0]는 대조 후 반환되는 값을 바꿉니다. 다시 읽으면 원래 결과가 나와야 합니다. 잘못된 페이지 때문에 제공자를 다시 호출하거나 저널에 기록해서는 안 됩니다."
 }

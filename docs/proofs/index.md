@@ -32,6 +32,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
 | [Leased journal progress](../../packages/agent/progress_model_tests.blood) | Nine worker and coordinator actions, six byte counts, pause changes and retry branches | 4 | 216 | 1 |
 | [Decision replies](../../packages/agent/decision_model_tests.blood) | 29 proposals and 19 possible reply shapes | 3 | 551 | 1 |
+| [History after acknowledgment](../../packages/agent/entry_model_tests.blood) | Eight sources, changed rows and clock samples across three read paths | 3 | 255 | 1 |
 | [Serial observations](../../packages/agent/observation_model_tests.blood) | Eight call states, five provider reports and 16 replies | 3 | 640 | 1 |
 | [Final task](../../packages/agent/held_model_tests.blood) | 14 paths and eleven final replies | 5 | 154 | 1 |
 | [Coordinator close](../../packages/agent/held_model_tests.blood) | 23 paths and eleven final replies | 5 | 253 | 1 |
@@ -109,6 +110,12 @@ Seven faulty variants hide invalid charges, reject a full frame or mask a pause 
 The [worker check](../../packages/agent/decision_conformance_tests.blood) covers recorded steps, subscriptions, immediate returns and rejections. For each of three possible decision times it considers buffered messages, scheduled signals, cursor changes and expired waits.
 
 Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.
+
+### History after acknowledgment
+
+The [page check](../../packages/agent/entry_conformance_tests.blood) reads the acknowledged step directly, after renewal or after access is restored. A short page may end before the expected row. Twelve negative controls change a step, clock sample, operation or result.
+
+The [loopback test](../../integration/agent/page.blood) changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.
 
 ### Serial observations
 
