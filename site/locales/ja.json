@@ -3959,5 +3959,5 @@
   "Remote deadlines": "リモートの期限",
   "Five wait types with independent worker and host clocks": "ワーカーとホストの時計を独立させた 5 種類の待機",
   "The [0]worker check[/0] compares request selection and reply acceptance for a timer, an inbox wait, two kinds of retry and a deferred provider call. It checks one reply against the previous state. It assumes the host reports its actual clock.": "[0]ワーカーの検証[/0]では、タイマー、受信待ち、2 種類の再試行、延期したプロバイダー呼び出しについて、要求の選択と応答の受理を比較します。1 件の応答を直前の状態と照合します。ホストが自身の時計の実際の時刻を報告することが前提です。",
-  "Five faulty variants substitute worker time, ignore a pause, clamp an invalid date, invent a deadline or grant a send without permission. Each must produce a specific counterexample.": "5 種類の誤実装では、ワーカー時刻の代用、一時停止の無視、不正な日付の上限への丸め、存在しない期限の追加、権限のない送信の許可をそれぞれ行います。すべてで指定の反例が見つかる必要があります。"
+  "Waking a timer or an inbox wait must leave the run ready with exactly one more step. Seven counterexamples cover clock substitution, an ignored pause, a clamped date, an invented deadline, a send without permission, a missing entry and an unexpected cancellation.": "タイマーや受信待ちからの再開時には、ステップがちょうど 1 つ増え、実行が準備完了状態になる必要があります。7 つの反例で、時計の取り違え、一時停止の無視、日付の上限への丸め、存在しない期限の追加、無許可の送信、記録の欠落、予期しないキャンセルを検証します。"
 }

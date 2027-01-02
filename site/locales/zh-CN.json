@@ -3959,5 +3959,5 @@
   "Remote deadlines": "远程截止时间",
   "Five wait types with independent worker and host clocks": "五种等待类型，工作进程和主机各自使用独立的时钟",
   "The [0]worker check[/0] compares request selection and reply acceptance for a timer, an inbox wait, two kinds of retry and a deferred provider call. It checks one reply against the previous state. It assumes the host reports its actual clock.": "[0]工作进程检查[/0]针对定时器、收件箱等待、两种重试和延期的提供方调用，比较请求的选择和回复的接受条件。检查将一条回复与先前的状态进行对照，并假设主机如实报告其时钟。",
-  "Five faulty variants substitute worker time, ignore a pause, clamp an invalid date, invent a deadline or grant a send without permission. Each must produce a specific counterexample.": "五种错误变体分别使用工作进程时间代替主机时间、忽略暂停、将无效日期限制在上限、虚构截止时间或在没有权限时允许发送。每种变体都必须产生特定的反例。"
+  "Waking a timer or an inbox wait must leave the run ready with exactly one more step. Seven counterexamples cover clock substitution, an ignored pause, a clamped date, an invented deadline, a send without permission, a missing entry and an unexpected cancellation.": "定时器或收件箱等待被唤醒后，运行必须回到就绪状态，且恰好增加一个步骤。七个反例分别检查时钟替换、忽略暂停、将日期限制在上限、虚构截止时间、未经授权发送、遗漏记录和意外取消。"
 }
