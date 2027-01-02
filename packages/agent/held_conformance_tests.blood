@@ -24,14 +24,22 @@ impl verify.Sut<Publication, ClosingCase> for ClosingProbe {
     }
 }
 
+// A task by itself allows two interludes. A coordinator also permits
+// refresh after every decision and external cancellation after a return.
+priv fn closing_cases(path: Drain) -> u64 {
+    let paths: u64 = if path == .Task { 14 } else { 23 }
+    paths * 11
+}
+
 priv fn verify_closing(domain: ClosingDomain, substitute: Option<PublishedEnd> = .None)
     -> verify.Proof<ClosingCase> needs { std.test.Asserts } {
     let spec = verify.spec<ClosingDomain, Publication, ClosingCase>(domain)
     let graph = spec.try_explore(.{ name: "delayed results" })
     graph.verdict.assert_proved()
     assert graph.space.is_exhausted()
-    if domain is .Full {
-        assert graph.verdict is .Proved { stats: .Graph { states: 5, edges: 324, depth: 1, .. } }
+    if domain is .Path(path) {
+        let assert .Proved { stats: .Graph { states: 5, edges, depth: 1, .. } } = graph.verdict
+        assert edges == closing_cases(path)
     } else {
         assert graph.verdict is .Proved { stats: .Graph { states: 2, edges: 1, depth: 1, .. } }
     }
@@ -39,10 +47,23 @@ priv fn verify_closing(domain: ClosingDomain, substitute: Option<PublishedEnd> =
     spec.try_conform(graph.space, mut probe, .{ name: "publish after drain" })
 }
 
-test "delayed results survive renewal, refresh, control cancellation and mixed ownership" {
-    let proof = verify_closing(.Full)
+priv fn verify_publication(path: Drain) needs { std.test.Asserts } {
+    let proof = verify_closing(.Path(path))
     proof.assert_proved()
-    assert proof is .Proved { stats: .Graph { states: 5, edges: 324, .. } }
+    let assert .Proved { stats: .Graph { states: 5, edges, .. } } = proof
+    assert edges == closing_cases(path)
+}
+
+test "delayed results survive the final task with or without renewal" {
+    verify_publication(.Task)
+}
+
+test "delayed results survive coordinator close, renewal, refresh and control cancellation" {
+    verify_publication(.Coordinator)
+}
+
+test "delayed results survive a task followed by coordinator close on the same lease" {
+    verify_publication(.Both)
 }
 
 priv fn closing_witness(item: ClosingCase, substitute: PublishedEnd) needs { std.test.Asserts } {
@@ -61,4 +82,8 @@ test "delayed result checks distinguish wrong output, refusal, cancellation, sta
     closing_witness(.{ path: .Task, decision: .Value, reply: .Waiting }, .Value)
     closing_witness(.{ path: .Both, decision: .Value, reply: .Stale }, .Value)
     closing_witness(.{ path: .Coordinator, decision: .Null, reply: .Lost }, .Null)
+    closing_witness(.{ path: .Task, decision: .CancelConfirmed, reply: .Reject }, .Cancel)
+    closing_witness(.{ path: .Coordinator, decision: .CancelAbsent, reply: .Exhausted }, .Cancel)
+    closing_witness(.{ path: .Both, decision: .Exhausted, reply: .WrongCause, interlude: .Refresh }, .Exhausted)
+    closing_witness(.{ path: .Task, decision: .Exhausted, reply: .Cancel, interlude: .Renew }, .Exhausted)
 }

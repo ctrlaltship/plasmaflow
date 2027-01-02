@@ -29,6 +29,11 @@ priv fn serial_report(item: SerialCase) -> plasmaflow.tasks.Action {
     .Observe { identity, outcome }
 }
 
+priv fn closed_absence(altered: bool) -> plasmaflow.definition.Failure {
+    let reason = if altered { "busy" } else { "fenced absence" }
+    .{ ordinal: 0, address: "s5:scale@0/", cause: .{ disposition: .Exhausted, reason } }
+}
+
 priv fn serial_state(item: SerialCase) -> plasmaflow.tasks.State {
     let state = visible_state(.Unchanged)
     state.view.paused = item.mode is .Paused | .PausedDelayed
@@ -45,12 +50,7 @@ priv fn serial_state(item: SerialCase) -> plasmaflow.tasks.State {
         },
         .Failed | .Exhausted | .AlteredCause => {
             state.view.status = .Failed
-            if item.reply != .Failed {
-                let reason = if item.reply == .Exhausted { "fenced absence" } else { "busy" }
-                state.view.failure = .Some(.{
-                    ordinal: 0, address: "s5:scale@0/", cause: .{ disposition: .Exhausted, reason },
-                })
-            }
+            if item.reply != .Failed { state.view.failure = .Some(closed_absence(item.reply == .AlteredCause)) }
         },
         .Grant | .Withheld => {
             let next = serial_work(item.mode)

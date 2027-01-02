@@ -4,10 +4,10 @@ namespace plasmaflow.agent
 priv enum Drain { Task, Coordinator, Both }
 
 @derive(Copy, Eq, Show, std.Variants)
-priv enum SubmittedEnd { Value, Null, Reject, Fail }
+priv enum SubmittedEnd { Value, Null, Reject, Fail, Exhausted, CancelConfirmed, CancelAbsent }
 
 @derive(Copy, Eq, Show, std.Variants)
-priv enum PublishedEnd { Value, Other, Null, Reject, Fail, Cancel, Waiting, Lost, Stale }
+priv enum PublishedEnd { Value, Other, Null, Reject, Fail, Cancel, Exhausted, WrongCause, Waiting, Lost, Stale }
 
 @derive(Copy, Eq, Show, std.Variants)
 priv enum Interlude { Direct, Renew, Refresh, Cancel }
@@ -25,12 +25,17 @@ priv fn closing_task() -> plasmaflow.activation.Identity {
 }
 
 priv fn before_close(item: ClosingCase) -> plasmaflow.tasks.State {
-    let state = ready()
+    let state = match item.decision {
+        .Exhausted => serial_before(.Last),
+        .CancelConfirmed | .CancelAbsent => serial_before(.Cancelling),
+        _ => ready(),
+    }
     if item.decision == .Fail { state.view.steps = 1 }
     if item.path != .Task { state.coordination = .Some(.Active) }
     if item.path != .Coordinator {
         state.group = .Some(.{
-            active: 1, claims: [.{ id: 1, execution: 4, cancelling: false }], drive: false, offer: .None,
+            active: 1, claims: [.{ id: 1, execution: 4, cancelling: state.view.status == .Cancelling }],
+            drive: false, offer: .None,
         })
     }
     move state
@@ -42,12 +47,17 @@ priv fn closing_action(decision: SubmittedEnd) -> plasmaflow.tasks.Action {
         .Null => .Propose(.Complete),
         .Reject => .Propose(.Reject(.InvalidExit)),
         .Fail => .Propose(.Fail(negative(.Final))),
+        .CancelConfirmed => action(.Confirmed),
+        .CancelAbsent => action(.Absent),
+        .Exhausted => .Observe { identity: serial_work(.Last).identity, outcome: .FencedAbsent },
     }
 }
 
 priv fn held_state(item: ClosingCase, drained: bool, intervened: bool) -> plasmaflow.tasks.State {
     let state = before_close(item)
-    let stopping = item.decision is .Reject | .Fail || (intervened && item.interlude == .Cancel)
+    state.pending = .None
+    if item.decision == .CancelConfirmed { state.view.steps += 1 }
+    let stopping = !(item.decision is .Value | .Null) || (intervened && item.interlude == .Cancel)
     state.view.status = if stopping { .Cancelling } else { .Waiting }
     if drained {
         state.group = .None
@@ -63,7 +73,7 @@ priv fn held_state(item: ClosingCase, drained: bool, intervened: bool) -> plasma
 
 priv fn published_state(item: ClosingCase) -> plasmaflow.tasks.State fails { plasmaflow.api.Error } {
     let state = ready()
-    if item.decision == .Fail { state.view.steps = 1 }
+    if item.decision is .Fail | .CancelConfirmed { state.view.steps = 1 }
     state.lease = .None
     match item.reply {
         .Value | .Other | .Null | .Stale => {
@@ -74,6 +84,10 @@ priv fn published_state(item: ClosingCase) -> plasmaflow.tasks.State fails { pla
         .Reject | .Fail => {
             state.view.status = .Failed
             if item.reply == .Fail { state.view.failure = .Some(negative(.Final)) }
+        },
+        .Exhausted | .WrongCause => {
+            state.view.status = .Failed
+            state.view.failure = .Some(closed_absence(item.reply == .WrongCause))
         },
         .Cancel => { state.view.status = .Cancelled },
         .Waiting => {

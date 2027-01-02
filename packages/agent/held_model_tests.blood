@@ -10,6 +10,8 @@ priv fn promised(item: ClosingCase) -> PublishedEnd {
         .Null => .Null,
         .Reject => .Reject,
         .Fail => .Fail,
+        .Exhausted => .Exhausted,
+        .CancelConfirmed | .CancelAbsent => .Cancel,
     }
 }
 
@@ -22,7 +24,7 @@ priv fn available_interlude(path: Drain, decision: SubmittedEnd, action: Interlu
 }
 
 @derive(Copy)
-priv enum ClosingDomain { Full, Witness(ClosingCase) }
+priv enum ClosingDomain { Path(Drain), Witness(ClosingCase) }
 
 impl verify.Named<ClosingCase> for ClosingDomain {
     fn action_name(_model: Self, item: ClosingCase) -> str { "$item" }
@@ -33,13 +35,14 @@ impl verify.Model<Publication, ClosingCase> for ClosingDomain {
 
     fn actions(domain: Self, state: Publication, mut out: Vec<ClosingCase>) {
         if state != .Open { return }
-        if domain is .Witness(item) { out.push(item); return }
-        for path in Drain.values() {
-            for decision in SubmittedEnd.values() {
-                for interlude in Interlude.values() {
-                    if !available_interlude(path, decision, interlude) { continue }
-                    for reply in PublishedEnd.values() { out.push(.{ path, decision, reply, interlude }) }
-                }
+        let path = match domain {
+            .Witness(item) => { out.push(item); return },
+            .Path(route) => route,
+        }
+        for decision in SubmittedEnd.values() {
+            for interlude in Interlude.values() {
+                if !available_interlude(path, decision, interlude) { continue }
+                for reply in PublishedEnd.values() { out.push(.{ path, decision, reply, interlude }) }
             }
         }
     }
