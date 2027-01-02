@@ -1,0 +1,124 @@
+namespace plasmaflow.proofs.completion
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Path {
+    Call, Failure, Timer, Delay, Signal, Inbox, Group, Lock,
+    Clock, Elapsed, Immediate, Record, Publish, Buffered, Start,
+}
+
+priv const RUN: u64 = 74
+priv const PROGRAM: u64 = 75
+priv const NOW: u64 = 8
+
+priv fn lookup() -> plasmaflow.definition.Operation {
+    .{ name: "lookup", input: "17", recovery: .Reconcile }
+}
+
+priv fn message() -> plasmaflow.inbox.Delivery {
+    .{ id: "approved", channel: "vote", payload: "true" }
+}
+
+priv fn failure() -> plasmaflow.definition.Cause { .{ disposition: .Final, reason: "refused" } }
+
+priv fn action(path: Path) -> plasmaflow.definition.Action {
+    match path {
+        .Call | .Failure => .Call(lookup()),
+        .Timer | .Elapsed => .SleepUntil(NOW),
+        .Delay => .Sleep(.Milliseconds(NOW)),
+        .Immediate => .Sleep(.Milliseconds(0)),
+        .Record => .Record("42"),
+        .Publish => .Publish(.Explain { scope: "order", text: "ready" }),
+        .Signal => .Signal("vote"),
+        .Inbox | .Buffered => .Inbox(.Signal(.{ channel: "vote" })),
+        .Group => .Parallel(std.json.encode(plasmaflow.parallel.Instruction.Each {
+            width: 1, items: [.{ key: "left", operation: lookup() }],
+        })),
+        .Lock => .Coordinate(std.json.encode(plasmaflow.interrun.Request.Acquire(.{ name: "write", expires_ms: 99 }))),
+        .Start => .Parallel(std.json.encode(plasmaflow.parallel.Instruction.Start(lookup()))),
+        .Clock => .Now,
+    }
+}
+
+priv fn step(path: Path) -> plasmaflow.definition.Step {
+    .{ name: "work", scope: "g3:doc@0/", occurrence: 7, depth: 1, action: action(path) }
+}
+
+priv fn held() -> str {
+    std.json.encode(plasmaflow.interrun.Answer.Held(.{ ticket: 1, epoch: 0 }))
+}
+
+/// The expected row is independent of the installed engine history.
+priv fn expected(path: Path) -> plasmaflow.definition.Reply {
+    match path {
+        .Call => .Value("42"),
+        .Failure => .Failed(.{ ordinal: 0, address: "g3:doc@0/s4:work@7/", cause: failure() }),
+        .Timer | .Elapsed | .Delay | .Immediate => .Elapsed,
+        .Record | .Publish => .Value("null"),
+        .Signal => .Value("true"),
+        .Inbox | .Buffered => .Value(std.json.encode(plasmaflow.inbox.Reply.Signal(message()))),
+        .Group => .Value(std.json.encode(plasmaflow.parallel.Answer.Batch([.{ ordinal: 1, outcome: .Value("42") }]))),
+        .Lock => .Value(held()),
+        .Clock => .Value("8"),
+        .Start => .Value(std.json.encode(plasmaflow.parallel.Answer.Started(1))),
+    }
+}
+
+priv fn delivery() -> plasmaflow.engine.Event { .Control(.Inbox(.Signal(message()))) }
+
+priv fn completion(path: Path, fault: Fault) -> plasmaflow.engine.Event {
+    match path {
+        .Call | .Failure => {
+            let value = if fault == .SubstituteReply { "43" } else { "42" }
+            let outcome: plasmaflow.activation.Outcome = if path == .Call { .Confirmed(value) } else { .Failed(failure()) }
+            .Observe { identity: .{ run: RUN, step: 0, attempt: 1, execution: 2 }, outcome }
+        },
+        .Timer | .Delay => .Wake,
+        .Signal => .Control(.Signal { channel: "vote", payload: "true" }),
+        .Inbox => delivery(),
+        .Group => .Parallel(.Drive),
+        .Lock => .Coordinated(held()),
+        .Clock | .Elapsed | .Immediate | .Record | .Publish | .Buffered | .Start => .Propose(.Request(step(path))),
+    }
+}
+
+// Encode the immutable fixture once. Each probe receives a new linear
+// run. No event, acknowledgement or history is shared between runs.
+priv struct Fixture {
+    priv path: Path,
+    priv request: plasmaflow.definition.Step,
+    priv event: plasmaflow.engine.Event,
+    priv result: plasmaflow.definition.Reply,
+}
+
+priv fn fixture(path: Path, fault: Fault) -> Fixture {
+    .{ path, request: step(path), event: completion(path, fault), result: expected(path) }
+}
+
+priv fn restore_event(mut run: plasmaflow.engine.Run, at: u64, move event: plasmaflow.engine.Event)
+    fails { verify.Refused } {
+    let candidate = run.prepare(run.fence(), at, move event) catch { _ => fail verify.Refused {} }
+    let target = candidate.target()
+    run.restore(move candidate, target) catch { _ => fail verify.Refused {} }
+}
+
+/// Stop immediately before the single decision that appends the first row.
+priv fn begin(sample: Fixture, fault: Fault) -> plasmaflow.engine.Run fails { verify.Refused } {
+    let run = plasmaflow.engine.Run.admitted(RUN, PROGRAM, .{})
+    errdefer run.close()
+    match sample.path {
+        .Clock | .Elapsed | .Immediate | .Record | .Publish | .Start => (),
+        .Buffered => restore_event(mut run, 0, delivery())?,
+        _ => {
+            let request = sample.request.clone()
+            if fault == .SubstituteRequest { request.occurrence += 1 }
+            restore_event(mut run, 0, .Propose(.Request(move request)))?
+        },
+    }
+    if sample.path == .Group {
+        restore_event(mut run, 0, .Parallel(.Claim(2)))?
+        let finish = plasmaflow.engine.Event.Parallel(.Finish { id: 2, execution: 3, outcome: .Value("42") })
+        restore_event(mut run, 0, move finish)?
+    }
+    if run.completed_steps() != 0 { fail verify.Refused {} }
+    move run
+}

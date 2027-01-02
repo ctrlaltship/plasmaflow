@@ -1,0 +1,55 @@
+namespace plasmaflow.proofs.completion
+
+// A candidate is prepared before the receipt arrives. A pause and
+// resume or a transfer may each overtake it once, in either order.
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv resumed: bool = false,
+    priv transferred: bool = false,
+    priv recorded: bool = false,
+}
+
+@derive(Copy, Eq, std.Name, std.Variants)
+priv enum Input {
+    Fresh, Restore, Duplicate, Refused, Unknown, Reused, WrongFresh, WrongRestore, Pause, Transfer,
+}
+
+priv fn included(state: State, input: Input) -> bool {
+    match input {
+        .Pause => !state.recorded && !state.resumed,
+        .Transfer => !state.recorded && !state.transferred,
+        _ => true,
+    }
+}
+
+priv fn authorized(state: State, input: Input) -> bool {
+    !state.recorded && (input == .Fresh || input == .Restore)
+}
+
+@derive(Copy)
+priv struct Commit {}
+
+impl verify.Named<Input> for Commit {
+    fn action_name(_model: Self, input: Input) -> str { input.name().clone() }
+}
+
+impl verify.Model<State, Input> for Commit {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_model: Self, state: State, mut out: Vec<Input>) {
+        for input in Input.values() {
+            if included(state, input) { out.push(input) }
+        }
+    }
+
+    fn step(_model: Self, state: State, input: Input) -> Option<State> {
+        if !included(state, input) { return .None }
+        .Some(.{
+            resumed: state.resumed || input == .Pause,
+            transferred: state.transferred || input == .Transfer,
+            recorded: state.recorded || authorized(state, input),
+        })
+    }
+
+    fn check(_model: Self, _state: State, mut _broken: Vec<verify.FailureId>) {}
+}

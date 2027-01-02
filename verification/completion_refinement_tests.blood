@@ -1,0 +1,132 @@
+namespace plasmaflow.proofs.completion
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Fault { None, TrustDuplicate, Rebase, SubstituteRequest, SubstituteReply, SubstituteRetry }
+
+@derive(Eq)
+priv struct Saved {
+    priv controls: Vec<Input> = [],
+    priv state: State = .{},
+}
+
+priv struct Machine {
+    priv sample: Fixture,
+    priv fault: Fault,
+    priv saved: Saved = .{},
+    priv accepted: bool = false,
+    priv exact: bool = false,
+}
+
+priv fn interrupt(mut run: plasmaflow.engine.Run, input: Input) fails { verify.Refused } {
+    match input {
+        .Pause => {
+            restore_event(mut run, NOW, .Control(.Pause))?
+            restore_event(mut run, NOW, .Control(.Resume))?
+        },
+        .Transfer => restore_event(mut run, NOW, .Handoff)?,
+        _ => fail verify.Refused {},
+    }
+}
+
+priv fn receipt(input: Input, target: plasmaflow.types.Fence, fault: Fault) -> plasmaflow.store.Commit {
+    match input {
+        .Duplicate => if fault == .TrustDuplicate { .Fresh(target) } else { .Duplicate(target) },
+        .Refused => .Refused(.StaleRevision),
+        .Unknown => .UnknownRun,
+        .Reused => .KeyReuse,
+        .WrongFresh => .Fresh(.{ epoch: target.epoch + 1, ..target }),
+        _ => .Fresh(target),
+    }
+}
+
+priv fn receive(mut run: plasmaflow.engine.Run, move candidate: plasmaflow.engine.Update, input: Input, fault: Fault)
+    -> bool fails { verify.Refused } {
+    let target = candidate.target()
+    if input is .Restore | .WrongRestore {
+        if input == .WrongRestore { target.revision += 1 }
+        run.restore(move candidate, target) catch {
+            plasmaflow.engine.Error.InvalidCommit => return false,
+            _ => fail verify.Refused {},
+        }
+        return true
+    }
+    let permit = run.accept(move candidate, receipt(input, target, fault)) catch {
+        plasmaflow.engine.Error.InvalidCommit => return false,
+        _ => fail verify.Refused {},
+    }
+    if move permit is .Some(work) {
+        let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+        fail verify.Refused {}
+    }
+    true
+}
+
+priv fn inspect(run: plasmaflow.engine.Run, start: u64) -> State fails { verify.Refused } {
+    let fence = run.fence()
+    if run.paused() || run.completed_steps() > 1 || fence.run != RUN || fence.program != PROGRAM || fence.epoch > 1 {
+        fail verify.Refused {}
+    }
+    let minimum = start + fence.epoch + run.completed_steps()
+    if fence.revision != minimum && fence.revision != minimum + 2 { fail verify.Refused {} }
+    State { resumed: fence.revision > minimum, transferred: fence.epoch == 1, recorded: run.completed_steps() == 1 }
+}
+
+priv fn exact_row(run: plasmaflow.engine.Run, sample: Fixture) -> bool {
+    let .Some(row) = run.history().at(0) else { return run.completed_steps() == 0 }
+    row.step == sample.request && row.result == sample.result && run.status() == .Ready && run.wake_at() == .Some(0)
+}
+
+/// Retry on the very same run after a refusal. A fresh rebuild here
+/// would mask a candidate that had consumed or damaged its request.
+priv fn can_finish(mut run: plasmaflow.engine.Run, sample: Fixture, fault: Fault) -> bool fails { verify.Refused } {
+    if run.completed_steps() == 0 {
+        let retry = if fault == .SubstituteRetry { completion(sample.path, .SubstituteReply) }
+            else { sample.event.clone() }
+        restore_event(mut run, NOW, move retry)?
+    }
+    run.completed_steps() == 1 && exact_row(run, sample)
+}
+
+priv fn candidate(run: plasmaflow.engine.Run, sample: Fixture)
+    -> plasmaflow.engine.Update fails { verify.Refused } {
+    let update = run.prepare(run.fence(), NOW, sample.event.clone()) catch { _ => fail verify.Refused {} }
+    if update.wake_at() != .Some(0) { fail verify.Refused {} }
+    move update
+}
+
+impl verify.Snapshot<Saved> for Machine {
+    fn save(sut: Self) -> Saved { sut.saved.clone() }
+    fn restore(mut sut: Self, move saved: Saved) {
+        sut.saved = move saved
+        sut.accepted = false
+        sut.exact = false
+    }
+}
+
+impl verify.Sut<State, Input> for Machine {
+    fn reset(mut sut: Self) { verify.Snapshot.restore(mut sut, Saved {}) }
+
+    fn apply(mut sut: Self, input: Input) fails { verify.Refused } {
+        if !included(sut.saved.state, input) { fail verify.Refused {} }
+        let run = begin(sut.sample, sut.fault)?
+        defer run.close()
+        let start = run.fence().revision
+        for control in sut.saved.controls { interrupt(mut run, control)? }
+
+        // Recreate the competing candidate at its original fence. Even
+        // a fresh receipt for that fence must fail after a winning install.
+        let staged = candidate(run, sut.sample)?
+        if sut.saved.state.recorded { restore_event(mut run, NOW, sut.sample.event.clone())? }
+        if inspect(run, start)? != sut.saved.state || !exact_row(run, sut.sample) { fail verify.Refused {} }
+        if input is .Pause | .Transfer {
+            interrupt(mut run, input)?
+            sut.saved.controls.push(input)
+            if sut.fault == .Rebase { staged = candidate(run, sut.sample)? }
+        }
+        sut.accepted = receive(mut run, move staged, input, sut.fault)?
+        sut.saved.state = inspect(run, start)?
+        sut.exact = can_finish(mut run, sut.sample, sut.fault)?
+    }
+
+    fn observe(sut: Self) -> State { sut.saved.state }
+}

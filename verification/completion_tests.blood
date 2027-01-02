@@ -1,0 +1,47 @@
+namespace plasmaflow.proofs.completion
+
+priv fn receipt_graph() -> verify.Space<State, Input, verify.Exact<Commit, State>> needs { std.test.Asserts } {
+    let spec = verify.spec<Commit, State, Input>(Commit {})
+    let found = spec.try_explore(.{ name: "history receipts" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 8, edges: 68, depth: 4, .. } }
+    move found.space
+}
+
+priv fn verify_receipts(graph: verify.Space<State, Input, verify.Exact<Commit, State>>,
+    path: Path, fault: Fault) -> verify.Proof<Input> {
+    let spec = verify.spec<Commit, State, Input>(Commit {})
+    let probe = Machine { sample: fixture(path, fault), fault }
+    spec.try_refine_out(
+        graph, mut probe, .{ name: "completion $path" },
+        { state => state },
+        { state, input, sut => sut.exact && sut.accepted == authorized(state, input) },
+    )
+}
+
+test "each receipt installs the exact original step and reply at most once" {
+    let graph = receipt_graph()
+    let paths = Path.values()
+    assert paths.len() == 15
+    for path in paths {
+        let proof = verify_receipts(graph, path, .None)
+        proof.assert_proved()
+        assert proof is .Proved { stats: .Graph { states: 10, edges: 84, depth: 3, .. } }
+    }
+}
+
+test "receipt refinement detects rebasing, duplicate commits and substituted requests or replies" {
+    let graph = receipt_graph()
+    for fault in Fault.values() {
+        let (input, reason) = match fault {
+            .None => continue,
+            .Rebase => (Input.Pause, verify.FailureKind.ConformDrift),
+            .SubstituteRetry => (Input.Duplicate, verify.FailureKind.ConformOutput),
+            .TrustDuplicate => (Input.Duplicate, verify.FailureKind.ConformDrift),
+            .SubstituteReply | .SubstituteRequest => (Input.Fresh, verify.FailureKind.ConformOutput),
+        }
+        let proof = verify_receipts(graph, .Call, fault)
+        verify.breaks("$fault", proof, op: .Some(input.name().clone()), kind: .Some(reason)).assert_caught()
+    }
+}
