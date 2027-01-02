@@ -15,8 +15,8 @@ priv fn require(condition: bool, rule: str) fails { Failure } {
 
 priv fn handle(run: u64) -> plasmaflow.api.Handle { .{ run, program: PROGRAM } }
 
-priv fn config() -> plasmaflow.agent.Config {
-    .{ worker: WORKER, program: PROGRAM, workflow: "calculate", version: "v1", page_size: 1 }
+priv fn config(worker: u64 = WORKER) -> plasmaflow.agent.Config {
+    .{ worker, program: PROGRAM, workflow: "calculate", version: "v1", page_size: 1 }
 }
 
 priv fn launch(run: u64) needs { plasmaflow.api.Gateway } fails { plasmaflow.api.Error } {
@@ -46,6 +46,7 @@ pub fn main() fails { plasmaflow.api.Error, std.sys.IoError, Failure } {
 priv fn run_contract()
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { plasmaflow.api.Error, std.sys.IoError, Failure } {
+    check_timers()?
     let clock = std.sync.Mutex.new(START_MS)
     defer { let _ = std.sync.Mutex.into_inner(move clock) }
     provide { plasmaflow.memory.Journal, Time(clock),
