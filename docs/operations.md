@@ -95,6 +95,10 @@ A provider may report `.Failed(cause)` only after it has a definitive answer for
 
 The lower of the workflow and operation attempt limits applies. The initial call counts. For an explicit policy, a definitive retryable observation records the due time using the observation clock and capped exponential backoff. The scheduler grants a new execution only after committing a due wake. A missing policy retains immediate retries. Pausing postpones dispatch, and cancellation withdraws a parked retry. A late definitive result during cancellation can be retained without changing the cancelled outcome. A deadline outside the signed storage clock range is refused before a journal append.
 
+`Session.active_attempt()` and `Run.active_attempt()` return a copy of the identity, cancellation state and retry limit for a serial call. A deferral keeps the attempt active. If no call is active, both return `.None`. The copy owns no input and needs no cleanup.
+
+`immediate_retry(identity, outcome)` predicts whether this observation can start another attempt in the same commit. It returns `false` for stale, deferred or conflicting evidence. Only a fresh permit from the commit authorizes a send.
+
 The checked finite profile and nested group descriptors exclude per-call settlement and retry policies. Group tasks use their own outcome and join rules.
 
 `retry_at(now_ms, attempt, limit, backoff)` computes the next absolute deadline after an authorized retry. The first retry uses the initial interval. Growth saturates before multiplication can overflow. Exhaustion returns `.None` and invalid or overflowing deadlines fail. This helper supplies timing only. The engine owns evidence, budget admission and the next attempt.
