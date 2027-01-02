@@ -114,6 +114,20 @@ blood bench packages/durable -k retry_preflight_ --frozen --samples 21 --warmup-
 
 The [measurements](results/retry.json) cover one eligible replacement before a commit. In a separate CPU test, each process checked the same request 262,144 times. Median CPU time fell from 232.6 to 4.0 ms. Both CPU and elapsed time fell in all 30 process pairs.
 
+### Confirming a parallel task
+
+The [engine](../packages/engine/groups.blood) checks the claim and reads the task’s cancellation state before accepting evidence. It can do both without copying the original argument. With a 64 KiB argument, heap use fell from 65,912 to 368 bytes per confirmation. The engine still validates the JSON reply.
+
+```sh
+blood bench packages/engine -k task_confirmation_ --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
+```
+
+| Input | Median (ns) | p95 (ns) | Heap allocations |
+| :--- | ---: | ---: | ---: |
+| 64 KiB | 1,249.98 → 312.46 | 6,302.83 → 1,487.76 | 3 → 2 |
+
+The [measurements](results/task-reply.json) cover preparation of a Boolean result before the journal write. In a separate CPU test, each process prepared 65,536 results. Median CPU time fell from 90.4 to 25.9 ms. Both CPU and elapsed time fell in all 30 process pairs.
+
 ## Acknowledged journal writes
 
 Each [storage run](../integration/conformance/measure.blood) first passes the [live contract](storage.md#run-the-contracts). It uses an open connection, a fresh run ID, ten warm-up commits and 100 measured commits in sequence. Timing begins immediately before `commit` and ends when the transaction returns. Each call must acknowledge a fresh event. The client sorts elapsed times and reports nearest-rank percentiles. Connection setup, schema creation and fixture checks are outside the timed interval.
