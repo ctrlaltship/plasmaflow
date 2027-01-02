@@ -1,0 +1,88 @@
+namespace plasmaflow.agent
+
+priv fn timer_action(input: TimerInput) -> plasmaflow.tasks.Action {
+    let action: plasmaflow.definition.Action = match input {
+        .Absolute(at) => .SleepUntil(at),
+        .Millis(n) => .Sleep(.Milliseconds(n)),
+        .Second => .Sleep(.Seconds(1)),
+        .Minute => .Sleep(.Minutes(1)),
+        .Hour => .Sleep(.Hours(1)),
+        .Day => .Sleep(.Days(1)),
+    }
+    propose_time(move action)
+}
+
+priv fn timer_lease() -> Option<plasmaflow.leases.Lease> {
+    .Some(.{ worker: WORKER, expires_ms: TIMER_LIMIT })
+}
+
+priv layer TimerHost(message: TimerMessage): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Denied }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let .Act { expected, action } = call.method else { fail .Invalid }
+        let base = fence()
+        let reply = match message {
+            .Propose { input, deadline } => {
+                if action != timer_action(input) { fail .Invalid }
+                timer_reply(TIMER_END, deadline)
+            },
+            .Wake(now) => {
+                if action != .Wake { fail .Invalid }
+                base.revision += 1
+                timer_reply(now, .None)
+            },
+        }
+        if expected != base { fail .Invalid }
+        reply.state.view.fence.revision = base.revision + 1
+        reply.state.lease = timer_lease()
+        std.json.encode(plasmaflow.tasks.Response.Receipt(move reply))
+    }
+}
+
+priv fn exchange_timer(mut session: Session, input: TimerInput, message: TimerMessage)
+    -> TimerStage needs { plasmaflow.api.Clock, Halt } fails { verify.Refused } {
+    let before = session.state.view.fence
+    let action: plasmaflow.tasks.Action = if message is .Wake(_) { .Wake } else { timer_action(input) }
+    provide { TimerHost(message) } {
+        let permit = advance(mut session, move action) catch {
+            error => {
+                if session.usable || session.state.view.fence != before { fail verify.Refused {} }
+                if error == .Corrupt { return .Rejected }
+                if error == .Stale { return .Expired }
+                fail verify.Refused {}
+            },
+        }
+        if move permit is .Some(work) {
+            let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+            fail verify.Refused {}
+        }
+    }
+    let next = session.state.view
+    if !session.usable || next.fence.revision != before.revision + 1 { fail verify.Refused {} }
+    if next.status == .Ready && next.steps == 1 { return .Elapsed }
+    if next.status == .Sleeping && next.steps == 0 && next.deadline_ms is .Some(due) {
+        return .Asleep { input, due }
+    }
+    fail verify.Refused {}
+}
+
+// Reconstruct the proposal on the real worker before each wake. The second
+// RPC uses the same session and must name the first receipt's exact revision.
+priv fn timer_trace(state: TimerStage, event: TimerMessage) -> TimerStage fails { verify.Refused } {
+    provide { At(105), Running } {
+        let start = ready()
+        start.now_ms = TIMER_BEGIN
+        start.lease = timer_lease()
+        let session = owner(move start) catch { _ => fail verify.Refused {} }
+        defer session.close()
+        if state == .Ready && event is .Propose { input, .. } {
+            return exchange_timer(mut session, input, event)?
+        }
+        let .Asleep { input, due } = state else { fail verify.Refused {} }
+        if !(event is .Wake(_)) { fail verify.Refused {} }
+        let prior = TimerMessage.Propose { input, deadline: .Some(due) }
+        if exchange_timer(mut session, input, prior)? != state { fail verify.Refused {} }
+        exchange_timer(mut session, input, event)?
+    }
+}

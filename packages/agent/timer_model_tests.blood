@@ -1,0 +1,104 @@
+namespace plasmaflow.agent
+
+// Two host samples enclose exactly three possible scheduling instants.
+priv const TIMER_BEGIN: u64 = 100
+priv const TIMER_END: u64 = 102
+priv const TIMER_LIMIT: u64 = 9223372036854775807
+
+@derive(Copy, Eq, Hash, Show)
+priv enum TimerInput { Absolute(u64), Millis(u64), Second, Minute, Hour, Day }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum TimerStage {
+    Ready,
+    Asleep { input: TimerInput, due: u64 },
+    Elapsed,
+    Rejected,
+    Expired,
+}
+
+@derive(Copy, Eq, Show)
+priv enum TimerMessage {
+    Propose { input: TimerInput, deadline: Option<u64> },
+    Wake(u64),
+}
+
+priv fn duration_ms(input: TimerInput) -> u64 {
+    match input {
+        .Absolute(_) => 0,
+        .Millis(n) => n,
+        .Second => 1000,
+        .Minute => 60000,
+        .Hour => 3600000,
+        .Day => 86400000,
+    }
+}
+
+// Enumerate forward from each possible decision instead of inferring a
+// start time from the reported deadline as the receipt validator does.
+priv fn possible_timer(input: TimerInput, deadline: Option<u64>) -> TimerStage {
+    for tick in TIMER_BEGIN..=TIMER_END {
+        let delay = duration_ms(input)
+        if delay > TIMER_LIMIT - tick { continue }
+        let due = if input is .Absolute(date) { date } else { tick + delay }
+        if due > TIMER_LIMIT { continue }
+        if due <= tick && deadline.is_none() { return .Elapsed }
+        if due > tick && deadline == .Some(due) { return .Asleep { input, due } }
+    }
+    .Rejected
+}
+
+priv fn offers(input: TimerInput, mut out: Vec<TimerMessage>) {
+    out.push(.Propose { input, deadline: .None })
+    for due in [0u64, 99, 100, 101, 102, 103, 104, 105, TIMER_LIMIT, TIMER_LIMIT + 1] {
+        out.push(.Propose { input, deadline: .Some(due) })
+    }
+    if input is .Second | .Minute | .Hour | .Day {
+        for tick in 99u64..=103 {
+            out.push(.Propose { input, deadline: .Some(duration_ms(input) + tick) })
+        }
+    }
+}
+
+@derive(Copy)
+priv struct TimerContract {}
+
+impl verify.Named<TimerMessage> for TimerContract {
+    fn action_name(_model: Self, message: TimerMessage) -> str { "$message" }
+}
+
+impl verify.Model<TimerStage, TimerMessage> for TimerContract {
+    fn init(_model: Self, mut out: Vec<TimerStage>) { out.push(.Ready) }
+
+    fn actions(_model: Self, state: TimerStage, mut out: Vec<TimerMessage>) {
+        if state is .Asleep { due, .. } {
+            out.push(.Wake(TIMER_END))
+            if due > TIMER_END { out.push(.Wake(due)) }
+            if due > TIMER_END + 1 { out.push(.Wake(due - 1)) }
+            if due >= TIMER_END && due < TIMER_LIMIT { out.push(.Wake(due + 1)) }
+            return
+        }
+        if state != .Ready { return }
+        for date in [99u64, 100, 101, 102, 103, TIMER_LIMIT, TIMER_LIMIT + 1] {
+            offers(.Absolute(date), mut out)
+        }
+        for ms in [0u64, 1, 2, TIMER_LIMIT - TIMER_BEGIN, TIMER_LIMIT, std.u64.MAX] {
+            offers(.Millis(ms), mut out)
+        }
+        for unit in [TimerInput.Second, .Minute, .Hour, .Day] { offers(unit, mut out) }
+    }
+
+    fn step(_model: Self, state: TimerStage, message: TimerMessage) -> Option<TimerStage> {
+        if state == .Ready && message is .Propose { input, deadline } {
+            return .Some(possible_timer(input, deadline))
+        }
+        if state is .Asleep { due, .. } && message is .Wake(now) {
+            if now < due { return .Some(.Rejected) }
+            if now == TIMER_LIMIT { return .Some(.Expired) }
+            return .Some(.Elapsed)
+        }
+        .None
+    }
+
+    fn check(_model: Self, _state: TimerStage, mut _bad: Vec<verify.FailureId>) {}
+}

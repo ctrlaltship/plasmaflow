@@ -1,0 +1,77 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq)
+priv enum TimerFault { None, Earlier, IgnoreFuture, IgnoreDelay, WrongUnit, PrematureWake }
+
+priv fn faulty_input(input: TimerInput, fault: TimerFault) -> TimerInput {
+    match input {
+        .Absolute(at) if fault == .Earlier && at > 0 => .Absolute(at - 1),
+        .Absolute(at) if fault == .IgnoreFuture && at > TIMER_END => .Absolute(TIMER_END),
+        .Millis(_) if fault == .IgnoreDelay => .Millis(0),
+        .Second if fault == .WrongUnit => .Millis(1),
+        _ => input,
+    }
+}
+
+priv fn delivered(stage: TimerStage, event: TimerMessage, fault: TimerFault) -> TimerMessage {
+    if event is .Propose { input, deadline } { return .Propose { input: faulty_input(input, fault), deadline } }
+    if stage is .Asleep { due, .. } && event is .Wake(now) && fault == .PrematureWake && now < due {
+        return .Wake(due)
+    }
+    event
+}
+
+@derive(Copy)
+priv struct TimerWorker {
+    priv stage: TimerStage = .Ready,
+    priv fault: TimerFault,
+}
+
+impl verify.Sut<TimerStage, TimerMessage> for TimerWorker {
+    fn reset(mut worker: Self) { worker.stage = .Ready }
+    fn observe(worker: Self) -> TimerStage { worker.stage }
+
+    fn apply(mut worker: Self, event: TimerMessage) fails { verify.Refused } {
+        let message = delivered(worker.stage, event, worker.fault)
+        worker.stage = timer_trace(worker.stage, message)?
+    }
+}
+
+priv fn timer_graph() -> verify.Space<TimerStage, TimerMessage, verify.Exact<TimerContract, TimerStage>>
+    needs { std.test.Asserts } {
+    let spec = verify.spec<TimerContract, TimerStage, TimerMessage>(TimerContract {})
+    let found = spec.try_explore(.{ name: "timer proposals" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 27, edges: 282, depth: 2, .. } }
+    move found.space
+}
+
+priv fn verify_timer(graph: verify.Space<TimerStage, TimerMessage, verify.Exact<TimerContract, TimerStage>>,
+    fault: TimerFault) -> verify.Proof<TimerMessage> {
+    let spec = verify.spec<TimerContract, TimerStage, TimerMessage>(TimerContract {})
+    let worker = TimerWorker { fault }
+    spec.try_conform(graph, mut worker, .{ name: "timer receipts" })
+}
+
+test "timer proposals and subsequent wakes agree with all possible decision instants" {
+    let graph = timer_graph()
+    let proof = verify_timer(graph, .None)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 27, edges: 282, .. } }
+}
+
+priv fn detects_timer_fault(graph: verify.Space<TimerStage, TimerMessage, verify.Exact<TimerContract, TimerStage>>,
+    fault: TimerFault, message: TimerMessage) needs { std.test.Asserts } {
+    let proof = verify_timer(graph, fault)
+    verify.breaks("timer drift", proof, op: .Some("$message"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "timer proposals expose shifted dates, early completion, bad units and early wakes" {
+    let graph = timer_graph()
+    detects_timer_fault(graph, .Earlier, .Propose { input: .Absolute(101), deadline: .Some(101) })
+    detects_timer_fault(graph, .IgnoreFuture, .Propose { input: .Absolute(103), deadline: .None })
+    detects_timer_fault(graph, .IgnoreDelay, .Propose { input: .Millis(1), deadline: .None })
+    detects_timer_fault(graph, .WrongUnit, .Propose { input: .Second, deadline: .Some(101) })
+    detects_timer_fault(graph, .PrematureWake, .Wake(TIMER_END))
+}
