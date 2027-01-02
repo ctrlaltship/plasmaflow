@@ -2,8 +2,12 @@ namespace plasmaflow.agent
 
 priv const PROPOSAL_BYTES: u64 = 65536
 
+priv fn proposal_body() -> str {
+    std.json.encode(std.text.repeat("x", PROPOSAL_BYTES - 2))
+}
+
 priv fn lookup_proposal() -> plasmaflow.tasks.Action {
-    let input = std.json.encode(std.text.repeat("x", PROPOSAL_BYTES - 2))
+    let input = proposal_body()
     let operation = plasmaflow.definition.Operation { name: "read", input, recovery: .Reconcile }
     .Propose(.Request(.{ name: "lookup", action: .Call(move operation) }))
 }

@@ -9,6 +9,7 @@ performance.bench_replay_report	12
 performance.bench_resolve_12	117
 performance.bench_timers_32	174
 plasmaflow.agent.bench_prepare_grant_64k	196608
+plasmaflow.agent.bench_validate_record_64k	196608
 plasmaflow.agent.bench_validate_task_256	3
 plasmaflow.audit.bench_checkpoint_summary	23217
 plasmaflow.audit.bench_verify_checkpoint_64	23217

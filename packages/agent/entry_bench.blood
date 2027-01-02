@@ -1,0 +1,25 @@
+namespace plasmaflow.agent
+
+priv fn recorded_payload() -> plasmaflow.history.Entry {
+    .{ step: .{ name: "data", action: .Record(proposal_body()) }, result: .Value("null") }
+}
+
+priv fn expected_payload() -> Option<ExpectedEntry> {
+    let row = recorded_payload()
+    .Some(.{ ordinal: 0, source: .Submitted(move row.step), result: .Host })
+}
+
+/// Compare two independently allocated 64 KiB records. Decoding the page,
+/// growing the history and remote I/O are outside the measured interval.
+pub fn bench_validate_record_64k(mut b: std.perf.Bencher) -> u64 {
+    let start = plasmaflow.api.Start { handle: .{ run: 1, program: 1 }, workflow: "data", version: "v1", input: "1" }
+    let expected = expected_payload()
+    let row = recorded_payload()
+    let bytes = 0u64
+    while b.step() {
+        let .Ok(matched) = try verify_row(row, 0, start, expected) else { return 0 }
+        if !matched { return 0 }
+        bytes = bytes.wrapping_add(PROPOSAL_BYTES.black_box())
+    }
+    bytes
+}

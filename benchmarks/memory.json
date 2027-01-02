@@ -10,6 +10,7 @@
   {"name": "performance.bench_resolve_12", "maximum": {"allocs": 0, "heap_bytes": 0, "buffer_copies": 0}},
   {"name": "performance.bench_timers_32", "maximum": {"allocs": 0, "heap_bytes": 0, "buffer_copies": 0}},
   {"name": "plasmaflow.agent.bench_prepare_grant_64k", "maximum": {"allocs": 0, "heap_bytes": 0, "buffer_copies": 0}},
+  {"name": "plasmaflow.agent.bench_validate_record_64k", "maximum": {"allocs": 0, "heap_bytes": 0, "buffer_copies": 0}},
   {"name": "plasmaflow.agent.bench_validate_task_256", "maximum": {"allocs": 0, "heap_bytes": 0, "buffer_copies": 0}},
   {"name": "plasmaflow.audit.bench_checkpoint_summary", "maximum": {"allocs": 0, "heap_bytes": 0, "buffer_copies": 0}},
   {"name": "plasmaflow.audit.bench_verify_checkpoint_64", "maximum": {"allocs": 538, "heap_bytes": 333880, "buffer_copies": 0}},

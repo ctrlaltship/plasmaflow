@@ -1,0 +1,19 @@
+namespace plasmaflow.agent
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn validate_large_row(row: plasmaflow.history.Entry, ordinal: u64, start: plasmaflow.api.Start,
+    pending: Option<ExpectedEntry>) -> bool fails { plasmaflow.api.Error } {
+    verify_row(row, ordinal, start, pending)?
+}
+
+test "a 64 KiB record is compared in place even when its last payload character changes" {
+    let row = recorded_payload()
+    let start = request()
+    let expected = expected_payload()
+    assert validate_large_row(row, 0, start, expected)?
+    assert !validate_large_row(row, 0, start, .None)?
+    assert (try validate_large_row(row, 1, start, expected)) is .Err(.Corrupt)
+    let prefix = std.text.repeat("x", PROPOSAL_BYTES - 3)
+    row.step.action = .Record(std.json.encode("${prefix}y"))
+    assert (try validate_large_row(row, 0, start, expected)) is .Err(.Corrupt)
+}
