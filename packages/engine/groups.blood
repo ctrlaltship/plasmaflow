@@ -74,15 +74,14 @@ priv fn group_event(run: Run, target: plasmaflow.types.Fence, move request: plas
 
 priv fn observe_task(run: Run, target: plasmaflow.types.Fence, identity: plasmaflow.activation.Identity,
     move evidence: plasmaflow.activation.Outcome) -> Change fails { Error } {
+    let stopping = run.cancellation(identity) catch { _ => fail .WrongExecution }
     let id = identity.step - TASK_BASE
-    let .Some(task) = run.task(id) else { fail .WrongExecution }
-    if task.identity != identity { fail .WrongExecution }
     validate_outcome(run, identity, evidence)?
     let outcome: plasmaflow.parallel.Outcome = match move evidence {
         .Confirmed(value) => .Value(move value),
         .Failed(cause) => .Failed { reason: move cause.reason, partial: move cause.partial },
         .Inconclusive => return Change { replacement: .None },
-        .FencedAbsent => if task.cancelling { .Stopped(.None) } else {
+        .FencedAbsent => if stopping { .Stopped(.None) } else {
             .Failed { reason: "fenced absence", partial: .None }
         },
     }

@@ -1,0 +1,62 @@
+namespace plasmaflow.engine
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn stage_task_probe(run: Run, identity: plasmaflow.activation.Identity) -> Update fails { Error } {
+    run.prepare(run.fence(), 1, .Observe { identity, outcome: .Inconclusive })?
+}
+
+// The two allocations validate the provider's JSON reply.
+@budget(max_heap_allocs: 2)
+priv fn stage_task_result(run: Run, identity: plasmaflow.activation.Identity) -> Update fails { Error } {
+    confirm_lookup(run, identity)?
+}
+
+test "a task observation retains the argument until a fresh result is installed" {
+    let run = claimed_lookup(large_argument())?
+    defer run.close()
+    let assert .Some(id) = run.task_identity(1)
+    let base = run.fence()
+    let probe = stage_task_probe(run, id)?
+    let obsolete = stage_task_result(run, id)?
+    let target = probe.target()
+    assert target == obsolete.target() && run.fence() == base
+    run.restore(move probe, target)?
+    assert (try run.restore(move obsolete, target)) is .Err(.InvalidCommit)
+    assert run.active_tasks() == 1 && run.task_identity(1) == .Some(id)
+    let assert .Some(task) = run.task_info(1)
+    assert task.operation.input == large_argument()
+    let current = stage_task_result(run, id)?
+    let fresh = plasmaflow.store.Commit.Fresh(current.target())
+    install_confirmation(mut run, move current, fresh)?
+    assert run.active_tasks() == 0 && run.task_identity(1).is_none()
+    assert (try stage_task_probe(run, id)) is .Err(.WrongExecution)
+}
+
+test "a task observation rejects a different run, slot, attempt or execution before reading the reply" {
+    let run = claimed_lookup(large_argument())?
+    defer run.close()
+    let assert .Some(id) = run.task_identity(1)
+    let base = run.fence()
+    let others: [plasmaflow.activation.Identity; 4] = [
+        .{ run: id.run + 1, ..id }, .{ step: id.step + 1, ..id },
+        .{ attempt: 2, ..id }, .{ execution: id.execution + 1, ..id },
+    ]
+    for other in others {
+        assert (try stage_task_probe(run, other)) is .Err(.WrongExecution)
+    }
+    assert run.fence() == base && run.task_identity(1) == .Some(id)
+    let _ = stage_task_probe(run, id)?
+}
+
+test "a task observation of fenced absence drains only the cancelled claim" {
+    let run = claimed_lookup(large_argument())?
+    defer run.close()
+    let assert .Some(identity) = run.task_identity(1)
+    assert !run.cancellation(identity)?
+    let base = run.fence()
+    run.control(.{ expected: base, command: .Cancel })?
+    assert run.cancellation(identity)? && run.status() == .Cancelling
+    install_event(mut run, .Observe { identity, outcome: .FencedAbsent })?
+    assert run.status() == .Cancelled && run.active_tasks() == 0
+    assert (try run.cancellation(identity)) is .Err(.Stale)
+}
