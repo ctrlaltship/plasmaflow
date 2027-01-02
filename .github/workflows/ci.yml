@@ -172,3 +172,16 @@ jobs:
             --sums benchmarks/checksums.tsv --save "$results"
           # Blood checks each result. Also fail if an expected benchmark disappears.
           jq -er '.rows | map(.name) | sort[]' "$results" | diff -u <(cut -f1 benchmarks/checksums.tsv) -
+          {
+            echo '### Release benchmarks'
+            echo
+            echo 'Values are per iteration. Timings include scheduling delays on the runner.'
+            echo
+            echo '| Workload | Median (ns) | p95 (ns) | Allocations | Heap bytes | Buffer copies |'
+            echo '| :--- | ---: | ---: | ---: | ---: | ---: |'
+            jq -er '
+              def ns: . * 100 | round / 100;
+              .rows | sort_by(.name)[] |
+              "| `\(.name)` | \(.median_ns | ns) | \(.p95_ns | ns) | \(.allocs) | \(.heap_bytes) | \(.buffer_copies) |"
+            ' "$results"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
