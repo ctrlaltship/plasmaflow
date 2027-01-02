@@ -33,6 +33,8 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Leased journal progress](../../packages/agent/progress_model_tests.blood) | Nine worker and coordinator actions, six byte counts, pause changes and retry branches | 4 | 216 | 1 |
 | [Decision replies](../../packages/agent/decision_model_tests.blood) | 29 proposals and 19 possible reply shapes | 3 | 551 | 1 |
 | [History after acknowledgment](../../packages/agent/entry_model_tests.blood) | Eight sources, changed rows and clock samples across three read paths | 3 | 255 | 1 |
+| [Inbox pages](../../packages/agent/inbox_model_tests.blood) | Fourteen inbox requests and 22 reply variants | 3 | 308 | 1 |
+| [Recorded waits](../../packages/agent/resolution_model_tests.blood) | Immediate replies, scheduled signals, timeouts and reopened timers | 3 | 556 | 1 |
 | [Serial observations](../../packages/agent/observation_model_tests.blood) | Eight call states, five provider reports and 16 replies | 3 | 640 | 1 |
 | [Final task](../../packages/agent/held_model_tests.blood) | 14 paths and eleven final replies | 5 | 154 | 1 |
 | [Coordinator close](../../packages/agent/held_model_tests.blood) | 23 paths and eleven final replies | 5 | 253 | 1 |
@@ -117,6 +119,14 @@ Ten negative controls change a record, a task, a gate, a deadline or the result.
 The [page check](../../packages/agent/entry_conformance_tests.blood) reads the acknowledged step directly, after renewal or after access is restored. A short page may end before the expected row. Twelve negative controls change a step, clock sample, operation or result.
 
 The [loopback test](../../integration/agent/page.blood) changes the returned value after reconciliation. A fresh read must see the original result without another provider call or journal write caused by the bad page.
+
+### Inbox pages and recorded waits
+
+Before a worker caches an inbox reply, it checks the request, the shape of the result and its canonical encoding. The [page model](../../packages/agent/inbox_conformance_tests.blood) checks 308 combinations. Fourteen negative controls change a route, reviewer, session, ordinal or cursor. A [separate test](../../packages/agent/inbox_page_tests.blood) accepts a 64-message page above the limit for a single payload.
+
+The [timing model](../../packages/agent/resolution_conformance_tests.blood) enumerates possible decision times for 556 cases with a monotonic host clock. A new approval can finish immediately only by timing out. A queued signal may wake the worker before the timeout. A late reply can still report a decision taken on time.
+
+Fourteen negative controls include a changed wake time, a timer that would have started in the future and delivery after expiry. After reopening, the worker can check the observed deadline and the kind of wait. Only the original session retains the full submitted step. The host still owns the inbox state and authenticates senders.
 
 ### Serial observations
 

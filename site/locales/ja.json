@@ -4026,5 +4026,16 @@
   "Failure with partial result, 64 KiB": "部分結果を伴う失敗、64 KiB",
   "Parallel confirmation, 64 KiB": "並列タスクの確認、64 KiB",
   "The [0]nine pairs[/0] alternate which revision runs first. One keyword iteration checks {1}, {2} and {3}. Both serial confirmation controls stayed near 184 ns. The failure path still allocates the fresh provider payload.": "[0]9 組の測定[/0]では先に実行するバージョンを交互に入れ替えます。キーワードの 1 反復で {1}、{2}、{3} を検証します。直列処理の確認を測った 2 つの対照はいずれも約 184 ns でした。失敗時はプロバイダーから届いた新しいペイロードにメモリを割り当てます。",
-  "A separate run prepared 16,384 failures per process. Median CPU time fell from 140.1 to 73.9 ms. CPU and elapsed time fell in all 30 pairs on this shared host.": "別の測定ではプロセスごとに 16,384 件の失敗を準備しました。CPU 時間の中央値は 140.1 ms から 73.9 ms に短縮しました。この共有ホストでは全 30 組で CPU 時間と経過時間が短縮しました。"
+  "A separate run prepared 16,384 failures per process. Median CPU time fell from 140.1 to 73.9 ms. CPU and elapsed time fell in all 30 pairs on this shared host.": "別の測定ではプロセスごとに 16,384 件の失敗を準備しました。CPU 時間の中央値は 140.1 ms から 73.9 ms に短縮しました。この共有ホストでは全 30 組で CPU 時間と経過時間が短縮しました。",
+  "Inbox pages": "受信箱のページ",
+  "Fourteen inbox requests and 22 reply variants": "受信箱への 14 種類のリクエストと 22 種類の応答",
+  "Recorded waits": "記録された待機",
+  "Immediate replies, scheduled signals, timeouts and reopened timers": "即時応答、予定されたシグナル、タイムアウト、再オープンしたタイマー",
+  "Inbox pages and recorded waits": "受信箱のページと記録された待機",
+  "Before a worker caches an inbox reply, it checks the request, the shape of the result and its canonical encoding. The [0]page model[/0] checks 308 combinations.": "ワーカーは受信箱の応答をキャッシュする前に、リクエスト、結果の構造、正規エンコーディングを検証します。[0]ページモデル[/0]は 308 通りの組み合わせを確認します。",
+  "Fourteen negative controls change a route, reviewer, session, ordinal or cursor. A [0]separate test[/0] accepts a 64-message page above the limit for a single payload.": "14 件の負の対照ではルート、レビュアー、セッション、通し番号、カーソルのいずれかを変更します。[0]別のテスト[/0]では、単一ペイロードの上限を超える 64 件のメッセージを含むページを受け入れます。",
+  "The [0]timing model[/0] enumerates possible decision times for 556 cases with a monotonic host clock. A new approval can finish immediately only by timing out.": "[0]時間モデル[/0]はホストの単調時計を前提に、556 件のケースで可能な判断時刻を列挙します。新しい承認依頼が即時に終了するのはタイムアウトの場合だけです。",
+  "A queued signal may wake the worker before the timeout. A late reply can still report a decision taken on time.": "キューにあるシグナルがタイムアウト前にワーカーを起こすことがあります。応答が遅れても判断そのものは期限内に行われた可能性があります。",
+  "Fourteen negative controls include a changed wake time, a timer that would have started in the future and delivery after expiry. After reopening, the worker can check the observed deadline and the kind of wait.": "14 件の負の対照には起床時刻の変更、開始時刻が未来になるタイマー、期限切れ後の配信が含まれます。実行を開き直すとワーカーは観測した期限と待機の種類を確認できます。",
+  "Only the original session retains the full submitted step. The host still owns the inbox state and authenticates senders.": "送信したステップ全体を保持するのは元のセッションだけです。受信箱の状態管理と送信者の認証は引き続きホストが担当します。"
 }
