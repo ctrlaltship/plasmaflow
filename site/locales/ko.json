@@ -3923,5 +3923,14 @@
   "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "[0]순서를 번갈아 바꾼 9쌍[/0] 모두에서 작업 준비가 빨라졌고, 7쌍에서 예행 실행이 빨라졌습니다. 공유 호스트에서 예행 실행의 p95는 0.97ms에서 1.16ms로 증가했습니다.",
   "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "별도 측정에서는 프로세스마다 예행 실행을 2,048회 반복했습니다. 30쌍 모두 CPU 시간이 줄었고, 프로세스별 중앙값은 465ms에서 435ms로 감소했습니다. 경과 시간은 21쌍에서 단축됐습니다.",
   "At {0}, Blood 0.0.30 ran 766 tests per engine, including 56 in the verification directory. The shared Apple M4 Pro reused build artifacts with the test verdict cache disabled.": "{0}에서 Blood 0.0.30은 엔진마다 테스트 766개를 실행했습니다. 이 중 56개는 검증 디렉터리에 있었습니다. 공유 Apple M4 Pro에서 빌드 결과물을 재사용하고 테스트 결과 캐시는 껐습니다.",
-  "The [0]CI matrix[/0] reports the current count and slowest tests on each engine.": "[0]CI 매트릭스[/0]에서 각 엔진의 현재 테스트 수와 가장 오래 걸린 테스트를 확인할 수 있습니다."
+  "The [0]CI matrix[/0] reports the current count and slowest tests on each engine.": "[0]CI 매트릭스[/0]에서 각 엔진의 현재 테스트 수와 가장 오래 걸린 테스트를 확인할 수 있습니다.",
+  "Completion receipts": "완료 확인 응답",
+  "Fresh and replayed commits, refusals, incorrect fences, one pause cycle and one handoff": "새 커밋과 재생된 커밋, 거부, 잘못된 펜스, 일시 중지와 재개 한 번, 인계 한 번",
+  "Recorded steps": "기록된 단계",
+  "Both interruption orders for each of fifteen ways to complete a step": "단계를 완료하는 15가지 경로마다 두 가지 중단 순서를 확인",
+  "Who owns the pending request?": "대기 중인 요청은 누가 보관하나요?",
+  "The [0]engine[/0] keeps the original request until a matching commit installs the result. If the receipt is refused, the [1]checker[/1] retries on the same live run and compares the complete history entry.": "[0]엔진[/0]은 일치하는 커밋으로 결과가 반영될 때까지 원래 요청을 보관합니다. 확인 응답이 거부되면 [1]검증기[/1]가 같은 실행 인스턴스에서 다시 시도하고 이력 항목 전체를 비교합니다.",
+  "The [0]fifteen cases[/0] exercise every step kind. They include immediate and delayed timers, buffered and live signals, and both successful and failed calls.": "[0]15가지 사례[/0]로 모든 단계 유형을 검사합니다. 즉시 또는 나중에 만료되는 타이머, 버퍼에 저장된 신호와 실시간 신호, 호출 성공과 실패를 다룹니다.",
+  "Five controls accept a duplicate, rebase a stale candidate, change the request occurrence or replace a reply on the first attempt or on retry.": "다섯 가지 대조 실험에서 중복 수락, 오래된 후보의 기준 버전 변경, 요청 발생 번호 변경, 첫 시도 또는 재시도 시 응답 교체를 확인합니다.",
+  "This check covers the first history entry. It assumes each fence identifies one immutable journal prefix.": "검증 대상은 이력의 첫 항목입니다. 펜스마다 저널의 변경 불가능한 접두부가 하나로 정해진다고 가정합니다."
 }

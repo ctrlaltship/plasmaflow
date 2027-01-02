@@ -3923,5 +3923,14 @@
   "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "[0]実行順を交互に入れ替えた 9 組の比較[/0]では、取得準備は全組、試行は 7 組で高速化しました。共有マシンでの試行時間の p95 は 0.97 ms から 1.16 ms に増えました。",
   "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "別の測定ではプロセスごとに 2,048 回試行し、30 組すべてで CPU 時間が短縮しました。プロセスごとの中央値は 465 ms から 435 ms に減少し、経過時間は 21 組で短縮しました。",
   "At {0}, Blood 0.0.30 ran 766 tests per engine, including 56 in the verification directory. The shared Apple M4 Pro reused build artifacts with the test verdict cache disabled.": "{0} では Blood 0.0.30 で各エンジンにつき 766 件のテストを実行し、そのうち 56 件は検証ディレクトリ内のテストでした。共有の Apple M4 Pro でビルド成果物を再利用し、テスト結果のキャッシュを無効にしました。",
-  "The [0]CI matrix[/0] reports the current count and slowest tests on each engine.": "[0]CI マトリクス[/0]で各エンジンの現在のテスト数と最も時間のかかるテストを確認できます。"
+  "The [0]CI matrix[/0] reports the current count and slowest tests on each engine.": "[0]CI マトリクス[/0]で各エンジンの現在のテスト数と最も時間のかかるテストを確認できます。",
+  "Completion receipts": "完了確認",
+  "Fresh and replayed commits, refusals, incorrect fences, one pause cycle and one handoff": "新規および再実行のコミット、拒否、不正なフェンス、1 回の一時停止と再開、1 回の引き継ぎ",
+  "Recorded steps": "記録されたステップ",
+  "Both interruption orders for each of fifteen ways to complete a step": "ステップが完了する 15 通りの経路で、2 種類の中断順序を検証",
+  "Who owns the pending request?": "保留中のリクエストは誰が保持しますか？",
+  "The [0]engine[/0] keeps the original request until a matching commit installs the result. If the receipt is refused, the [1]checker[/1] retries on the same live run and compares the complete history entry.": "[0]エンジン[/0]は一致するコミットによって結果が反映されるまで元のリクエストを保持します。確認応答が拒否されると、[1]検証器[/1]は同じ実行インスタンスで再試行し、履歴の項目全体を比較します。",
+  "The [0]fifteen cases[/0] exercise every step kind. They include immediate and delayed timers, buffered and live signals, and both successful and failed calls.": "[0]15 のケース[/0]ですべてのステップ種別を検証します。即時および遅延タイマー、バッファ済みおよび即時配信のシグナル、呼び出しの成功と失敗が含まれます。",
+  "Five controls accept a duplicate, rebase a stale candidate, change the request occurrence or replace a reply on the first attempt or on retry.": "5 つの対照試験で、重複の受け入れ、古い候補の基準バージョン変更、要求の出現番号変更、初回または再試行時の応答の差し替えを試します。",
+  "This check covers the first history entry. It assumes each fence identifies one immutable journal prefix.": "検証対象は履歴の最初の項目です。フェンスごとにジャーナルの不変な先頭部分が一意に決まることを前提とします。"
 }

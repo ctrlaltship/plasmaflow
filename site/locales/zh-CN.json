@@ -3923,5 +3923,14 @@
   "In [0]nine alternating pairs[/0], claim preparation was faster in all nine and rehearsal in seven. Rehearsal p95 rose from 0.97 to 1.16 ms on the shared host.": "在[0]交替顺序的九组配对测试[/0]中，领取准备在九组中都更快，演练在七组中更快。共享主机上的演练 p95 从 0.97 毫秒升至 1.16 毫秒。",
   "A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.": "另一项测试在每个进程中演练 2,048 次。全部 30 组的 CPU 时间都有所下降，每个进程的中位数从 465 毫秒降至 435 毫秒。21 组的实际耗时缩短。",
   "At {0}, Blood 0.0.30 ran 766 tests per engine, including 56 in the verification directory. The shared Apple M4 Pro reused build artifacts with the test verdict cache disabled.": "在 {0} 版本上，Blood 0.0.30 在每个引擎上运行了 766 项测试，其中 56 项来自验证目录。共享的 Apple M4 Pro 复用了构建产物，并禁用了测试结果缓存。",
-  "The [0]CI matrix[/0] reports the current count and slowest tests on each engine.": "[0]CI 矩阵[/0]列出各引擎当前的测试数量和耗时最长的测试。"
+  "The [0]CI matrix[/0] reports the current count and slowest tests on each engine.": "[0]CI 矩阵[/0]列出各引擎当前的测试数量和耗时最长的测试。",
+  "Completion receipts": "完成回执",
+  "Fresh and replayed commits, refusals, incorrect fences, one pause cycle and one handoff": "首次提交和重放提交、拒绝、错误的栅栏值、一次暂停与恢复、一次移交",
+  "Recorded steps": "已记录的步骤",
+  "Both interruption orders for each of fifteen ways to complete a step": "对每种步骤完成方式检查两种中断顺序，共十五种完成方式",
+  "Who owns the pending request?": "谁持有待处理的请求？",
+  "The [0]engine[/0] keeps the original request until a matching commit installs the result. If the receipt is refused, the [1]checker[/1] retries on the same live run and compares the complete history entry.": "[0]引擎[/0]保留原始请求，直到匹配的提交写入结果。回执被拒绝后，[1]检查器[/1]在同一个运行实例上重试，比较完整的历史记录。",
+  "The [0]fifteen cases[/0] exercise every step kind. They include immediate and delayed timers, buffered and live signals, and both successful and failed calls.": "[0]十五个用例[/0]涵盖所有步骤类型，包括即时和延迟计时器、已缓存和实时送达的信号，以及成功和失败的调用。",
+  "Five controls accept a duplicate, rebase a stale candidate, change the request occurrence or replace a reply on the first attempt or on retry.": "五项对照检查分别模拟接受重复回执、为过期候选更新基准版本、更改请求出现序号以及在首次尝试或重试时替换回复。",
+  "This check covers the first history entry. It assumes each fence identifies one immutable journal prefix.": "本检查覆盖首条历史记录，并假定每个栅栏值都能在日志中唯一标识一个不可变的前缀。"
 }

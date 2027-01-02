@@ -47,6 +47,8 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Race](../../verification/races_tests.blood) | Two registered entries, each a wait or independent start, worker replacement | 52 | 92 | 4 |
 | [Commit authority](../../verification/authority_tests.blood) | One open revision, two workers and epochs, wrong program, repeated replies | 10 | 70 | 3 |
 | [Engine fold and permissions](../../verification/fold_tests.blood) | One operation, two attempts, an absolute timer, acknowledgment loss, restart and cancellation | 22 | 53 | 7 |
+| [Completion receipts](../../verification/completion_model_tests.blood) | Fresh and replayed commits, refusals, incorrect fences, one pause cycle and one handoff | 8 | 68 | 4 |
+| [Recorded steps](../../verification/completion_tests.blood) | Both interruption orders for each of fifteen ways to complete a step | 10 | 84 | 3 |
 | [Timer lifecycle](../../verification/timer_model_tests.blood) | One timer, one optional pause and handoff, early and repeated wakes, cancellation | 23 | 66 | 7 |
 | [Timer reconstruction](../../verification/timer_tests.blood) | Distinct committed prefixes for each of six ways to set the deadline | 35 | 96 | 6 |
 | [Approval and dispatch](../../verification/approval_model_tests.blood) | Boolean review, one publication, two attempts, restart, cancellation and reply loss | 22 | 82 | 7 |
@@ -120,6 +122,16 @@ The [worker tests](../../packages/worker/activator_tests.blood) also check repla
 The [serial engine refinement](../../verification/fold_tests.blood) independently specifies a workflow with a provider request and an absolute timer. The checker drives `Run.prepare`, `Run.accept` and `Run.restore` through the entire model. It rebuilds each accepted prefix under a new owner and compares the run phase, completed step count, attempt and revision. It checks the pending deadline, refusal of early wakes and concurrent proposals, and exactly which transitions issue a permission. A negative control that reports a grant after a lost acknowledgment must produce a violation.
 
 This profile includes one retry, definitive evidence, cancellation before and during the request, crash self-loops and timer delivery. The immutable log provided to the model stores typed actions. Encoding, journal I/O, arbitrary callbacks, corrupted records and concurrent database writers require separate evidence.
+
+### Who owns the pending request?
+
+The [engine](../../packages/engine/completion.blood) keeps the original request until a matching commit installs the result. If the receipt is refused, the [checker](../../verification/completion_refinement_tests.blood) retries on the same live run and compares the complete history entry.
+
+The [fifteen cases](../../verification/completion_fixture_tests.blood) exercise every step kind. They include immediate and delayed timers, buffered and live signals, and both successful and failed calls.
+
+Five controls accept a duplicate, rebase a stale candidate, change the request occurrence or replace a reply on the first attempt or on retry.
+
+This check covers the first history entry. It assumes each fence identifies one immutable journal prefix.
 
 ### Timers at the storage limit
 
