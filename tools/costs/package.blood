@@ -1,0 +1,6 @@
+Package {
+    name: "costs"
+    entry: "costs.main"
+    caps: [.Env, .Fs, .Stdio]
+    test_caps: []
+}

@@ -1,0 +1,35 @@
+namespace costs
+
+priv const BUDGETS: str = "benchmarks/memory.json"
+priv const FILE_LIMIT: u64 = 4 * 1024 * 1024
+
+priv fn read<T: std.Json>(path: str) -> T needs { std.sys.Fs } fails { Violation } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, FILE_LIMIT) catch {
+        _ => fail Violation { message: "Cannot read $path within $FILE_LIMIT bytes" },
+    }
+    let text = bytes.to_str() catch { _ => fail Violation { message: "Expected UTF-8 in $path" } }
+    std.json.decode<T>(text) catch {
+        error => fail Violation { message: "Cannot decode $path. ${error.format()}" },
+    }
+}
+
+priv fn check(args: Vec<str>) -> u64 needs { std.sys.Fs } fails { Violation } {
+    if args.len() != 1 { fail Violation { message: "Run blood run costs.main --frozen -- RESULTS.json" } }
+    let report = read<Report>(args[0])?
+    let budgets = read<Vec<Budget>>(BUDGETS)?
+    review(budgets, report)?
+    report.rows.len()
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let count = check(std.os.args()) catch {
+            Violation { message } => {
+                std.sys.Stdio.eprintln("Benchmark check failed. $message")
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out("Verified memory budgets for $count workloads.\n")?
+        0
+    }
+}

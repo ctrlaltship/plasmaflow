@@ -185,3 +185,4 @@ jobs:
               "| `\(.name)` | \(.median_ns | ns) | \(.p95_ns | ns) | \(.allocs) | \(.heap_bytes) | \(.buffer_copies) |"
             ' "$results"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          blood run costs.main --release --frozen -- "$results"

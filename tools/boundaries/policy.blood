@@ -1236,6 +1236,7 @@ priv fn policy() -> Vec<Rule> {
             caps: ["Clock", "Env", "Fs", "Net", "Process", "Random", "Scheduler", "Stdio"],
         },
         .{ name: "boundaries", path: "tools/boundaries", deps: ["syntax"], caps: ["Fs", "Process", "Stdio"] },
+        .{ name: "costs", path: "tools/costs", caps: ["Env", "Fs", "Stdio"] },
         .{ name: "measure", path: "tools/measure", caps: ["Env", "Process", "Stdio"] },
     ]
 }

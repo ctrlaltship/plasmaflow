@@ -1,0 +1,72 @@
+namespace costs
+
+// Schema of the counters in a Blood benchmark file saved with --save.
+// Means can be fractional. Rounding them could hide occasional allocations.
+priv const REPORT_VERSION: u64 = 1
+
+@derive(std.Json)
+priv struct Reading {
+    priv name: str,
+    priv allocs: f64,
+    priv heap_bytes: f64,
+    priv buffer_copies: f64,
+}
+
+@derive(std.Json)
+priv struct Report {
+    priv v: u64,
+    priv rows: Vec<Reading>,
+}
+
+@derive(Copy, std.Json)
+priv struct Ceiling {
+    priv allocs: u64,
+    priv heap_bytes: u64,
+    priv buffer_copies: u64,
+}
+
+@derive(std.Json)
+priv struct Budget {
+    priv name: str,
+    priv maximum: Ceiling,
+}
+
+priv struct Violation { priv message: str }
+
+priv fn allowances(budgets: Vec<Budget>) -> Map<str, Ceiling> fails { Violation } {
+    if budgets.is_empty() { fail Violation { message: "Expected at least one benchmark budget" } }
+    let pending: Map<str, Ceiling> = Map.new()
+    for item in budgets {
+        if item.name.is_empty() { fail Violation { message: "A budget needs a workload name" } }
+        if pending.contains(item.name) { fail Violation { message: "Duplicate budget for ${item.name}" } }
+        pending.insert(item.name.clone(), item.maximum)
+    }
+    move pending
+}
+
+priv fn check_counter(name: str, metric: str, actual: f64, maximum: u64) fails { Violation } {
+    if actual >= 0.0 && actual <= maximum.to_f64() { return }
+    fail Violation { message: "$name reported $actual $metric per iteration. Expected 0 through $maximum." }
+}
+
+priv fn check_reading(row: Reading, limit: Ceiling) fails { Violation } {
+    check_counter(row.name, "allocations", row.allocs, limit.allocs)?
+    check_counter(row.name, "heap bytes", row.heap_bytes, limit.heap_bytes)?
+    check_counter(row.name, "buffer copies", row.buffer_copies, limit.buffer_copies)?
+}
+
+/// A valid report consumes every named allowance exactly once, in any order.
+priv fn review(budgets: Vec<Budget>, report: Report) fails { Violation } {
+    if report.v != REPORT_VERSION { fail Violation { message: "Unsupported benchmark version ${report.v}" } }
+    let pending = allowances(budgets)?
+    for row in report.rows {
+        let .Some(limit) = pending.remove(row.name) else {
+            fail Violation { message: "Unexpected or repeated benchmark ${row.name}" }
+        }
+        check_reading(row, limit)?
+    }
+    if pending.is_empty() { return }
+    for item in budgets {
+        if pending.contains(item.name) { fail Violation { message: "Missing benchmark ${item.name}" } }
+    }
+}

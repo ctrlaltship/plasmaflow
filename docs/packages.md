@@ -119,6 +119,7 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`suites`](../tests/package.blood) | Cross-package lifecycle and protocol tests | None |
 | [`performance`](../benchmarks/package.blood) | Decision, allocation and replay workloads | None |
 | [`boundaries`](../tools/boundaries/package.blood) | Compare package manifests and compiler edges with the reviewed policy | Process, Fs, Stdio |
+| [`costs`](../tools/costs/package.blood) | Check benchmark allocations, heap bytes and buffer copies | Env, Fs, Stdio |
 | [`measure`](../tools/measure/package.blood) | Time checks, proofs and tests with cached verdicts disabled | Env, Process, Stdio |
 | [`profiles`](../integration/profiles/package.blood) | Run the shared behavior suite and [store refinement](store-refinement.md) in disjoint journal namespaces | None |
 | [`recovery`](../integration/recovery/package.blood) | Replace an owner during a call, timer and signal | None |
