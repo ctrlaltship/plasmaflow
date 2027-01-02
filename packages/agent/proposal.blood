@@ -50,7 +50,7 @@ priv fn validate_step(previous: plasmaflow.tasks.State, action: plasmaflow.defin
 priv fn validate_recorded(previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State)
     fails { plasmaflow.api.Error } {
     let view = current.view
-    if view.status != .Ready || view.paused || view.steps != previous.view.steps + 1 { fail .Corrupt }
+    if view.status != .Ready || view.paused != previous.view.paused || view.steps != previous.view.steps + 1 { fail .Corrupt }
 }
 
 priv fn validate_parked(previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State, deadline: Option<u64>)

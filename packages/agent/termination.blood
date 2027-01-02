@@ -21,22 +21,26 @@ priv fn validate_output(view: plasmaflow.api.View, value: str) fails { plasmaflo
     if view.status != .Complete || actual != value { fail .Corrupt }
 }
 
-/// Rejection withdraws queued work. Claimed operations must settle before
-/// the coordinator can close or the host can expose the terminal failure.
 priv fn validate_failure(session: Session, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
-    let previous = session.state
+    if !draining(session.state, next)? { validate_reported_failure(session.history, next.view)? }
+}
+
+/// Rejection and cancellation withdraw queued work. Claimed operations must
+/// settle before the coordinator can close or the host can expose the outcome.
+priv fn draining(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State) -> bool
+    fails { plasmaflow.api.Error } {
     if previous.group is .Some(prior) && !prior.claims.is_empty() {
         let .Some(group) = next.group else { fail .Corrupt }
         if next.view.status != .Cancelling || next.coordination != previous.coordination
             || group.active != prior.claims.len() { fail .Corrupt }
-        return
+        return true
     }
     if next.group.is_some() { fail .Corrupt }
     if previous.coordination.is_some() {
         if next.view.status != .Cancelling || next.coordination != .Some(.Closing) { fail .Corrupt }
-        return
+        return true
     }
-    validate_reported_failure(session.history, next.view)?
+    false
 }
 
 priv fn validate_reported_failure(history: plasmaflow.history.History, view: plasmaflow.api.View)

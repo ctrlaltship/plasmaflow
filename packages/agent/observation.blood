@@ -1,0 +1,42 @@
+namespace plasmaflow.agent
+
+/// The host must commit the same serial attempt the worker reported. A
+/// deferred execution cannot be observed until its resume is acknowledged.
+priv fn validate_observation(session: Session, identity: plasmaflow.activation.Identity,
+    outcome: plasmaflow.activation.Outcome, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
+    let previous = session.state
+    let .Some(work) = previous.pending else { fail .Corrupt }
+    if previous.deferred || work.identity != identity { fail .Corrupt }
+    let plan = work.attempt().observation(outcome, session.start.limits.attempts, previous.view.paused)
+    match plan {
+        .Wait => fail .Corrupt,
+        .Cancel | .CancelWithRecord | .FailExhausted => {
+            validate_stopping(previous, next, plan)?
+        },
+        .Record | .RetryNow | .ScheduleRetry => {
+            if previous.coordination != next.coordination || !same_queue(previous.group, next.group) { fail .Corrupt }
+            if plan == .Record { return validate_recorded(previous, next)? }
+            if next.view.steps != previous.view.steps { fail .Corrupt }
+            if plan == .ScheduleRetry { return validate_schedule(previous, next, work)? }
+            // validate_dispatch checks the exact replacement and any grant.
+            if next.pending.is_none() { fail .Corrupt }
+        },
+    }
+}
+
+priv fn validate_stopping(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State,
+    plan: plasmaflow.activation.ObservationPlan) fails { plasmaflow.api.Error } {
+    let entries: u64 = if plan == .CancelWithRecord { 1 } else { 0 }
+    if next.view.steps != previous.view.steps + entries || next.pending.is_some() { fail .Corrupt }
+    if draining(previous, next)? { return }
+    if plan == .FailExhausted { return validate_exhaustion(next.view)? }
+    if next.view.status != .Cancelled { fail .Corrupt }
+}
+
+/// The pending descriptor carries an execution ordinal and operation. It
+/// omits the workflow step address, which stays with the journal owner.
+priv fn validate_exhaustion(view: plasmaflow.api.View) fails { plasmaflow.api.Error } {
+    let .Some(failure) = view.failure else { fail .Corrupt }
+    if view.status != .Failed || failure.ordinal != view.steps
+        || failure.cause != plasmaflow.definition.Cause.fenced_absence() { fail .Corrupt }
+}

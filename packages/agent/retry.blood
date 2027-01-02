@@ -16,23 +16,11 @@ priv fn follows(work: plasmaflow.activation.Pending, prior: plasmaflow.activatio
 
 /// A returned deadline may only describe the operation just observed. Its
 /// previous identity is retained across reads and ownership changes.
-priv fn validate_schedule(session: Session, expected: Expected, next: plasmaflow.tasks.State)
-    fails { plasmaflow.api.Error } {
-    if expected is .Lease(_) | .ClaimTask(_) | .ReportTask(_) | .DriveGroup { return }
-    if expected is .Retry(identity) {
-        let .Some(work) = session.state.pending else { fail .Corrupt }
-        if work.identity != identity { fail .Corrupt }
-        match work.replacement(session.start.limits.attempts, session.state.view.paused) {
-            .Scheduled => {
-                let .Some(scheduled) = next.retry else { fail .Corrupt }
-                if scheduled != work { fail .Corrupt }
-                return validate_backoff(session.state, next, work)?
-            },
-            .Immediate => { if next.pending.is_none() { fail .Corrupt } },
-            .None => (),
-        }
-    }
-    if next.retry.is_some() { fail .Corrupt }
+priv fn validate_schedule(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State,
+    work: plasmaflow.activation.Pending) fails { plasmaflow.api.Error } {
+    let .Some(scheduled) = next.retry else { fail .Corrupt }
+    if scheduled != work { fail .Corrupt }
+    validate_backoff(previous, next, work)?
 }
 
 /// A pause can defer an otherwise immediate retry with a zero deadline.

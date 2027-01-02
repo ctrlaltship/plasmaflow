@@ -93,13 +93,13 @@ test "a scheduled receipt cannot substitute a retry policy or change it on renew
         append_frame(mut accepted)
         accepted.retry = .Some(delayed())
         let submitted = action(.Delayed)
-        let expected = expectation(submitted)
-        validate_schedule(session, expected, accepted)?
+        let target = successor(session.state.view.fence, false)?
+        validate_successor(session, submitted, target, .{ state: accepted.clone() })?
         let changed = accepted.clone()
         let descriptor = delayed()
         descriptor.operation.retry = .Some(.{ attempts: 2, initial_ms: 20 })
         changed.retry = .Some(move descriptor)
-        assert (try validate_schedule(session, expected, changed)) is .Err(.Corrupt)
+        assert (try validate_successor(session, submitted, target, .{ state: changed.clone() })) is .Err(.Corrupt)
         changed.lease = .Some(.{ worker: WORKER, expires_ms: EXPIRES + 1 })
         assert (try validate_lease(accepted, changed, .Renew(100))) is .Err(.Corrupt)
     }

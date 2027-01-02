@@ -1,0 +1,49 @@
+namespace plasmaflow.agent
+
+priv fn check_serial(session: Session, move report: plasmaflow.tasks.Action, reply: Visible)
+    fails { plasmaflow.api.Error } {
+    let target = successor(session.state.view.fence, false)?
+    validate_successor(session, report, target, .{ state: visible_state(reply) })?
+}
+
+test "a provider confirmation records one step and never ends the workflow directly" {
+    provide { At(100) } {
+        let session = owner(pending())?
+        defer session.close()
+        check_serial(session, action(.Confirmed), .Recorded)?
+        assert (try check_serial(session, action(.Confirmed), .Unchanged)) is .Err(.Corrupt)
+        assert (try check_serial(session, action(.Confirmed), .Result)) is .Err(.Corrupt)
+    }
+}
+
+test "a definitive failure must belong to the exact pending attempt" {
+    provide { At(100) } {
+        let session = owner(pending())?
+        defer session.close()
+        check_serial(session, action(.Final), .Recorded)?
+        let identity = work().identity
+        identity.execution -= 1
+        let cause = plasmaflow.definition.Cause { disposition: .Final, reason: "refused" }
+        let report = plasmaflow.tasks.Action.Observe { identity, outcome: .Failed(move cause) }
+        assert (try check_serial(session, move report, .Recorded)) is .Err(.Corrupt)
+        assert (try check_serial(session, action(.Final), .Failed)) is .Err(.Corrupt)
+    }
+}
+
+test "an observation cannot skip the resume of a deferred provider call" {
+    provide { At(100) } {
+        let session = owner(prior(.Resume))?
+        defer session.close()
+        assert (try check_serial(session, action(.Confirmed), .Recorded)) is .Err(.Corrupt)
+    }
+}
+
+test "cancellation keeps confirmed evidence and omits a fenced absence" {
+    provide { At(100) } {
+        let session = owner(prior(.Cancelling))?
+        defer session.close()
+        check_serial(session, action(.Absent), .Cancelled)?
+        assert (try check_serial(session, action(.Confirmed), .Cancelled)) is .Err(.Corrupt)
+        assert (try check_serial(session, action(.Absent), .Recorded)) is .Err(.Corrupt)
+    }
+}

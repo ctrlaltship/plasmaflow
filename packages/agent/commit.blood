@@ -19,7 +19,7 @@ priv fn advance(mut session: Session, move action: plasmaflow.tasks.Action)
     if !release && !terminal(receipt.state.view.status) {
         validate_owner(receipt.state, session.config.worker, session.high_water_ms)?
     }
-    remember_outcome(mut session, move submitted, terminal(receipt.state.view.status))
+    remember_outcome(mut session, move submitted, receipt.state.view.status)
     session.state = move receipt.state
     session.usable = true
     authorize(move receipt.fresh, target)
@@ -36,13 +36,15 @@ priv fn validate_successor(session: Session, submitted: plasmaflow.tasks.Action,
     if receipt.start.is_some() { fail .Corrupt }
     validate_revision(session, next)?
     if submitted is .Propose(decision) {
+        if next.retry.is_some() { fail .Corrupt }
         validate_proposal(session, decision, next)?
+    } else if submitted is .Observe { identity, outcome } && identity.step < plasmaflow.activation.TASK_BASE {
+        validate_observation(session, identity, outcome, next)?
     } else {
         validate_coordinator_transition(session.state, next)?
     }
     let expected = expectation(submitted)
     validate_due_action(expected, session.state, next)?
-    validate_schedule(session, expected, next)?
     validate_group_change(session.state, expected, next)?
     if expected is .ReportTask(_) && next.view.status == .Failed && session.history.unhandled() is .Some(failure)
         && next.view.failure != .Some(failure.to_owned()) { fail .Corrupt }
