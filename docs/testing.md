@@ -84,7 +84,7 @@ blood run replicas.main --release --frozen -- postgres
 blood run contention.main --release --frozen -- postgres
 ```
 
-The PostgreSQL commands require `PLASMAFLOW_TEST_POSTGRES` pointing to a dedicated local test database. [Create a disposable instance](storage.md#run-the-contracts). Both SQL drivers close and reopen their connections, run the [shared contracts](../integration/profiles) and measure acknowledged writes. The [process interruption suite](../integration/crash) exercises [26 cuts per backend](storage.md#process-interruptions). [Two active hosts](storage.md#two-active-hosts) exercise the worker handoff against the same database. [Contention](../integration/contention) uses competing processes. [Power-loss simulation](powercut.md) covers a separate SQLite failure model. Unit and proof tests require no running database.
+The PostgreSQL commands require `PLASMAFLOW_TEST_POSTGRES` pointing to a dedicated local test database. [Create a disposable instance](storage.md#run-the-contracts). Both SQL drivers close and reopen their connections, run the [shared contracts](../integration/profiles) and measure acknowledged writes. The [process interruption suite](../integration/crash) exercises [62 cuts per backend](storage.md#process-interruptions). [Two active hosts](storage.md#two-active-hosts) exercise the worker handoff against the same database. [Contention](../integration/contention) uses competing processes. [Power-loss simulation](powercut.md) covers a separate SQLite failure model. Unit and proof tests require no running database.
 
 ## Performance
 

@@ -143,7 +143,7 @@ The checks run on a single machine with controlled clocks and an in-process prov
 
 The [store refinement](store-refinement.md) runs 18 histories through the same memory, SQLite and PostgreSQL contract. Each schedule fixes the order of two contenders and interrupts a start, a winning update or a close. Across 198 observations per adapter, it checks the returned receipt, journal and due queue, including the first read after reopen. These schedules complement the [live contention checks](../integration/contention) with deterministic losing fences.
 
-The [restart harness](../integration/crash) runs **26 separate interruptions on each backend**. Each test child exits without unwinding its database connections, host cache or worker session. A second process reopens the store. A separate provider table accepts duplicate writes so the final count can expose an accidental resend.
+The [restart harness](../integration/crash) runs **62 separate interruptions on each backend**. Each test child exits without unwinding its database connections, host cache or worker session. A second process reopens the store. A separate provider table accepts duplicate writes so the final count can expose an accidental resend.
 
 The embedded path interrupts both sides of eight appends and the independent provider write. The leased path runs the [agent and dispatch host](../integration/crash/leased.blood) over the worker message codec in one process. Its replacement uses a different worker ID at the exact expiry of the old lease.
 
@@ -153,6 +153,16 @@ The embedded path interrupts both sides of eight appends and the independent pro
 | Claim acknowledgment, task body or final confirmation | The execution exists. A lookup establishes fenced absence. A single-attempt task records the failure. | 0 |
 | Provider write | A lookup supplies the durable result. | 1 |
 | Observation, join or workflow completion | Replay the saved result and finish any remaining decisions. | 1 |
+
+The [inbox workflow](../integration/crash/review.blood) adds 36 interruptions per backend. The test stops just before a write or just after commit, before the caller can see the reply.
+
+| Scenario | Cuts | Required outcome |
+| --- | ---: | --- |
+| Scheduled upload | 16 | Consume the keyed signal once, record the approval and observe one publication. |
+| Upload at the deadline | 18 | Time out the first wait and keep the upload for a second wait. |
+| Cancellation during approval | 2 | Close the run with one recorded step, no decision and no remaining wake. |
+
+The [replacement](../integration/crash/review_recovery.blood) checks the stored revision, retries committed client commands at a later time and verifies the original receipts. A second worker can claim due work at lease expiry. The previous owner must then lose access.
 
 A missing row is conclusive here only because the previous synchronous process has exited and no delayed writes can arrive. An external provider must independently enforce that guarantee. The [handoff proof](remote-recovery.md) explores delayed packets and the [distributed example](distributed-example.md) exercises the network and process roles separately.
 

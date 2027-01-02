@@ -4,6 +4,21 @@ The first target is a durable executor that can stop after **any** committed tra
 
 [Architecture](architecture.md) · [SDK contract](sdk.md) · [Verification ledger](proofs/index.md)
 
+## What remains before 1.0
+
+The executor runs in both deployment modes. The checks below show how far each guarantee extends today and what would close the gap for a supported profile.
+
+| Area | Evidence today | Still open |
+| :--- | :--- | :--- |
+| Replay | [Recorded decisions](proofs/index.md#replay-validation) and [audit checkpoints](audit.md) | Prove that extending or compacting any accepted history preserves every decision and permission. |
+| Admission | [Finite programs](admission.md) and [counterexamples](checks.md) | Check resource use, progress, codec compatibility and version changes across every admitted path. |
+| Storage | [Two SQL backends](storage.md#process-interruptions) | Cover every durable boundary with competing writers, lost replies and cold restarts. |
+| Workers | [Lease transfers](remote-recovery.md) and [worker messages](agent.md) | Exercise cancellation, shutdown and mixed versions at each transfer of authority. |
+| Concurrency | [Scheduling](remote-scheduling.md) and [parallel tasks](parallel.md) | Show that nested children, locks, retries and signals preserve ownership and progress under contention. |
+| Performance | [Measured workloads](performance.md) | Set repeatable latency, throughput and memory targets for recovery and sustained end-to-end traffic. |
+
+The [verification ledger](proofs/index.md#closing-the-remaining-gaps) separates finite proofs from live tests and lists the assumptions each deployment must satisfy.
+
 ## Available foundation
 
 - A [Blood workflow](../examples/onboarding) runs in a local rehearsal with named steps, recorded results, virtual time and a data-dependent branch.
