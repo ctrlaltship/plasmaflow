@@ -3983,5 +3983,11 @@
   "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "十个负向对照会改变记录、任务、关卡、截止时间或结果。Worker 检查回复中可见的字段。暂存的结果在最后一个任务或协调器完成之前不会公开。",
   "Preparing a grant check": "准备校验授权",
   "The [0]worker[/0] keeps the original request until it checks the reply. Borrowing the submitted operation saves one allocation and 65,544 bytes for a 64 KiB argument.": "[0]Worker[/0] 会保留原始请求，直到检查完回复。对于 64 KiB 的参数，借用已提交的操作可以节省一次内存分配和 65,544 字节。",
-  "The [0]nine paired runs[/0] time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.": "[0]九组配对运行[/0]只测量准备时间。编码、传输、比较返回的字节以及执行提供方操作的开销另计。"
+  "The [0]nine paired runs[/0] time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.": "[0]九组配对运行[/0]只测量准备时间。编码、传输、比较返回的字节以及执行提供方操作的开销另计。",
+  "When a result must wait for another task or the coordinator, the submitting worker keeps it until publication. Cancellation can still replace a pending success. This check ends when the session closes. A replacement worker relies on the host’s journal.": "当结果需要等待其他任务或协调器时，提交结果的 Worker 会将其保留到发布时。此时取消操作仍可覆盖尚未发布的成功结果。这项检查随会话关闭而结束。接手的 Worker 依赖主机日志。",
+  "Delayed results": "延迟发布的结果",
+  "36 ways to finish a run and nine final replies": "36 种结束运行的方式和九种最终回复",
+  "Each [0]case[/0] runs a proposal through its final task, its coordinator or both on one worker session. It can include a lease renewal, a fresh read or a cancellation. A lost reply leaves the result uncertain.": "每个[0]用例[/0]都在同一个 Worker 会话中让提案经过最后一个任务、协调器或两者。中间可包括续租、重新读取或取消。回复丢失会导致结果无法确定。",
+  "Eight negative controls change a value, a failure, a cancellation, a pending state or the delivery of the reply. A [0]separate check[/0] bounds the bytes and completed steps across two intervening revisions.": "八个负向对照会改变值、失败、取消、待处理状态或回复的交付方式。[0]另一项检查[/0]会验证中间两个修订的字节数和完成步骤数是否在范围内。",
+  "The [0]child workflow test[/0] changes or drops the final reply after the host commits. The worker must discard the session and the journal must contain the original result exactly once.": "[0]子工作流测试[/0]在主机提交后更改或丢弃最终回复。Worker 必须丢弃会话，日志中必须有且仅有一份原始结果。"
 }

@@ -3983,5 +3983,11 @@
   "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "음성 대조군 10개는 기록, 작업, 게이트, 기한 또는 결과를 바꿉니다. 워커는 응답에 표시된 필드를 확인합니다. 보류된 결과는 마지막 작업이나 조정자의 처리가 끝날 때까지 공개되지 않습니다.",
   "Preparing a grant check": "권한 확인 준비",
   "The [0]worker[/0] keeps the original request until it checks the reply. Borrowing the submitted operation saves one allocation and 65,544 bytes for a 64 KiB argument.": "[0]워커[/0]는 응답을 확인할 때까지 원래 요청을 보관합니다. 제출한 작업을 빌려 쓰면 인수가 64 KiB일 때 할당 1회와 65,544바이트를 절약합니다.",
-  "The [0]nine paired runs[/0] time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.": "[0]9쌍의 실행[/0]에서는 준비 시간만 측정합니다. 인코딩, 전송, 반환된 바이트 비교, 제공자 실행에 드는 비용은 별도입니다."
+  "The [0]nine paired runs[/0] time preparation alone. Encoding, transport, comparing the returned bytes and running the provider remain separate costs.": "[0]9쌍의 실행[/0]에서는 준비 시간만 측정합니다. 인코딩, 전송, 반환된 바이트 비교, 제공자 실행에 드는 비용은 별도입니다.",
+  "When a result must wait for another task or the coordinator, the submitting worker keeps it until publication. Cancellation can still replace a pending success. This check ends when the session closes. A replacement worker relies on the host’s journal.": "다른 작업이나 조정자를 기다려야 할 때는 결과를 제출한 워커가 공개 시점까지 결과를 보관합니다. 보류된 성공은 아직 취소할 수 있습니다. 세션이 닫히면 이 검증은 끝납니다. 인계받은 워커는 호스트의 저널에 의존합니다.",
+  "Delayed results": "공개가 지연된 결과",
+  "36 ways to finish a run and nine final replies": "실행을 종료하는 36가지 경로와 최종 응답 9가지",
+  "Each [0]case[/0] runs a proposal through its final task, its coordinator or both on one worker session. It can include a lease renewal, a fresh read or a cancellation. A lost reply leaves the result uncertain.": "각 [0]사례[/0]는 한 워커 세션에서 마지막 작업이나 조정자 또는 둘 다를 거쳐 제안을 처리합니다. 임대 갱신, 상태 다시 읽기, 취소가 포함될 수 있습니다. 응답을 잃으면 결과가 불확실한 상태로 남습니다.",
+  "Eight negative controls change a value, a failure, a cancellation, a pending state or the delivery of the reply. A [0]separate check[/0] bounds the bytes and completed steps across two intervening revisions.": "음성 대조군 8개는 값, 실패, 취소, 보류 상태 또는 응답 전달을 변경합니다. [0]별도 검증[/0]은 중간 리비전 두 개에 걸친 바이트 수와 완료 단계 수의 범위를 확인합니다.",
+  "The [0]child workflow test[/0] changes or drops the final reply after the host commits. The worker must discard the session and the journal must contain the original result exactly once.": "[0]하위 워크플로 테스트[/0]는 호스트가 커밋한 뒤 최종 응답을 변경하거나 버립니다. 워커는 세션을 폐기해야 하며 저널에 원래 결과가 정확히 한 번만 남아야 합니다."
 }
