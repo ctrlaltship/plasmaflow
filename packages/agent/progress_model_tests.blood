@@ -1,0 +1,49 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum AppendKind { Record, Grant, Renew, PausedRenew, Release, PausedRelease, Request, Complete, Cancel }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum FrameCharge { One, Full, Missing, Reversed, Oversized, Overflow }
+
+@derive(Copy, Eq, Show)
+priv struct AppendCase {
+    priv kind: AppendKind,
+    priv charge: FrameCharge = .One,
+    priv flip: bool = false,
+    priv branch: bool = false,
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum AppendResult { Open, Rejected, Accepted, Granted }
+
+@derive(Copy)
+priv struct AppendContract {}
+
+impl verify.Named<AppendCase> for AppendContract {
+    fn action_name(_model: Self, item: AppendCase) -> str { "$item" }
+}
+
+impl verify.Model<AppendResult, AppendCase> for AppendContract {
+    fn init(_model: Self, mut out: Vec<AppendResult>) { out.push(.Open) }
+
+    fn actions(_model: Self, state: AppendResult, mut out: Vec<AppendCase>) {
+        if state != .Open { return }
+        for kind in AppendKind.values() {
+            for charge in FrameCharge.values() {
+                for flip in [false, true] {
+                    for branch in [false, true] { out.push(.{ kind, charge, flip, branch }) }
+                }
+            }
+        }
+    }
+
+    fn step(_model: Self, state: AppendResult, item: AppendCase) -> Option<AppendResult> {
+        if state != .Open { return .None }
+        if item.flip || item.branch || !(item.charge is .One | .Full) { return .Some(.Rejected) }
+        if item.kind == .Grant { return .Some(.Granted) }
+        .Some(.Accepted)
+    }
+
+    fn check(_model: Self, _state: AppendResult, mut _bad: Vec<verify.FailureId>) {}
+}

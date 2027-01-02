@@ -1,0 +1,109 @@
+namespace plasmaflow.agent
+
+priv fn append_gate(kind: AppendKind) -> Option<Gate> {
+    match kind {
+        .Request => .Some(.Request),
+        .Complete => .Some(.Complete),
+        .Cancel => .Some(.Cancel),
+        _ => .None,
+    }
+}
+
+priv fn append_prior(kind: AppendKind) -> plasmaflow.tasks.State {
+    if append_gate(kind) is .Some(gate) { return waiting(gate) }
+    let state = ready()
+    state.view.paused = kind is .PausedRenew | .PausedRelease
+    move state
+}
+
+priv fn append_action(kind: AppendKind) -> plasmaflow.tasks.Action fails { plasmaflow.api.Error } {
+    match kind {
+        .Record => action(.Record),
+        .Grant => action(.First),
+        .Renew | .PausedRenew => action(.Renew),
+        .Release | .PausedRelease => .Lease(.Release),
+        _ => fail .Invalid,
+    }
+}
+
+priv fn append_reply(kind: AppendKind) -> plasmaflow.tasks.Receipt {
+    if kind == .Grant { return candidate(.{ intent: .First, fault: .Clean }) }
+    let state = append_prior(kind)
+    if append_gate(kind) is .Some(gate) {
+        resolve_gate(mut state, gate)
+    } else {
+        append_frame(mut state)
+        if kind == .Record {
+            state.view.steps += 1
+        } else if kind is .Renew | .PausedRenew {
+            state.lease = .Some(.{ worker: WORKER, expires_ms: 300 })
+        } else {
+            state.view.fence.epoch += 1
+            state.lease = .None
+        }
+    }
+    plasmaflow.tasks.Receipt { state }
+}
+
+priv fn charged_total(before: u64, charge: FrameCharge) -> u64 {
+    match charge {
+        .One => before + 1,
+        .Full => before + plasmaflow.store.MAX_EVENT_BYTES,
+        .Missing => before,
+        .Reversed => before - 1,
+        .Oversized => before + plasmaflow.store.MAX_EVENT_BYTES + 1,
+        .Overflow => std.u64.MAX,
+    }
+}
+
+priv layer AppendHost(item: AppendCase): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Invalid }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let method: plasmaflow.tasks.Method = if append_gate(item.kind).is_some() {
+            .Coordinate(fence())
+        } else {
+            .Act { expected: fence(), action: append_action(item.kind)? }
+        }
+        if call.method != method { fail .Invalid }
+        let reply = append_reply(item.kind)
+        reply.state.view.bytes = charged_total(ready().view.bytes, item.charge)
+        if item.flip { reply.state.view.paused = !reply.state.view.paused }
+        if item.branch { reply.state.view.lineage = .Some(1) }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(move reply))
+    }
+}
+
+priv fn submit_append(mut session: Session, kind: AppendKind) -> AppendResult
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if append_gate(kind).is_some() {
+        if !coordinate(mut session)? { fail .Invalid }
+        return .Accepted
+    }
+    let permit = advance(mut session, append_action(kind)?)?
+    if move permit is .Some(work) {
+        let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+        return .Granted
+    }
+    .Accepted
+}
+
+priv fn inspect_append(item: AppendCase) -> AppendResult fails { verify.Refused } {
+    provide { At(100), Running, AppendHost(item) } {
+        let session = owner(append_prior(item.kind)) catch { _ => fail verify.Refused {} }
+        defer session.close()
+        let before = session.state.view.bytes
+        let result = submit_append(mut session, item.kind) catch {
+            error => {
+                if error != .Corrupt || session.usable || session.state != append_prior(item.kind) {
+                    fail verify.Refused {}
+                }
+                return .Rejected
+            },
+        }
+        let view = session.state.view
+        if !session.usable || view.fence.revision != fence().revision + 1
+            || view.bytes != charged_total(before, item.charge) { fail verify.Refused {} }
+        result
+    }
+}

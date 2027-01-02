@@ -1,0 +1,73 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq)
+priv enum AppendFault { None, Omit, Shrink, Overcharge, Wrap, Toggle, Branch, Block }
+
+priv fn deliver_append(item: AppendCase, fault: AppendFault) -> AppendCase {
+    match fault {
+        .Omit if item.charge == .Missing => .{ charge: .One, ..item },
+        .Shrink if item.charge == .Reversed => .{ charge: .One, ..item },
+        .Overcharge if item.charge == .Oversized => .{ charge: .Full, ..item },
+        .Wrap if item.charge == .Overflow => .{ charge: .One, ..item },
+        .Toggle => .{ flip: false, ..item },
+        .Branch => .{ branch: false, ..item },
+        .Block if item.charge == .Full => .{ charge: .Oversized, ..item },
+        _ => item,
+    }
+}
+
+@derive(Copy)
+priv struct AppendProbe {
+    priv state: AppendResult = .Open,
+    priv fault: AppendFault,
+}
+
+impl verify.Sut<AppendResult, AppendCase> for AppendProbe {
+    fn reset(mut probe: Self) { probe.state = .Open }
+    fn observe(probe: Self) -> AppendResult { probe.state }
+
+    fn apply(mut probe: Self, item: AppendCase) fails { verify.Refused } {
+        probe.state = inspect_append(deliver_append(item, probe.fault))?
+    }
+}
+
+priv fn append_graph() -> verify.Space<AppendResult, AppendCase, verify.Exact<AppendContract, AppendResult>>
+    needs { std.test.Asserts } {
+    let spec = verify.spec<AppendContract, AppendResult, AppendCase>(AppendContract {})
+    let found = spec.try_explore(.{ name: "leased journal progress" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    assert found.verdict is .Proved { stats: .Graph { states: 4, edges: 216, depth: 1, .. } }
+    move found.space
+}
+
+priv fn verify_append(graph: verify.Space<AppendResult, AppendCase, verify.Exact<AppendContract, AppendResult>>,
+    fault: AppendFault) -> verify.Proof<AppendCase> {
+    let spec = verify.spec<AppendContract, AppendResult, AppendCase>(AppendContract {})
+    let probe = AppendProbe { fault }
+    spec.try_conform(graph, mut probe, .{ name: "journal acknowledgments" })
+}
+
+test "only charged leased revisions preserve the pause and lineage contract" {
+    let graph = append_graph()
+    let proof = verify_append(graph, .None)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 4, edges: 216, .. } }
+}
+
+priv fn append_witness(graph: verify.Space<AppendResult, AppendCase, verify.Exact<AppendContract, AppendResult>>,
+    fault: AppendFault, item: AppendCase) needs { std.test.Asserts } {
+    let proof = verify_append(graph, fault)
+    verify.breaks("journal drift", proof, op: .Some("$item"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "the journal contract catches lost charges, false rejection and hidden control changes" {
+    let graph = append_graph()
+    append_witness(graph, .Omit, .{ kind: .Record, charge: .Missing })
+    append_witness(graph, .Shrink, .{ kind: .Record, charge: .Reversed })
+    append_witness(graph, .Overcharge, .{ kind: .Record, charge: .Oversized })
+    append_witness(graph, .Wrap, .{ kind: .Record, charge: .Overflow })
+    append_witness(graph, .Toggle, .{ kind: .Record, flip: true })
+    append_witness(graph, .Branch, .{ kind: .Record, branch: true })
+    append_witness(graph, .Block, .{ kind: .Record, charge: .Full })
+}
