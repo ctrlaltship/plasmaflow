@@ -1,0 +1,43 @@
+namespace plasmaflow.durable
+
+priv const RETRY_INPUT_BYTES: u64 = 65536
+
+/// Use the same restored call for all preflight probes. No journal I/O or
+/// payload construction is part of the authority decision.
+priv fn pending_charge(move input: str, policy: Option<plasmaflow.definition.Retry> = .None,
+    attempts: u32 = 2) -> Session fails { Error } {
+    let request = plasmaflow.api.Start {
+        handle: .{ run: 1, program: 8 }, workflow: "payments", version: "v1", input: "1",
+        limits: .{ attempts },
+    }
+    let run = plasmaflow.engine.Run.admitted(request.handle.run, request.handle.program, request.limits)
+    let session = Session { run, request, usage: .{} }
+    errdefer session.close()
+    let operation = plasmaflow.definition.Operation { name: "charge", input, recovery: .Reconcile, retry: policy }
+    let step = plasmaflow.definition.Step { name: "sale", action: .Call(move operation) }
+    let event = plasmaflow.engine.Event.Propose(.Request(move step))
+    let update = prepare(session, .{ expected: session.fence(), command: 1, at_ms: 0, event })?
+    let target = update.target()
+    session.run.restore(move update, target) catch { _ => fail .Corrupt }
+    move session
+}
+
+priv fn large_charge() -> Session fails { Error } {
+    let input = std.json.encode(std.text.repeat("x", RETRY_INPUT_BYTES - 2))
+    pending_charge(move input)?
+}
+
+pub fn bench_retry_preflight_64k(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(session) = try large_charge() else { return 0 }
+    defer session.close()
+    let .Some(work) = session.pending() else { return 0 }
+    let sum = 0u64
+    while b.step() {
+        let identity = plasmaflow.activation.Identity {
+            execution: work.identity.execution.black_box(), ..work.identity
+        }
+        if !session.immediate_retry(identity, .FencedAbsent) { return 0 }
+        sum = sum.wrapping_add(identity.attempt.to_u64())
+    }
+    sum
+}
