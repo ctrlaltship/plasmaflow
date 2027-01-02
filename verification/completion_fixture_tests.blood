@@ -84,14 +84,32 @@ priv fn completion(path: Path, fault: Fault) -> plasmaflow.engine.Event {
 // Encode the immutable fixture once. Each probe receives a new linear
 // run. No event, acknowledgement or history is shared between runs.
 priv struct Fixture {
-    priv path: Path,
+    priv name: str,
+    priv setup: Vec<plasmaflow.engine.Event> = [],
+    priv prefix: Vec<plasmaflow.history.Entry> = [],
     priv request: plasmaflow.definition.Step,
     priv event: plasmaflow.engine.Event,
     priv result: plasmaflow.definition.Reply,
+    priv retry: Option<plasmaflow.engine.Event> = .None,
 }
 
 priv fn fixture(path: Path, fault: Fault) -> Fixture {
-    .{ path, request: step(path), event: completion(path, fault), result: expected(path) }
+    let sample = Fixture { name: "$path", request: step(path), event: completion(path, fault), result: expected(path) }
+    match path {
+        .Clock | .Elapsed | .Immediate | .Record | .Publish | .Start => (),
+        .Buffered => sample.setup.push(delivery()),
+        _ => {
+            let request = sample.request.clone()
+            if fault == .SubstituteRequest { request.occurrence += 1 }
+            sample.setup.push(.Propose(.Request(move request)))
+        },
+    }
+    if path == .Group {
+        sample.setup.push(.Parallel(.Claim(2)))
+        sample.setup.push(.Parallel(.Finish { id: 2, execution: 3, outcome: .Value("42") }))
+    }
+    if fault == .SubstituteRetry { sample.retry = .Some(completion(path, .SubstituteReply)) }
+    move sample
 }
 
 priv fn restore_event(mut run: plasmaflow.engine.Run, at: u64, move event: plasmaflow.engine.Event)
@@ -101,24 +119,11 @@ priv fn restore_event(mut run: plasmaflow.engine.Run, at: u64, move event: plasm
     run.restore(move candidate, target) catch { _ => fail verify.Refused {} }
 }
 
-/// Stop immediately before the single decision that appends the first row.
-priv fn begin(sample: Fixture, fault: Fault) -> plasmaflow.engine.Run fails { verify.Refused } {
+/// Stop immediately before the single decision that appends the measured row.
+priv fn begin(sample: Fixture) -> plasmaflow.engine.Run fails { verify.Refused } {
     let run = plasmaflow.engine.Run.admitted(RUN, PROGRAM, .{})
     errdefer run.close()
-    match sample.path {
-        .Clock | .Elapsed | .Immediate | .Record | .Publish | .Start => (),
-        .Buffered => restore_event(mut run, 0, delivery())?,
-        _ => {
-            let request = sample.request.clone()
-            if fault == .SubstituteRequest { request.occurrence += 1 }
-            restore_event(mut run, 0, .Propose(.Request(move request)))?
-        },
-    }
-    if sample.path == .Group {
-        restore_event(mut run, 0, .Parallel(.Claim(2)))?
-        let finish = plasmaflow.engine.Event.Parallel(.Finish { id: 2, execution: 3, outcome: .Value("42") })
-        restore_event(mut run, 0, move finish)?
-    }
-    if run.completed_steps() != 0 { fail verify.Refused {} }
+    for event in sample.setup { restore_event(mut run, 0, event.clone())? }
+    if run.completed_steps() != sample.prefix.len() { fail verify.Refused {} }
     move run
 }

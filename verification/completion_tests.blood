@@ -10,11 +10,12 @@ priv fn receipt_graph() -> verify.Space<State, Input, verify.Exact<Commit, State
 }
 
 priv fn verify_receipts(graph: verify.Space<State, Input, verify.Exact<Commit, State>>,
-    path: Path, fault: Fault) -> verify.Proof<Input> {
+    move sample: Fixture, fault: Fault) -> verify.Proof<Input> {
     let spec = verify.spec<Commit, State, Input>(Commit {})
-    let probe = Machine { sample: fixture(path, fault), fault }
+    let label = "completion ${sample.name}"
+    let probe = Machine { sample, fault }
     spec.try_refine_out(
-        graph, mut probe, .{ name: "completion $path" },
+        graph, mut probe, .{ name: label },
         { state => state },
         { state, input, sut => sut.exact && sut.accepted == authorized(state, input) },
     )
@@ -25,7 +26,7 @@ test "each receipt installs the exact original step and reply at most once" {
     let paths = Path.values()
     assert paths.len() == 15
     for path in paths {
-        let proof = verify_receipts(graph, path, .None)
+        let proof = verify_receipts(graph, fixture(path, .None), .None)
         proof.assert_proved()
         assert proof is .Proved { stats: .Graph { states: 10, edges: 84, depth: 3, .. } }
     }
@@ -41,7 +42,7 @@ test "receipt refinement detects rebasing, duplicate commits and substituted req
             .TrustDuplicate => (Input.Duplicate, verify.FailureKind.ConformDrift),
             .SubstituteReply | .SubstituteRequest => (Input.Fresh, verify.FailureKind.ConformOutput),
         }
-        let proof = verify_receipts(graph, .Call, fault)
+        let proof = verify_receipts(graph, fixture(.Call, fault), fault)
         verify.breaks("$fault", proof, op: .Some(input.name().clone()), kind: .Some(reason)).assert_caught()
     }
 }
