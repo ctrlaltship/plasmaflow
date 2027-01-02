@@ -124,7 +124,7 @@ priv fn resume(session: plasmaflow.durable.Session, mut coordinator: plasmaflow.
     if session.status() == .Executing {
         let .Some(wait) = session.deferral() else { return .None }
         if !wait.ready(now_ms) { return .None }
-        let .Some(work) = session.pending() else { fail .Corrupt }
+        let .Some(work) = session.active_attempt() else { fail .Corrupt }
         let request = plasmaflow.operations.Request { identity: work.identity, command: .Resume }
         return .Some(.Operation(move request))
     }

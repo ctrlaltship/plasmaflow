@@ -31,24 +31,21 @@ priv fn observe(run: Run, target: plasmaflow.types.Fence, at: u64,
     reported: plasmaflow.activation.Identity, move outcome: plasmaflow.activation.Outcome)
     -> Change fails { Error } {
     if reported.step >= TASK_BASE { return observe_task(run, target, reported, move outcome)? }
-    let .Calling { step, identity, cancelling } = run.phase else { fail .WrongState }
-    if identity != reported { fail .WrongExecution }
-    if run.deferral().is_some() { fail .Operation(.Deferred) }
-    validate_outcome(run, identity, outcome)?
-    let .Call(operation) = step.action else { fail .InvalidStep }
+    let work = checked_attempt(run, reported, outcome)?
+    let .Calling { step, .. } = run.phase else { fail .WrongState }
+    let identity = work.identity
+    let cancelling = work.cancelling
     if outcome is .Failed(cause) && cause.disposition != .Retryable {
         return record_failure(step, identity.step, cause.clone(), cancelling)
     }
-    let limit = if operation.retry is .Some(policy) {
-        std.num.min(run.limits.attempts, policy.attempts)
-    } else { run.limits.attempts }
-    let policy = plasmaflow.effects.Policy { cancelling, retry_available: identity.attempt < limit }
+    let route = work.replacement(run.limits.attempts, run.paused)
+    let policy = plasmaflow.effects.Policy { cancelling, retry_available: route != .None }
     let decision = plasmaflow.effects.resolve(evidence(outcome), policy)
     match decision {
         .Wait => Change { replacement: .None },
-        .Retry => retry_or_wait(run, target, at, operation.retry, limit)?,
+        .Retry => retry_or_wait(run, target, at, work, route)?,
         .Cancel => enter(.Finishing(.Cancelled)),
-        .Exhausted => exhausted(step, identity.step, operation.settles(), move outcome),
+        .Exhausted => exhausted(step, identity.step, move outcome),
         .Complete | .CancelWithReceipt => {
             let .Confirmed(value) = move outcome else { fail .WrongState }
             let phase: Phase = if decision == .Complete { .Ready } else { .Finishing(.Cancelled) }
@@ -64,37 +61,37 @@ priv fn record_failure(step: plasmaflow.definition.Step, ordinal: u64, move caus
     record(.Pending, .Failed(move failure), move phase)
 }
 
-priv fn exhausted(step: plasmaflow.definition.Step, ordinal: u64, settles: bool,
+priv fn exhausted(step: plasmaflow.definition.Step, ordinal: u64,
     move outcome: plasmaflow.activation.Outcome) -> Change {
     if move outcome is .Failed(cause) {
         cause.disposition = .Exhausted
         return record_failure(step, ordinal, move cause, false)
     }
     let cause = plasmaflow.definition.Cause { disposition: .Exhausted, reason: "fenced absence" }
-    if settles { return record_failure(step, ordinal, move cause, false) }
+    if step.action is .Call(op) && op.settles() { return record_failure(step, ordinal, move cause, false) }
     let failure = plasmaflow.definition.Failure { ordinal, address: step.address(), cause }
     enter(.Finishing(.Failed(move failure)))
 }
 
 priv fn retry_or_wait(run: Run, target: plasmaflow.types.Fence, at: u64,
-    retry_policy: Option<plasmaflow.definition.Retry>, limit: u32) -> Change fails { Error } {
-    let .Calling { step, identity, .. } = run.phase else { fail .WrongState }
+    work: plasmaflow.activation.Attempt, route: plasmaflow.activation.Replacement) -> Change fails { Error } {
+    let .Calling { step, .. } = run.phase else { fail .WrongState }
+    if route == .Immediate { return retry(step.clone(), work.identity, target) }
+    if route != .Scheduled { fail .InvalidStep }
     let due_ms: u64 = 0
-    if retry_policy is .Some(policy) {
+    if step.action is .Call(operation) && operation.retry is .Some(policy) {
+        let limit = work.limit(run.limits.attempts)
         let backoff = plasmaflow.operations.Backoff {
             initial_ms: policy.initial_ms, maximum_ms: policy.maximum_ms, multiplier: policy.multiplier,
         }
-        let deadline = plasmaflow.operations.retry_at(at, identity.attempt, limit, backoff) catch {
+        let deadline = plasmaflow.operations.retry_at(at, work.identity.attempt, limit, backoff) catch {
             plasmaflow.operations.Error.DeadlineOverflow => fail .DeadlineOverflow,
             reason => fail .Operation(reason),
         }
         let .Some(due) = deadline else { fail .InvalidStep }
         due_ms = due
     }
-    if run.paused || retry_policy.is_some() {
-        return enter(.Retrying { step: step.clone(), identity, due_ms })
-    }
-    retry(step.clone(), identity, target)
+    enter(.Retrying { step: step.clone(), identity: work.identity, due_ms })
 }
 
 priv fn retry(move step: plasmaflow.definition.Step, prior: plasmaflow.activation.Identity,

@@ -4,8 +4,8 @@ namespace plasmaflow.runner
 pub fn reconcile(mut session: plasmaflow.durable.Session, binding: Binding, now_ms: u64) -> u64
     needs { plasmaflow.store.Journal, plasmaflow.worker.Operations } fails { plasmaflow.api.Error } {
     if !binding.matches(session.start_request()) { fail .WrongVersion }
-    let .Some(request) = session.pending() else { fail .Invalid }
     if session.deferral().is_some() { fail .Invalid }
+    let .Some(request) = session.pending() else { fail .Invalid }
     recover(mut session, now_ms, request)?
 }
 

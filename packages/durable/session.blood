@@ -23,6 +23,11 @@ pub fn Session.start_request(session: Session) -> view plasmaflow.api.Start { se
 pub fn Session.paused(session: Session) -> bool { session.run.paused() }
 pub fn Session.status(session: Session) -> plasmaflow.api.Status { session.run.status() }
 pub fn Session.deadline(session: Session) -> Option<u64> { session.run.deadline() }
+
+pub fn Session.active_attempt(session: Session) -> Option<plasmaflow.activation.Attempt> {
+    session.run.active_attempt()
+}
+
 pub fn Session.pending(session: Session) -> Option<plasmaflow.activation.Pending> { session.run.pending() }
 
 pub fn Session.snapshot(session: Session) -> plasmaflow.activation.Snapshot fails { Error } {

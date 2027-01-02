@@ -58,7 +58,7 @@ priv fn next_event(log: Recording, run: plasmaflow.engine.Run, due: Option<u64>)
 priv fn cancel(mut log: Recording, mut run: plasmaflow.engine.Run, due: Option<u64>) -> Pulse fails { Error } {
     log.cancel_ms = .None
     passive(mut log, mut run, .Control(.Cancel))?
-    if run.status() == .Cancelled || (due.is_some() && run.pending().is_none()) { return .Stopped }
+    if run.status() == .Cancelled || (due.is_some() && run.active_attempt().is_none()) { return .Stopped }
     .Input
 }
 

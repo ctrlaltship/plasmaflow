@@ -1,0 +1,47 @@
+namespace plasmaflow.durable
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn retry_preflight(session: Session, id: plasmaflow.activation.Identity) -> bool {
+    session.immediate_retry(id, .FencedAbsent)
+}
+
+test "retry preflight reads the attempt without copying the provider request" {
+    let session = large_charge()?
+    defer session.close()
+    let assert .Some(work) = session.pending()
+    assert work.operation.input.len() == RETRY_INPUT_BYTES
+    let original = session.fence()
+    assert retry_preflight(session, work.identity)
+    let stale = plasmaflow.activation.Identity { execution: work.identity.execution + 1, ..work.identity }
+    assert !retry_preflight(session, stale)
+    assert session.fence() == original && session.pending() == .Some(work)
+}
+
+test "a waiting provider cannot request an immediate replacement" {
+    let session = restore_start(initial().handle, open_row()?)?
+    defer session.close()
+    let identity = defer_call(mut session)?
+    assert !session.immediate_retry(identity, .FencedAbsent)
+    let before = session.fence()
+    let absent = plasmaflow.engine.Event.Observe { identity, outcome: .FencedAbsent }
+    let report = entry(before, 12, move absent, .None)?
+    assert (try restore(mut session, report)) is .Err(.Operation(.Deferred))
+    assert session.fence() == before && session.deferral().is_some()
+}
+
+test "a recorded receipt rules out authority for a replacement execution" {
+    let session = large_charge()?
+    defer session.close()
+    let assert .Some(work) = session.pending()
+    let identity = work.identity
+    let receipt = plasmaflow.engine.Event.Operation(.{
+        identity, command: .WriteReceipt(.{ schema: "provider", json: "true" }),
+    })
+    restore(mut session, entry(session.fence(), 1, move receipt, .None)?)?
+    assert !session.immediate_retry(identity, .FencedAbsent)
+    let before = session.fence()
+    let absent = plasmaflow.engine.Event.Observe { identity, outcome: .FencedAbsent }
+    let report = entry(before, 2, move absent, .None)?
+    assert (try restore(mut session, report)) is .Err(.Operation(.ReceiptConflict))
+    assert session.fence() == before && session.pending() == .Some(work)
+}

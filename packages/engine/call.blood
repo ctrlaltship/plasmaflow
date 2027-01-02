@@ -1,0 +1,27 @@
+namespace plasmaflow.engine
+
+/// Only attempt metadata crosses this boundary. The argument stays in the
+/// live step unless a provider or a transport needs the complete request.
+pub fn Run.active_attempt(run: Run) -> Option<plasmaflow.activation.Attempt> {
+    let .Calling { step, identity, cancelling } = run.phase else { return .None }
+    let .Call(operation) = step.action else { return .None }
+    .Some(plasmaflow.activation.Attempt.of(identity, operation, cancelling))
+}
+
+priv fn checked_attempt(run: Run, reported: plasmaflow.activation.Identity, outcome: plasmaflow.activation.Outcome)
+    -> plasmaflow.activation.Attempt fails { Error } {
+    let .Some(work) = run.active_attempt() else { fail .WrongState }
+    if work.identity != reported { fail .WrongExecution }
+    if run.deferral().is_some() { fail .Operation(.Deferred) }
+    validate_outcome(run, reported, outcome)?
+    work
+}
+
+/// Preflight and commit agree on the exact pending attempt and its evidence.
+/// Only the eventual commit can issue a permit.
+pub fn Run.immediate_retry(run: Run, identity: plasmaflow.activation.Identity,
+    outcome: plasmaflow.activation.Outcome) -> bool {
+    if identity.step >= TASK_BASE || !outcome.retryable() { return false }
+    let .Ok(work) = try checked_attempt(run, identity, outcome) else { return false }
+    work.replacement(run.limits.attempts, run.paused) == .Immediate
+}

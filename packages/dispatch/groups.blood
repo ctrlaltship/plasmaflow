@@ -37,7 +37,8 @@ priv fn admit_action(session: plasmaflow.durable.Session, worker: u64, action: p
     let .Some(id) = head else { return }
     match action {
         .Lease(.Claim(_)) => {
-            if !session.claim_ids().is_empty() || (session.pending().is_some() && session.deferral().is_none()) { return }
+            if !session.claim_ids().is_empty() { return }
+            if session.active_attempt().is_some() && session.deferral().is_none() { return }
         },
         .Lease(.Renew(_)) | .Lease(.Release) => return,
         .Observe { .. } => { if !retry { return } },

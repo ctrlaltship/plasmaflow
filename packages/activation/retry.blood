@@ -5,20 +5,47 @@ pub fn Outcome.retryable(outcome: Outcome) -> bool {
     outcome is .FencedAbsent
 }
 
+/// The retry policy needs no copy of the input and carries no dispatch grant.
+@derive(Copy, Eq)
+pub struct Attempt {
+    pub identity: Identity,
+    pub cancelling: bool,
+    priv retry_limit: Option<u32>,
+}
+
+/// Keep only the operation's attempt ceiling. Backoff parameters stay
+/// with the operation until a scheduled retry needs its deadline.
+pub fn Attempt.of(identity: Identity, operation: plasmaflow.definition.Operation, cancelling: bool) -> Attempt {
+    let retry_limit: Option<u32> = if operation.retry is .Some(policy) { .Some(policy.attempts) } else { .None }
+    .{ identity, cancelling, retry_limit }
+}
+
+pub fn Pending.attempt(work: Pending) -> Attempt {
+    Attempt.of(work.identity, work.operation, work.cancelling)
+}
+
 pub fn Pending.attempt_limit(work: Pending, attempts: u32) -> u32 {
-    if work.operation.retry is .Some(policy) { return std.num.min(attempts, policy.attempts) }
+    work.attempt().limit(attempts)
+}
+
+pub fn Attempt.limit(work: Attempt, attempts: u32) -> u32 {
+    if work.retry_limit is .Some(limit) { return std.num.min(attempts, limit) }
     attempts
 }
 
 @derive(Copy, Eq)
 pub enum Replacement { None, Immediate, Scheduled }
 
+pub fn Pending.replacement(work: Pending, attempts: u32, paused: bool) -> Replacement {
+    work.attempt().replacement(attempts, paused)
+}
+
 /// Both ends of the worker protocol reserve authority only for observations
 /// that can issue a new serial provider attempt in the same commit.
-pub fn Pending.replacement(work: Pending, attempts: u32, paused: bool) -> Replacement {
-    if work.identity.step >= TASK_BASE || work.cancelling || work.identity.attempt >= work.attempt_limit(attempts) {
+pub fn Attempt.replacement(work: Attempt, attempts: u32, paused: bool) -> Replacement {
+    if work.identity.step >= TASK_BASE || work.cancelling || work.identity.attempt >= work.limit(attempts) {
         return .None
     }
-    if paused || work.operation.retry.is_some() { return .Scheduled }
+    if paused || work.retry_limit.is_some() { return .Scheduled }
     .Immediate
 }
