@@ -163,6 +163,24 @@ The [nine pairs](results/scalar.json) alternate which revision runs first. One k
 
 A separate run prepared 16,384 failures per process. Median CPU time fell from 140.1 to 73.9 ms. CPU and elapsed time fell in all 30 pairs on this shared host.
 
+### Preparing an inbox reply
+
+The [engine](../packages/engine/inbox.blood) encodes the reply directly from the pending inbox update. These measurements include building the journal entry and stop before storage. A full page used 66 heap allocations, down from 131.
+
+```sh
+blood bench packages/engine -k bench_inbox_reply_ --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
+```
+
+| Input | Median (ns) | p95 (ns) | Heap bytes |
+| :--- | ---: | ---: | ---: |
+| Boolean signal | 366.65 → 370.66 | 380.30 → 485.10 | 104 |
+| Signal, 64 KiB | 10,804.12 → 9,671.37 | 13,160.48 → 19,390.42 | 196,721 → 131,177 |
+| 64 messages, 4 KiB each | 61,230.47 → 51,769.04 | 63,297.36 → 58,738.61 | 806,298 → 537,490 |
+
+Across [nine pairs](results/inbox-reply.json), both large inputs had lower median latency in seven pairs. The p95 rose in seven pairs for the large signal and eight for the Boolean signal. The small input showed no consistent improvement.
+
+Separate CPU tests include process startup. For 2,048 pages per process the median fell from 133.4 to 112.2 ms. For 8,192 large signals it fell from 92.6 to 82.1 ms. Both workloads used less CPU time in all 30 pairs on this shared host.
+
 ## Acknowledged journal writes
 
 Each [storage run](../integration/conformance/measure.blood) first passes the [live contract](storage.md#run-the-contracts). It uses an open connection, a fresh run ID, ten warm-up commits and 100 measured commits in sequence. Timing begins immediately before `commit` and ends when the transaction returns. Each call must acknowledge a fresh event. The client sorts elapsed times and reports nearest-rank percentiles. Connection setup, schema creation and fixture checks are outside the timed interval.

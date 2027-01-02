@@ -1,0 +1,2836 @@
+{
+  "source": {
+    "before": "b2f2d1f625e82771209d7813f4c3b33184030204",
+    "after": "b7d14fc73cf914ebcbc21000f3786295da8ec7aa"
+  },
+  "compiler": "blood 0.0.30 (#76630ce8, store vintage #0a10e4f8)",
+  "platform": "Apple M4 Pro, 48 GiB, macOS 26.7.5 arm64",
+  "command": "blood bench packages/engine -k bench_inbox_reply_ --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json",
+  "measurement": "Nine alternating process pairs on one shared host. Each side prepares the same inbox reply with no journal write. One signal has a four-byte Boolean payload, another has a 64 KiB JSON string. The participant page holds 64 messages with 4,096 body bytes each. Each summary is the median of the nine per-process statistics.",
+  "workloads": {
+    "inbox_reply_64k": {
+      "before": {
+        "median_ns_per_iter": 10804.1181640625,
+        "p95_ns_per_iter": 13160.4814453125,
+        "allocs_per_iter": 3.0,
+        "heap_bytes_per_iter": 196721.0,
+        "buffer_copies_per_iter": 0.0
+      },
+      "after": {
+        "median_ns_per_iter": 9671.36669921875,
+        "p95_ns_per_iter": 19390.421875,
+        "allocs_per_iter": 2.0,
+        "heap_bytes_per_iter": 131177.0,
+        "buffer_copies_per_iter": 0.0
+      }
+    },
+    "inbox_reply_messages": {
+      "before": {
+        "median_ns_per_iter": 61230.46875,
+        "p95_ns_per_iter": 63297.36328125,
+        "allocs_per_iter": 131.0,
+        "heap_bytes_per_iter": 806298.0,
+        "buffer_copies_per_iter": 1.0
+      },
+      "after": {
+        "median_ns_per_iter": 51769.04296875,
+        "p95_ns_per_iter": 58738.609375,
+        "allocs_per_iter": 66.0,
+        "heap_bytes_per_iter": 537490.0,
+        "buffer_copies_per_iter": 0.0
+      }
+    },
+    "inbox_reply_small": {
+      "before": {
+        "median_ns_per_iter": 366.64581298828125,
+        "p95_ns_per_iter": 380.2998962402344,
+        "allocs_per_iter": 1.0,
+        "heap_bytes_per_iter": 104.0,
+        "buffer_copies_per_iter": 0.0
+      },
+      "after": {
+        "median_ns_per_iter": 370.6614074707031,
+        "p95_ns_per_iter": 485.0959777832031,
+        "allocs_per_iter": 1.0,
+        "heap_bytes_per_iter": 104.0,
+        "buffer_copies_per_iter": 0.0
+      }
+    }
+  },
+  "runs": [
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [12149083, 10943875, 10902666, 10232042, 11975084, 12665459, 11447875, 11763750, 11251875, 11101250, 11275750, 11846084, 11318833, 11102375, 11056666, 11060167, 11062625, 10987667, 11182209, 11034917, 11470250],
+            "median_ns_per_iter": 10920.1259765625,
+            "p95_ns_per_iter": 11864.3388671875,
+            "allocs_per_iter": 3.0,
+            "heap_bytes_per_iter": 196721.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [15644750, 14767334, 14901750, 14767125, 14821292, 14705209, 15073292, 15545250, 14969625, 15298458, 14940500, 14780417, 14731709, 14703250, 14823500, 14922500, 14821084, 14738541, 14904292, 14844750, 14933125],
+            "median_ns_per_iter": 57987.3046875,
+            "p95_ns_per_iter": 60723.6328125,
+            "allocs_per_iter": 131.0,
+            "heap_bytes_per_iter": 806298.0,
+            "buffer_copies_per_iter": 1.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [11760958, 11926083, 11912875, 11813000, 11688250, 11859333, 11760250, 11934833, 11938750, 11861792, 12217083, 12568000, 12102667, 12657291, 13767875, 11722833, 11716125, 13892709, 16513875, 11628459, 11584792],
+            "median_ns_per_iter": 363.5520935058594,
+            "p95_ns_per_iter": 423.9718322753906,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 2048,
+            "checksum": 196875,
+            "batch_ns": [17382625, 17081584, 17326375, 17439917, 17524166, 17376916, 17412625, 17772500, 17532708, 17534667, 17504250, 17403542, 17402333, 17348250, 17593958, 17910417, 18423917, 17625958, 17830042, 18126875, 17570292],
+            "median_ns_per_iter": 8556.7216796875,
+            "p95_ns_per_iter": 8851.01318359375,
+            "allocs_per_iter": 2.0,
+            "heap_bytes_per_iter": 131177.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [11797500, 11828084, 11837625, 11896542, 11753875, 11902041, 11829959, 11816708, 11914417, 11852875, 11837125, 12651333, 12009500, 11776291, 12242709, 13987750, 11840916, 11823209, 11833333, 11762208, 11745083],
+            "median_ns_per_iter": 46238.76953125,
+            "p95_ns_per_iter": 49419.26953125,
+            "allocs_per_iter": 66.0,
+            "heap_bytes_per_iter": 537490.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [10948500, 10697292, 10699958, 10724500, 10645708, 10578500, 10767875, 10755500, 10706167, 10684625, 10737500, 11104458, 11346083, 11227209, 11328375, 11284958, 11290625, 11383041, 11481250, 11151584, 11180375],
+            "median_ns_per_iter": 334.1217041015625,
+            "p95_ns_per_iter": 347.3828430175781,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "series": {
+        "after": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [27448625, 27580791, 9737250, 18084791, 13549917, 17214333, 33658042, 9805750, 13866334, 11126709, 46461166, 9691709, 11759875, 9714083, 14774167, 9921125, 40070708, 15342542, 9770208, 9695667, 12844125],
+            "median_ns_per_iter": 13232.3408203125,
+            "p95_ns_per_iter": 39131.55078125,
+            "allocs_per_iter": 2.0,
+            "heap_bytes_per_iter": 131177.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [13090500, 15955667, 13116625, 13576250, 16370042, 18767000, 16494583, 19280209, 21229417, 18932500, 31972708, 13124875, 20639875, 14651417, 17196792, 15367458, 13250792, 16587708, 14977667, 14372458, 13162458],
+            "median_ns_per_iter": 62326.82421875,
+            "p95_ns_per_iter": 82927.41015625,
+            "allocs_per_iter": 66.0,
+            "heap_bytes_per_iter": 537490.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [14300209, 11883750, 23589291, 25419167, 11942875, 11918500, 11936709, 12457666, 15911250, 11843708, 12556708, 19189625, 16226167, 14057625, 14190000, 12825667, 12061625, 33587250, 12213625, 50787375, 18675958],
+            "median_ns_per_iter": 429.0046691894531,
+            "p95_ns_per_iter": 1025.0015258789062,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "before": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [10357416, 10242208, 10314125, 10329167, 10341833, 16960875, 10244375, 10213292, 10414166, 10437459, 10325333, 10308708, 10873334, 10392125, 10358167, 10575875, 11450041, 10473375, 10502667, 10336583, 11359333],
+            "median_ns_per_iter": 10115.3974609375,
+            "p95_ns_per_iter": 11181.6806640625,
+            "allocs_per_iter": 3.0,
+            "heap_bytes_per_iter": 196721.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [14837250, 14979750, 19322208, 14903250, 14976625, 14960333, 15118417, 14955500, 14967583, 15010125, 14970625, 15030250, 14947083, 14888208, 14876042, 14924209, 14824125, 14900958, 15024375, 14950667, 14899541],
+            "median_ns_per_iter": 58419.921875,
+            "p95_ns_per_iter": 59056.31640625,
+            "allocs_per_iter": 131.0,
+            "heap_bytes_per_iter": 806298.0,
+            "buffer_copies_per_iter": 1.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [12111333, 12111625, 12082459, 45519500, 11489292, 11306625, 11384333, 11544708, 11387459, 11270792, 11526250, 11632958, 11429917, 11751209, 11460375, 11540375, 11491291, 11461417, 11465333, 11351750, 11315125],
+            "median_ns_per_iter": 350.6253662109375,
+            "p95_ns_per_iter": 369.6174621582031,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [10901667, 11181708, 11103291, 10650541, 10647375, 10940875, 10962125, 10999958, 10968959, 10962958, 13476333, 10946833, 12527834, 15394666, 11406208, 11048084, 13250708, 11094875, 13285666, 11451500, 11245209],
+            "median_ns_per_iter": 10834.8388671875,
+            "p95_ns_per_iter": 13160.4814453125,
+            "allocs_per_iter": 3.0,
+            "heap_bytes_per_iter": 196721.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [16054833, 15612583, 15570167, 15559750, 16066959, 16204125, 16061125, 16157667, 15966125, 15793500, 15826792, 15791083, 15787208, 16365917, 15753292, 15709583, 15702625, 15681375, 15715084, 15660125, 15665709],
+            "median_ns_per_iter": 61668.78125,
+            "p95_ns_per_iter": 63297.36328125,
+            "allocs_per_iter": 131.0,
+            "heap_bytes_per_iter": 806298.0,
+            "buffer_copies_per_iter": 1.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [11938625, 11874666, 11893959, 12022208, 14071375, 11977667, 12060333, 12026041, 12030625, 11976292, 11968958, 12480125, 12000708, 11907125, 11920375, 13269667, 13272250, 14044125, 12745125, 11967625, 18808750],
+            "median_ns_per_iter": 366.888671875,
+            "p95_ns_per_iter": 429.4242858886719,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [11770792, 10263458, 10256250, 10141792, 10075750, 9998667, 9997208, 10182708, 89156916, 15725917, 21217666, 10270292, 9925500, 9776250, 9958916, 15139834, 13480166, 10979000, 10192500, 10084750, 10383708],
+            "median_ns_per_iter": 10015.869140625,
+            "p95_ns_per_iter": 20720.376953125,
+            "allocs_per_iter": 2.0,
+            "heap_bytes_per_iter": 131177.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [13203291, 13186208, 15037084, 13180917, 13168709, 14030792, 13711375, 14801541, 13655625, 14162959, 14530167, 13815541, 14276125, 13852750, 13711875, 13090917, 13721667, 14469750, 15698917, 13699916, 13804125],
+            "median_ns_per_iter": 53922.36328125,
+            "p95_ns_per_iter": 58738.609375,
+            "allocs_per_iter": 66.0,
+            "heap_bytes_per_iter": 537490.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [12958041, 12015708, 12950875, 12074750, 12039292, 11851417, 12359375, 12667333, 11783959, 11777125, 12120750, 12180541, 12277375, 13183458, 13202417, 12605375, 28044542, 13220208, 14699750, 12607542, 17017416],
+            "median_ns_per_iter": 384.6855163574219,
+            "p95_ns_per_iter": 519.330322265625,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "series": {
+        "after": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [9825458, 9806375, 9785625, 9772750, 9788916, 9771500, 9776500, 9772792, 15828833, 19292459, 17201916, 18145792, 10469583, 9816750, 9878166, 10381375, 10034667, 10036000, 10037875, 9992375, 9968291],
+            "median_ns_per_iter": 9734.6591796875,
+            "p95_ns_per_iter": 17720.5,
+            "allocs_per_iter": 2.0,
+            "heap_bytes_per_iter": 131177.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [13064917, 13076042, 13066250, 13776958, 13229292, 13753625, 13803084, 13320333, 13108750, 13139084, 13158250, 13415875, 13136792, 13338917, 13087833, 13062083, 13599000, 13700333, 13905167, 14096250, 13841125],
+            "median_ns_per_iter": 52032.55078125,
+            "p95_ns_per_iter": 54317.05859375,
+            "allocs_per_iter": 66.0,
+            "heap_bytes_per_iter": 537490.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [14033625, 13012208, 12419250, 13051250, 12357833, 12633959, 12905125, 12965209, 12938750, 12950292, 12953125, 15806833, 12233042, 14456583, 12539709, 12240208, 11999750, 15855417, 12249792, 13402750, 12037750],
+            "median_ns_per_iter": 394.85931396484375,
+            "p95_ns_per_iter": 482.3862609863281,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "before": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [11058333, 11068333, 11037833, 11126833, 12408000, 12616458, 11199125, 13846958, 14656209, 14096083, 14848625, 14564375, 41692416, 12152458, 12050667, 12009500, 11979375, 11894209, 11747541, 11714917, 12043875],
+            "median_ns_per_iter": 11761.5966796875,
+            "p95_ns_per_iter": 14500.6103515625,
+            "allocs_per_iter": 3.0,
+            "heap_bytes_per_iter": 196721.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 128,
+            "checksum": 806022,
+            "batch_ns": [8476541, 8486875, 8503041, 8483250, 8498333, 8480375, 8461417, 8471292, 8451125, 8465125, 8479125, 8461917, 8463416, 8474000, 20452167, 8812792, 8453875, 8459583, 8423750, 8423625, 8408209],
+            "median_ns_per_iter": 66181.96875,
+            "p95_ns_per_iter": 68849.9375,
+            "allocs_per_iter": 131.0,
+            "heap_bytes_per_iter": 806298.0,
+            "buffer_copies_per_iter": 1.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [12873667, 12877792, 12906792, 12898417, 12885542, 12885875, 12194459, 12669500, 12908500, 12858375, 12890667, 12899333, 12989750, 12716750, 12101583, 12896792, 12893625, 12896750, 12874041, 12342250, 12262083],
+            "median_ns_per_iter": 393.23553466796875,
+            "p95_ns_per_iter": 393.9361572265625,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [11866625, 11877042, 11905167, 11916667, 11914083, 11932458, 11924625, 11887042, 11887958, 11879625, 11891667, 11889875, 11399458, 12366375, 12087042, 11314167, 12490583, 15565917, 13531959, 12283750, 12566417],
+            "median_ns_per_iter": 11634.8466796875,
+            "p95_ns_per_iter": 13214.8037109375,
+            "allocs_per_iter": 3.0,
+            "heap_bytes_per_iter": 196721.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [16206667, 16237542, 15847583, 16007250, 16253208, 15696250, 16311875, 16650541, 16865791, 15757500, 16164083, 15752333, 20361959, 16882875, 15939458, 15785917, 15884458, 16056042, 16265625, 17261000, 15737500],
+            "median_ns_per_iter": 63140.94921875,
+            "p95_ns_per_iter": 67425.78125,
+            "allocs_per_iter": 131.0,
+            "heap_bytes_per_iter": 806298.0,
+            "buffer_copies_per_iter": 1.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [12082333, 11982500, 12125250, 11957541, 12665333, 11985250, 12248917, 12069542, 11983417, 12138375, 12037833, 12090959, 12113958, 11985583, 12045833, 12049958, 12027792, 12075000, 12147875, 12035750, 12102375],
+            "median_ns_per_iter": 368.33319091796875,
+            "p95_ns_per_iter": 373.8072814941406,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 2048,
+            "checksum": 196875,
+            "batch_ns": [28801125, 67516375, 19452750, 19125542, 18946125, 18776250, 19452500, 19464833, 19531500, 20451958, 19131292, 19002542, 66127208, 18354750, 46382292, 18333625, 67453833, 20215042, 20056500, 103308291, 30385708],
+            "median_ns_per_iter": 9536.865234375,
+            "p95_ns_per_iter": 32966.97998046875,
+            "allocs_per_iter": 2.0,
+            "heap_bytes_per_iter": 131177.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 128,
+            "checksum": 806022,
+            "batch_ns": [22961375, 10211416, 7019875, 6581167, 7102625, 6580667, 7057125, 6618833, 54836416, 9493208, 59324833, 6569792, 406870792, 57011833, 66171542, 6590000, 152832750, 6616375, 6578208, 6552042, 100813458],
+            "median_ns_per_iter": 55489.2578125,
+            "p95_ns_per_iter": 1194005.859375,
+            "allocs_per_iter": 66.0,
+            "heap_bytes_per_iter": 537490.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [11766833, 11780916, 11816875, 11793583, 11798167, 11788458, 299992875, 11842250, 204231875, 12752542, 12731333, 12765416, 172330125, 58454458, 147314625, 12691375, 12721708, 12682875, 12654292, 12752375, 12696916],
+            "median_ns_per_iter": 387.4791259765625,
+            "p95_ns_per_iter": 6232.662200927734,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "series": {
+        "after": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 2048,
+            "checksum": 196875,
+            "batch_ns": [18331125, 18379125, 18416500, 19609917, 20561750, 18525291, 18362875, 18207625, 19096958, 19823917, 18983500, 21463292, 18567959, 18367333, 22293875, 19119667, 19838500, 19279333, 19288792, 19311417, 19327375],
+            "median_ns_per_iter": 9335.77490234375,
+            "p95_ns_per_iter": 10480.123046875,
+            "allocs_per_iter": 2.0,
+            "heap_bytes_per_iter": 131177.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [13245042, 13344625, 13435583, 17255750, 14164708, 13355083, 13176667, 13102083, 13211458, 13417000, 13139583, 13181583, 13195750, 13280875, 13252875, 13284500, 13292792, 13296333, 13218958, 13215250, 13174625],
+            "median_ns_per_iter": 51769.04296875,
+            "p95_ns_per_iter": 55330.890625,
+            "allocs_per_iter": 66.0,
+            "heap_bytes_per_iter": 537490.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [11352875, 11496959, 11550584, 11413209, 11397791, 11470417, 11570291, 11438959, 11499166, 11512708, 11306042, 11483291, 11316250, 11343625, 11317833, 11252792, 11410917, 11380291, 11391541, 11401709, 11401875],
+            "median_ns_per_iter": 347.9576110839844,
+            "p95_ns_per_iter": 352.495849609375,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "before": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [9704834, 9844209, 10063375, 9783209, 9727500, 9852542, 10012500, 9952333, 9783000, 9793708, 9850625, 9902959, 9744042, 9841625, 9715334, 9877000, 9890334, 10211833, 10494625, 9808250, 10001791],
+            "median_ns_per_iter": 9619.7509765625,
+            "p95_ns_per_iter": 9972.4931640625,
+            "allocs_per_iter": 3.0,
+            "heap_bytes_per_iter": 196721.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [13435416, 13163792, 13101333, 13050625, 12990292, 13077875, 13150833, 13062625, 13009708, 13117709, 13001583, 13051167, 13027000, 13048500, 13103000, 13060166, 12993209, 13048292, 13066042, 12946708, 13071125],
+            "median_ns_per_iter": 51016.2734375,
+            "p95_ns_per_iter": 51421.0625,
+            "allocs_per_iter": 131.0,
+            "heap_bytes_per_iter": 806298.0,
+            "buffer_copies_per_iter": 1.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [9962042, 9972500, 10033667, 9975083, 9903625, 12024167, 9934333, 9779250, 9756542, 10092083, 10279250, 10372875, 10348708, 10339666, 10244042, 10202125, 10195750, 10212083, 10201542, 10201083, 10218750],
+            "median_ns_per_iter": 311.3123474121094,
+            "p95_ns_per_iter": 316.5550231933594,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [9792958, 9657417, 9717042, 10308167, 9975958, 9829917, 10067000, 10031834, 9722750, 9861459, 9898334, 10035584, 10332416, 10854958, 10769708, 12375250, 11159250, 10185458, 10269084, 10056458, 9914708],
+            "median_ns_per_iter": 9800.375,
+            "p95_ns_per_iter": 10897.705078125,
+            "allocs_per_iter": 3.0,
+            "heap_bytes_per_iter": 196721.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [15634625, 14166041, 14044250, 14188584, 14086000, 13972250, 14035375, 14109916, 13975208, 14153833, 14032167, 14083625, 14182208, 14044791, 14137542, 14189958, 14083875, 14149417, 14066083, 14180875, 13970792],
+            "median_ns_per_iter": 55023.4375,
+            "p95_ns_per_iter": 55429.5234375,
+            "allocs_per_iter": 131.0,
+            "heap_bytes_per_iter": 806298.0,
+            "buffer_copies_per_iter": 1.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [10527375, 10383125, 10661500, 10324083, 10562917, 10729000, 10810958, 10719917, 10637333, 10626000, 10669042, 10757916, 10745750, 10698083, 10752959, 10705542, 10670750, 10729500, 10745459, 10763666, 10681500],
+            "median_ns_per_iter": 326.4795837402344,
+            "p95_ns_per_iter": 328.48101806640625,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [10456792, 13692417, 9812000, 17183917, 19855792, 11576625, 11451208, 10893833, 10767209, 10652042, 10671125, 10628167, 10575000, 43303417, 9379167, 8920375, 9508917, 9538292, 9438917, 9463125, 14686750],
+            "median_ns_per_iter": 10402.384765625,
+            "p95_ns_per_iter": 19390.421875,
+            "allocs_per_iter": 2.0,
+            "heap_bytes_per_iter": 131177.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [13115583, 13184417, 13118875, 26196375, 14196125, 13127000, 35588208, 13489167, 13116583, 72054541, 21003625, 14382208, 13188292, 13142375, 13144750, 13145333, 13133959, 61508959, 13213333, 13148209, 13135042],
+            "median_ns_per_iter": 51501.62890625,
+            "p95_ns_per_iter": 240269.37109375,
+            "allocs_per_iter": 66.0,
+            "heap_bytes_per_iter": 537490.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [18522750, 11858958, 42451583, 11844375, 12037917, 57537750, 58055625, 11943750, 11927250, 11899875, 72158875, 18769834, 12136625, 12137583, 12111875, 12140500, 12134459, 11490250, 12008958, 23111792, 21521917],
+            "median_ns_per_iter": 370.3804016113281,
+            "p95_ns_per_iter": 1771.7170715332031,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "series": {
+        "after": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 2048,
+            "checksum": 196875,
+            "batch_ns": [20083125, 19827458, 19745250, 19766500, 19668791, 19806959, 19953500, 44029292, 20442208, 20283917, 20376458, 42905291, 19462458, 19565667, 19451083, 19434083, 19379250, 19366959, 19459083, 26726291, 20023792],
+            "median_ns_per_iter": 9671.36669921875,
+            "p95_ns_per_iter": 20949.84912109375,
+            "allocs_per_iter": 2.0,
+            "heap_bytes_per_iter": 131177.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [13171250, 13180708, 13161792, 13183250, 13163166, 13155917, 13142000, 13150041, 13148625, 13125458, 13132583, 16131084, 13950166, 13766166, 15230459, 14955666, 14914125, 13288667, 22680541, 17018792, 13993958],
+            "median_ns_per_iter": 51497.0703125,
+            "p95_ns_per_iter": 66479.65625,
+            "allocs_per_iter": 66.0,
+            "heap_bytes_per_iter": 537490.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [12983542, 12243708, 12770042, 12189792, 15467291, 12704792, 12270042, 12923583, 12704375, 11997000, 32767292, 12145833, 12112875, 12117917, 12115084, 12092709, 12102584, 12107917, 12112875, 12092375, 12031958],
+            "median_ns_per_iter": 370.6614074707031,
+            "p95_ns_per_iter": 472.0242614746094,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "before": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [10837458, 12635666, 14010959, 10952333, 10939250, 10931083, 10923708, 10256291, 10818792, 10915250, 10915625, 10919500, 10879083, 11869667, 10964959, 10975208, 10922167, 10990750, 12325167, 14507250, 11153375],
+            "median_ns_per_iter": 10682.861328125,
+            "p95_ns_per_iter": 13682.5771484375,
+            "allocs_per_iter": 3.0,
+            "heap_bytes_per_iter": 196721.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 128,
+            "checksum": 806022,
+            "batch_ns": [7880125, 8166042, 7870458, 8091833, 7818375, 7817042, 7814500, 7823083, 7818042, 7820417, 7827584, 7816375, 7820167, 8479709, 7838791, 7829958, 34305292, 8471250, 8396709, 7844916, 8234542],
+            "median_ns_per_iter": 61240.5546875,
+            "p95_ns_per_iter": 66247.7265625,
+            "allocs_per_iter": 131.0,
+            "heap_bytes_per_iter": 806298.0,
+            "buffer_copies_per_iter": 1.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [12248875, 12456291, 12461667, 12069083, 12022750, 12025708, 11975584, 12404083, 11932500, 11932917, 11958333, 11972875, 11973875, 12005833, 12022459, 12985916, 12259292, 12223416, 12125667, 12081708, 12031291],
+            "median_ns_per_iter": 367.1658630371094,
+            "p95_ns_per_iter": 380.2998962402344,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "series": {
+        "before": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [12206958, 12084750, 12149792, 10940042, 14519958, 10792750, 11063417, 11108083, 10862125, 10834750, 11079041, 10679000, 11181500, 11541417, 12257125, 14744375, 11013708, 10889708, 10262625, 10893958, 10897500],
+            "median_ns_per_iter": 10804.1181640625,
+            "p95_ns_per_iter": 14179.646484375,
+            "allocs_per_iter": 3.0,
+            "heap_bytes_per_iter": 196721.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [15714583, 18964208, 15669958, 16101250, 17672708, 15675000, 15718583, 15627833, 15553708, 14904958, 15632375, 15615416, 17384417, 17753833, 16587083, 16293333, 15293583, 15717084, 15607209, 15652958, 15648958],
+            "median_ns_per_iter": 61230.46875,
+            "p95_ns_per_iter": 69350.91015625,
+            "allocs_per_iter": 131.0,
+            "heap_bytes_per_iter": 806298.0,
+            "buffer_copies_per_iter": 1.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [13442750, 11896083, 12135500, 12210000, 11736667, 11943000, 12076916, 12480875, 13507417, 11948125, 11876208, 11875833, 11949292, 12029875, 12007958, 11973625, 12014250, 14308250, 12470292, 12017167, 11299167],
+            "median_ns_per_iter": 366.64581298828125,
+            "p95_ns_per_iter": 412.2136535644531,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        },
+        "after": {
+          "inbox_reply_64k": {
+            "iterations_per_batch": 1024,
+            "checksum": 196875,
+            "batch_ns": [9650166, 9754917, 9561000, 9474292, 9737958, 9726208, 9970583, 9892875, 10084250, 9791417, 9949125, 9199209, 9575500, 10646875, 10351250, 9780542, 9210500, 9597417, 9613375, 9345083, 9904167],
+            "median_ns_per_iter": 9509.724609375,
+            "p95_ns_per_iter": 10108.642578125,
+            "allocs_per_iter": 2.0,
+            "heap_bytes_per_iter": 131177.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_messages": {
+            "iterations_per_batch": 256,
+            "checksum": 806022,
+            "batch_ns": [12344834, 13843459, 14585875, 12801375, 12822041, 12736375, 12568292, 13003125, 13993666, 13387958, 12469750, 14230375, 12925417, 12464542, 13087917, 13055375, 13062458, 13293917, 13196250, 13055417, 12462709],
+            "median_ns_per_iter": 50997.55859375,
+            "p95_ns_per_iter": 55587.40234375,
+            "allocs_per_iter": 66.0,
+            "heap_bytes_per_iter": 537490.0,
+            "buffer_copies_per_iter": 0.0
+          },
+          "inbox_reply_small": {
+            "iterations_per_batch": 32768,
+            "checksum": 273,
+            "batch_ns": [11845084, 13712167, 13979542, 14137250, 11933125, 11862084, 11873792, 13192583, 13617000, 11761666, 11764417, 11839291, 11772042, 11767208, 11763375, 11779708, 11828042, 15849625, 15211667, 15895625, 30004792],
+            "median_ns_per_iter": 362.359375,
+            "p95_ns_per_iter": 485.0959777832031,
+            "allocs_per_iter": 1.0,
+            "heap_bytes_per_iter": 104.0,
+            "buffer_copies_per_iter": 0.0
+          }
+        }
+      }
+    }
+  ],
+  "process_cpu": {
+    "messages": {
+      "description": "Each process includes startup, setup, 2,048 preparations of a participant page with 64 messages of 4,096 body bytes each, and teardown. It verifies the exact sum of encoded reply lengths. Warm up one process per revision, then alternate which revision goes first in 30 process pairs. On the shared host record CPU time with wait4 and elapsed time with a monotonic clock.",
+      "path": "packages/engine/cpu_driver.blood",
+      "driver": [
+        "namespace plasmaflow.engine",
+        "",
+        "pub fn main() -> u8 {",
+        "    let .Ok(run) = try message_log() else { return 1 }",
+        "    defer run.close()",
+        "    let event = inbox_step(.Messages(.{ handle: inbox_owner() }))",
+        "    let sum = 0u64",
+        "    for _ in 0..2048 {",
+        "        let .Ok(update) = try run.prepare(run.fence(), INBOX_DUE, event.clone()) else { return 1 }",
+        "        if update.wake_at() != .Some(0) { return 1 }",
+        "        let .Some(entry) = update.change.append else { return 1 }",
+        "        let .Value(encoded) = entry.result else { return 1 }",
+        "        sum = sum.wrapping_add(encoded.len().black_box())",
+        "    }",
+        "    if sum == 268674 * 2048 { 0 } else { 2 }",
+        "}"
+      ],
+      "entry": "plasmaflow.engine.main",
+      "build": "blood build plasmaflow.engine.main --release --frozen",
+      "iterations_per_process": 2048,
+      "summary": {
+        "before_cpu_us_per_process": {
+          "median": 133376.0,
+          "p95": 143662
+        },
+        "after_cpu_us_per_process": {
+          "median": 112202.5,
+          "p95": 121828
+        },
+        "lower_cpu_pairs": 30,
+        "before_elapsed_ns_per_process": {
+          "median": 251291646.0,
+          "p95": 630757583
+        },
+        "after_elapsed_ns_per_process": {
+          "median": 176696937.5,
+          "p95": 575630250
+        },
+        "lower_elapsed_pairs": 20
+      },
+      "reproduction": "At each revision put the driver lines in the indicated file. Add the listed entry to packages/engine/package.blood and build the executable with the build command. Only the entry and the driver are added. Use the same environment as the paired benchmarks.",
+      "runs": [
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 106962,
+              "system_us": 4841,
+              "wall_ns": 112964625,
+              "voluntary_switches": 0,
+              "involuntary_switches": 29
+            },
+            "after": {
+              "user_us": 92668,
+              "system_us": 4893,
+              "wall_ns": 99251292,
+              "voluntary_switches": 0,
+              "involuntary_switches": 38
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 93266,
+              "system_us": 4762,
+              "wall_ns": 99312958,
+              "voluntary_switches": 0,
+              "involuntary_switches": 17
+            },
+            "before": {
+              "user_us": 111601,
+              "system_us": 4773,
+              "wall_ns": 117798375,
+              "voluntary_switches": 0,
+              "involuntary_switches": 28
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 108513,
+              "system_us": 4826,
+              "wall_ns": 114731334,
+              "voluntary_switches": 0,
+              "involuntary_switches": 22
+            },
+            "after": {
+              "user_us": 89681,
+              "system_us": 4647,
+              "wall_ns": 95887750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 23
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 91800,
+              "system_us": 4960,
+              "wall_ns": 99659125,
+              "voluntary_switches": 0,
+              "involuntary_switches": 51
+            },
+            "before": {
+              "user_us": 112229,
+              "system_us": 4716,
+              "wall_ns": 127341375,
+              "voluntary_switches": 0,
+              "involuntary_switches": 48
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 111764,
+              "system_us": 5293,
+              "wall_ns": 120201667,
+              "voluntary_switches": 0,
+              "involuntary_switches": 19
+            },
+            "after": {
+              "user_us": 93054,
+              "system_us": 4740,
+              "wall_ns": 99300250,
+              "voluntary_switches": 0,
+              "involuntary_switches": 29
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 93090,
+              "system_us": 4579,
+              "wall_ns": 99535042,
+              "voluntary_switches": 0,
+              "involuntary_switches": 24
+            },
+            "before": {
+              "user_us": 111332,
+              "system_us": 4804,
+              "wall_ns": 117774250,
+              "voluntary_switches": 0,
+              "involuntary_switches": 29
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 111756,
+              "system_us": 4813,
+              "wall_ns": 117981500,
+              "voluntary_switches": 0,
+              "involuntary_switches": 34
+            },
+            "after": {
+              "user_us": 93204,
+              "system_us": 4875,
+              "wall_ns": 99612875,
+              "voluntary_switches": 0,
+              "involuntary_switches": 25
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 93376,
+              "system_us": 4685,
+              "wall_ns": 99533334,
+              "voluntary_switches": 0,
+              "involuntary_switches": 31
+            },
+            "before": {
+              "user_us": 111389,
+              "system_us": 4890,
+              "wall_ns": 117706750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 26
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 111920,
+              "system_us": 5227,
+              "wall_ns": 130685417,
+              "voluntary_switches": 0,
+              "involuntary_switches": 63
+            },
+            "after": {
+              "user_us": 93157,
+              "system_us": 4788,
+              "wall_ns": 99751333,
+              "voluntary_switches": 0,
+              "involuntary_switches": 28
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 95797,
+              "system_us": 4876,
+              "wall_ns": 107232750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 52
+            },
+            "before": {
+              "user_us": 118451,
+              "system_us": 4928,
+              "wall_ns": 130401542,
+              "voluntary_switches": 0,
+              "involuntary_switches": 39
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 124180,
+              "system_us": 6235,
+              "wall_ns": 536525416,
+              "voluntary_switches": 0,
+              "involuntary_switches": 127
+            },
+            "after": {
+              "user_us": 109399,
+              "system_us": 8048,
+              "wall_ns": 625434209,
+              "voluntary_switches": 0,
+              "involuntary_switches": 299
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 106067,
+              "system_us": 6001,
+              "wall_ns": 368909000,
+              "voluntary_switches": 0,
+              "involuntary_switches": 49
+            },
+            "before": {
+              "user_us": 135227,
+              "system_us": 6425,
+              "wall_ns": 630757583,
+              "voluntary_switches": 0,
+              "involuntary_switches": 176
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 136920,
+              "system_us": 7841,
+              "wall_ns": 748578916,
+              "voluntary_switches": 0,
+              "involuntary_switches": 356
+            },
+            "after": {
+              "user_us": 115866,
+              "system_us": 6697,
+              "wall_ns": 400321875,
+              "voluntary_switches": 0,
+              "involuntary_switches": 235
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 111011,
+              "system_us": 6792,
+              "wall_ns": 575630250,
+              "voluntary_switches": 0,
+              "involuntary_switches": 76
+            },
+            "before": {
+              "user_us": 130568,
+              "system_us": 6847,
+              "wall_ns": 458501042,
+              "voluntary_switches": 0,
+              "involuntary_switches": 116
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 133544,
+              "system_us": 7319,
+              "wall_ns": 333633709,
+              "voluntary_switches": 0,
+              "involuntary_switches": 61
+            },
+            "after": {
+              "user_us": 113523,
+              "system_us": 6634,
+              "wall_ns": 262353458,
+              "voluntary_switches": 3,
+              "involuntary_switches": 70
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 110627,
+              "system_us": 7289,
+              "wall_ns": 427660458,
+              "voluntary_switches": 0,
+              "involuntary_switches": 161
+            },
+            "before": {
+              "user_us": 128737,
+              "system_us": 6947,
+              "wall_ns": 319872458,
+              "voluntary_switches": 0,
+              "involuntary_switches": 208
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 132110,
+              "system_us": 6761,
+              "wall_ns": 428682792,
+              "voluntary_switches": 0,
+              "involuntary_switches": 155
+            },
+            "after": {
+              "user_us": 109327,
+              "system_us": 7125,
+              "wall_ns": 313646958,
+              "voluntary_switches": 0,
+              "involuntary_switches": 125
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 113701,
+              "system_us": 8127,
+              "wall_ns": 406219625,
+              "voluntary_switches": 0,
+              "involuntary_switches": 365
+            },
+            "before": {
+              "user_us": 132294,
+              "system_us": 6902,
+              "wall_ns": 255619917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 81
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 130765,
+              "system_us": 6516,
+              "wall_ns": 290802041,
+              "voluntary_switches": 0,
+              "involuntary_switches": 162
+            },
+            "after": {
+              "user_us": 105014,
+              "system_us": 5576,
+              "wall_ns": 113137917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 12
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 107419,
+              "system_us": 6745,
+              "wall_ns": 354051166,
+              "voluntary_switches": 0,
+              "involuntary_switches": 230
+            },
+            "before": {
+              "user_us": 126384,
+              "system_us": 5407,
+              "wall_ns": 219439000,
+              "voluntary_switches": 0,
+              "involuntary_switches": 24
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 133087,
+              "system_us": 6585,
+              "wall_ns": 306745250,
+              "voluntary_switches": 0,
+              "involuntary_switches": 194
+            },
+            "after": {
+              "user_us": 108304,
+              "system_us": 6076,
+              "wall_ns": 159360833,
+              "voluntary_switches": 0,
+              "involuntary_switches": 73
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 103794,
+              "system_us": 5668,
+              "wall_ns": 150723209,
+              "voluntary_switches": 0,
+              "involuntary_switches": 23
+            },
+            "before": {
+              "user_us": 128980,
+              "system_us": 6981,
+              "wall_ns": 401250167,
+              "voluntary_switches": 0,
+              "involuntary_switches": 143
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 127850,
+              "system_us": 6825,
+              "wall_ns": 620753333,
+              "voluntary_switches": 0,
+              "involuntary_switches": 111
+            },
+            "after": {
+              "user_us": 105956,
+              "system_us": 6716,
+              "wall_ns": 352357167,
+              "voluntary_switches": 0,
+              "involuntary_switches": 168
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 111972,
+              "system_us": 6576,
+              "wall_ns": 351922125,
+              "voluntary_switches": 0,
+              "involuntary_switches": 190
+            },
+            "before": {
+              "user_us": 135641,
+              "system_us": 8021,
+              "wall_ns": 293356875,
+              "voluntary_switches": 0,
+              "involuntary_switches": 380
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 132042,
+              "system_us": 5890,
+              "wall_ns": 246963375,
+              "voluntary_switches": 0,
+              "involuntary_switches": 134
+            },
+            "after": {
+              "user_us": 104915,
+              "system_us": 5631,
+              "wall_ns": 113364916,
+              "voluntary_switches": 0,
+              "involuntary_switches": 28
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 110988,
+              "system_us": 6240,
+              "wall_ns": 176504459,
+              "voluntary_switches": 0,
+              "involuntary_switches": 124
+            },
+            "before": {
+              "user_us": 129005,
+              "system_us": 5501,
+              "wall_ns": 175320500,
+              "voluntary_switches": 0,
+              "involuntary_switches": 85
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 125906,
+              "system_us": 6340,
+              "wall_ns": 189102041,
+              "voluntary_switches": 0,
+              "involuntary_switches": 44
+            },
+            "after": {
+              "user_us": 104299,
+              "system_us": 5648,
+              "wall_ns": 236540875,
+              "voluntary_switches": 0,
+              "involuntary_switches": 91
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 106708,
+              "system_us": 6556,
+              "wall_ns": 176889416,
+              "voluntary_switches": 0,
+              "involuntary_switches": 239
+            },
+            "before": {
+              "user_us": 128419,
+              "system_us": 6758,
+              "wall_ns": 431539750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 207
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 125872,
+              "system_us": 6118,
+              "wall_ns": 324738750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 78
+            },
+            "after": {
+              "user_us": 111305,
+              "system_us": 7256,
+              "wall_ns": 467170875,
+              "voluntary_switches": 0,
+              "involuntary_switches": 340
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 105869,
+              "system_us": 6468,
+              "wall_ns": 241798500,
+              "voluntary_switches": 0,
+              "involuntary_switches": 79
+            },
+            "before": {
+              "user_us": 124943,
+              "system_us": 5318,
+              "wall_ns": 213015416,
+              "voluntary_switches": 0,
+              "involuntary_switches": 32
+            }
+          }
+        }
+      ]
+    },
+    "small": {
+      "description": "Each process includes startup, setup, 262,144 preparations of a scheduled signal with a four-byte Boolean payload, and teardown. It verifies the exact sum of encoded reply lengths. Warm up one process per revision, then alternate which revision goes first in 30 process pairs. On the shared host record CPU time with wait4 and elapsed time with a monotonic clock.",
+      "path": "packages/engine/cpu_driver.blood",
+      "driver": [
+        "namespace plasmaflow.engine",
+        "",
+        "pub fn main() -> u8 {",
+        "    let .Ok(run) = try scheduled_delivery(\"true\") else { return 1 }",
+        "    defer run.close()",
+        "    let event = Event.Wake",
+        "    let sum = 0u64",
+        "    for _ in 0..262144 {",
+        "        let .Ok(update) = try run.prepare(run.fence(), INBOX_DUE, event.clone()) else { return 1 }",
+        "        if update.wake_at() != .Some(0) { return 1 }",
+        "        let .Some(entry) = update.change.append else { return 1 }",
+        "        let .Value(encoded) = entry.result else { return 1 }",
+        "        sum = sum.wrapping_add(encoded.len().black_box())",
+        "    }",
+        "    if sum == 91 * 262144 { 0 } else { 2 }",
+        "}"
+      ],
+      "entry": "plasmaflow.engine.main",
+      "build": "blood build plasmaflow.engine.main --release --frozen",
+      "iterations_per_process": 262144,
+      "summary": {
+        "before_cpu_us_per_process": {
+          "median": 93005.5,
+          "p95": 96459
+        },
+        "after_cpu_us_per_process": {
+          "median": 92681.5,
+          "p95": 96607
+        },
+        "lower_cpu_pairs": 15,
+        "before_elapsed_ns_per_process": {
+          "median": 97333458.0,
+          "p95": 105057125
+        },
+        "after_elapsed_ns_per_process": {
+          "median": 96082645.5,
+          "p95": 106849291
+        },
+        "lower_elapsed_pairs": 18
+      },
+      "reproduction": "At each revision put the driver lines in the indicated file. Add the listed entry to packages/engine/package.blood and build the executable with the build command. Only the entry and the driver are added. Use the same environment as the paired benchmarks.",
+      "runs": [
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 91275,
+              "system_us": 2079,
+              "wall_ns": 97433167,
+              "voluntary_switches": 0,
+              "involuntary_switches": 120
+            },
+            "after": {
+              "user_us": 93813,
+              "system_us": 2794,
+              "wall_ns": 103487791,
+              "voluntary_switches": 0,
+              "involuntary_switches": 494
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 93528,
+              "system_us": 2201,
+              "wall_ns": 98166209,
+              "voluntary_switches": 0,
+              "involuntary_switches": 49
+            },
+            "before": {
+              "user_us": 92966,
+              "system_us": 2083,
+              "wall_ns": 99159708,
+              "voluntary_switches": 0,
+              "involuntary_switches": 186
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 94354,
+              "system_us": 2648,
+              "wall_ns": 100876375,
+              "voluntary_switches": 0,
+              "involuntary_switches": 196
+            },
+            "after": {
+              "user_us": 92285,
+              "system_us": 1468,
+              "wall_ns": 95356917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 35
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 91165,
+              "system_us": 1484,
+              "wall_ns": 94827625,
+              "voluntary_switches": 0,
+              "involuntary_switches": 122
+            },
+            "before": {
+              "user_us": 91028,
+              "system_us": 1433,
+              "wall_ns": 94367250,
+              "voluntary_switches": 0,
+              "involuntary_switches": 94
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 93044,
+              "system_us": 1983,
+              "wall_ns": 100567917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 220
+            },
+            "after": {
+              "user_us": 91628,
+              "system_us": 1624,
+              "wall_ns": 95096875,
+              "voluntary_switches": 0,
+              "involuntary_switches": 58
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 91249,
+              "system_us": 1428,
+              "wall_ns": 94451417,
+              "voluntary_switches": 0,
+              "involuntary_switches": 38
+            },
+            "before": {
+              "user_us": 91339,
+              "system_us": 1598,
+              "wall_ns": 96261167,
+              "voluntary_switches": 0,
+              "involuntary_switches": 38
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 92355,
+              "system_us": 1308,
+              "wall_ns": 95024458,
+              "voluntary_switches": 0,
+              "involuntary_switches": 35
+            },
+            "after": {
+              "user_us": 91377,
+              "system_us": 1309,
+              "wall_ns": 94278334,
+              "voluntary_switches": 0,
+              "involuntary_switches": 31
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 91663,
+              "system_us": 1299,
+              "wall_ns": 94792625,
+              "voluntary_switches": 0,
+              "involuntary_switches": 57
+            },
+            "before": {
+              "user_us": 90957,
+              "system_us": 1472,
+              "wall_ns": 94493334,
+              "voluntary_switches": 0,
+              "involuntary_switches": 79
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 93183,
+              "system_us": 1322,
+              "wall_ns": 97351625,
+              "voluntary_switches": 0,
+              "involuntary_switches": 35
+            },
+            "after": {
+              "user_us": 92644,
+              "system_us": 1869,
+              "wall_ns": 96394292,
+              "voluntary_switches": 0,
+              "involuntary_switches": 58
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 92095,
+              "system_us": 1446,
+              "wall_ns": 96416583,
+              "voluntary_switches": 0,
+              "involuntary_switches": 36
+            },
+            "before": {
+              "user_us": 92861,
+              "system_us": 1649,
+              "wall_ns": 97942709,
+              "voluntary_switches": 0,
+              "involuntary_switches": 45
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 92902,
+              "system_us": 2188,
+              "wall_ns": 99266458,
+              "voluntary_switches": 0,
+              "involuntary_switches": 215
+            },
+            "after": {
+              "user_us": 91958,
+              "system_us": 1400,
+              "wall_ns": 98309667,
+              "voluntary_switches": 0,
+              "involuntary_switches": 27
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 92048,
+              "system_us": 1820,
+              "wall_ns": 102892916,
+              "voluntary_switches": 0,
+              "involuntary_switches": 55
+            },
+            "before": {
+              "user_us": 91749,
+              "system_us": 1499,
+              "wall_ns": 95509417,
+              "voluntary_switches": 0,
+              "involuntary_switches": 56
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 94228,
+              "system_us": 2231,
+              "wall_ns": 104071625,
+              "voluntary_switches": 0,
+              "involuntary_switches": 182
+            },
+            "after": {
+              "user_us": 95275,
+              "system_us": 1810,
+              "wall_ns": 99858042,
+              "voluntary_switches": 0,
+              "involuntary_switches": 144
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 90235,
+              "system_us": 1432,
+              "wall_ns": 94823333,
+              "voluntary_switches": 0,
+              "involuntary_switches": 56
+            },
+            "before": {
+              "user_us": 92690,
+              "system_us": 1671,
+              "wall_ns": 107634625,
+              "voluntary_switches": 0,
+              "involuntary_switches": 183
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 89992,
+              "system_us": 1475,
+              "wall_ns": 98782333,
+              "voluntary_switches": 0,
+              "involuntary_switches": 62
+            },
+            "after": {
+              "user_us": 92912,
+              "system_us": 2089,
+              "wall_ns": 100453917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 49
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 92723,
+              "system_us": 2569,
+              "wall_ns": 118776208,
+              "voluntary_switches": 0,
+              "involuntary_switches": 526
+            },
+            "before": {
+              "user_us": 90735,
+              "system_us": 1720,
+              "wall_ns": 94711125,
+              "voluntary_switches": 0,
+              "involuntary_switches": 27
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 89970,
+              "system_us": 2051,
+              "wall_ns": 97315291,
+              "voluntary_switches": 0,
+              "involuntary_switches": 226
+            },
+            "after": {
+              "user_us": 90119,
+              "system_us": 1618,
+              "wall_ns": 95742625,
+              "voluntary_switches": 0,
+              "involuntary_switches": 50
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 90714,
+              "system_us": 1451,
+              "wall_ns": 96092250,
+              "voluntary_switches": 0,
+              "involuntary_switches": 48
+            },
+            "before": {
+              "user_us": 92029,
+              "system_us": 2033,
+              "wall_ns": 99916125,
+              "voluntary_switches": 0,
+              "involuntary_switches": 142
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 92050,
+              "system_us": 1788,
+              "wall_ns": 99002542,
+              "voluntary_switches": 0,
+              "involuntary_switches": 150
+            },
+            "after": {
+              "user_us": 89047,
+              "system_us": 1623,
+              "wall_ns": 92697000,
+              "voluntary_switches": 0,
+              "involuntary_switches": 102
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 91002,
+              "system_us": 1851,
+              "wall_ns": 96948750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 118
+            },
+            "before": {
+              "user_us": 89442,
+              "system_us": 1600,
+              "wall_ns": 92854083,
+              "voluntary_switches": 0,
+              "involuntary_switches": 53
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 89311,
+              "system_us": 2002,
+              "wall_ns": 94335958,
+              "voluntary_switches": 0,
+              "involuntary_switches": 117
+            },
+            "after": {
+              "user_us": 89735,
+              "system_us": 1856,
+              "wall_ns": 96983250,
+              "voluntary_switches": 0,
+              "involuntary_switches": 161
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 88101,
+              "system_us": 1525,
+              "wall_ns": 96073041,
+              "voluntary_switches": 0,
+              "involuntary_switches": 117
+            },
+            "before": {
+              "user_us": 90084,
+              "system_us": 1982,
+              "wall_ns": 105057125,
+              "voluntary_switches": 0,
+              "involuntary_switches": 204
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 89025,
+              "system_us": 1496,
+              "wall_ns": 92881958,
+              "voluntary_switches": 0,
+              "involuntary_switches": 88
+            },
+            "after": {
+              "user_us": 89094,
+              "system_us": 1647,
+              "wall_ns": 92867542,
+              "voluntary_switches": 0,
+              "involuntary_switches": 42
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 93998,
+              "system_us": 1750,
+              "wall_ns": 101119458,
+              "voluntary_switches": 0,
+              "involuntary_switches": 94
+            },
+            "before": {
+              "user_us": 92009,
+              "system_us": 1671,
+              "wall_ns": 99226334,
+              "voluntary_switches": 0,
+              "involuntary_switches": 106
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 91676,
+              "system_us": 1398,
+              "wall_ns": 98878500,
+              "voluntary_switches": 0,
+              "involuntary_switches": 18
+            },
+            "after": {
+              "user_us": 91021,
+              "system_us": 1476,
+              "wall_ns": 98312166,
+              "voluntary_switches": 0,
+              "involuntary_switches": 18
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 89108,
+              "system_us": 1302,
+              "wall_ns": 93101791,
+              "voluntary_switches": 0,
+              "involuntary_switches": 45
+            },
+            "before": {
+              "user_us": 87742,
+              "system_us": 1259,
+              "wall_ns": 90984875,
+              "voluntary_switches": 0,
+              "involuntary_switches": 69
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 86825,
+              "system_us": 1446,
+              "wall_ns": 96295666,
+              "voluntary_switches": 0,
+              "involuntary_switches": 118
+            },
+            "after": {
+              "user_us": 86151,
+              "system_us": 1254,
+              "wall_ns": 106849291,
+              "voluntary_switches": 0,
+              "involuntary_switches": 38
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 86177,
+              "system_us": 1107,
+              "wall_ns": 89442250,
+              "voluntary_switches": 0,
+              "involuntary_switches": 62
+            },
+            "before": {
+              "user_us": 86848,
+              "system_us": 1322,
+              "wall_ns": 90059750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 75
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 86513,
+              "system_us": 1136,
+              "wall_ns": 89743333,
+              "voluntary_switches": 0,
+              "involuntary_switches": 20
+            },
+            "after": {
+              "user_us": 85958,
+              "system_us": 1210,
+              "wall_ns": 88727083,
+              "voluntary_switches": 0,
+              "involuntary_switches": 30
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 86445,
+              "system_us": 1161,
+              "wall_ns": 89015667,
+              "voluntary_switches": 0,
+              "involuntary_switches": 38
+            },
+            "before": {
+              "user_us": 85132,
+              "system_us": 1262,
+              "wall_ns": 87815000,
+              "voluntary_switches": 0,
+              "involuntary_switches": 37
+            }
+          }
+        }
+      ]
+    },
+    "signal": {
+      "description": "Each process includes startup, setup, 8,192 preparations of a scheduled signal with a 64 KiB payload, and teardown. It verifies the exact sum of encoded reply lengths. Warm up one process per revision, then alternate which revision goes first in 30 process pairs. On the shared host record CPU time with wait4 and elapsed time with a monotonic clock.",
+      "path": "packages/engine/cpu_driver.blood",
+      "driver": [
+        "namespace plasmaflow.engine",
+        "",
+        "pub fn main() -> u8 {",
+        "    let .Ok(run) = try scheduled_delivery(large_argument()) else { return 1 }",
+        "    defer run.close()",
+        "    let event = Event.Wake",
+        "    let sum = 0u64",
+        "    for _ in 0..8192 {",
+        "        let .Ok(update) = try run.prepare(run.fence(), INBOX_DUE, event.clone()) else { return 1 }",
+        "        if update.wake_at() != .Some(0) { return 1 }",
+        "        let .Some(entry) = update.change.append else { return 1 }",
+        "        let .Value(encoded) = entry.result else { return 1 }",
+        "        sum = sum.wrapping_add(encoded.len().black_box())",
+        "    }",
+        "    if sum == 65625 * 8192 { 0 } else { 2 }",
+        "}"
+      ],
+      "entry": "plasmaflow.engine.main",
+      "build": "blood build plasmaflow.engine.main --release --frozen",
+      "iterations_per_process": 8192,
+      "summary": {
+        "before_cpu_us_per_process": {
+          "median": 92644.0,
+          "p95": 98432
+        },
+        "after_cpu_us_per_process": {
+          "median": 82095.5,
+          "p95": 87956
+        },
+        "lower_cpu_pairs": 30,
+        "before_elapsed_ns_per_process": {
+          "median": 105665500.0,
+          "p95": 213256667
+        },
+        "after_elapsed_ns_per_process": {
+          "median": 97930270.5,
+          "p95": 232511042
+        },
+        "lower_elapsed_pairs": 22
+      },
+      "reproduction": "At each revision put the driver lines in the indicated file. Add the listed entry to packages/engine/package.blood and build the executable with the build command. Only the entry and the driver are added. Use the same environment as the paired benchmarks.",
+      "runs": [
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 85306,
+              "system_us": 7668,
+              "wall_ns": 97126500,
+              "voluntary_switches": 0,
+              "involuntary_switches": 179
+            },
+            "after": {
+              "user_us": 72843,
+              "system_us": 7386,
+              "wall_ns": 87608250,
+              "voluntary_switches": 0,
+              "involuntary_switches": 114
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 73136,
+              "system_us": 8151,
+              "wall_ns": 87925750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 209
+            },
+            "before": {
+              "user_us": 82155,
+              "system_us": 7125,
+              "wall_ns": 104603917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 136
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 87573,
+              "system_us": 6987,
+              "wall_ns": 104958917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 44
+            },
+            "after": {
+              "user_us": 77951,
+              "system_us": 9648,
+              "wall_ns": 128760875,
+              "voluntary_switches": 0,
+              "involuntary_switches": 556
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 73461,
+              "system_us": 7472,
+              "wall_ns": 87410958,
+              "voluntary_switches": 0,
+              "involuntary_switches": 124
+            },
+            "before": {
+              "user_us": 87545,
+              "system_us": 8039,
+              "wall_ns": 101150833,
+              "voluntary_switches": 0,
+              "involuntary_switches": 63
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 87995,
+              "system_us": 9898,
+              "wall_ns": 105563542,
+              "voluntary_switches": 0,
+              "involuntary_switches": 31
+            },
+            "after": {
+              "user_us": 74677,
+              "system_us": 7288,
+              "wall_ns": 89330750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 103
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 70700,
+              "system_us": 7677,
+              "wall_ns": 143128708,
+              "voluntary_switches": 1,
+              "involuntary_switches": 79
+            },
+            "before": {
+              "user_us": 76674,
+              "system_us": 7195,
+              "wall_ns": 100456792,
+              "voluntary_switches": 0,
+              "involuntary_switches": 207
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 77473,
+              "system_us": 7960,
+              "wall_ns": 117400167,
+              "voluntary_switches": 0,
+              "involuntary_switches": 330
+            },
+            "after": {
+              "user_us": 69141,
+              "system_us": 7804,
+              "wall_ns": 270442291,
+              "voluntary_switches": 0,
+              "involuntary_switches": 354
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 70817,
+              "system_us": 9446,
+              "wall_ns": 232511042,
+              "voluntary_switches": 0,
+              "involuntary_switches": 139
+            },
+            "before": {
+              "user_us": 82150,
+              "system_us": 9215,
+              "wall_ns": 174965042,
+              "voluntary_switches": 0,
+              "involuntary_switches": 159
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 80159,
+              "system_us": 6631,
+              "wall_ns": 96794333,
+              "voluntary_switches": 0,
+              "involuntary_switches": 35
+            },
+            "after": {
+              "user_us": 70613,
+              "system_us": 7105,
+              "wall_ns": 87910083,
+              "voluntary_switches": 0,
+              "involuntary_switches": 95
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 78701,
+              "system_us": 9255,
+              "wall_ns": 120195916,
+              "voluntary_switches": 0,
+              "involuntary_switches": 205
+            },
+            "before": {
+              "user_us": 86619,
+              "system_us": 6971,
+              "wall_ns": 127227083,
+              "voluntary_switches": 0,
+              "involuntary_switches": 97
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 85768,
+              "system_us": 7908,
+              "wall_ns": 107070334,
+              "voluntary_switches": 0,
+              "involuntary_switches": 215
+            },
+            "after": {
+              "user_us": 76930,
+              "system_us": 8507,
+              "wall_ns": 162286459,
+              "voluntary_switches": 0,
+              "involuntary_switches": 168
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 74010,
+              "system_us": 7406,
+              "wall_ns": 89559917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 45
+            },
+            "before": {
+              "user_us": 85305,
+              "system_us": 7171,
+              "wall_ns": 102621667,
+              "voluntary_switches": 0,
+              "involuntary_switches": 44
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 89773,
+              "system_us": 7891,
+              "wall_ns": 278893042,
+              "voluntary_switches": 0,
+              "involuntary_switches": 154
+            },
+            "after": {
+              "user_us": 76855,
+              "system_us": 7404,
+              "wall_ns": 151769666,
+              "voluntary_switches": 0,
+              "involuntary_switches": 149
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 74057,
+              "system_us": 7411,
+              "wall_ns": 121762917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 154
+            },
+            "before": {
+              "user_us": 91496,
+              "system_us": 7977,
+              "wall_ns": 110108459,
+              "voluntary_switches": 0,
+              "involuntary_switches": 191
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 91196,
+              "system_us": 7236,
+              "wall_ns": 102509792,
+              "voluntary_switches": 0,
+              "involuntary_switches": 24
+            },
+            "after": {
+              "user_us": 80174,
+              "system_us": 7649,
+              "wall_ns": 92065625,
+              "voluntary_switches": 0,
+              "involuntary_switches": 68
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 82244,
+              "system_us": 8134,
+              "wall_ns": 97172541,
+              "voluntary_switches": 0,
+              "involuntary_switches": 71
+            },
+            "before": {
+              "user_us": 87981,
+              "system_us": 7819,
+              "wall_ns": 110153292,
+              "voluntary_switches": 0,
+              "involuntary_switches": 208
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 85445,
+              "system_us": 7367,
+              "wall_ns": 105767458,
+              "voluntary_switches": 0,
+              "involuntary_switches": 140
+            },
+            "after": {
+              "user_us": 76023,
+              "system_us": 8130,
+              "wall_ns": 95761041,
+              "voluntary_switches": 0,
+              "involuntary_switches": 184
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 75117,
+              "system_us": 7109,
+              "wall_ns": 87246416,
+              "voluntary_switches": 0,
+              "involuntary_switches": 104
+            },
+            "before": {
+              "user_us": 84958,
+              "system_us": 7434,
+              "wall_ns": 101431459,
+              "voluntary_switches": 0,
+              "involuntary_switches": 103
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 85794,
+              "system_us": 7552,
+              "wall_ns": 103671000,
+              "voluntary_switches": 0,
+              "involuntary_switches": 140
+            },
+            "after": {
+              "user_us": 76012,
+              "system_us": 8649,
+              "wall_ns": 100729750,
+              "voluntary_switches": 0,
+              "involuntary_switches": 303
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 77027,
+              "system_us": 9012,
+              "wall_ns": 98688000,
+              "voluntary_switches": 0,
+              "involuntary_switches": 193
+            },
+            "before": {
+              "user_us": 87849,
+              "system_us": 8510,
+              "wall_ns": 107847459,
+              "voluntary_switches": 0,
+              "involuntary_switches": 228
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 85124,
+              "system_us": 7096,
+              "wall_ns": 103998292,
+              "voluntary_switches": 0,
+              "involuntary_switches": 103
+            },
+            "after": {
+              "user_us": 75467,
+              "system_us": 7724,
+              "wall_ns": 87429500,
+              "voluntary_switches": 0,
+              "involuntary_switches": 129
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 74656,
+              "system_us": 8029,
+              "wall_ns": 95542709,
+              "voluntary_switches": 0,
+              "involuntary_switches": 178
+            },
+            "before": {
+              "user_us": 83326,
+              "system_us": 7217,
+              "wall_ns": 117884959,
+              "voluntary_switches": 0,
+              "involuntary_switches": 109
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 86317,
+              "system_us": 8251,
+              "wall_ns": 129408666,
+              "voluntary_switches": 0,
+              "involuntary_switches": 253
+            },
+            "after": {
+              "user_us": 75036,
+              "system_us": 7885,
+              "wall_ns": 116279041,
+              "voluntary_switches": 0,
+              "involuntary_switches": 115
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 73251,
+              "system_us": 8634,
+              "wall_ns": 178722375,
+              "voluntary_switches": 0,
+              "involuntary_switches": 454
+            },
+            "before": {
+              "user_us": 83783,
+              "system_us": 7908,
+              "wall_ns": 146142375,
+              "voluntary_switches": 1,
+              "involuntary_switches": 239
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 85964,
+              "system_us": 8308,
+              "wall_ns": 118903333,
+              "voluntary_switches": 1,
+              "involuntary_switches": 239
+            },
+            "after": {
+              "user_us": 72410,
+              "system_us": 9176,
+              "wall_ns": 175719917,
+              "voluntary_switches": 0,
+              "involuntary_switches": 559
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 70798,
+              "system_us": 7848,
+              "wall_ns": 112812208,
+              "voluntary_switches": 1,
+              "involuntary_switches": 140
+            },
+            "before": {
+              "user_us": 81023,
+              "system_us": 7121,
+              "wall_ns": 213256667,
+              "voluntary_switches": 0,
+              "involuntary_switches": 113
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 81666,
+              "system_us": 6743,
+              "wall_ns": 96672709,
+              "voluntary_switches": 0,
+              "involuntary_switches": 31
+            },
+            "after": {
+              "user_us": 74549,
+              "system_us": 6865,
+              "wall_ns": 84591709,
+              "voluntary_switches": 0,
+              "involuntary_switches": 20
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 76974,
+              "system_us": 9730,
+              "wall_ns": 100405167,
+              "voluntary_switches": 0,
+              "involuntary_switches": 94
+            },
+            "before": {
+              "user_us": 81101,
+              "system_us": 7428,
+              "wall_ns": 108880125,
+              "voluntary_switches": 0,
+              "involuntary_switches": 265
+            }
+          }
+        },
+        {
+          "order": [
+            "before",
+            "after"
+          ],
+          "times": {
+            "before": {
+              "user_us": 83081,
+              "system_us": 6912,
+              "wall_ns": 103396958,
+              "voluntary_switches": 0,
+              "involuntary_switches": 42
+            },
+            "after": {
+              "user_us": 74789,
+              "system_us": 7805,
+              "wall_ns": 96537375,
+              "voluntary_switches": 0,
+              "involuntary_switches": 194
+            }
+          }
+        },
+        {
+          "order": [
+            "after",
+            "before"
+          ],
+          "times": {
+            "after": {
+              "user_us": 74309,
+              "system_us": 7033,
+              "wall_ns": 83227834,
+              "voluntary_switches": 0,
+              "involuntary_switches": 21
+            },
+            "before": {
+              "user_us": 84135,
+              "system_us": 6975,
+              "wall_ns": 93115041,
+              "voluntary_switches": 0,
+              "involuntary_switches": 22
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -60,7 +60,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Commit authority](../../verification/authority_tests.blood) | One open revision, two workers and epochs, wrong program, repeated replies | 10 | 70 | 3 |
 | [Engine fold and permissions](../../verification/fold_tests.blood) | One operation, two attempts, an absolute timer, acknowledgment loss, restart and cancellation | 22 | 53 | 7 |
 | [Completion receipts](../../verification/completion_model_tests.blood) | Fresh and replayed commits, refusals, incorrect fences, one pause cycle and one handoff | 8 | 68 | 4 |
-| [Recorded steps](../../verification/completion_tests.blood) | Both interruption orders for each of fifteen ways to complete a step | 10 | 84 | 3 |
+| [Recorded steps](../../verification/completion_tests.blood) | Both interruption orders for each of 27 ways to complete a step | 10 | 84 | 3 |
 | [Timer lifecycle](../../verification/timer_model_tests.blood) | One timer, one optional pause and handoff, early and repeated wakes, cancellation | 23 | 66 | 7 |
 | [Timer reconstruction](../../verification/timer_tests.blood) | Distinct committed prefixes for each of six ways to set the deadline | 35 | 96 | 6 |
 | [Approval and dispatch](../../verification/approval_model_tests.blood) | Boolean review, one publication, two attempts, restart, cancellation and reply loss | 22 | 82 | 7 |
@@ -194,7 +194,9 @@ The [fifteen cases](../../verification/completion_fixture_tests.blood) exercise 
 
 Five controls accept a duplicate, rebase a stale candidate, change the request occurrence or replace a reply on the first attempt or on retry.
 
-This check covers the first history entry. It assumes each fence identifies one immutable journal prefix.
+The [inbox checks](../../verification/completion_inbox_tests.blood) add twelve paths and twelve controls. A participant operation starts with a recorded session. A refused write must leave that earlier entry intact and a retry must append exactly one matching reply.
+
+Each of the 27 paths covers 84 implementation transitions. The check assumes each fence identifies one immutable journal prefix. The [large payload tests](../../packages/engine/inbox_bench_tests.blood) also cover a cancelled wake and a full page of messages.
 
 ### Timers at the storage limit
 
