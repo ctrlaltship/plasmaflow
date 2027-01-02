@@ -92,5 +92,5 @@ priv fn recover()
     let result = drive(mut session, 1)?
     require(result.reason == .NeedsEvidence && result.dispatches == 0, "execution was repeated")?
     require(plasmaflow.agent.reconcile(mut session, 1)? == 0, "receipt triggered another send")?
-    require(drive(mut session, 3)?.reason == .Terminal, "recovered run did not finish")?
+    check_recovered_page(mut session)?
 }
