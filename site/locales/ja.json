@@ -3932,5 +3932,13 @@
   "The [0]engine[/0] keeps the original request until a matching commit installs the result. If the receipt is refused, the [1]checker[/1] retries on the same live run and compares the complete history entry.": "[0]エンジン[/0]は一致するコミットによって結果が反映されるまで元のリクエストを保持します。確認応答が拒否されると、[1]検証器[/1]は同じ実行インスタンスで再試行し、履歴の項目全体を比較します。",
   "The [0]fifteen cases[/0] exercise every step kind. They include immediate and delayed timers, buffered and live signals, and both successful and failed calls.": "[0]15 のケース[/0]ですべてのステップ種別を検証します。即時および遅延タイマー、バッファ済みおよび即時配信のシグナル、呼び出しの成功と失敗が含まれます。",
   "Five controls accept a duplicate, rebase a stale candidate, change the request occurrence or replace a reply on the first attempt or on retry.": "5 つの対照試験で、重複の受け入れ、古い候補の基準バージョン変更、要求の出現番号変更、初回または再試行時の応答の差し替えを試します。",
-  "This check covers the first history entry. It assumes each fence identifies one immutable journal prefix.": "検証対象は履歴の最初の項目です。フェンスごとにジャーナルの不変な先頭部分が一意に決まることを前提とします。"
+  "This check covers the first history entry. It assumes each fence identifies one immutable journal prefix.": "検証対象は履歴の最初の項目です。フェンスごとにジャーナルの不変な先頭部分が一意に決まることを前提とします。",
+  "Confirming an operation": "操作の確定",
+  "The [0]engine[/0] can prepare a reply without copying the input. With a 64 KiB argument, heap use fell from 65,544 bytes to zero. A one-byte argument needed no allocation in either version.": "[0]エンジン[/0]は入力をコピーせずに応答を準備できます。引数が 64 KiB の場合、ヒープ使用量は 65,544 バイトからゼロに減りました。1 バイトの引数ではどちらのバージョンも割り当ては不要でした。",
+  "Input": "入力",
+  "64 KiB": "64 KiB",
+  "1 byte": "1 バイト",
+  "The [0]nine pairs[/0] on Blood 0.0.30 measure preparation only. They exclude journal writes and provider calls. Arrows compare the median of each statistic before and after the change. Scheduling varied on the shared machine.": "Blood 0.0.30 での [0]9 組の測定[/0]は準備処理のみが対象です。ジャーナルへの書き込みやプロバイダーの呼び出しは含みません。矢印は変更前後の各統計量の中央値を示します。共有マシンでの CPU 割り当てにはばらつきがありました。",
+  "The larger input was faster in eight pairs and the smaller input in five.": "大きな入力では 8 組、小さな入力では 5 組で高速化しました。",
+  "We also measured CPU time in 30 process pairs per input. For 65,536 large confirmations, the median fell from 85.7 to 21.0 ms. CPU time fell in all 30 pairs. For 262,144 small confirmations, the median fell from 71.7 to 66.0 ms, with 26 pairs improving.": "入力ごとに 30 組のプロセスで CPU 時間も測定しました。大きな入力で 65,536 回確定したときの中央値は 85.7 ms から 21.0 ms に下がり、30 組すべてで CPU 時間が短縮しました。小さな入力で 262,144 回確定したときは 71.7 ms から 66.0 ms に下がり、26 組で改善しました。"
 }

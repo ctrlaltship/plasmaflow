@@ -3932,5 +3932,13 @@
   "The [0]engine[/0] keeps the original request until a matching commit installs the result. If the receipt is refused, the [1]checker[/1] retries on the same live run and compares the complete history entry.": "[0]엔진[/0]은 일치하는 커밋으로 결과가 반영될 때까지 원래 요청을 보관합니다. 확인 응답이 거부되면 [1]검증기[/1]가 같은 실행 인스턴스에서 다시 시도하고 이력 항목 전체를 비교합니다.",
   "The [0]fifteen cases[/0] exercise every step kind. They include immediate and delayed timers, buffered and live signals, and both successful and failed calls.": "[0]15가지 사례[/0]로 모든 단계 유형을 검사합니다. 즉시 또는 나중에 만료되는 타이머, 버퍼에 저장된 신호와 실시간 신호, 호출 성공과 실패를 다룹니다.",
   "Five controls accept a duplicate, rebase a stale candidate, change the request occurrence or replace a reply on the first attempt or on retry.": "다섯 가지 대조 실험에서 중복 수락, 오래된 후보의 기준 버전 변경, 요청 발생 번호 변경, 첫 시도 또는 재시도 시 응답 교체를 확인합니다.",
-  "This check covers the first history entry. It assumes each fence identifies one immutable journal prefix.": "검증 대상은 이력의 첫 항목입니다. 펜스마다 저널의 변경 불가능한 접두부가 하나로 정해진다고 가정합니다."
+  "This check covers the first history entry. It assumes each fence identifies one immutable journal prefix.": "검증 대상은 이력의 첫 항목입니다. 펜스마다 저널의 변경 불가능한 접두부가 하나로 정해진다고 가정합니다.",
+  "Confirming an operation": "작업 확정",
+  "The [0]engine[/0] can prepare a reply without copying the input. With a 64 KiB argument, heap use fell from 65,544 bytes to zero. A one-byte argument needed no allocation in either version.": "[0]엔진[/0]은 입력을 복사하지 않고 응답을 준비할 수 있습니다. 64 KiB 인수의 힙 사용량은 65,544바이트에서 0으로 줄었습니다. 1바이트 인수는 두 버전 모두 할당이 필요 없었습니다.",
+  "Input": "입력",
+  "64 KiB": "64 KiB",
+  "1 byte": "1바이트",
+  "The [0]nine pairs[/0] on Blood 0.0.30 measure preparation only. They exclude journal writes and provider calls. Arrows compare the median of each statistic before and after the change. Scheduling varied on the shared machine.": "Blood 0.0.30에서 수행한 [0]9쌍의 측정[/0]은 준비 작업만 다룹니다. 저널 쓰기와 공급자 호출은 제외합니다. 화살표는 변경 전후의 각 통계량 중앙값을 비교합니다. 공유 장비의 CPU 스케줄링에는 편차가 있었습니다.",
+  "The larger input was faster in eight pairs and the smaller input in five.": "큰 입력은 8쌍에서, 작은 입력은 5쌍에서 더 빨랐습니다.",
+  "We also measured CPU time in 30 process pairs per input. For 65,536 large confirmations, the median fell from 85.7 to 21.0 ms. CPU time fell in all 30 pairs. For 262,144 small confirmations, the median fell from 71.7 to 66.0 ms, with 26 pairs improving.": "입력별로 프로세스 30쌍의 CPU 시간도 측정했습니다. 큰 입력을 65,536회 확정할 때 중앙값은 85.7ms에서 21.0ms로 줄었고 30쌍 모두 CPU 시간이 감소했습니다. 작은 입력을 262,144회 확정할 때 중앙값은 71.7ms에서 66.0ms로 줄었으며 26쌍에서 개선되었습니다."
 }

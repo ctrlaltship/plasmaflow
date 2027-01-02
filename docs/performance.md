@@ -81,6 +81,25 @@ In [nine alternating pairs](results/claims.json), claim preparation was faster i
 
 A separate check ran 2,048 rehearsals per process. CPU time fell in all 30 pairs. The median fell from 465 to 435 ms per process. Elapsed time improved in 21 pairs.
 
+### Confirming an operation
+
+The [engine](../packages/engine/completion.blood) can prepare a reply without copying the input. With a 64 KiB argument, heap use fell from 65,544 bytes to zero. A one-byte argument needed no allocation in either version.
+
+```sh
+blood bench packages/engine -k confirm_ --frozen --samples 21 --warmup-ms 100 --min-ms 200 --json
+```
+
+| Input | Median (ns) | p95 (ns) | Heap allocations |
+| :--- | ---: | ---: | ---: |
+| 64 KiB | 1,191.30 → 251.66 | 12,277.18 → 1,976.84 | 1 → 0 |
+| 1 byte | 241.89 → 237.66 | 3,038.76 → 1,514.04 | 0 → 0 |
+
+The [nine pairs](results/confirmation.json) on Blood 0.0.30 measure preparation only. They exclude journal writes and provider calls. Arrows compare the median of each statistic before and after the change. Scheduling varied on the shared machine.
+
+The larger input was faster in eight pairs and the smaller input in five.
+
+We also measured CPU time in 30 process pairs per input. For 65,536 large confirmations, the median fell from 85.7 to 21.0 ms. CPU time fell in all 30 pairs. For 262,144 small confirmations, the median fell from 71.7 to 66.0 ms, with 26 pairs improving.
+
 ## Acknowledged journal writes
 
 Each [storage run](../integration/conformance/measure.blood) first passes the [live contract](storage.md#run-the-contracts). It uses an open connection, a fresh run ID, ten warm-up commits and 100 measured commits in sequence. Timing begins immediately before `commit` and ends when the transaction returns. Each call must acknowledge a fresh event. The client sorts elapsed times and reports nearest-rank percentiles. Connection setup, schema creation and fixture checks are outside the timed interval.
