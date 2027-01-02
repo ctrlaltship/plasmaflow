@@ -4,13 +4,16 @@ namespace plasmaflow.agent
 priv enum WaitKind { Timer, Inbox, Backoff, AfterPause, Provider }
 
 @derive(Copy, Eq, Show)
+priv enum WaitReply { Recorded, Granted, MissingEntry, Paused, Reparked, Cancelled }
+
+@derive(Copy, Eq, Show)
 priv struct WaitCase {
     priv kind: WaitKind,
     priv deadline: Option<u64>,
     priv paused: bool,
     priv worker_ms: u64,
     priv host_ms: u64,
-    priv grant: bool,
+    priv reply: WaitReply = .Recorded,
 }
 
 @derive(Copy, Eq)
@@ -38,17 +41,28 @@ priv fn expected_wait(item: WaitCase) -> WaitResult {
     if !readable(item) { return .{ decision: .InvalidState } }
     let .Some(deadline) = item.deadline else { return .{ decision: .InvalidReceipt } }
     if item.paused { return .{ decision: .InvalidReceipt } }
-    let decision: WaitDecision = if item.host_ms < deadline { .InvalidReceipt }
-        else if item.grant { .Granted } else { .Accepted }
+    let decision: WaitDecision = if item.host_ms < deadline { .InvalidReceipt } else {
+        match item.reply {
+            .Recorded => .Accepted,
+            .Granted => .Granted,
+            .MissingEntry | .Paused | .Reparked | .Cancelled => .InvalidReceipt,
+        }
+    }
     .{ selected: item.worker_ms >= deadline, decision }
 }
 
 priv fn clock_pairs(kind: WaitKind, deadline: Option<u64>, paused: bool, mut out: Vec<WaitCase>) {
     for worker_ms in [95u64, 105] {
         for host_ms in [99u64, 100, 101] {
-            let item = WaitCase { kind, deadline, paused, worker_ms, host_ms, grant: false }
+            let item = WaitCase { kind, deadline, paused, worker_ms, host_ms }
             out.push(item)
-            if kind is .Backoff | .AfterPause | .Provider { out.push(.{ grant: true, ..item }) }
+            if kind is .Timer | .Inbox {
+                for reply in [WaitReply.MissingEntry, .Paused, .Reparked, .Cancelled] {
+                    out.push(.{ reply, ..item })
+                }
+            } else {
+                out.push(.{ reply: .Granted, ..item })
+            }
         }
     }
 }

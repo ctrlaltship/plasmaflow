@@ -23,11 +23,14 @@ priv fn due_wait(state: plasmaflow.tasks.State, at: u64) -> Option<plasmaflow.ta
     .None
 }
 
-priv fn validate_wake(expected: Expected, previous: plasmaflow.tasks.State, at: u64)
+priv fn validate_wake(expected: Expected, previous: plasmaflow.tasks.State, current: plasmaflow.tasks.State)
     fails { plasmaflow.api.Error } {
     if !(expected is .Wake | .Resume(_)) { return }
-    let .Some(action) = due_wait(previous, at) else { fail .Corrupt }
-    if expected is .Wake && action is .Wake { return }
-    if expected is .Resume(identity) && action is .Resume(current) && identity == current { return }
-    fail .Corrupt
+    let .Some(action) = due_wait(previous, current.now_ms) else { fail .Corrupt }
+    if expected is .Resume(identity) && action is .Resume(active) && identity == active { return }
+    if !(expected is .Wake && action is .Wake) { fail .Corrupt }
+    // A scheduled retry reopens the same step. An ordinary wake records one reply.
+    if previous.retry.is_some() { return }
+    let view = current.view
+    if view.status != .Ready || view.paused || view.steps != previous.view.steps + 1 { fail .Corrupt }
 }

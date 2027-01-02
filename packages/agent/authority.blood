@@ -70,7 +70,7 @@ priv fn validate_dispatch(expected: Expected, previous: plasmaflow.tasks.State, 
         return
     }
     let current = receipt.state
-    validate_wake(expected, previous, current.now_ms)?
+    validate_wake(expected, previous, current)?
     let .Some(pending) = current.pending else {
         if receipt.fresh.is_some() || expected is .First(_) | .Resume(_)
             || (expected is .Wake && previous.retry.is_some()) { fail .Corrupt }

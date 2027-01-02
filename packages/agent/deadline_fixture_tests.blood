@@ -24,12 +24,23 @@ priv fn request_wait(kind: WaitKind) -> plasmaflow.tasks.Action {
     if kind == .Provider { .Resume(work().identity) } else { .Wake }
 }
 
+priv fn complete_wait(mut state: plasmaflow.tasks.State, reply: WaitReply) {
+    if reply == .MissingEntry { return }
+    state.view.steps += 1
+    if reply == .Paused { state.view.paused = true }
+    if reply == .Reparked { state.view.status = .Waiting }
+    if reply == .Cancelled {
+        state.view.status = .Cancelled
+        state.lease = .None
+    }
+}
+
 priv fn wait_receipt(item: WaitCase) -> plasmaflow.tasks.Receipt {
     let state = ready()
     state.now_ms = item.host_ms
     state.view.fence.revision += 1
     if item.kind is .Timer | .Inbox {
-        state.view.steps += 1
+        complete_wait(mut state, item.reply)
         return .{ state }
     }
     let next = if item.kind == .Backoff { delayed() } else { work() }
@@ -40,7 +51,7 @@ priv fn wait_receipt(item: WaitCase) -> plasmaflow.tasks.Receipt {
     state.view.status = .Executing
     state.pending = .Some(next.clone())
     next.dispatch = .Some(state.view.fence)
-    let fresh: Option<plasmaflow.activation.Pending> = if item.grant { .Some(move next) } else { .None }
+    let fresh: Option<plasmaflow.activation.Pending> = if item.reply == .Granted { .Some(move next) } else { .None }
     .{ state, fresh }
 }
 
