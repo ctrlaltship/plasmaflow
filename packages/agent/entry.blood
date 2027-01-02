@@ -1,0 +1,70 @@
+namespace plasmaflow.agent
+
+/// A proposal knows the complete workflow step. A worker that only read
+/// the pending execution can vouch for the operation but not its call site.
+priv enum EntrySource {
+    Submitted(plasmaflow.definition.Step),
+    Recovered(plasmaflow.definition.Operation),
+}
+
+priv enum ExpectedResult {
+    Host,
+    Clock { earliest: u64, latest: u64 },
+    Provider(plasmaflow.activation.ProviderRecord),
+}
+
+/// Only one row can be outstanding. A new workflow proposal always follows
+/// a snapshot that consumed the previous one. No RPC is added to the turn.
+priv struct ExpectedEntry {
+    priv ordinal: u64,
+    priv source: EntrySource,
+    priv result: ExpectedResult,
+}
+
+priv fn requested_entry(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State,
+    move step: plasmaflow.definition.Step) -> ExpectedEntry {
+    let result: ExpectedResult = if step.action is .Now {
+        .Clock { earliest: previous.now_ms, latest: next.now_ms }
+    } else { .Host }
+    .{ ordinal: previous.view.steps, source: .Submitted(move step), result }
+}
+
+/// Preserve the original descriptor through retry, wake and renewal. For
+/// a recovered operation the old pending value is about to leave the session.
+priv fn remember_record(mut session: Session, move outcome: plasmaflow.activation.Outcome)
+    fails { plasmaflow.api.Error } {
+    let .Some(record) = outcome.into_record() else { fail .Corrupt }
+    let ordinal = session.state.view.steps
+    let prior = std.mem.replace(mut session.expected_entry, .None)
+    if move prior is .Some(expected) {
+        if expected.ordinal != ordinal { fail .Corrupt }
+        expected.result = .Provider(move record)
+        session.expected_entry = .Some(move expected)
+        return
+    }
+    let pending = std.mem.replace(mut session.state.pending, .None)
+    let .Some(work) = move pending else { fail .Corrupt }
+    session.expected_entry = .Some(.{
+        ordinal, source: .Recovered(move work.operation), result: .Provider(move record),
+    })
+}
+
+priv fn validate_source(source: EntrySource, step: plasmaflow.definition.Step) fails { plasmaflow.api.Error } {
+    match source {
+        .Submitted(expected) => { if expected != step { fail .Corrupt } },
+        .Recovered(expected) => {
+            let .Call(operation) = step.action else { fail .Corrupt }
+            if expected != operation { fail .Corrupt }
+        },
+    }
+}
+
+/// A recovered session may have several earlier pages left to fetch.
+priv fn expected_result(pending: Option<ExpectedEntry>, ordinal: u64, step: plasmaflow.definition.Step)
+    -> Option<view ExpectedResult> from { pending } fails { plasmaflow.api.Error } {
+    let .Some(expected) = pending else { return .None }
+    if ordinal < expected.ordinal { return .None }
+    if ordinal != expected.ordinal { fail .Corrupt }
+    validate_source(expected.source, step)?
+    .Some(expected.result)
+}

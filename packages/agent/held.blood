@@ -4,24 +4,6 @@ namespace plasmaflow.agent
 /// Only a worker that submitted the decision has this additional evidence.
 priv enum HeldOutcome { Complete(str), Failed, Cancelled, Exhausted }
 
-priv fn remember_outcome(mut session: Session, move submitted: plasmaflow.tasks.Action, status: plasmaflow.api.Status) {
-    if terminal(status) {
-        session.held_outcome = .None
-        return
-    }
-    match move submitted {
-        .Observe { identity, .. } if identity.step < plasmaflow.activation.TASK_BASE && status == .Cancelling => {
-            // A serial observation can enter a drain only by confirming a
-            // pending cancellation or exhausting an unsettled fenced absence.
-            session.held_outcome = if session.state.view.status == .Cancelling { .Some(.Cancelled) } else { .Some(.Exhausted) }
-        },
-        .Propose(.Return(value)) => { session.held_outcome = .Some(.Complete(move value)) },
-        .Propose(.Complete) => { session.held_outcome = .Some(.Complete("null")) },
-        .Propose(.Reject(_)) | .Propose(.Fail(_)) => { session.held_outcome = .Some(.Failed) },
-        _ => (),
-    }
-}
-
 priv fn validate_held(session: Session, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
     let .Some(outcome) = session.held_outcome else { return }
     validate_publication(session, next, outcome)?

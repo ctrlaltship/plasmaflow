@@ -40,19 +40,50 @@ priv fn append_entries(mut session: Session, move entries: Vec<plasmaflow.histor
     fails { plasmaflow.api.Error } {
     for entry in move entries {
         if session.history.unhandled().is_some() { fail .Corrupt }
-        if !entry.step.valid() || entry.step.depth > session.start.limits.nesting { fail .Corrupt }
-        let timer = entry.step.action is .Sleep(_) | .SleepUntil(_)
-        if timer != (entry.result is .Elapsed) { fail .Corrupt }
-        if entry.step.action is .Call(operation) { validate_operation(operation, session.start.profile)? }
-        if entry.result is .Failed(failure) {
-            if session.start.profile == .Finite || !failure.valid_for(entry.step, session.history.len()) { fail .Corrupt }
-        }
-        // Aggregate replies can contain multiple individually bounded payloads.
-        let aggregate = entry.step.action is .Inbox(_)
-        if !aggregate && entry.result is .Value(value) {
-            plasmaflow.codec.validate(value) catch { _ => fail .Corrupt }
+        if verify_row(entry, session.history.len(), session.start, session.expected_entry)? {
+            session.expected_entry = .None
         }
         session.history.append(move entry)
         if session.history.bytes_through(session.history.len()) > session.config.history_bytes { fail .Limit }
+    }
+}
+
+/// Return whether this row consumed the lease's pending evidence.
+priv fn verify_row(entry: plasmaflow.history.Entry, ordinal: u64, start: plasmaflow.api.Start,
+    pending: Option<ExpectedEntry>) -> bool fails { plasmaflow.api.Error } {
+    if !entry.step.valid() || entry.step.depth > start.limits.nesting { fail .Corrupt }
+    let expected = expected_result(pending, ordinal, entry.step)?
+    validate_reply(entry, ordinal, start.profile, expected)?
+    expected.is_some()
+}
+
+priv fn validate_reply(entry: plasmaflow.history.Entry, ordinal: u64, profile: plasmaflow.api.Profile,
+    expected: Option<view ExpectedResult>) fails { plasmaflow.api.Error } {
+    let action = entry.step.action
+    let timer = action is .Sleep(_) | .SleepUntil(_)
+    if timer != (entry.result is .Elapsed) { fail .Corrupt }
+    if action is .Call(operation) { validate_operation(operation, profile)? }
+    if expected is .Some(.Provider(record)) && !record.matches(entry.result) { fail .Corrupt }
+    match entry.result {
+        .Elapsed => (),
+        .Failed(failure) => {
+            if profile == .Finite || !failure.valid_for(entry.step, ordinal) { fail .Corrupt }
+        },
+        .Value(value) => validate_value(action, value, expected)?,
+    }
+}
+
+priv fn validate_value(action: plasmaflow.definition.Action, value: str, expected: Option<view ExpectedResult>)
+    fails { plasmaflow.api.Error } {
+    match action {
+        // Aggregate replies can contain multiple individually bounded payloads.
+        .Inbox(_) => (),
+        .Record(_) | .Publish(_) => { if value != "null" { fail .Corrupt } },
+        .Now => {
+            let at = plasmaflow.codec.decode<u64>(value, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch { _ => fail .Corrupt }
+            if !plasmaflow.store.valid_time_ms(at) { fail .Corrupt }
+            if expected is .Some(.Clock { earliest, latest }) && (at < earliest || at > latest) { fail .Corrupt }
+        },
+        _ => { plasmaflow.codec.validate(value) catch { _ => fail .Corrupt } },
     }
 }

@@ -19,10 +19,37 @@ priv fn advance(mut session: Session, move action: plasmaflow.tasks.Action)
     if !release && !terminal(receipt.state.view.status) {
         validate_owner(receipt.state, session.config.worker, session.high_water_ms)?
     }
-    remember_outcome(mut session, move submitted, receipt.state.view.status)
+    remember_commit(mut session, move submitted, receipt.state)?
     session.state = move receipt.state
     session.usable = true
     authorize(move receipt.fresh, target)
+}
+
+/// Consume the exact request only after the receipt and lease have passed
+/// validation. The session owns at most one unread step and one held end.
+priv fn remember_commit(mut session: Session, move submitted: plasmaflow.tasks.Action, next: plasmaflow.tasks.State)
+    fails { plasmaflow.api.Error } {
+    if terminal(next.view.status) {
+        session.expected_entry = .None
+        session.held_outcome = .None
+        return
+    }
+    match move submitted {
+        .Propose(.Request(step)) => {
+            session.expected_entry = .Some(requested_entry(session.state, next, move step))
+        },
+        .Observe { identity, outcome } if identity.step < plasmaflow.activation.TASK_BASE => {
+            if next.view.steps > session.state.view.steps { remember_record(mut session, move outcome)? }
+            if next.view.status == .Cancelling {
+                let cancelled = session.state.view.status == .Cancelling
+                session.held_outcome = if cancelled { .Some(.Cancelled) } else { .Some(.Exhausted) }
+            }
+        },
+        .Propose(.Return(value)) => { session.held_outcome = .Some(.Complete(move value)) },
+        .Propose(.Complete) => { session.held_outcome = .Some(.Complete("null")) },
+        .Propose(.Reject(_)) | .Propose(.Fail(_)) => { session.held_outcome = .Some(.Failed) },
+        _ => (),
+    }
 }
 
 priv fn observed_time(session: Session, remote_ms: u64) -> u64 needs { plasmaflow.api.Clock } {

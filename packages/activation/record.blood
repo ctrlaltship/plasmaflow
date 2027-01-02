@@ -1,0 +1,36 @@
+namespace plasmaflow.activation
+
+/// The provider supplies the value or cause. The journal owner supplies
+/// the ordinal and scoped address only after deciding to record a reply.
+pub enum ProviderRecord { Value(str), Failed(plasmaflow.definition.Cause) }
+
+/// Use only after Record or CancelWithRecord. A retryable cause reaching
+/// this point exhausted the available attempts.
+pub fn Outcome.into_record(move outcome: Outcome) -> Option<ProviderRecord> {
+    match move outcome {
+        .Confirmed(value) => .Some(.Value(move value)),
+        .Failed(cause) => {
+            if cause.disposition == .Retryable { cause.disposition = .Exhausted }
+            .Some(.Failed(move cause))
+        },
+        .FencedAbsent => .Some(.Failed(plasmaflow.definition.Cause.fenced_absence())),
+        .Inconclusive => .None,
+    }
+}
+
+pub fn ProviderRecord.bind(move record: ProviderRecord, step: plasmaflow.definition.Step,
+    ordinal: u64) -> plasmaflow.definition.Reply {
+    match move record {
+        .Value(value) => .Value(move value),
+        .Failed(cause) => .Failed(.{ ordinal, address: step.address(), cause }),
+    }
+}
+
+/// Compare all provider fields. The reader also validates the owner's
+/// address and ordinal against the supplied history step.
+pub fn ProviderRecord.matches(record: ProviderRecord, reply: plasmaflow.definition.Reply) -> bool {
+    match record {
+        .Value(expected) => reply is .Value(value) && expected == value,
+        .Failed(expected) => reply is .Failed(failure) && expected == failure.cause,
+    }
+}

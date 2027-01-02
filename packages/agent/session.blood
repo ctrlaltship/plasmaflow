@@ -12,6 +12,7 @@ pub linear struct Session {
     // This execution needs a worker eligible to commit its immediate retry.
     // The marker is local to the lease and never substitutes for evidence.
     priv retry_handoff: Option<plasmaflow.activation.Identity> = .None,
+    priv expected_entry: Option<ExpectedEntry> = .None,
     priv held_outcome: Option<HeldOutcome> = .None,
     priv usable: bool = true,
     // A read carries no prior interpreter decision. A fresh call already

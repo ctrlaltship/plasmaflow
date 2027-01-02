@@ -36,27 +36,12 @@ priv fn observe(run: Run, target: plasmaflow.types.Fence, at: u64,
             enter(.Finishing(.Failed(move failure)))
         },
         .Record | .CancelWithRecord => {
-            let result = observed_result(step, reported.step, move outcome)?
+            let .Some(observed) = outcome.into_record() else { fail .WrongState }
+            let result = observed.bind(step, reported.step)
             let phase: Phase = if plan == .Record { .Ready } else { .Finishing(.Cancelled) }
             record(.Pending, move result, move phase)
         },
     }
-}
-
-/// Move provider data directly into the prepared record. Reaching this
-/// branch with a retryable cause means the attempt limit was exhausted.
-priv fn observed_result(step: plasmaflow.definition.Step, ordinal: u64,
-    move outcome: plasmaflow.activation.Outcome) -> plasmaflow.definition.Reply fails { Error } {
-    let cause: plasmaflow.definition.Cause = match move outcome {
-        .Confirmed(value) => return .Value(move value),
-        .Failed(negative) => {
-            if negative.disposition == .Retryable { negative.disposition = .Exhausted }
-            move negative
-        },
-        .FencedAbsent => plasmaflow.definition.Cause.fenced_absence(),
-        .Inconclusive => fail .WrongState,
-    }
-    .Failed(.{ ordinal, address: step.address(), cause })
 }
 
 priv fn schedule_retry(step: plasmaflow.definition.Step, work: plasmaflow.activation.Attempt,

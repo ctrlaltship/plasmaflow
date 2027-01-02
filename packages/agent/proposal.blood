@@ -5,7 +5,7 @@ namespace plasmaflow.agent
 priv fn validate_proposal(session: Session, decision: plasmaflow.definition.Decision, next: plasmaflow.tasks.State)
     fails { plasmaflow.api.Error } {
     let previous = session.state
-    if previous.view.status != .Ready || previous.view.paused { fail .Corrupt }
+    if previous.view.status != .Ready || previous.view.paused || session.expected_entry.is_some() { fail .Corrupt }
     if decision is .Fail(claimed) {
         if !session.history.proves(claimed) { fail .Corrupt }
     } else if !(decision is .Reject(_)) && session.history.unhandled().is_some() {
@@ -30,7 +30,11 @@ priv fn validate_step(previous: plasmaflow.tasks.State, action: plasmaflow.defin
         .Call(_) => {
             if next.view.steps != previous.view.steps { fail .Corrupt }
         },
-        .Record(_) | .Now | .Publish(_) => validate_recorded(previous, next)?,
+        .Record(_) | .Publish(_) => validate_recorded(previous, next)?,
+        .Now => {
+            if next.now_ms < previous.now_ms { fail .Stale }
+            validate_recorded(previous, next)?
+        },
         .Sleep(delay) => validate_timer(.After(delay.milliseconds()), previous, next)?,
         .SleepUntil(deadline) => validate_timer(.At(deadline), previous, next)?,
         .Signal(_) => validate_parked(previous, next, .None)?,
