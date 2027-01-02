@@ -73,7 +73,7 @@ The [connection API](../packages/operations/services.blood) records the provider
 
 The host supplies a `ServicePort` that maps declared names to live authority and resolves secrets internally. Keep credentials out of request bodies, uploads and receipts. The SDK retains the supplied bytes exactly. The total request body plus uploads is limited to 128 KiB and at most 32 value names and 32 uploads. Host limits may be lower. A service adapter must enforce response limits while reading and fence a process that stalls after its final check.
 
-The [workspace API](../packages/operations/workspace.blood) issues a linear read for a permitted relative path at an exact workspace revision. Empty or traversal components and alternate path separators fail. The adapter owns physical path resolution, symlink containment, immutable snapshot identity and bounded reads. It must protect those constraints through the actual I/O. [Example ports](../integration/operationcheck/capabilities.blood) run without host privileges.
+The [workspace API](../packages/operations/workspace_files.blood) issues a linear read for a permitted relative path at an exact workspace revision. Empty or traversal components and alternate path separators fail. The adapter owns physical path resolution, symlink containment, immutable snapshot identity and bounded reads. It must protect those constraints through the actual I/O. [Example ports](../integration/operationcheck/capabilities.blood) run without host privileges.
 
 ## Failure handling
 

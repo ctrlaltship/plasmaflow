@@ -370,5 +370,6 @@
   "Persistence contract": "永続化の契約",
   "Coverage and delivery sequence": "検証範囲と提供順序",
   "Every workspace package declares {0} explicitly, even when the list is empty. Tests get no extra host permissions. The [1]source check[/1] uses Blood’s {2} lexer to distinguish these fields from comments and grants inside dependencies.": "ワークスペースの各パッケージは、リストが空でも {0} を明示します。テストには追加のホスト権限を与えません。[1]ソース検査[/1]では Blood の字句解析器 {2} を使い、これらのフィールドをコメントや依存先への権限付与と区別します。",
-  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "自分の Blood プロジェクトのルートで次のコマンドを実行し、SDK をインストールします。解決済みのリビジョンを固定するには、{0} と {1} をコミットしてください。"
+  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "自分の Blood プロジェクトのルートで次のコマンドを実行し、SDK をインストールします。解決済みのリビジョンを固定するには、{0} と {1} をコミットしてください。",
+  "Only the repository root owns {0}. Use a descriptive filename for package code so tools can distinguish it from a workspace manifest.": "{0} はリポジトリのルートにだけ置きます。ツールがワークスペースのマニフェストと区別できるように、パッケージのコードには内容が分かるファイル名を付けてください。"
 }

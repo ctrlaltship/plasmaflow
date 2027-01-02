@@ -10,6 +10,15 @@ priv struct Rule {
 
 priv struct Violation { priv message: str }
 
+/// The root manifest owns every member. A nested workspace would give
+/// package tools a different root depending on the starting directory.
+priv fn record_manifest(folder: str, name: str, mut packages: Vec<str>) fails { Violation } {
+    if name == "workspace.blood" && folder != "." {
+        fail Violation { message: "$folder/workspace.blood conflicts with the root workspace" }
+    }
+    if name == "package.blood" { packages.push(folder.clone()) }
+}
+
 /// Only the workflow SDK owns the root namespace. Application packages
 /// may use names such as client and types alongside the libraries.
 priv fn check_library_name(rule: Rule) fails { Violation } {

@@ -370,5 +370,6 @@
   "Persistence contract": "持久化契约",
   "Coverage and delivery sequence": "覆盖范围与交付顺序",
   "Every workspace package declares {0} explicitly, even when the list is empty. Tests get no extra host permissions. The [1]source check[/1] uses Blood’s {2} lexer to distinguish these fields from comments and grants inside dependencies.": "每个工作区包都必须显式声明 {0}，即使列表为空。测试不会获得额外的主机权限。[1]源码检查[/1]使用 Blood 的 {2} 词法分析器，将这些字段与注释和依赖项中的授权声明区分开。",
-  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "在你自己的 Blood 项目根目录中运行以下命令来安装 SDK。提交 {0} 和 {1}，以保留解析得到的版本。"
+  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "在你自己的 Blood 项目根目录中运行以下命令来安装 SDK。提交 {0} 和 {1}，以保留解析得到的版本。",
+  "Only the repository root owns {0}. Use a descriptive filename for package code so tools can distinguish it from a workspace manifest.": "只在仓库根目录放置 {0}。请为包代码选用能说明其用途的文件名，让工具可以区分代码文件和工作区清单。"
 }

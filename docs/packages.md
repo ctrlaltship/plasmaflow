@@ -162,6 +162,8 @@ The linked manifests separate build and test dependencies. Only the executable h
 
 ## Enforcement
 
+Only the repository root owns `workspace.blood`. Use a descriptive filename for package code so tools can distinguish it from a workspace manifest.
+
 ```sh
 blood run boundaries.main --frozen
 ```

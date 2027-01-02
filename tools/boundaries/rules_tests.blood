@@ -1,5 +1,15 @@
 namespace boundaries
 
+test "only the root can contain a workspace manifest" {
+    let packages: Vec<str> = []
+    record_manifest(".", "workspace.blood", mut packages)?
+    record_manifest("packages/a", "workspace_files.blood", mut packages)?
+    assert packages.is_empty()
+    record_manifest("packages/a", "package.blood", mut packages)?
+    assert (try record_manifest("packages/b", "workspace.blood", mut packages)).is_err()
+    assert packages.len() == 1 && packages[0] == "packages/a"
+}
+
 test "the approved graph has a strict topological order" {
     check_order(policy(), external_packages())?
 }

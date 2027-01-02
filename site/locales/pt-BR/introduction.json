@@ -370,5 +370,6 @@
   "Persistence contract": "Contrato de persistência",
   "Coverage and delivery sequence": "Cobertura e sequência de entrega",
   "Every workspace package declares {0} explicitly, even when the list is empty. Tests get no extra host permissions. The [1]source check[/1] uses Blood’s {2} lexer to distinguish these fields from comments and grants inside dependencies.": "Cada pacote do espaço de trabalho declara {0} de forma explícita, mesmo quando a lista está vazia. Os testes não recebem permissões extras no host. A [1]verificação do código-fonte[/1] usa o analisador léxico {2} do Blood para distinguir esses campos de comentários e permissões concedidas a dependências.",
-  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "Para instalar o SDK, execute estes comandos na raiz do seu projeto Blood. Inclua {0} e {1} no commit para manter a revisão selecionada."
+  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "Para instalar o SDK, execute estes comandos na raiz do seu projeto Blood. Inclua {0} e {1} no commit para manter a revisão selecionada.",
+  "Only the repository root owns {0}. Use a descriptive filename for package code so tools can distinguish it from a workspace manifest.": "Apenas a raiz do repositório deve conter {0}. Use um nome de arquivo descritivo para o código do pacote para que as ferramentas possam distingui-lo do manifesto do espaço de trabalho."
 }

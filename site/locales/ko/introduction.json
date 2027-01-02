@@ -370,5 +370,6 @@
   "Persistence contract": "영속화 규약",
   "Coverage and delivery sequence": "검증 범위와 구현 순서",
   "Every workspace package declares {0} explicitly, even when the list is empty. Tests get no extra host permissions. The [1]source check[/1] uses Blood’s {2} lexer to distinguish these fields from comments and grants inside dependencies.": "모든 워크스페이스 패키지는 목록이 비어 있어도 {0}을 명시합니다. 테스트에 추가 호스트 권한을 부여하지 않습니다. [1]소스 검사[/1]는 Blood의 {2} 어휘 분석기로 이 필드를 주석이나 의존성에 부여한 권한과 구분합니다.",
-  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "자신의 Blood 프로젝트 루트에서 다음 명령을 실행해 SDK를 설치하세요. 선택된 리비전을 유지하려면 {0}과 {1}을 커밋하세요."
+  "Run these commands from the root of your own Blood project to install the SDK. Commit {0} and {1} to keep the resolved revision.": "자신의 Blood 프로젝트 루트에서 다음 명령을 실행해 SDK를 설치하세요. 선택된 리비전을 유지하려면 {0}과 {1}을 커밋하세요.",
+  "Only the repository root owns {0}. Use a descriptive filename for package code so tools can distinguish it from a workspace manifest.": "{0} 파일은 저장소 루트에만 둡니다. 도구가 패키지 코드와 워크스페이스 매니페스트를 구분할 수 있도록 코드의 용도를 나타내는 파일 이름을 사용하세요."
 }
