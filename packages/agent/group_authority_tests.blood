@@ -48,7 +48,7 @@ priv fn task_work() -> plasmaflow.activation.Pending {
 
 priv fn task_receipt(item: TaskCase) -> plasmaflow.tasks.Receipt {
     let state = queued_task(item.intent)
-    state.view.fence.revision += 1
+    append_frame(mut state)
     let grant = task_work()
     grant.dispatch = .Some(state.view.fence)
     let claims: Vec<plasmaflow.tasks.Claim> = []

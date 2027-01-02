@@ -83,7 +83,7 @@ priv layer OfferOnRelease: plasmaflow.transport.Workers {
         let release = plasmaflow.tasks.Method.Act { expected: fence(), action: .Lease(.Release) }
         if worker != WORKER || rpc.method != release { fail .Invalid }
         let state = queued_task(.Claim)
-        state.view.fence = released_fence()
+        stamp(mut state, released_fence())
         state.lease = .None
         std.json.encode(plasmaflow.tasks.Response.Receipt(.{ state }))
     }

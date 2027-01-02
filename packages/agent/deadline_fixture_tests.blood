@@ -38,7 +38,7 @@ priv fn complete_wait(mut state: plasmaflow.tasks.State, reply: WaitReply) {
 priv fn wait_receipt(item: WaitCase) -> plasmaflow.tasks.Receipt {
     let state = ready()
     state.now_ms = item.host_ms
-    state.view.fence.revision += 1
+    append_frame(mut state)
     if item.kind is .Timer | .Inbox {
         complete_wait(mut state, item.reply)
         return .{ state }

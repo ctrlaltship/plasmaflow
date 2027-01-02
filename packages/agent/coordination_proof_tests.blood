@@ -19,7 +19,7 @@ priv fn waiting(gate: Gate) -> plasmaflow.tasks.State {
 }
 
 priv fn resolve_gate(mut state: plasmaflow.tasks.State, gate: Gate) {
-    state.view.fence.revision += 1
+    append_frame(mut state)
     if gate == .Request {
         state.view.steps += 1
         state.view.status = .Ready
@@ -49,7 +49,7 @@ priv fn response_for(exchange: Exchange) -> plasmaflow.tasks.Receipt fails { pla
     match exchange.result {
         .Ownership => { receipt.state.view.fence.epoch += 1 },
         .Steps => { receipt.state.view.steps += 1 },
-        .Phase => { receipt.state = waiting(exchange.gate); receipt.state.view.fence.revision += 1 },
+        .Phase => { receipt.state = waiting(exchange.gate); append_frame(mut receipt.state) },
         .Grant => { receipt.fresh = .Some(work()) },
         .Start => { receipt.start = .Some(request()) },
         .Skipped => { receipt.state.view.fence.revision += 1 },

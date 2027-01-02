@@ -23,7 +23,7 @@ test "a plain timer acknowledgment is due by the clock on the host receipt" {
         let session = owner(boundary_state(.FutureTimer))?
         defer session.close()
         let next = ready()
-        next.view.fence.revision += 1
+        append_frame(mut next)
         next.view.steps += 1
         let target = next.view.fence
         let receipt = plasmaflow.tasks.Receipt { state: move next }

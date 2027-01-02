@@ -37,8 +37,8 @@ priv fn preserves_group(before: Option<plasmaflow.tasks.Group>, after: Option<pl
 priv fn validate_resolution(session: Session, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
     let prior = session.state.view
     if next.view.fence != successor(prior.fence, false)? { fail .Stale }
-    validate_state(next, session.start)?
-    if next.view.paused || next.view.lineage != prior.lineage { fail .Corrupt }
+    validate_revision(session, next)?
+    if next.view.paused { fail .Corrupt }
     if !preserves_group(session.state.group, next.group) { fail .Corrupt }
     if session.state.coordination == .Some(.Request) {
         if next.view.status != .Ready || next.view.steps != prior.steps + 1

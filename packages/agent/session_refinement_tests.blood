@@ -60,7 +60,7 @@ impl verify.Named<Event> for Lifetime {
 priv fn leased(extended: bool) -> plasmaflow.tasks.State {
     let state = ready()
     if extended {
-        state.view.fence.revision += 1
+        append_frame(mut state)
         state.lease = .Some(.{ worker: WORKER, expires_ms: EXTENDED })
     }
     move state

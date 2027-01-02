@@ -34,7 +34,7 @@ priv fn lease_reply(expected: plasmaflow.types.Fence, action: plasmaflow.leases.
     }
     if action != .Release || state.view.fence != expected { fail .Invalid }
     state.lease = .None
-    state.view.fence = successor(expected, true)?
+    stamp(mut state, successor(expected, true)?)
     .{ state }
 }
 

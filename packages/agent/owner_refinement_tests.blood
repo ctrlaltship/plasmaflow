@@ -92,7 +92,7 @@ priv layer OwnerServer(fault: Interruption): plasmaflow.transport.Workers {
             .Act { expected, action: .Lease(.Renew(ttl)) } => {
                 if expected != fence() || ttl != OWNER_TTL { fail .Invalid }
                 if fault == .Renewal { fail .UnknownCommit }
-                state.view.fence = successor(expected, false)?
+                stamp(mut state, successor(expected, false)?)
                 state.now_ms = HEARTBEAT
                 state.lease = .Some(.{ worker, expires_ms: HEARTBEAT + ttl })
                 .{ state }
@@ -100,7 +100,7 @@ priv layer OwnerServer(fault: Interruption): plasmaflow.transport.Workers {
             .Act { expected, action: .Lease(.Release) } => {
                 if expected != fence() { fail .Invalid }
                 if fault == .Release { fail .UnknownCommit }
-                state.view.fence = successor(expected, true)?
+                stamp(mut state, successor(expected, true)?)
                 state.lease = .None
                 .{ state }
             },

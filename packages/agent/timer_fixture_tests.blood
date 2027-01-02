@@ -34,7 +34,8 @@ priv layer TimerHost(message: TimerMessage): plasmaflow.transport.Workers {
             },
         }
         if expected != base { fail .Invalid }
-        reply.state.view.fence.revision = base.revision + 1
+        base.revision += 1
+        stamp(mut reply.state, base)
         reply.state.lease = timer_lease()
         std.json.encode(plasmaflow.tasks.Response.Receipt(move reply))
     }

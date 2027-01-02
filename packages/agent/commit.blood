@@ -33,9 +33,8 @@ priv fn validate_successor(session: Session, expected: Expected, target: plasmaf
     receipt: plasmaflow.tasks.Receipt) fails { plasmaflow.api.Error } {
     let next = receipt.state
     if next.view.fence != target { fail .Stale }
-    if receipt.start.is_some() || next.view.steps < session.state.view.steps
-        || next.view.steps - session.state.view.steps > 1 { fail .Corrupt }
-    validate_state(next, session.start)?
+    if receipt.start.is_some() { fail .Corrupt }
+    validate_revision(session, next)?
     validate_timing(expected, session.state, next)?
     validate_schedule(session, expected, next)?
     validate_group_change(session.state, expected, next)?

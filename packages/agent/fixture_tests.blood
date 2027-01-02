@@ -17,9 +17,27 @@ priv fn fence() -> plasmaflow.types.Fence {
     .{ run: target().run, program: target().program, revision: 6, epoch: 1 }
 }
 
+// Every simulated append charges one fixed-size frame. Reads at the same
+// revision reproduce the same byte count, including after a lost reply.
+priv const FRAME_BYTES: u64 = 128
+
+priv fn stamp(mut state: plasmaflow.tasks.State, target: plasmaflow.types.Fence) {
+    state.view.fence = target
+    state.view.bytes = target.revision * FRAME_BYTES
+}
+
+priv fn append_frame(mut state: plasmaflow.tasks.State) {
+    let target = state.view.fence
+    target.revision += 1
+    stamp(mut state, target)
+}
+
 priv fn ready() -> plasmaflow.tasks.State {
     .{
-        view: .{ fence: fence(), status: .Ready, steps: 0, bytes: 42, deadline_ms: .None, output: .None },
+        view: .{
+            fence: fence(), status: .Ready, steps: 0, bytes: fence().revision * FRAME_BYTES,
+            deadline_ms: .None, output: .None,
+        },
         pending: .None, deferred: false, lease: .Some(.{ worker: WORKER, expires_ms: EXPIRES }), now_ms: 100,
     }
 }

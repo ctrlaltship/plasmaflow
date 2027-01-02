@@ -10,12 +10,36 @@ priv fn validate_owner(state: plasmaflow.tasks.State, worker: u64, at_ms: u64) f
     if lease.expires_ms > std.i64.MAX.to_u64() { fail .Corrupt }
 }
 
+/// Each revision includes one nonempty, bounded frame. Division keeps
+/// the upper bound exact even when the revision is near the storage limit.
+priv fn possible_size(bytes: u64, revision: u64) -> bool {
+    revision > 0 && bytes >= revision && (bytes - 1) / plasmaflow.store.MAX_EVENT_BYTES < revision
+}
+
+/// Worker actions and coordinator replies never change the pause flag.
+/// Only a control command at a separate revision can do that.
+priv fn validate_revision(session: Session, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
+    validate_state(next, session.start)?
+    let prior = session.state.view
+    let current = next.view
+    if current.paused != prior.paused || current.steps < prior.steps || current.steps - prior.steps > 1 {
+        fail .Corrupt
+    }
+    if current.bytes <= prior.bytes || current.bytes - prior.bytes > plasmaflow.store.MAX_EVENT_BYTES {
+        fail .Corrupt
+    }
+}
+
 priv fn validate_state(state: plasmaflow.tasks.State, start: plasmaflow.api.Start) fails { plasmaflow.api.Error } {
     let status = state.view.status
     let fence = state.view.fence
     let max = std.i64.MAX.to_u64()
+    // Branches are restricted to embedded runs. A leased run cannot enter one.
+    if start.limits.manual_retries.is_some() || state.view.lineage.is_some() { fail .Corrupt }
     // Receipt bytes include separately reserved cleanup and recovery writes.
-    if fence.revision == 0 || fence.revision > max || fence.epoch == 0 || fence.epoch > max
+    if !possible_size(state.view.bytes, fence.revision) { fail .Corrupt }
+    // Creation uses revision one and epoch zero. Only later appends can replace the owner.
+    if fence.revision > max || fence.epoch == 0 || fence.epoch >= fence.revision
         || state.now_ms > max || state.view.steps > start.limits.steps || state.view.steps >= fence.revision {
         fail .Corrupt
     }

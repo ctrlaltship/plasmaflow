@@ -7,7 +7,7 @@ priv fn propose_time(move action: plasmaflow.definition.Action) -> plasmaflow.ta
 priv fn timer_reply(now: u64, deadline: Option<u64>) -> plasmaflow.tasks.Receipt {
     let next = ready()
     next.now_ms = now
-    next.view.fence.revision += 1
+    append_frame(mut next)
     next.view.deadline_ms = deadline
     if deadline.is_some() {
         next.view.status = .Sleeping

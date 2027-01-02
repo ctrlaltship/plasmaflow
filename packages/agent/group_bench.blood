@@ -15,7 +15,7 @@ priv fn claim_fixture(width: u64) -> (plasmaflow.tasks.State, plasmaflow.tasks.S
     let before = plasmaflow.tasks.State {
         view: .{
             fence: .{ run: 1, program: 2, revision: width, epoch: 1 },
-            status: .Waiting, steps: 1, bytes: 42, deadline_ms: .None, output: .None,
+            status: .Waiting, steps: 1, bytes: width, deadline_ms: .None, output: .None,
         },
         lease: .Some(.{ worker: 3, expires_ms: 100 }), pending: .None, deferred: false, now_ms: 10,
         group: .Some(.{
@@ -25,6 +25,7 @@ priv fn claim_fixture(width: u64) -> (plasmaflow.tasks.State, plasmaflow.tasks.S
     }
     let after = before.clone()
     after.view.fence.revision += 1
+    after.view.bytes += 1
     after.group = .Some(.{ active: width, claims: current, drive: false, offer: .None })
     (move before, move after, inserted)
 }

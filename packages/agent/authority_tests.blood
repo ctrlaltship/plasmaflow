@@ -85,7 +85,7 @@ priv fn action(intent: Intent) -> plasmaflow.tasks.Action {
 
 priv fn candidate(item: Case) -> plasmaflow.tasks.Receipt {
     let state = pending()
-    state.view.fence.revision += 1
+    append_frame(mut state)
     let grant = if item.intent is .Delayed | .Wake | .EarlyWake | .Timer { delayed() } else { work() }
     if item.intent != .Resume { grant.identity.execution = state.view.fence.revision }
     if item.intent is .Absent | .Retryable | .Final | .Delayed | .Wake | .EarlyWake | .Timer | .Cancelling {

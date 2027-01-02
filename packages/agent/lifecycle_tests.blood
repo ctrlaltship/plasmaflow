@@ -144,6 +144,7 @@ test "recovery beyond the ordinary work budget preserves cancellation evidence" 
     state.pending = .Some(move operation)
     state.view.status = .Cancelling
     state.view.bytes = request().limits.bytes + 1
+    state.view.fence.revision = request().limits.bytes / plasmaflow.store.MAX_EVENT_BYTES + 1
     provide { Running, Lost, Unknown, At(100) } {
         let session = owner(move state)?
         defer session.close()

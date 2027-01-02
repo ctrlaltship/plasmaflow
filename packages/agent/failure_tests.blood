@@ -41,7 +41,7 @@ test "terminal receipts bind the exact recorded failure and allow immediate fenc
         append_entries(mut session, [failed_entry(negative(.Final))])?
         let target = successor(session.state.view.fence, false)?
         let next = ready()
-        next.view.fence = target
+        stamp(mut next, target)
         next.view.steps = 1
         next.lease = .None
         next.view.status = .Failed
@@ -90,7 +90,7 @@ test "a scheduled receipt cannot substitute a retry policy or change it on renew
         let session = owner(prior(.Delayed))?
         defer session.close()
         let accepted = scheduled(110)
-        accepted.view.fence.revision += 1
+        append_frame(mut accepted)
         accepted.retry = .Some(delayed())
         let expected = expectation(action(.Delayed))
         validate_schedule(session, expected, accepted)?
@@ -128,7 +128,7 @@ test "a withheld grant cannot substitute the target of an explicit provider look
                 assert (try validate_successor(session, expected, target, forged)) is .Err(.Corrupt)
             }
             let omitted = ready()
-            omitted.view.fence = target
+            stamp(mut omitted, target)
             assert (try validate_successor(session, expected, target, .{ state: move omitted })) is .Err(.Corrupt)
         }
     }

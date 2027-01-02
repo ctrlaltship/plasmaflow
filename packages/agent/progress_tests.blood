@@ -1,0 +1,77 @@
+namespace plasmaflow.agent
+
+test "a leased run cannot switch to an embedded retry lineage" {
+    let branched = ready()
+    branched.view.lineage = .Some(std.i64.MAX.to_u64() + 1)
+    assert (try validate_state(branched, request())) is .Err(.Corrupt)
+    let local = request()
+    local.limits.manual_retries = .Some(1)
+    assert (try validate_state(ready(), local)) is .Err(.Corrupt)
+}
+
+test "a worker acknowledgment can neither pause the run nor skip a charged journal frame" {
+    provide { At(100) } {
+        let session = owner(ready())?
+        defer session.close()
+        let next = ready()
+        let base = next.view.bytes
+        let target = successor(next.view.fence, false)?
+        next.view.fence = target
+        next.view.steps += 1
+        let receipt = plasmaflow.tasks.Receipt { state: move next }
+        let expected = expectation(action(.Record))
+        for charge in [base + 1, base + plasmaflow.store.MAX_EVENT_BYTES] {
+            receipt.state.view.bytes = charge
+            validate_successor(session, expected, target, receipt)?
+        }
+        receipt.state.view.paused = true
+        assert (try validate_successor(session, expected, target, receipt)) is .Err(.Corrupt)
+        receipt.state.view.paused = false
+        for charge in [base - 1, base, base + plasmaflow.store.MAX_EVENT_BYTES + 1, std.u64.MAX] {
+            receipt.state.view.bytes = charge
+            assert (try validate_successor(session, expected, target, receipt)) is .Err(.Corrupt)
+        }
+    }
+}
+
+test "coordinator results also advance the journal by exactly one frame" {
+    provide { At(100) } {
+        let session = owner(waiting(.Request))?
+        defer session.close()
+        let next = waiting(.Request)
+        let base = next.view.bytes
+        resolve_gate(mut next, .Request)
+        next.view.bytes = base + 1
+        validate_resolution(session, next)?
+        next.view.bytes = base
+        assert (try validate_resolution(session, next)) is .Err(.Corrupt)
+    }
+}
+
+test "a remote revision reserves the creation frame before the first ownership change" {
+    let state = ready()
+    let last = std.i64.MAX.to_u64()
+    for revision in [2u64, 3, 10, last] {
+        state.view.fence.revision = revision
+        state.view.bytes = revision
+        state.view.fence.epoch = revision - 1
+        validate_state(state, request())?
+        state.view.fence.epoch = revision
+        assert (try validate_state(state, request())) is .Err(.Corrupt)
+    }
+}
+
+test "journal prefix geometry stays exact when its upper bound crosses the integer range" {
+    let limit = plasmaflow.store.MAX_EVENT_BYTES
+    let largest = std.u64.MAX / limit
+    assert !possible_size(0, 0)
+    assert !possible_size(1, 0)
+    for count in [1u64, 2, 6, largest] {
+        assert !possible_size(count - 1, count)
+        assert possible_size(count, count)
+        assert possible_size(count * limit, count)
+        assert !possible_size(count * limit + 1, count)
+    }
+    assert possible_size(std.u64.MAX, largest + 1)
+    assert possible_size(std.u64.MAX, std.i64.MAX.to_u64())
+}
