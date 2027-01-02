@@ -65,6 +65,7 @@ priv fn coordinate(mut session: Session) -> bool
     if !terminal(receipt.state.view.status) {
         validate_owner(receipt.state, session.config.worker, session.high_water_ms)?
     }
+    if terminal(receipt.state.view.status) { session.held_outcome = .None }
     session.state = move receipt.state
     session.usable = true
     true

@@ -1,0 +1,57 @@
+namespace plasmaflow.agent
+
+priv fn submit_held(mut session: Session, item: ClosingCase)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if advance(mut session, closing_action(item.decision))? is .Some(unexpected) {
+        let _ = plasmaflow.activation.Permit.consume(move unexpected, .Inconclusive)
+        fail .Invalid
+    }
+    match item.interlude {
+        .Direct => (),
+        .Renew => session.renew(200)?,
+        .Refresh | .Cancel => refresh_owner(mut session)?,
+    }
+    if item.path == .Both { report_task(mut session, closing_task(), .Confirmed("1"))? }
+}
+
+priv fn finish_held(mut session: Session, path: Drain)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if path == .Task { return report_task(mut session, closing_task(), .Confirmed("1"))? }
+    if !coordinate(mut session)? { fail .Invalid }
+}
+
+priv fn close_and_publish(item: ClosingCase) fails { plasmaflow.api.Error } {
+    provide { At(100), Running, DrainHost(item) } {
+        let session = owner(before_close(item))?
+        defer session.close()
+        if item.decision == .Fail { append_entries(mut session, [failed_entry(negative(.Final))])? }
+        submit_held(mut session, item)?
+        let previous = session.state.view.fence
+        finish_held(mut session, item.path) catch {
+            error => {
+                if session.usable || session.state.view.fence != previous { fail .Invalid }
+                fail error
+            },
+        }
+        if !session.usable { fail .Invalid }
+    }
+}
+
+test "the final claim cannot publish a substituted return value" {
+    let item = ClosingCase { path: .Task, decision: .Value, reply: .Value }
+    close_and_publish(item)?
+    assert (try close_and_publish(.{ reply: .Other, ..item })) is .Err(.Corrupt)
+    assert (try close_and_publish(.{ reply: .Waiting, ..item })) is .Err(.Corrupt)
+}
+
+test "the coordinator cannot replace a held return after the last task" {
+    let item = ClosingCase { path: .Both, decision: .Null, reply: .Null, interlude: .Renew }
+    close_and_publish(item)?
+    assert (try close_and_publish(.{ reply: .Value, ..item })) is .Err(.Corrupt)
+}
+
+test "a rejected workflow cannot turn into a cancellation after coordinator close" {
+    let item = ClosingCase { path: .Coordinator, decision: .Reject, reply: .Reject }
+    close_and_publish(item)?
+    assert (try close_and_publish(.{ reply: .Cancel, ..item })) is .Err(.Corrupt)
+}

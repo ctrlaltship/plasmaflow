@@ -13,12 +13,13 @@ priv fn advance(mut session: Session, move action: plasmaflow.tasks.Action)
     session.usable = false
     let request = plasmaflow.tasks.Request { method: .Act { expected: base, action } }
     let receipt = request.receipt(session.config.worker)?
-    let .Act { action: submitted, .. } = request.method else { fail .Corrupt }
+    let .Act { action: submitted, .. } = move request.method else { fail .Corrupt }
     validate_successor(session, submitted, target, receipt)?
     session.high_water_ms = observed_time(session, receipt.state.now_ms)
     if !release && !terminal(receipt.state.view.status) {
         validate_owner(receipt.state, session.config.worker, session.high_water_ms)?
     }
+    remember_outcome(mut session, move submitted, terminal(receipt.state.view.status))
     session.state = move receipt.state
     session.usable = true
     authorize(move receipt.fresh, target)

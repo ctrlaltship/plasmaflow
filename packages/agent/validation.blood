@@ -20,14 +20,18 @@ priv fn possible_size(bytes: u64, revision: u64) -> bool {
 /// Only a control command at a separate revision can do that.
 priv fn validate_revision(session: Session, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
     validate_state(next, session.start)?
-    let prior = session.state.view
-    let current = next.view
-    if current.paused != prior.paused || current.steps < prior.steps || current.steps - prior.steps > 1 {
-        fail .Corrupt
-    }
-    if current.bytes <= prior.bytes || current.bytes - prior.bytes > plasmaflow.store.MAX_EVENT_BYTES {
-        fail .Corrupt
-    }
+    if next.view.paused != session.state.view.paused { fail .Corrupt }
+    validate_extension(session.state.view, next.view)?
+    validate_held(session, next)?
+}
+
+/// A fresh owner read can span several control commands. Every append
+/// adds a bounded frame and at most one completed step.
+priv fn validate_extension(prior: plasmaflow.api.View, current: plasmaflow.api.View) fails { plasmaflow.api.Error } {
+    if current.fence.revision <= prior.fence.revision || current.bytes <= prior.bytes
+        || current.steps < prior.steps { fail .Corrupt }
+    let count = current.fence.revision - prior.fence.revision
+    if current.steps - prior.steps > count || !possible_size(current.bytes - prior.bytes, count) { fail .Corrupt }
 }
 
 priv fn validate_state(state: plasmaflow.tasks.State, start: plasmaflow.api.Start) fails { plasmaflow.api.Error } {

@@ -13,8 +13,12 @@ priv fn validate_return(previous: plasmaflow.tasks.State, next: plasmaflow.tasks
         if next.view.status != .Waiting || next.coordination != .Some(.Closing) { fail .Corrupt }
         return
     }
-    let .Some(actual) = next.view.output else { fail .Corrupt }
-    if next.view.status != .Complete || actual != value { fail .Corrupt }
+    validate_output(next.view, value)?
+}
+
+priv fn validate_output(view: plasmaflow.api.View, value: str) fails { plasmaflow.api.Error } {
+    let .Some(actual) = view.output else { fail .Corrupt }
+    if view.status != .Complete || actual != value { fail .Corrupt }
 }
 
 /// Rejection withdraws queued work. Claimed operations must settle before
@@ -32,8 +36,13 @@ priv fn validate_failure(session: Session, next: plasmaflow.tasks.State) fails {
         if next.view.status != .Cancelling || next.coordination != .Some(.Closing) { fail .Corrupt }
         return
     }
-    if next.view.status != .Failed { fail .Corrupt }
-    if next.view.failure is .Some(failure) {
-        if !session.history.proves(failure) { fail .Corrupt }
-    } else if session.history.unhandled().is_some() { fail .Corrupt }
+    validate_reported_failure(session.history, next.view)?
+}
+
+priv fn validate_reported_failure(history: plasmaflow.history.History, view: plasmaflow.api.View)
+    fails { plasmaflow.api.Error } {
+    if view.status != .Failed { fail .Corrupt }
+    if view.failure is .Some(failure) {
+        if !history.proves(failure) { fail .Corrupt }
+    } else if history.unhandled().is_some() { fail .Corrupt }
 }

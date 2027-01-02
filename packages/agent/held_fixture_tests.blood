@@ -1,0 +1,134 @@
+namespace plasmaflow.agent
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Drain { Task, Coordinator, Both }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum SubmittedEnd { Value, Null, Reject, Fail }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum PublishedEnd { Value, Other, Null, Reject, Fail, Cancel, Waiting, Lost, Stale }
+
+@derive(Copy, Eq, Show, std.Variants)
+priv enum Interlude { Direct, Renew, Refresh, Cancel }
+
+@derive(Copy, Eq, Show)
+priv struct ClosingCase {
+    priv path: Drain,
+    priv decision: SubmittedEnd,
+    priv reply: PublishedEnd,
+    priv interlude: Interlude = .Direct,
+}
+
+priv fn closing_task() -> plasmaflow.activation.Identity {
+    .{ run: target().run, step: plasmaflow.activation.TASK_BASE + 1, attempt: 1, execution: 4 }
+}
+
+priv fn before_close(item: ClosingCase) -> plasmaflow.tasks.State {
+    let state = ready()
+    if item.decision == .Fail { state.view.steps = 1 }
+    if item.path != .Task { state.coordination = .Some(.Active) }
+    if item.path != .Coordinator {
+        state.group = .Some(.{
+            active: 1, claims: [.{ id: 1, execution: 4, cancelling: false }], drive: false, offer: .None,
+        })
+    }
+    move state
+}
+
+priv fn closing_action(decision: SubmittedEnd) -> plasmaflow.tasks.Action {
+    match decision {
+        .Value => .Propose(.Return("42")),
+        .Null => .Propose(.Complete),
+        .Reject => .Propose(.Reject(.InvalidExit)),
+        .Fail => .Propose(.Fail(negative(.Final))),
+    }
+}
+
+priv fn held_state(item: ClosingCase, drained: bool, intervened: bool) -> plasmaflow.tasks.State {
+    let state = before_close(item)
+    let stopping = item.decision is .Reject | .Fail || (intervened && item.interlude == .Cancel)
+    state.view.status = if stopping { .Cancelling } else { .Waiting }
+    if drained {
+        state.group = .None
+        state.coordination = .Some(.Closing)
+    } else if stopping {
+        state.group = .Some(.{
+            active: 1, claims: [.{ id: 1, execution: 4, cancelling: true }], drive: false, offer: .None,
+        })
+    }
+    if intervened && item.interlude == .Renew { state.lease = .Some(.{ worker: WORKER, expires_ms: 300 }) }
+    move state
+}
+
+priv fn published_state(item: ClosingCase) -> plasmaflow.tasks.State fails { plasmaflow.api.Error } {
+    let state = ready()
+    if item.decision == .Fail { state.view.steps = 1 }
+    state.lease = .None
+    match item.reply {
+        .Value | .Other | .Null | .Stale => {
+            state.view.status = .Complete
+            let value = if item.reply == .Null { "null" } else if item.reply == .Other { "43" } else { "42" }
+            state.view.output = .Some(value)
+        },
+        .Reject | .Fail => {
+            state.view.status = .Failed
+            if item.reply == .Fail { state.view.failure = .Some(negative(.Final)) }
+        },
+        .Cancel => { state.view.status = .Cancelled },
+        .Waiting => {
+            state.view.status = .Waiting
+            state.lease = .Some(.{ worker: WORKER, expires_ms: if item.interlude == .Renew { 300 } else { EXPIRES } })
+        },
+        .Lost => fail .UnknownCommit,
+    }
+    move state
+}
+
+priv fn closing_reply(item: ClosingCase, base: plasmaflow.types.Fence, move state: plasmaflow.tasks.State,
+    final: bool) -> plasmaflow.tasks.Receipt fails { plasmaflow.api.Error } {
+    let next = move state
+    stamp(mut next, successor(base, false)?)
+    if final && item.reply == .Stale { append_frame(mut next) }
+    .{ state: move next }
+}
+
+priv fn drain_receipt(item: ClosingCase, method: plasmaflow.tasks.Method) -> plasmaflow.tasks.Receipt
+    fails { plasmaflow.api.Error } {
+    let prior = successor(fence(), false)?
+    let drained = item.path == .Coordinator
+    let current = if item.interlude == .Direct { prior } else { successor(prior, false)? }
+    match method {
+        .Act { expected, action } if action == closing_action(item.decision) && expected == fence() => {
+            closing_reply(item, expected, held_state(item, drained, false), false)?
+        },
+        .Act { expected, action: .Lease(.Renew(200)) } if expected == prior && item.interlude == .Renew => {
+            closing_reply(item, prior, held_state(item, drained, true), false)?
+        },
+        .Read(handle) if handle == target() && item.interlude is .Refresh | .Cancel => {
+            let state = held_state(item, drained, true)
+            stamp(mut state, current)
+            restored(move state)
+        },
+        .Act { expected, action: .Observe { identity, outcome: .Confirmed(value) } } => {
+            if drained || expected != current || identity != closing_task() || value != "1" { fail .Invalid }
+            if item.path == .Both { return closing_reply(item, expected, held_state(item, true, true), false)? }
+            closing_reply(item, expected, published_state(item)?, true)?
+        },
+        .Coordinate(expected) => {
+            if item.path == .Task || expected != (if drained { current } else { successor(current, false)? }) {
+                fail .Invalid
+            }
+            closing_reply(item, expected, published_state(item)?, true)?
+        },
+        _ => fail .Invalid,
+    }
+}
+
+priv layer DrainHost(item: ClosingCase): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Invalid }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(drain_receipt(item, call.method)?))
+    }
+}

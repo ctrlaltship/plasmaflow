@@ -1,0 +1,57 @@
+namespace plasmaflow.agent
+
+/// A task or coordinator can postpone publication for several revisions.
+/// Only a worker that submitted the decision has this additional evidence.
+priv enum HeldOutcome { Complete(str), Failed, Cancelled }
+
+priv fn remember_outcome(mut session: Session, move submitted: plasmaflow.tasks.Action, published: bool) {
+    if published {
+        session.held_outcome = .None
+        return
+    }
+    match move submitted {
+        .Propose(.Return(value)) => { session.held_outcome = .Some(.Complete(move value)) },
+        .Propose(.Complete) => { session.held_outcome = .Some(.Complete("null")) },
+        .Propose(.Reject(_)) | .Propose(.Fail(_)) => { session.held_outcome = .Some(.Failed) },
+        _ => (),
+    }
+}
+
+priv fn validate_held(session: Session, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
+    let .Some(outcome) = session.held_outcome else { return }
+    validate_publication(session, next, outcome)?
+}
+
+priv fn validate_publication(session: Session, next: plasmaflow.tasks.State, outcome: HeldOutcome)
+    fails { plasmaflow.api.Error } {
+    let previous = session.state
+    if next.view.steps != previous.view.steps || next.view.deadline_ms.is_some() || next.pending.is_some() {
+        fail .Corrupt
+    }
+    if terminal(next.view.status) {
+        match outcome {
+            .Complete(value) => validate_output(next.view, value)?,
+            .Failed => validate_reported_failure(session.history, next.view)?,
+            .Cancelled => { if next.view.status != .Cancelled { fail .Corrupt } },
+        }
+        return
+    }
+    let status: plasmaflow.api.Status = if outcome is .Complete(_) { .Waiting } else { .Cancelling }
+    if next.view.status != status { fail .Corrupt }
+    if next.group is .Some(group) {
+        if group.drive || previous.group.is_none() || previous.coordination != next.coordination { fail .Corrupt }
+        return
+    }
+    if previous.coordination.is_none() || next.coordination != .Some(.Closing) { fail .Corrupt }
+}
+
+/// A control command can still cancel a successful return while it waits.
+/// The changed state must come from a newer read at this same lease epoch.
+priv fn refresh_outcome(mut session: Session, next: plasmaflow.tasks.State) fails { plasmaflow.api.Error } {
+    if session.held_outcome is .Some(.Complete(_)) && next.view.status == .Cancelling {
+        validate_publication(session, next, .Cancelled)?
+        session.held_outcome = .Some(.Cancelled)
+        return
+    }
+    validate_held(session, next)?
+}

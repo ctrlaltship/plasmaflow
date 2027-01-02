@@ -94,9 +94,11 @@ priv fn refresh_owner(mut session: Session)
     let after = state.view.fence
     if before.epoch != after.epoch || before.revision > after.revision { fail .Stale }
     if before == after { return unchanged(mut session, move state)? }
-    if state.view.steps < session.state.view.steps || state.coordination.is_none() { fail .Corrupt }
+    if state.coordination.is_none() { fail .Corrupt }
+    validate_extension(session.state.view, state.view)?
     session.high_water_ms = std.num.max(session.high_water_ms, high_water_ms)
     validate_owner(state, session.config.worker, session.high_water_ms)?
+    refresh_outcome(mut session, state)?
     session.state = move state
 }
 
