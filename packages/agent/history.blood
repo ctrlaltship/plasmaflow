@@ -77,9 +77,7 @@ priv fn validate_value(action: plasmaflow.definition.Action, value: str, expecte
     fails { plasmaflow.api.Error } {
     match action {
         // Aggregate replies have their own frame limit and request-specific schema.
-        .Inbox(request) => {
-            let _ = request.decode_reply(value) catch { _ => fail .Corrupt }
-        },
+        .Inbox(request) => validate_inbox_reply(request, value, expected)?,
         .Record(_) | .Publish(_) => { if value != "null" { fail .Corrupt } },
         .Now => {
             let at = plasmaflow.codec.decode<u64>(value, plasmaflow.codec.MAX_PAYLOAD_BYTES) catch { _ => fail .Corrupt }

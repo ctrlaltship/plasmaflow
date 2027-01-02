@@ -1,0 +1,93 @@
+namespace plasmaflow.agent
+
+/// The caller's timeout is 95. A scheduled signal may wake the host earlier.
+@derive(Copy, Eq, Show)
+priv enum ResolutionPath {
+    Propose { from_ms: u64, to_ms: u64 },
+    Park { due: u64, wake: u64 },
+    Reopen { due: u64, wake: u64 },
+    LateRead,
+    ReopenTimer,
+}
+
+@derive(Copy, Eq, Show)
+priv enum ResolutionRow {
+    Delivered(u64), SignalTimeout, Decision, ApprovalTimeout, Published, NewsTimeout, Position,
+    Absolute(u64), Relative(u64), Record,
+}
+
+@derive(Copy, Eq, Show)
+priv struct ResolutionCase { priv path: ResolutionPath, priv result: ResolutionRow }
+
+priv fn delivered_row(at: u64) -> plasmaflow.history.Entry {
+    let entry = inbox_entry(.{ request: .TimedSignal, answer: .Delivery })
+    let reply = plasmaflow.inbox.Reply.Signal(.{
+        id: "s", channel: "upload", key: .Some("spec"), payload: "42", available_ms: at,
+    })
+    entry.result = .Value(std.json.encode(reply))
+    move entry
+}
+
+priv fn wait_entry(result: ResolutionRow) -> plasmaflow.history.Entry {
+    match result {
+        .Delivered(at) => delivered_row(at),
+        .SignalTimeout => inbox_entry(.{ request: .TimedSignal, answer: .Timeout }),
+        .Decision => inbox_entry(.{ request: .TimedApproval, answer: .Decision }),
+        .ApprovalTimeout => inbox_entry(.{ request: .TimedApproval, answer: .Timeout }),
+        .Published => inbox_entry(.{ request: .TimedNews, answer: .Publication }),
+        .NewsTimeout => inbox_entry(.{ request: .TimedNews, answer: .Timeout }),
+        .Position => inbox_entry(.{ request: .Position, answer: .Publication }),
+        .Absolute(at) => .{ step: .{ name: "pause", action: .SleepUntil(at) }, result: .Elapsed },
+        .Relative(n) => .{ step: .{ name: "pause", action: .Sleep(.Milliseconds(n)) }, result: .Elapsed },
+        .Record => recorded(0),
+    }
+}
+
+priv fn parked_at(due: u64, timer: bool) -> plasmaflow.tasks.State {
+    let state = ready()
+    state.now_ms = 91
+    state.view.status = if timer { .Sleeping } else { .Waiting }
+    state.view.deadline_ms = .Some(due)
+    move state
+}
+
+priv fn resolution_start(path: ResolutionPath) -> plasmaflow.tasks.State {
+    let state = ready()
+    match path {
+        .Propose { from_ms, .. } => state.now_ms = from_ms,
+        .Park { .. } => state.now_ms = 90,
+        .Reopen { due, .. } => return parked_at(due, false),
+        .LateRead => {
+            state = parked_at(94, false)
+            state.now_ms = 95
+        },
+        .ReopenTimer => return parked_at(95, true),
+    }
+    move state
+}
+
+priv fn resolution_receipt(item: ResolutionCase, base: plasmaflow.types.Fence, action: plasmaflow.tasks.Action)
+    -> plasmaflow.tasks.State fails { plasmaflow.api.Error } {
+    let state = ready()
+    state.view.steps = 1
+    let initial = fence()
+    if action is .Propose(.Request(step)) {
+        if initial != base || step != wait_entry(item.result).step { fail .Invalid }
+        match item.path {
+            .Propose { to_ms, .. } => state.now_ms = to_ms,
+            .Park { due, .. } => state = parked_at(due, false),
+            _ => fail .Invalid,
+        }
+    } else {
+        if action != .Wake { fail .Invalid }
+        if item.path is .Park { .. } { initial = successor(initial, false)? }
+        if base != initial { fail .Invalid }
+        state.now_ms = match item.path {
+            .LateRead | .ReopenTimer => 96,
+            .Park { wake, .. } | .Reopen { wake, .. } => wake,
+            _ => fail .Invalid,
+        }
+    }
+    stamp(mut state, successor(base, false)?)
+    move state
+}

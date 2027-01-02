@@ -1,0 +1,86 @@
+namespace plasmaflow.agent
+
+/// Enumerate possible decision instants instead of comparing two intervals.
+/// At 95 the timeout wins, even if an earlier delivery is already available.
+priv fn can_issue_at(result: ResolutionRow, at: u64) -> bool {
+    if at >= 95 { return result is .SignalTimeout | .ApprovalTimeout | .NewsTimeout }
+    if result is .Delivered(available) { return available <= at }
+    result == .Published
+}
+
+priv fn can_wake_at(result: ResolutionRow, due: u64, at: u64) -> bool {
+    if due == 95 { return result is .SignalTimeout | .ApprovalTimeout | .NewsTimeout }
+    if at >= 95 { return result == .SignalTimeout }
+    result == .Delivered(due)
+}
+
+priv fn possible_resolution_row(item: ResolutionCase) -> bool {
+    match item.path {
+        .Propose { from_ms, to_ms } => {
+            for at in from_ms..=to_ms { if can_issue_at(item.result, at) { return true } }
+        },
+        .Park { due, wake } | .Reopen { due, wake } => {
+            for at in due..=wake { if can_wake_at(item.result, due, at) { return true } }
+        },
+        .LateRead => {
+            for at in 95u64..=96 { if can_wake_at(item.result, 94, at) { return true } }
+        },
+        .ReopenTimer => {
+            if item.result is .Relative(delay) {
+                for start in 0u64..=91 { if start + delay == 95 { return true } }
+            }
+            return item.result == .Absolute(95)
+        },
+    }
+    false
+}
+
+@derive(Copy)
+priv enum ResolutionDomain { Full, Witness(ResolutionCase) }
+
+impl verify.Named<ResolutionCase> for ResolutionDomain {
+    fn action_name(_model: Self, item: ResolutionCase) -> str { "$item" }
+}
+
+/// Only select proposals whose receipt is valid. For an already parked
+/// subscription the worker knows its wake time but not the old descriptor.
+priv fn candidate_rows(path: ResolutionPath, mut out: Vec<ResolutionCase>) {
+    for at in 91u64..=95 { out.push(.{ path, result: .Delivered(at) }) }
+    out.push(.{ path, result: .SignalTimeout })
+    if path is .Park { due, .. } && due != 95 { return }
+    out.push(.{ path, result: .Published })
+    out.push(.{ path, result: .NewsTimeout })
+    if path is .Propose { to_ms, .. } && to_ms < 95 { return }
+    out.push(.{ path, result: .Decision })
+    out.push(.{ path, result: .ApprovalTimeout })
+    if !(path is .Reopen { .. } | .LateRead | .ReopenTimer) { return }
+    out.push(.{ path, result: .Position })
+    out.push(.{ path, result: .Record })
+    for at in 94u64..=96 { out.push(.{ path, result: .Absolute(at) }) }
+    for delay in [0u64, 1, 3, 4, 95, 96] { out.push(.{ path, result: .Relative(delay) }) }
+}
+
+impl verify.Model<DecisionResult, ResolutionCase> for ResolutionDomain {
+    fn init(_model: Self, mut out: Vec<DecisionResult>) { out.push(.Open) }
+
+    fn actions(domain: Self, state: DecisionResult, mut out: Vec<ResolutionCase>) {
+        if state != .Open { return }
+        if domain is .Witness(item) { out.push(item); return }
+        for first in 92u64..=95 {
+            for last in first..=96 {
+                candidate_rows(.Propose { from_ms: first, to_ms: last }, mut out)
+                candidate_rows(.Park { due: first, wake: last }, mut out)
+                candidate_rows(.Reopen { due: first, wake: last }, mut out)
+            }
+        }
+        candidate_rows(.LateRead, mut out)
+        candidate_rows(.ReopenTimer, mut out)
+    }
+
+    fn step(_model: Self, state: DecisionResult, item: ResolutionCase) -> Option<DecisionResult> {
+        if state != .Open { return .None }
+        if possible_resolution_row(item) { .Some(.Accepted) } else { .Some(.Rejected) }
+    }
+
+    fn check(_model: Self, _state: DecisionResult, mut _bad: Vec<verify.FailureId>) {}
+}

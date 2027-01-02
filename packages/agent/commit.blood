@@ -38,6 +38,7 @@ priv fn remember_commit(mut session: Session, move submitted: plasmaflow.tasks.A
         .Propose(.Request(step)) => {
             session.expected_entry = .Some(requested_entry(session.state, next, move step))
         },
+        .Wake if session.state.retry.is_none() => remember_wake(mut session, next.now_ms)?,
         .Observe { identity, outcome } if identity.step < plasmaflow.activation.TASK_BASE => {
             if next.view.steps > session.state.view.steps { remember_record(mut session, move outcome)? }
             if next.view.status == .Cancelling {

@@ -1,0 +1,45 @@
+namespace plasmaflow.agent
+
+@derive(Copy)
+priv enum InboxTime {
+    Issue { earliest: u64, latest: u64 },
+    Wake { due: u64, earliest: u64, latest: u64 },
+}
+
+/// The static contract binds the route, reviewer and payload. The worker
+/// can also check how this row became visible when it committed the change.
+priv fn validate_inbox_reply(request: plasmaflow.inbox.Step, value: str, expected: Option<view ExpectedResult>)
+    fails { plasmaflow.api.Error } {
+    let reply = request.decode_reply(value) catch { _ => fail .Corrupt }
+    if expected is .Some(.Inbox(window)) && !possible_resolution(window, request, reply) { fail .Corrupt }
+}
+
+priv fn possible_resolution(window: InboxTime, request: plasmaflow.inbox.Step, reply: plasmaflow.inbox.Reply) -> bool {
+    let deadline = match request {
+        .Signal(wait) => wait.deadline_ms,
+        .Approval(offer) => offer.deadline_ms,
+        .News(subscription) => subscription.deadline_ms,
+        _ => return false,
+    }
+    if reply is .Timeout {
+        let .Some(limit) = deadline else { return false }
+        return match window {
+            .Issue { latest, .. } => limit <= latest,
+            .Wake { due, latest, .. } => limit <= latest && (due == limit || (request is .Signal(_) && due < limit)),
+        }
+    }
+    let first = match window {
+        .Issue { earliest, .. } | .Wake { earliest, .. } => earliest,
+    }
+    if deadline is .Some(limit) && limit <= first { return false }
+    match window {
+        .Issue { latest, .. } => {
+            // An existing signal or publication can be ready on issue.
+            // A reviewer can only answer after the proposal commits.
+            if reply is .Signal(item) { return item.available_ms <= latest }
+            reply is .News(_)
+        },
+        // Only a queued signal can wake before the caller's timeout.
+        .Wake { due, .. } => reply is .Signal(item) && item.available_ms == due,
+    }
+}

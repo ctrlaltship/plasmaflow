@@ -1,0 +1,71 @@
+namespace plasmaflow.agent
+
+@derive(Copy)
+priv struct ResolutionProbe {
+    priv state: DecisionResult = .Open,
+    priv substitute: Option<ResolutionRow> = .None,
+}
+
+impl verify.Sut<DecisionResult, ResolutionCase> for ResolutionProbe {
+    fn reset(mut probe: Self) { probe.state = .Open }
+    fn observe(probe: Self) -> DecisionResult { probe.state }
+
+    fn apply(mut probe: Self, item: ResolutionCase) fails { verify.Refused } {
+        let result = probe.substitute.unwrap_or(item.result)
+        probe.state = match try read_resolution(.{ result, ..item }) {
+            .Ok(_) => .Accepted,
+            .Err(.Corrupt) => .Rejected,
+            _ => fail verify.Refused {},
+        }
+    }
+}
+
+priv fn check_resolution(domain: ResolutionDomain, substitute: Option<ResolutionRow> = .None)
+    -> verify.Proof<ResolutionCase> needs { std.test.Asserts } {
+    let spec = verify.spec<ResolutionDomain, DecisionResult, ResolutionCase>(domain)
+    let graph = spec.try_explore(.{ name: "recorded wake time" })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    if domain is .Full {
+        assert graph.verdict is .Proved { stats: .Graph { states: 3, edges: 556, depth: 1, .. } }
+    } else {
+        assert graph.verdict is .Proved { stats: .Graph { states: 2, edges: 1, depth: 1, .. } }
+    }
+    let probe = ResolutionProbe { substitute }
+    spec.try_conform(graph.space, mut probe, .{ name: "recorded resolution" })
+}
+
+test "556 recorded resolutions match an enumerated decision instant or invalidate the session" {
+    let proof = check_resolution(.Full)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 3, edges: 556, .. } }
+}
+
+priv fn resolution_witness(path: ResolutionPath, result: ResolutionRow, substitute: ResolutionRow) needs { std.test.Asserts } {
+    let item = ResolutionCase { path, result }
+    let domain = ResolutionDomain.Witness(item)
+    check_resolution(domain).assert_proved()
+    let proof = check_resolution(domain, .Some(substitute))
+    verify.breaks("resolution mismatch", proof, op: .Some("$item"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "resolution controls catch invalid timeouts, publications, deliveries and timer substitutions" {
+    let early = ResolutionPath.Propose { from_ms: 92, to_ms: 93 }
+    let late = ResolutionPath.Propose { from_ms: 95, to_ms: 96 }
+    let due = ResolutionPath.Park { due: 94, wake: 94 }
+    let restored = ResolutionPath.Reopen { due: 95, wake: 96 }
+    resolution_witness(early, .Delivered(93), .Delivered(94))
+    resolution_witness(early, .Published, .NewsTimeout)
+    resolution_witness(late, .SignalTimeout, .Delivered(93))
+    resolution_witness(late, .ApprovalTimeout, .Decision)
+    resolution_witness(due, .Delivered(94), .SignalTimeout)
+    resolution_witness(due, .Delivered(94), .Delivered(92))
+    resolution_witness(restored, .NewsTimeout, .Published)
+    resolution_witness(restored, .ApprovalTimeout, .Position)
+    resolution_witness(restored, .SignalTimeout, .Absolute(95))
+    resolution_witness(.ReopenTimer, .Absolute(95), .Absolute(94))
+    resolution_witness(.ReopenTimer, .Relative(95), .Relative(96))
+    resolution_witness(.ReopenTimer, .Relative(4), .Relative(0))
+    resolution_witness(.ReopenTimer, .Relative(4), .Relative(3))
+    resolution_witness(.LateRead, .SignalTimeout, .Delivered(94))
+}

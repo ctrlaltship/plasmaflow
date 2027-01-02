@@ -1,0 +1,71 @@
+namespace plasmaflow.agent
+
+priv layer ResolutionHost(item: ResolutionCase): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Invalid }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let response: plasmaflow.tasks.Response = match call.method {
+            .Act { expected, action } => .Receipt(.{ state: resolution_receipt(item, expected, action)? }),
+            .Page { expected, offset, limit } => {
+                let target = successor(fence(), false)?
+                if item.path is .Park { .. } { target = successor(target, false)? }
+                if target != expected || offset != 0 || limit != 1 { fail .Invalid }
+                .Page(.{ fence: expected, offset, entries: [wait_entry(item.result)] })
+            },
+            _ => fail .Invalid,
+        }
+        std.json.encode(response)
+    }
+}
+
+priv fn commit_wait(mut session: Session, item: ResolutionCase)
+    needs { plasmaflow.transport.Workers, plasmaflow.api.Clock, Halt } fails { plasmaflow.api.Error } {
+    if item.path is .Propose { .. } | .Park { .. } {
+        let row = wait_entry(item.result)
+        commit_row(mut session, .Propose(.Request(move row.step)))?
+    }
+    if !(item.path is .Propose { .. }) { commit_row(mut session, .Wake)? }
+}
+
+priv fn read_resolution(item: ResolutionCase) fails { plasmaflow.api.Error } {
+    provide { At(100), Running, ResolutionHost(item) } {
+        let session = owner(resolution_start(item.path))?
+        defer session.close()
+        commit_wait(mut session, item) catch { _ => fail .Invalid }
+        load_history(mut session) catch {
+            error => {
+                if session.usable || session.history.len() != 0 { fail .Invalid }
+                fail error
+            },
+        }
+        let .Some(actual) = session.history.at(0) else { fail .Invalid }
+        if !session.usable || actual != wait_entry(item.result) || session.expected_entry.is_some() { fail .Invalid }
+    }
+}
+
+test "an approval recording in its proposal can only be a timeout" {
+    let path = ResolutionPath.Propose { from_ms: 94, to_ms: 96 }
+    read_resolution(.{ path, result: .ApprovalTimeout })?
+    assert (try read_resolution(.{ path, result: .Decision })) is .Err(.Corrupt)
+}
+
+test "a wake for scheduled mail binds the available time even after reopening" {
+    for path in [ResolutionPath.Park { due: 94, wake: 94 }, .Reopen { due: 94, wake: 94 }] {
+        read_resolution(.{ path, result: .Delivered(94) })?
+        assert (try read_resolution(.{ path, result: .Delivered(93) })) is .Err(.Corrupt)
+        assert (try read_resolution(.{ path, result: .SignalTimeout })) is .Err(.Corrupt)
+    }
+}
+
+test "a worker that wakes an existing timer checks the recorded absolute deadline" {
+    read_resolution(.{ path: .ReopenTimer, result: .Absolute(95) })?
+    assert (try read_resolution(.{ path: .ReopenTimer, result: .Absolute(94) })) is .Err(.Corrupt)
+    assert (try read_resolution(.{ path: .ReopenTimer, result: .Record })) is .Err(.Corrupt)
+}
+
+test "the first host sample rules out a future timer start or an expired delivery" {
+    read_resolution(.{ path: .ReopenTimer, result: .Relative(4) })?
+    assert (try read_resolution(.{ path: .ReopenTimer, result: .Relative(3) })) is .Err(.Corrupt)
+    read_resolution(.{ path: .LateRead, result: .SignalTimeout })?
+    assert (try read_resolution(.{ path: .LateRead, result: .Delivered(94) })) is .Err(.Corrupt)
+}

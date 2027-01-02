@@ -1,16 +1,19 @@
 namespace plasmaflow.agent
 
-/// A proposal knows the complete workflow step. A worker that only read
-/// the pending execution can vouch for the operation but not its call site.
+/// A proposal identifies the complete step. On recovery only the pending
+/// operation, timer or scheduled inbox wait survives in the receipt.
 priv enum EntrySource {
     Submitted(plasmaflow.definition.Step),
     Recovered(plasmaflow.definition.Operation),
+    Timer { due: u64, observed: u64 },
+    Inbox,
 }
 
 priv enum ExpectedResult {
     Host,
     Clock { earliest: u64, latest: u64 },
     Provider(plasmaflow.activation.ProviderRecord),
+    Inbox(InboxTime),
 }
 
 /// Only one row can be outstanding. A new workflow proposal always follows
@@ -23,35 +26,73 @@ priv struct ExpectedEntry {
 
 priv fn requested_entry(previous: plasmaflow.tasks.State, next: plasmaflow.tasks.State,
     move step: plasmaflow.definition.Step) -> ExpectedEntry {
-    let result: ExpectedResult = if step.action is .Now {
-        .Clock { earliest: previous.now_ms, latest: next.now_ms }
-    } else { .Host }
+    let result: ExpectedResult = match step.action {
+        .Now => .Clock { earliest: previous.now_ms, latest: next.now_ms },
+        .Inbox(.Signal(_)) | .Inbox(.Approval(_)) | .Inbox(.News(_)) if next.view.steps > previous.view.steps => {
+            .Inbox(.Issue { earliest: previous.now_ms, latest: next.now_ms })
+        },
+        _ => .Host,
+    }
     .{ ordinal: previous.view.steps, source: .Submitted(move step), result }
 }
 
-/// Preserve the original descriptor through retry, wake and renewal. For
-/// a recovered operation the old pending value is about to leave the session.
+/// An ordinary wake produces a row. A retry wake only reopens an attempt.
+priv fn remember_wake(mut session: Session, latest: u64) fails { plasmaflow.api.Error } {
+    let earliest = session.state.now_ms
+    match session.state.view.status {
+        .Sleeping => complete_entry(mut session, .Host)?,
+        .Waiting => {
+            let .Some(due) = session.state.view.deadline_ms else { fail .Corrupt }
+            complete_entry(mut session, .Inbox(.Wake { due, earliest, latest }))?
+        },
+        _ => fail .Corrupt,
+    }
+}
+
 priv fn remember_record(mut session: Session, move outcome: plasmaflow.activation.Outcome)
     fails { plasmaflow.api.Error } {
     let .Some(record) = outcome.into_record() else { fail .Corrupt }
+    complete_entry(mut session, .Provider(move record))?
+}
+
+/// Preserve the submitted descriptor through retry, wake and renewal.
+/// A recovered session knows only what the previous receipt disclosed.
+priv fn complete_entry(mut session: Session, move result: ExpectedResult) fails { plasmaflow.api.Error } {
     let ordinal = session.state.view.steps
     let prior = std.mem.replace(mut session.expected_entry, .None)
     if move prior is .Some(expected) {
         if expected.ordinal != ordinal { fail .Corrupt }
-        expected.result = .Provider(move record)
+        expected.result = move result
         session.expected_entry = .Some(move expected)
         return
     }
+    let source = recovered_source(mut session)?
+    session.expected_entry = .Some(.{ ordinal, source, result })
+}
+
+priv fn recovered_source(mut session: Session) -> EntrySource fails { plasmaflow.api.Error } {
+    if session.state.view.status == .Waiting { return .Inbox }
+    if session.state.view.status == .Sleeping {
+        let .Some(due) = session.state.view.deadline_ms else { fail .Corrupt }
+        return .Timer { due, observed: session.state.now_ms }
+    }
     let pending = std.mem.replace(mut session.state.pending, .None)
     let .Some(work) = move pending else { fail .Corrupt }
-    session.expected_entry = .Some(.{
-        ordinal, source: .Recovered(move work.operation), result: .Provider(move record),
-    })
+    .Recovered(move work.operation)
 }
 
 priv fn validate_source(source: EntrySource, step: plasmaflow.definition.Step) fails { plasmaflow.api.Error } {
     match source {
         .Submitted(expected) => { if expected != step { fail .Corrupt } },
+        .Inbox => { if !(step.action is .Inbox(_)) { fail .Corrupt } },
+        .Timer { due, observed } => {
+            let request: TimerRequest = match step.action {
+                .Sleep(delay) => .After(delay.milliseconds()),
+                .SleepUntil(deadline) => .At(deadline),
+                _ => fail .Corrupt,
+            }
+            if !can_park(request, due, 0, observed) { fail .Corrupt }
+        },
         .Recovered(expected) => {
             let .Call(operation) = step.action else { fail .Corrupt }
             if expected != operation { fail .Corrupt }
