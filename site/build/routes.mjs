@@ -1,11 +1,12 @@
 import { readdirSync } from 'node:fs'
 import { relative } from 'node:path/posix'
-import { emit, escape, output, read } from './io.mjs'
+import { emit, escape, output } from './io.mjs'
 import { languages, interfaceMessages, translateFrom } from './locales.mjs'
 import { translatedHTML } from './messages.mjs'
 import { metadata } from './metadata.mjs'
 import { domain, route } from './paths.mjs'
 import { picker } from './picker.mjs'
+import { combineTranslations, translationSections } from './translations.mjs'
 
 const globe = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
   <circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19M12 2.5c-5.3 5.3-5.3 13.7 0 19m0-19c5.3 5.3 5.3 13.7 0 19"/>
@@ -41,7 +42,7 @@ function vocabulary(translate) {
 
 function translator(locale) {
   if (locale === 'en') return source => source
-  const entries = JSON.parse(read(`site/locales/${locale}.json`))
+  const entries = combineTranslations(translationSections(locale))
   return translateFrom(entries, source => {
     console.warn(`Missing ${locale} translation for ${JSON.stringify(source)}`)
   })

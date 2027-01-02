@@ -19,7 +19,8 @@ Open [the local site](http://127.0.0.1:4173/). Rebuild after editing a source fi
 
 - Change a guide in its Markdown source. Add new guides to `build/guides.mjs` and write their introductions in `build/synopses.mjs`.
 - Edit the runnable workflows in `examples/` at the repository root. Update the replay snapshots in `build/replays.mjs` when the steps or outcomes change. The build checks that each highlighted line still exists.
-- Add each translated phrase to all catalogs in `locales/`. English uses the unprefixed route. Other languages use a lowercase language prefix. The build reports each missing phrase once per language and uses the English wording until a translation is available. Preserve the numbered markers for inline elements and code.
+- Add each translated phrase to the same topic in every language under `locales/`. Put navigation, examples and phrases shared by topics in `common.json`. A phrase belongs in one file per language. Split a topic before it exceeds 1 MiB.
+- English uses the unprefixed route. Other languages use a lowercase language prefix. The build reports each missing phrase once per language and uses the English wording until a translation is available. Preserve the numbered markers for inline elements and code.
 
 ## Search, sharing and Markdown
 

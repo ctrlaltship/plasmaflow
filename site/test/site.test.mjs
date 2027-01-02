@@ -6,6 +6,7 @@ import { parse } from 'parse5'
 import { output, read, repository } from '../build/io.mjs'
 import { languages, translateFrom } from '../build/locales.mjs'
 import { translatedHTML } from '../build/messages.mjs'
+import { combineTranslations, translationSections } from '../build/translations.mjs'
 
 const origin = 'https://plasmaflow.dev'
 const files = new Set(readdirSync(output, { recursive: true }).map(name => name.replaceAll('\\', '/')))
@@ -233,15 +234,38 @@ test('a phrase absent from every catalog still reports a fallback in each langua
   assert.deepEqual(missing, [['es', 'New guide'], ['fr', 'New guide'], ['fr', 'constructor']])
 })
 
-test('catalogs share the same phrases and preserve code, link and count markers', () => {
+test('a shared phrase cannot be silently overridden by another topic', () => {
+  const sections = [
+    { file: 'common.json', entries: { Copy: 'Copiar' } },
+    { file: 'transport.json', entries: { Copy: 'Copia' } },
+  ]
+  assert.throws(() => combineTranslations(sections), /Duplicate phrase in transport\.json: Copy/)
+})
+
+const catalogs = new Map(Object.keys(languages).filter(locale => locale !== 'en').map(locale => {
+  const sections = translationSections(locale)
+  return [locale, { sections, entries: combineTranslations(sections) }]
+}))
+
+test('translations match by topic and each file stays within 1 MiB', () => {
+  const maxBytes = 1024 * 1024
+  let expected
+  for (const [locale, { sections }] of catalogs) {
+    const topics = new Map()
+    for (const { name, file, bytes, entries } of sections) {
+      assert(bytes <= maxBytes, `Split the oversized topic ${file}`)
+      const phrases = new Set(Object.keys(entries))
+      assert(phrases.size > 0, `Empty topic in ${file}`)
+      topics.set(name, phrases)
+    }
+    expected ??= topics
+    assert.deepEqual(topics, expected, `${locale} has different phrases per topic`)
+  }
+})
+
+test('catalogs preserve code, link and count markers', () => {
   const markers = value => (value.match(/\{(?:n|\d+)\}|\[\/?\d+\]/g) ?? []).sort()
-  let sources
-  for (const locale of Object.keys(languages)) {
-    if (locale === 'en') continue
-    const entries = JSON.parse(read(`site/locales/${locale}.json`))
-    const keys = new Set(Object.keys(entries))
-    sources ??= keys
-    assert.deepEqual(keys, sources, `${locale} has a different set of phrases`)
+  for (const [locale, { entries }] of catalogs) {
     for (const [source, translation] of Object.entries(entries)) {
       assert(translation.trim(), `${locale} has no translation for ${source}`)
       assert.deepEqual(markers(translation), markers(source), `${locale} changed markers in ${source}`)
@@ -252,7 +276,7 @@ test('catalogs share the same phrases and preserve code, link and count markers'
 test('localized package totals follow the actual catalog without client scripts', () => {
   for (const locale of Object.keys(languages)) {
     const prefix = locale === 'en' ? '' : locale.toLowerCase() + '/'
-    const labels = locale === 'en' ? {} : JSON.parse(read(`site/locales/${locale}.json`))
+    const labels = locale === 'en' ? {} : catalogs.get(locale).entries
     const page = [...elements(html(prefix + 'packages/index.html'))]
     const total = page.filter(node => node.tagName === 'details' &&
       node.attrs.some(attr => attr.name === 'class' && attr.value === 'package')).length
