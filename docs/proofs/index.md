@@ -55,6 +55,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Approval journal refinement](../../verification/approval_tests.blood) | Distinct committed histories of the same review, including both orders of confirmation and cancellation | 24 | 86 | 6 |
 | [SDK failure propagation](../../packages/sdk/settlement_refinement_tests.blood) | Recorded response, changed call site, callback exit and unread suffix | 33 | 329 | 3 |
 | [Unhandled operation failure](../../verification/settlement_tests.blood) | Two attempts, delayed retry, cancellation, typed failure and propagation | 19 | 65 | 6 |
+| [Retry permissions](../../packages/durable/retry_model_tests.blood) | Six operation states × six attempt budgets × eleven reports | 9 | 396 | 1 |
 | [Settled operation failure](../../verification/settlement_tests.blood) | Same evidence with an explicit handling branch | 20 | 62 | 6 |
 | [Parallel claims and replay](../../integration/fanoutproof) | Claim order, cancellation and pending execution ownership across restores | 31 | 82 | 8 |
 | [Interrupted batch](../../integration/fanoutproof/model.blood) | Two tasks, one pause cycle and one ownership transfer, both optional | 647 | 2,290 | 11 |
@@ -162,6 +163,12 @@ Three negative controls retain a count after rewind, accept an invalid step or i
 ### Operation failures and retry authority
 
 The [SDK refinement](../../packages/sdk/settlement_refinement_tests.blood) checks the real replay cursor, typed settlement and exit rules. Its three negative controls invent a failure, drop its partial output or accept an unread suffix. The [engine refinement](../../verification/settlement_tests.blood) runs every admitted transition against the owner and reconstructs its history. Six mutations grant a retry too early, discard a cause, accept a forged failure, retry during cancellation, alter an error code or forget a replay refusal.
+
+The [retry check](../../packages/durable/retry_refinement_tests.blood) asks whether a report needs permission to send again. It compares the answer with the permit returned by a [fresh commit](../../packages/durable/retry_commit_tests.blood). Four cases send immediately and eight schedule a retry.
+
+The [fixtures](../../packages/durable/retry_fixture_tests.blood) cover active, deferred, resumed, paused and cancelling calls, plus a call with a recorded receipt. They include changed identities, an invalid failure and an uncertain result. Eight controls omit permission or request it when a constraint forbids another send.
+
+This comparison covers one serial call under a local owner. It assumes the journal accepts each valid proposal.
 
 The [reopen contract](../../integration/settlement) exercises the runner and all three stores, including receipt conflicts, the smaller of two attempt limits and deadline overflow. The model assumes correct classification of external evidence. It does not prove that a provider actually excluded every delayed send.
 

@@ -3940,5 +3940,11 @@
   "1 byte": "1 バイト",
   "The [0]nine pairs[/0] on Blood 0.0.30 measure preparation only. They exclude journal writes and provider calls. Arrows compare the median of each statistic before and after the change. Scheduling varied on the shared machine.": "Blood 0.0.30 での [0]9 組の測定[/0]は準備処理のみが対象です。ジャーナルへの書き込みやプロバイダーの呼び出しは含みません。矢印は変更前後の各統計量の中央値を示します。共有マシンでの CPU 割り当てにはばらつきがありました。",
   "The larger input was faster in eight pairs and the smaller input in five.": "大きな入力では 8 組、小さな入力では 5 組で高速化しました。",
-  "We also measured CPU time in 30 process pairs per input. For 65,536 large confirmations, the median fell from 85.7 to 21.0 ms. CPU time fell in all 30 pairs. For 262,144 small confirmations, the median fell from 71.7 to 66.0 ms, with 26 pairs improving.": "入力ごとに 30 組のプロセスで CPU 時間も測定しました。大きな入力で 65,536 回確定したときの中央値は 85.7 ms から 21.0 ms に下がり、30 組すべてで CPU 時間が短縮しました。小さな入力で 262,144 回確定したときは 71.7 ms から 66.0 ms に下がり、26 組で改善しました。"
+  "We also measured CPU time in 30 process pairs per input. For 65,536 large confirmations, the median fell from 85.7 to 21.0 ms. CPU time fell in all 30 pairs. For 262,144 small confirmations, the median fell from 71.7 to 66.0 ms, with 26 pairs improving.": "入力ごとに 30 組のプロセスで CPU 時間も測定しました。大きな入力で 65,536 回確定したときの中央値は 85.7 ms から 21.0 ms に下がり、30 組すべてで CPU 時間が短縮しました。小さな入力で 262,144 回確定したときは 71.7 ms から 66.0 ms に下がり、26 組で改善しました。",
+  "Retry permissions": "再試行の許可",
+  "Six operation states × six attempt budgets × eleven reports": "操作の状態 6 種類 × 試行上限の設定 6 種類 × 報告 11 種類",
+  "The [0]retry check[/0] asks whether a report needs permission to send again. It compares the answer with the permit returned by a [1]fresh commit[/1]. Four cases send immediately and eight schedule a retry.": "[0]再試行の検証[/0]では、報告を受けて再送許可が必要になるかを判定し、[1]新しいコミット[/1]が返す許可と照合します。4 件で即時に送信し、8 件で再試行を予約します。",
+  "The [0]fixtures[/0] cover active, deferred, resumed, paused and cancelling calls, plus a call with a recorded receipt.": "[0]テストケース[/0]は実行中、延期中、再開後、一時停止中、キャンセル中の呼び出しに加え、受領記録が保存済みの呼び出しも対象にします。",
+  "They include changed identities, an invalid failure and an uncertain result. Eight controls omit permission or request it when a constraint forbids another send.": "識別子の変更、不正な失敗報告、結果が不明な場合を含みます。8 つの対照試験で、許可の取り忘れや制約で再送できない場合の許可要求を試します。",
+  "This comparison covers one serial call under a local owner. It assumes the journal accepts each valid proposal.": "この比較はローカル所有者が管理する 1 件の逐次呼び出しを対象とします。ジャーナルが有効な提案をすべて受け入れることを前提とします。"
 }

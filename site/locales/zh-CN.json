@@ -3940,5 +3940,11 @@
   "1 byte": "1 字节",
   "The [0]nine pairs[/0] on Blood 0.0.30 measure preparation only. They exclude journal writes and provider calls. Arrows compare the median of each statistic before and after the change. Scheduling varied on the shared machine.": "Blood 0.0.30 上的[0]九组配对测试[/0]仅测量准备过程，不包括日志写入和提供方调用。箭头比较变更前后各统计量的中位数。共享机器上的 CPU 调度存在波动。",
   "The larger input was faster in eight pairs and the smaller input in five.": "大输入有八组更快，小输入有五组更快。",
-  "We also measured CPU time in 30 process pairs per input. For 65,536 large confirmations, the median fell from 85.7 to 21.0 ms. CPU time fell in all 30 pairs. For 262,144 small confirmations, the median fell from 71.7 to 66.0 ms, with 26 pairs improving.": "我们还为每种输入测量了 30 对进程的 CPU 时间。对大输入执行 65,536 次确认时，中位数从 85.7 毫秒降至 21.0 毫秒，全部 30 对的 CPU 时间均有下降。对小输入执行 262,144 次确认时，中位数从 71.7 毫秒降至 66.0 毫秒，其中 26 对有所改善。"
+  "We also measured CPU time in 30 process pairs per input. For 65,536 large confirmations, the median fell from 85.7 to 21.0 ms. CPU time fell in all 30 pairs. For 262,144 small confirmations, the median fell from 71.7 to 66.0 ms, with 26 pairs improving.": "我们还为每种输入测量了 30 对进程的 CPU 时间。对大输入执行 65,536 次确认时，中位数从 85.7 毫秒降至 21.0 毫秒，全部 30 对的 CPU 时间均有下降。对小输入执行 262,144 次确认时，中位数从 71.7 毫秒降至 66.0 毫秒，其中 26 对有所改善。",
+  "Retry permissions": "重试许可",
+  "Six operation states × six attempt budgets × eleven reports": "六种操作状态 × 六种尝试次数限制 × 十一种报告",
+  "The [0]retry check[/0] asks whether a report needs permission to send again. It compares the answer with the permit returned by a [1]fresh commit[/1]. Four cases send immediately and eight schedule a retry.": "[0]重试检查[/0]判定处理报告是否需要再次发送的许可，并与[1]首次提交[/1]返回的许可进行比较。四个用例立即发送，八个用例安排重试。",
+  "The [0]fixtures[/0] cover active, deferred, resumed, paused and cancelling calls, plus a call with a recorded receipt.": "[0]测试用例[/0]涵盖执行中、已延迟、已恢复、已暂停和取消中的调用，以及已记录回执的调用。",
+  "They include changed identities, an invalid failure and an uncertain result. Eight controls omit permission or request it when a constraint forbids another send.": "它们还包括身份标识变化、无效的失败报告和结果不确定的情况。八项对照检查模拟遗漏许可或在约束禁止再次发送时申请许可。",
+  "This comparison covers one serial call under a local owner. It assumes the journal accepts each valid proposal.": "此比较仅涵盖本地所有者管理的一次串行调用，假设日志会接受所有有效提案。"
 }
