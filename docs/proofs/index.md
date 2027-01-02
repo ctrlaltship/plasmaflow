@@ -31,6 +31,7 @@ Every exhaustive check requires `Proved` and an exhausted graph. Expected graph 
 | [Checked provider access](../remote-admission.md#verify-the-boundary) | Two calls, four authority sources, twelve request conditions and six provider replies | 1 | 576 | 1 |
 | [Task permission](../../packages/agent/group_refinement_tests.blood) | Six intents and 22 claim reply variants | 1 | 132 | 1 |
 | [Leased journal progress](../../packages/agent/progress_model_tests.blood) | Nine worker and coordinator actions, six byte counts, pause changes and retry branches | 4 | 216 | 1 |
+| [Decision replies](../../packages/agent/decision_model_tests.blood) | 29 proposals and 19 possible reply shapes | 3 | 551 | 1 |
 | [Remote deadlines](../../packages/agent/deadline_model_tests.blood) | Five wait types with independent worker and host clocks | 1 | 1,344 | 1 |
 | [Timer proposals](../../packages/agent/timer_model_tests.blood) | Absolute dates and five delay units across three possible decision times | 27 | 282 | 2 |
 | [Grant changes](../../packages/agent/group_handoff_tests.blood) | Restricted offers, outstanding evidence and ownership transfer | 1 | 24 | 1 |
@@ -98,6 +99,12 @@ Two packets can both land. The broken rules for immediate cancellation and retry
 The [worker check](../../packages/agent/progress_conformance_tests.blood) covers a record, a provider grant, renewal and release with or without a pause, and three coordinator outcomes. Each rejected reply must leave the prior state intact, disable the session and issue no permit.
 
 Seven faulty variants hide invalid charges, reject a full frame or mask a pause or branch change. The check bounds the size of one append. Only the journal can establish which bytes were written.
+
+### Decision replies
+
+The [worker check](../../packages/agent/decision_conformance_tests.blood) covers recorded steps, subscriptions, immediate returns and rejections. For each of three possible decision times it considers buffered messages, scheduled signals, cursor changes and expired waits.
+
+Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.
 
 ### Remote deadlines
 

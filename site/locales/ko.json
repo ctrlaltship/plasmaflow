@@ -3975,5 +3975,10 @@
   "Leased journal progress": "임대 중 저널 진행",
   "Nine worker and coordinator actions, six byte counts, pause changes and retry branches": "워커와 조정자의 동작 9개, 바이트 수 6가지, 일시 중지 상태 변경과 재시도 분기",
   "The [0]worker check[/0] covers a record, a provider grant, renewal and release with or without a pause, and three coordinator outcomes. Each rejected reply must leave the prior state intact, disable the session and issue no permit.": "[0]워커 검증[/0]은 기록, 제공자 호출 허가, 일시 중지 여부에 따른 임대 갱신과 해제, 조정자 결과 3가지를 다룹니다. 응답을 거부하면 이전 상태를 보존하고 세션을 무효화하며 허가를 발급하지 않아야 합니다.",
-  "Seven faulty variants hide invalid charges, reject a full frame or mask a pause or branch change. The check bounds the size of one append. Only the journal can establish which bytes were written.": "결함이 있는 변형 7개는 잘못된 바이트 수를 숨기거나 최대 크기 프레임을 거부하거나 일시 중지 또는 분기 변경을 숨깁니다. 검증에서는 한 번에 추가하는 데이터의 크기가 범위 안에 있는지 확인합니다. 실제로 기록한 바이트는 저널에서만 확인할 수 있습니다."
+  "Seven faulty variants hide invalid charges, reject a full frame or mask a pause or branch change. The check bounds the size of one append. Only the journal can establish which bytes were written.": "결함이 있는 변형 7개는 잘못된 바이트 수를 숨기거나 최대 크기 프레임을 거부하거나 일시 중지 또는 분기 변경을 숨깁니다. 검증에서는 한 번에 추가하는 데이터의 크기가 범위 안에 있는지 확인합니다. 실제로 기록한 바이트는 저널에서만 확인할 수 있습니다.",
+  "An immediate return must contain the submitted value. A new approval can finish on the same revision only if its deadline has passed. A scheduled signal can wake a wait before its timeout.": "즉시 반환하는 결과에는 제출한 값이 들어 있어야 합니다. 새 승인 요청이 같은 리비전에서 끝나려면 이미 기한이 지났어야 합니다. 예약 신호는 제한 시간 전에 대기를 끝낼 수 있습니다.",
+  "Decision replies": "결정에 대한 응답",
+  "29 proposals and 19 possible reply shapes": "제안 29가지와 가능한 응답 형태 19가지",
+  "The [0]worker check[/0] covers recorded steps, subscriptions, immediate returns and rejections. For each of three possible decision times it considers buffered messages, scheduled signals, cursor changes and expired waits.": "[0]워커 검증[/0]은 기록된 단계, 구독, 즉시 반환, 거부를 다룹니다. 결정 가능한 세 시점 각각에서 대기 중인 메시지, 예약 신호, 커서 변경, 대기 시간 만료를 고려합니다.",
+  "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "음성 대조군 10개는 기록, 작업, 게이트, 기한 또는 결과를 바꿉니다. 워커는 응답에 표시된 필드를 확인합니다. 보류된 결과는 마지막 작업이나 조정자의 처리가 끝날 때까지 공개되지 않습니다."
 }

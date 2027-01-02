@@ -3975,5 +3975,10 @@
   "Leased journal progress": "リース中のジャーナルの進行",
   "Nine worker and coordinator actions, six byte counts, pause changes and retry branches": "ワーカーとコーディネーターの 9 種類の操作、6 通りのバイト数、一時停止の変更、再試行の分岐",
   "The [0]worker check[/0] covers a record, a provider grant, renewal and release with or without a pause, and three coordinator outcomes. Each rejected reply must leave the prior state intact, disable the session and issue no permit.": "[0]ワーカーの検証[/0]では、記録、プロバイダーの呼び出し許可、一時停止中と通常時のリース更新と解放、コーディネーターの 3 通りの結果を扱います。応答を拒否した場合は直前の状態を保ち、セッションを無効にし、許可を発行しません。",
-  "Seven faulty variants hide invalid charges, reject a full frame or mask a pause or branch change. The check bounds the size of one append. Only the journal can establish which bytes were written.": "7 種類の誤実装は不正なバイト数を隠す、最大サイズのフレームを拒否する、あるいは一時停止や分岐の変更を隠します。検証では 1 回の追記サイズが範囲内かを確認します。実際に書き込まれたバイトはジャーナルでのみ確認できます。"
+  "Seven faulty variants hide invalid charges, reject a full frame or mask a pause or branch change. The check bounds the size of one append. Only the journal can establish which bytes were written.": "7 種類の誤実装は不正なバイト数を隠す、最大サイズのフレームを拒否する、あるいは一時停止や分岐の変更を隠します。検証では 1 回の追記サイズが範囲内かを確認します。実際に書き込まれたバイトはジャーナルでのみ確認できます。",
+  "An immediate return must contain the submitted value. A new approval can finish on the same revision only if its deadline has passed. A scheduled signal can wake a wait before its timeout.": "即時に返す結果には送信した値が必要です。新しい承認依頼が同じリビジョンで終了するのは、すでに期限が過ぎている場合だけです。予約済みのシグナルがタイムアウト前に待機を解除することもあります。",
+  "Decision replies": "判断に対する応答",
+  "29 proposals and 19 possible reply shapes": "29 種類の提案と 19 通りの応答形式",
+  "The [0]worker check[/0] covers recorded steps, subscriptions, immediate returns and rejections. For each of three possible decision times it considers buffered messages, scheduled signals, cursor changes and expired waits.": "[0]ワーカーの検証[/0]では、記録されたステップ、購読、即時の戻り値、拒否を扱います。判断を下し得る 3 つの時点それぞれで、保留中のメッセージ、予約済みシグナル、カーソルの変化、待機期限の経過を考慮します。",
+  "Ten negative controls change a record, a task, a gate, a deadline or the result. The worker checks the fields visible in the reply. A parked result stays private until the last task or coordinator finishes.": "10 種類の負の対照は、記録、タスク、ゲート、期限、結果のいずれかを変更します。ワーカーは応答に含まれるフィールドを検証します。保留中の結果は最後のタスクまたはコーディネーターの処理が終わるまで非公開です。"
 }

@@ -97,6 +97,8 @@ A provider receives the exact operation, attempt and execution identity. Fresh c
 
 Each new revision must add one nonempty journal frame. A worker reply cannot change the pause flag or start a manual retry branch. If the reply violates these rules, the worker discards the session before calling a provider.
 
+An immediate return must contain the submitted value. A new approval can finish on the same revision only if its deadline has passed. A scheduled signal can wake a wait before its timeout.
+
 A lost reply can represent a committed mutation. The agent invalidates the session before sending each mutation and restores it only after validation. On uncertainty, close it and use a new leased read or wait for a later claim. A stale release or expired lease cannot be renewed through the invalid session. The agent never replays an uncertain action.
 
 ## Report an operation outcome
