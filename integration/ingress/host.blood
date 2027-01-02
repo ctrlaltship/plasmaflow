@@ -12,7 +12,7 @@ priv fn close_count(move count: std.sync.Atomic<u64>) {
 
 /// A shared counter measures admission. Each dispatch binds request-local
 /// implementations of the ordinary gateway and worker services.
-priv layer Host(move stop: std.tasks.CancelSource): plasmaflow.network.Application {
+priv layer Host(move stop: std.tasks.CancelSource): plasmaflow.transport.Application {
     defer std.tasks.CancelSource.close(move stop)
     let barrier: std.sync.Latch = pair()
     let count: std.sync.Atomic<u64> = open_count()

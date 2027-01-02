@@ -67,7 +67,7 @@ priv fn finish(remaining: std.sync.Atomic<u64>, stop: std.tasks.CancelSource) {
 
 priv fn measure_pair(profile: Profile, ingress: Ingress, pair: u64) -> Trial
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls,
-        plasmaflow.network.Application }
+        plasmaflow.transport.Application }
     fails { Failure } {
     let registry = plasmaflow.transport.Registry.new()
     defer registry.close()

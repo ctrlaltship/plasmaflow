@@ -2,7 +2,7 @@ namespace plasmaflow.network
 
 /// One bounded task per lane. A lane owns at most one accepted socket and
 /// processes it through its reply before accepting another.
-pub const MAX_LANES: u64 = 64
+pub const MAX_LANES: u64 = plasmaflow.transport.MAX_LANES
 
 pub linear struct Lanes {
     priv width: u64,

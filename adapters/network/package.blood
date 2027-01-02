@@ -1,6 +1,6 @@
 Package {
     name: "plasmaflow.network"
-    caps: []
+    caps: [.Clock, .Net, .Random, .Scheduler]
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.api" }

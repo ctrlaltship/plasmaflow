@@ -268,17 +268,19 @@ priv fn policy() -> Vec<Rule> {
             name: "plasmaflow.network",
             path: "adapters/network",
             deps: ["plasmaflow.api", "plasmaflow.transport"],
+            caps: ["Clock", "Net", "Random", "Scheduler"],
         },
         .{
             name: "plasmaflow.tls",
             path: "adapters/tls",
             deps: ["plasmaflow.api", "plasmaflow.network", "plasmaflow.transport", "tls", "tls.io"],
-            caps: ["Fs", "Net"],
+            caps: ["Clock", "Fs", "Net", "Random", "Scheduler"],
         },
         .{
             name: "plasmaflow.loopback",
             path: "adapters/transport",
             deps: ["plasmaflow.api", "plasmaflow.network", "plasmaflow.transport"],
+            caps: ["Clock", "Net", "Random", "Scheduler"],
         },
         .{
             name: "plasmaflow.callbacks",
@@ -288,6 +290,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.api",
                 "plasmaflow.worker",
             ],
+            caps: ["Scheduler"],
         },
         .{
             name: "plasmaflow.agent",
@@ -309,11 +312,12 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.worker",
             ],
             test_deps: ["verify"],
+            caps: ["Scheduler"],
         },
         .{
             name: "plasmaflow.server",
             path: "packages/server",
-            deps: ["plasmaflow.api", "plasmaflow.engine", "plasmaflow.network", "plasmaflow.transport", "plasmaflow.wire"],
+            deps: ["plasmaflow.api", "plasmaflow.engine", "plasmaflow.transport", "plasmaflow.wire"],
         },
         .{
             name: "plasmaflow.sql",
@@ -488,6 +492,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.worker",
             ],
             test_deps: ["verify"],
+            caps: ["Scheduler"],
         },
         .{
             name: "catalogcheck",
@@ -776,6 +781,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.store",
                 "plasmaflow.worker",
             ],
+            caps: ["Scheduler"],
         },
         .{
             name: "executorcheck",
@@ -859,7 +865,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.worker",
                 "sql",
             ],
-            caps: ["Clock", "Env", "Process", "Stdio"],
+            caps: ["Clock", "Env", "Process", "Scheduler", "Stdio"],
         },
         .{
             name: "powercut",
@@ -911,7 +917,6 @@ priv fn policy() -> Vec<Rule> {
             deps: [
                 "plasmaflow.api",
                 "plasmaflow.loopback",
-                "plasmaflow.network",
                 "plasmaflow.server",
                 "plasmaflow.tls",
                 "plasmaflow.transport",
@@ -1046,6 +1051,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.worker",
                 "verify",
             ],
+            caps: ["Scheduler"],
         },
         .{
             name: "remoteturncheck",
@@ -1064,7 +1070,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.transport",
                 "plasmaflow.worker",
             ],
-            caps: ["Clock", "Stdio"],
+            caps: ["Clock", "Scheduler", "Stdio"],
         },
         .{
             name: "remotecoordinationcheck",
@@ -1090,7 +1096,7 @@ priv fn policy() -> Vec<Rule> {
                 "plasmaflow.worker",
                 "verify",
             ],
-            caps: ["Clock", "Stdio"],
+            caps: ["Clock", "Scheduler", "Stdio"],
         },
         .{
             name: "remoteparallel",
@@ -1139,13 +1145,13 @@ priv fn policy() -> Vec<Rule> {
             name: "sqlitecheck",
             path: "integration/sqlite",
             deps: ["conformance", "crash", "sql", "sql.sqlite"],
-            caps: ["Process", "Clock", "Env", "Fs", "Random", "Stdio"],
+            caps: ["Clock", "Env", "Fs", "Process", "Random", "Scheduler", "Stdio"],
         },
         .{
             name: "pgcheck",
             path: "integration/postgres",
             deps: ["conformance", "crash", "crypto", "sql", "sql.pg", "tls"],
-            caps: ["Process", "Clock", "Env", "Fs", "Net", "Random", "Stdio"],
+            caps: ["Clock", "Env", "Fs", "Net", "Process", "Random", "Scheduler", "Stdio"],
         },
         .{
             name: "mirrors",

@@ -81,6 +81,54 @@ jobs:
           blood check --frozen
           blood test --frozen
 
+      - name: Install worker, server and storage packages in a separate Blood project
+        if: matrix.suite == 'workspace'
+        run: |
+          set -euo pipefail
+          export BLOOD_PKG_ALLOW_LOCAL=1
+          mkdir "$RUNNER_TEMP/host"
+          cd "$RUNNER_TEMP/host"
+          repo="file://$GITHUB_WORKSPACE"
+          cat > package.blood <<BLOOD
+          Package {
+              name: "host"
+              caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+              test_caps: []
+              deps: [
+                  Dep { name: "plasmaflow.server", source: .Git { url: "$repo", rev: "$GITHUB_SHA", path: "packages/server" } }
+                  Dep { name: "plasmaflow.checkedagent", source: .Git { url: "$repo", rev: "$GITHUB_SHA", path: "packages/checkedagent" }, caps: [.Scheduler] }
+                  Dep { name: "plasmaflow.executor", source: .Git { url: "$repo", rev: "$GITHUB_SHA", path: "packages/executor" }, caps: [.Scheduler] }
+                  Dep { name: "plasmaflow.loopback", source: .Git { url: "$repo", rev: "$GITHUB_SHA", path: "adapters/transport" }, caps: [.Clock, .Net, .Random, .Scheduler] }
+                  Dep { name: "plasmaflow.tls", source: .Git { url: "$repo", rev: "$GITHUB_SHA", path: "adapters/tls" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+                  Dep { name: "plasmaflow.sql", source: .Git { url: "$repo", rev: "$GITHUB_SHA", path: "adapters/sql" }, caps: [.Clock] }
+              ]
+              grants: [
+                  Grant { via: ["plasmaflow.checkedagent", "plasmaflow.agent"], source: .Git { url: "$repo", path: "packages/agent" }, caps: [.Scheduler] }
+                  Grant { via: ["plasmaflow.executor", "plasmaflow.callbacks"], source: .Git { url: "$repo", path: "packages/callbacks" }, caps: [.Scheduler] }
+                  Grant { via: ["plasmaflow.loopback", "plasmaflow.network"], source: .Git { url: "$repo", path: "adapters/network" }, caps: [.Clock, .Net, .Random, .Scheduler] }
+                  Grant { via: ["plasmaflow.tls", "tls"], source: .Blood, caps: [.Fs] }
+                  Grant { via: ["plasmaflow.tls", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+                  Grant { via: ["plasmaflow.sql", "sql"], source: .Blood, caps: [.Clock] }
+              ]
+          }
+          BLOOD
+          cat > host.blood <<'BLOOD'
+          namespace host
+
+          test "a fetched server can own and close its queue" {
+              let (owner, calls) = plasmaflow.server.bind(1)?
+              defer calls.release()
+              owner.close()
+          }
+
+          test "fetched TLS and loopback listeners share a timeout default" {
+              assert (plasmaflow.tls.Options {}).timeout_ms == plasmaflow.loopback.DEFAULT_TIMEOUT_MS
+          }
+          BLOOD
+          blood pkg lock
+          blood check --frozen
+          blood test --frozen
+
       - name: Run VM tests and finite proofs
         if: matrix.suite == 'workspace'
         run: blood test --engine vm --frozen --slowest 10

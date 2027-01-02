@@ -1,7 +1,10 @@
-namespace plasmaflow.network
+namespace plasmaflow.transport
+
+/// Listeners and journal queues share a single admission limit.
+pub const MAX_LANES: u64 = 64
 
 /// A concurrent host binds this service explicitly. Its layer can create
 /// request-local handlers or address shared state with synchronization.
 pub shareable service Application {
-    fn dispatch(lane: u64, move call: plasmaflow.transport.Call) -> plasmaflow.transport.Reply
+    fn dispatch(lane: u64, move call: Call) -> Reply
 }

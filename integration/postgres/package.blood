@@ -1,11 +1,11 @@
 Package {
     name: "pgcheck"
     entry: "pgcheck.main"
-    caps: [.Process, .Clock, .Fs, .Random, .Stdio, .Net, .Env]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: []
     deps: [
         Dep { name: "conformance", caps: [.Clock] }
-        Dep { name: "crash", caps: [.Clock, .Env, .Process, .Stdio] }
+        Dep { name: "crash", caps: [.Clock, .Env, .Process, .Scheduler, .Stdio] }
         Dep { name: "crypto", source: .Blood }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Random, .Net] }

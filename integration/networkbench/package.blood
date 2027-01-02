@@ -5,10 +5,9 @@ Package {
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.api" }
-        Dep { name: "plasmaflow.loopback" }
-        Dep { name: "plasmaflow.network" }
+        Dep { name: "plasmaflow.loopback", caps: [.Clock, .Net, .Random, .Scheduler] }
         Dep { name: "plasmaflow.server" }
-        Dep { name: "plasmaflow.tls", caps: [.Fs, .Net] }
+        Dep { name: "plasmaflow.tls", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
         Dep { name: "plasmaflow.transport" }
         Dep { name: "testidentity", caps: [.Fs] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }

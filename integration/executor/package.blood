@@ -9,7 +9,7 @@ Package {
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.coordination" }
         Dep { name: "plasmaflow.durable" }
-        Dep { name: "plasmaflow.executor" }
+        Dep { name: "plasmaflow.executor", caps: [.Scheduler] }
         Dep { name: "plasmaflow.memory" }
         Dep { name: "plasmaflow.parallel" }
         Dep { name: "plasmaflow.runner" }

@@ -7,7 +7,7 @@ Package {
         Dep { name: "journalfaults" }
         Dep { name: "plasmaflow" }
         Dep { name: "plasmaflow.activation" }
-        Dep { name: "plasmaflow.agent" }
+        Dep { name: "plasmaflow.agent", caps: [.Scheduler] }
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.coordination" }
         Dep { name: "plasmaflow.dispatch" }
@@ -16,7 +16,7 @@ Package {
         Dep { name: "plasmaflow.sql", caps: [.Clock] }
         Dep { name: "plasmaflow.store" }
         Dep { name: "plasmaflow.tasks" }
-        Dep { name: "plasmaflow.tls", caps: [.Fs, .Net] }
+        Dep { name: "plasmaflow.tls", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
         Dep { name: "plasmaflow.transport" }
         Dep { name: "plasmaflow.worker" }
         Dep { name: "testidentity", caps: [.Fs] }

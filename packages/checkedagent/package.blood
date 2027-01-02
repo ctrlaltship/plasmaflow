@@ -1,10 +1,10 @@
 Package {
     name: "plasmaflow.checkedagent"
-    caps: []
+    caps: [.Scheduler]
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.activation" }
-        Dep { name: "plasmaflow.agent" }
+        Dep { name: "plasmaflow.agent", caps: [.Scheduler] }
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.catalog" }
         Dep { name: "plasmaflow.placement" }

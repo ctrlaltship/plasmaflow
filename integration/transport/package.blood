@@ -7,7 +7,7 @@ Package {
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.client" }
         Dep { name: "plasmaflow.durable" }
-        Dep { name: "plasmaflow.loopback" }
+        Dep { name: "plasmaflow.loopback", caps: [.Clock, .Net, .Random, .Scheduler] }
         Dep { name: "plasmaflow.memory" }
         Dep { name: "plasmaflow.transport" }
         Dep { name: "recovery" }

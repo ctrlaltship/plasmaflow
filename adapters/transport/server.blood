@@ -46,14 +46,14 @@ pub fn Listener.serve(move listener: Listener, registry: plasmaflow.transport.Re
 /// Keep one owner per connection. Only a shareable application can opt in.
 pub fn Listener.serve_concurrent(move listener: Listener, registry: plasmaflow.transport.Registry,
     stop: std.tasks.CancelSource, width: u64) -> Stats
-    needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, plasmaflow.network.Application }
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, plasmaflow.transport.Application }
     fails { plasmaflow.api.Error } {
     let Listener { inner } = move listener
     let lanes = plasmaflow.network.Lanes.open(move inner, width)?
     let results = std.tasks.for_n_bounded(width, width, { lane =>
         try lanes.run(lane, stop, { move stream, limit =>
             try handle(move stream, registry, limit,
-                { move call => plasmaflow.network.Application.dispatch(lane, move call) })
+                { move call => plasmaflow.transport.Application.dispatch(lane, move call) })
         })
     })
     summarize(lanes.finish(results)?)

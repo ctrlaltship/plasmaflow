@@ -1,10 +1,10 @@
 Package {
     name: "plasmaflow.loopback"
-    caps: []
+    caps: [.Clock, .Net, .Random, .Scheduler]
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.api" }
-        Dep { name: "plasmaflow.network" }
+        Dep { name: "plasmaflow.network", caps: [.Clock, .Net, .Random, .Scheduler] }
         Dep { name: "plasmaflow.transport" }
     ]
 }

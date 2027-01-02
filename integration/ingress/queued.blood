@@ -16,7 +16,7 @@ priv layer Serial(stop: view std.tasks.CancelSource): plasmaflow.transport.Worke
 
 priv fn receive(secret: Vec<u8>, port: std.sync.Channel<u16>, stop: std.tasks.CancelSource)
     -> plasmaflow.loopback.Stats needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Poll,
-        std.sys.Random, plasmaflow.network.Application } fails { plasmaflow.api.Error } {
+        std.sys.Random, plasmaflow.transport.Application } fails { plasmaflow.api.Error } {
     defer port.close()
     let registry = plasmaflow.transport.Registry.new()
     defer registry.close()

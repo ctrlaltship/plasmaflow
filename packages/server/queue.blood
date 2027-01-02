@@ -7,7 +7,7 @@ pub linear struct Owner {
 }
 
 pub fn bind(capacity: u64) -> (Owner, std.sync.Sink<Forwarded>) fails { plasmaflow.api.Error } {
-    if capacity == 0 || capacity > plasmaflow.network.MAX_LANES { fail .Invalid }
+    if capacity == 0 || capacity > plasmaflow.transport.MAX_LANES { fail .Invalid }
     let inbox = std.sync.Channel.new<Forwarded>(capacity)
     let calls = inbox.sink()
     (Owner { inbox }, move calls)
@@ -20,7 +20,7 @@ priv fn finish(move calls: std.sync.Sink<Forwarded>) {
 
 /// Install once around a single listener. Even setup failure ends admission
 /// and wakes the journal owner. No queue operation holds a database handle.
-pub layer Queued(move endpoint: std.sync.Sink<Forwarded>): plasmaflow.network.Application {
+pub layer Queued(move endpoint: std.sync.Sink<Forwarded>): plasmaflow.transport.Application {
     defer finish(move endpoint)
 
     fn dispatch(_lane: u64, move call: plasmaflow.transport.Call) -> plasmaflow.transport.Reply {

@@ -6,7 +6,11 @@ Use `listener.serve_concurrent(registry, stop, width)` when the host can process
 
 ## Connect an application
 
-Both adapters use [the same listener](../adapters/network/lanes.blood). The concurrent entry requires a task pool and one shareable [application service](../adapters/network/application.blood). The [example host](../integration/ingress/host.blood) keeps shared counters in atomics and binds separate gateway and worker layers for each call. The caller owns the stop source and gives the host a share so a handler can request a graceful shutdown.
+Both adapters use [the same listener](../adapters/network/lanes.blood). The concurrent entry requires a task pool and one shareable [application service](../packages/transport/application.blood).
+
+Custom listeners now implement `plasmaflow.transport.Application` in place of `plasmaflow.network.Application`. This keeps socket access out of the server package.
+
+The [example host](../integration/ingress/host.blood) keeps shared counters in atomics and binds separate gateway and worker layers for each call. The caller owns the stop source and gives the host a share so a handler can request a graceful shutdown.
 
 ```blood
 provide { Host(stop.share()) } {

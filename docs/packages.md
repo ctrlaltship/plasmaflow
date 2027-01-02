@@ -24,7 +24,14 @@ The SDK owns `plasmaflow`. Every other library and adapter uses a name under `pl
 
 Each row links to its manifest and uses the name to put in a `Dep` declaration. The tables show ordinary direct dependencies. The [policy](../tools/boundaries/policy.blood) also lists test dependencies and capability grants.
 
-The SQL adapter depends on the first-party `sql` package. Only a host that opens a database selects `sql.sqlite` or `sql.pg`. The client and the remote agent do not need a database connection. Both network adapters take socket, clock and randomness services from the host. The TLS adapter also accepts a TLS provider. Blood requires the Fs and Net grants on the pinned TLS dependencies, even when the caller provides explicit trust roots in memory.
+## Host permissions
+
+The SDK, client and server need no host capabilities. The executor, agent, checked agent and callbacks each need `Scheduler`.
+
+- Both network adapters require `Clock`, `Net`, `Random` and `Scheduler`. TLS also requires `Fs`, even with trust roots in memory.
+- The SQL adapter needs `Clock`. Only a host that opens a database selects `sql.sqlite` or `sql.pg`.
+
+Run `blood pkg add` with `--json` to review missing permissions. Set `Dep.caps` for direct dependencies and add a `Grant` for each transitive dependency that needs access. See the [host installation test](../.github/workflows/ci.yml).
 
 ## Authoring and replay
 
@@ -92,7 +99,7 @@ The SQL adapter depends on the first-party `sql` package. Only a host that opens
 | Package | Owns | Direct dependencies |
 | :--- | :--- | :--- |
 | [`plasmaflow.wire`](../packages/wire/package.blood) | [Canonical, size-limited control frames](control-frames.md) for a selected in-process run | `plasmaflow.api`, `plasmaflow.codec` |
-| [`plasmaflow.server`](../packages/server/package.blood) | Route authenticated calls to one journal owner and decode control frames for an authorized run | `plasmaflow.api`, `plasmaflow.engine`, `plasmaflow.network`, `plasmaflow.transport`, `plasmaflow.wire` |
+| [`plasmaflow.server`](../packages/server/package.blood) | Route authenticated calls to one journal owner and decode control frames for an authorized run | `plasmaflow.api`, `plasmaflow.engine`, `plasmaflow.transport`, `plasmaflow.wire` |
 | [`plasmaflow.transport`](../packages/transport/package.blood) | Authenticated client and worker calls over finite byte streams | `plasmaflow.api`, `plasmaflow.codec`, `plasmaflow.inbox` |
 | [`plasmaflow.network`](../adapters/network/package.blood) | Listener lifetime, socket readiness, shared deadlines and authenticated RPC admission | `plasmaflow.api`, `plasmaflow.transport` |
 | [`plasmaflow.loopback`](../adapters/transport/package.blood) | Loopback-only TCP client, worker and listener | `plasmaflow.api`, `plasmaflow.network`, `plasmaflow.transport` |
@@ -138,15 +145,15 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`auditcheck`](../integration/audit/package.blood) | Recover checkpoints and isolate report ownership across retries | None |
 | [`memorycheck`](../integration/memory/package.blood) | Reopen the shared suite against the in-memory journal | Stdio |
 | [`conformance`](../integration/conformance/package.blood) | Common SQL contract and acknowledged-write benchmark | Clock |
-| [`crash`](../integration/crash/package.blood) | Interrupt a process at write and provider boundaries | Clock, Env, Process, Stdio |
-| [`sqlitecheck`](../integration/sqlite/package.blood) | Reopen a temporary SQLite file and run the interruption matrix | Process, Clock, Fs, Random, Stdio, Env |
+| [`crash`](../integration/crash/package.blood) | Interrupt a process at write and provider boundaries | Clock, Env, Process, Scheduler, Stdio |
+| [`sqlitecheck`](../integration/sqlite/package.blood) | Reopen a temporary SQLite file and run the interruption matrix | Clock, Env, Fs, Process, Random, Scheduler, Stdio |
 | [`replicas`](../integration/replicas/package.blood) | Recover calls, parallel races and owned children across two live TLS hosts | Clock, Env, Fs, Net, Process, Random, Scheduler, Stdio |
-| [`pgcheck`](../integration/postgres/package.blood) | Reconnect PostgreSQL pools and run the interruption matrix | Process, Clock, Fs, Random, Stdio, Net, Env |
+| [`pgcheck`](../integration/postgres/package.blood) | Reconnect PostgreSQL pools and run the interruption matrix | Clock, Env, Fs, Net, Process, Random, Scheduler, Stdio |
 | [`powercut`](../integration/powercut/package.blood) | Simulate persistent writes, interrupted transactions and queue migration | Clock, Env, Fs, Random, Stdio |
 | [`contention`](../integration/contention/package.blood) | Compete across writer processes and page the resulting queue | Clock, Env, Fs, Net, Process, Random, Stdio |
 | [`historybench`](../integration/historybench/package.blood) | Measure replay, storage growth, reopen and indexed scans | Clock, Env, Fs, Net, Random, Stdio |
 | [`authorproof`](../integration/authorproof/package.blood) | Compare author diagnostics and worker replay with an independent breadth-first search | None |
-| [`handoffproof`](../integration/handoffproof/package.blood) | Compare handoff, restart and delayed provider effects with the leased worker model | None |
+| [`handoffproof`](../integration/handoffproof/package.blood) | Compare handoff, restart and delayed provider effects with the leased worker model | Scheduler |
 | [`relationsproof`](../integration/relationsproof/package.blood) | Check child ownership against a live memory journal | None |
 | [`executorcheck`](../integration/executor/package.blood) | Exercise concurrent native callbacks, cancellation and ownership changes | Scheduler |
 | [`transportcheck`](../integration/transport/package.blood) | Exercise loopback authentication, framing, deadlines and shutdown | Clock, Net, Random, Scheduler, Stdio |
@@ -154,9 +161,9 @@ The linked manifests separate build and test dependencies. Only the executable h
 | [`ingresscheck`](../integration/ingress/package.blood) | Exercise simultaneous clients, stalled peers and shutdown on both listeners | Clock, Fs, Net, Random, Scheduler, Stdio |
 | [`networkbench`](../integration/networkbench/package.blood) | Measure single and paired authenticated worker calls on both adapters | Clock, Env, Fs, Net, Random, Scheduler, Stdio |
 | [`agentcheck`](../integration/agent/package.blood) | Recover remote calls and retry wakes over authenticated connections | Clock, Net, Random, Scheduler, Stdio |
-| [`remotecoordinationcheck`](../integration/remotecoordination/package.blood) | Exercise lock and child authority across live worker replacement and cancellation | Clock, Stdio |
+| [`remotecoordinationcheck`](../integration/remotecoordination/package.blood) | Exercise lock and child authority across live worker replacement and cancellation | Clock, Scheduler, Stdio |
 | [`checkedagentcheck`](../integration/checkedagent/package.blood) | Check finite admission and recovery on authenticated connections | Clock, Net, Random, Scheduler, Stdio |
-| [`remoteturncheck`](../integration/remoteturns/package.blood) | Check [fair remote scheduling](remote-scheduling.md), recovery and queue page costs | Clock, Stdio |
+| [`remoteturncheck`](../integration/remoteturns/package.blood) | Check [fair remote scheduling](remote-scheduling.md), recovery and queue page costs | Clock, Scheduler, Stdio |
 | [`remoteparallel`](../integration/remoteparallel/package.blood) | Check claimed callbacks, overlap, ordered joins, recovery and handoff | Scheduler, Stdio |
 | [`dispatchcachecheck`](../integration/dispatchcache/package.blood) | Check output equality and measure cached and cold dispatch | Clock, Stdio |
 

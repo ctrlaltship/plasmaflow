@@ -56,7 +56,7 @@ priv struct Counts {
 @derive(Copy)
 priv enum Ingress { Serial, TwoLanes }
 
-priv layer Concurrent: plasmaflow.network.Application {
+priv layer Concurrent: plasmaflow.transport.Application {
     fn dispatch(_lane: u64, move call: plasmaflow.transport.Call) -> plasmaflow.transport.Reply {
         provide { Closed, Echo } { call.dispatch() }
     }
@@ -65,7 +65,7 @@ priv layer Concurrent: plasmaflow.network.Application {
 priv fn serve(move listener: Listener, registry: plasmaflow.transport.Registry, stop: std.tasks.CancelSource,
     ingress: Ingress)
     -> Counts needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, tls.Tls,
-        std.tasks.Tasks, plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.network.Application }
+        std.tasks.Tasks, plasmaflow.api.Gateway, plasmaflow.transport.Workers, plasmaflow.transport.Application }
     fails { plasmaflow.api.Error } {
     match move listener {
         .Loopback(local) => {

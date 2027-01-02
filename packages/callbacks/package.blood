@@ -1,6 +1,6 @@
 Package {
     name: "plasmaflow.callbacks"
-    caps: []
+    caps: [.Scheduler]
     test_caps: []
     deps: [
         Dep { name: "plasmaflow.activation" }

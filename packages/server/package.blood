@@ -5,7 +5,6 @@ Package {
     deps: [
         Dep { name: "plasmaflow.api" }
         Dep { name: "plasmaflow.engine" }
-        Dep { name: "plasmaflow.network" }
         Dep { name: "plasmaflow.transport" }
         Dep { name: "plasmaflow.wire" }
     ]

@@ -26,6 +26,7 @@
   "Measuring framing and authentication": "测量分帧和身份验证开销",
   "Use {0} when the host can process independent calls at the same time. A slow handshake occupies one lane. Another lane can keep serving workers. {1} remains the default for hosts with a single journal or cache owner.": "宿主能同时处理独立调用时，使用 {0}。握手较慢时只占用一条通道，另一条通道仍可为 Worker 提供服务。对于由单一所有者管理日志或缓存的宿主，默认仍使用 {1}。",
   "Both adapters use [0]the same listener[/0]. The concurrent entry requires a task pool and one shareable [1]application service[/1].": "两种适配器使用[0]同一种监听器[/0]。并发入口需要一个任务池和一个可共享的[1]应用服务[/1]。",
+  "Custom listeners now implement {0} in place of {1}. This keeps socket access out of the server package.": "自定义监听器现在实现 {0}，取代原有的 {1}。这样，服务器包就无需访问套接字。",
   "The [0]example host[/0] keeps shared counters in atomics and binds separate gateway and worker layers for each call. The caller owns the stop source and gives the host a share so a handler can request a graceful shutdown.": "[0]示例宿主[/0]用原子变量保存共享计数器，为每次调用绑定独立的网关层和 Worker 层。调用方持有停止信号源并向宿主提供共享引用，以便处理程序请求平稳关闭。",
   "The service receives a zero-based lane index and an owned {0}. The lane handles one call at a time. Use the index for lane-local resources.": "服务接收一个从零开始的通道索引，并接管 {0} 的所有权。每条通道一次处理一个调用。可以用索引访问通道本地资源。",
   "Requests for the same workflow can reach different lanes. Keep the durable journal consistent across all lanes and enforce the same lease and operation checks on each.": "同一工作流的请求可能到达不同通道。请保证所有通道中的持久化日志一致，并在各通道执行相同的租约和操作检查。",
