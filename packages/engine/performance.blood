@@ -11,13 +11,28 @@ priv fn lookup_step(move input: str) -> plasmaflow.definition.Step {
     .{ name: "lookup", action: .Call(.{ name: "read", input, recovery: .Reconcile }) }
 }
 
-priv fn awaiting_lookup(move input: str) -> Run fails { Error } {
-    let run = Run.admitted(1, 1, .{})
-    errdefer run.close()
-    let event = Event.Propose(.Request(lookup_step(move input)))
+priv fn install_event(mut run: Run, move event: Event) fails { Error } {
     let update = run.prepare(run.fence(), 0, move event)?
     let target = update.target()
     run.restore(move update, target)?
+}
+
+priv fn awaiting_lookup(move input: str) -> Run fails { Error } {
+    let run = Run.admitted(1, 1, .{})
+    errdefer run.close()
+    install_event(mut run, .Propose(.Request(lookup_step(move input))))?
+    move run
+}
+
+priv fn claimed_lookup(move input: str) -> Run fails { Error } {
+    let run = Run.admitted(1, 1, .{})
+    errdefer run.close()
+    let instruction = plasmaflow.parallel.Instruction.Start(.{
+        name: "read", input, recovery: .Reconcile,
+    })
+    let step = plasmaflow.definition.Step { name: "lookup", action: .Parallel(std.json.encode(instruction)) }
+    install_event(mut run, .Propose(.Request(move step)))?
+    install_event(mut run, .Parallel(.Claim(1)))?
     move run
 }
 
@@ -31,6 +46,10 @@ priv fn measure_confirmation(mut b: std.perf.Bencher, move input: str) -> u64 {
     let .Ok(run) = try awaiting_lookup(move input) else { return 0 }
     defer run.close()
     let .Ok(identity) = try identity_for(run) else { return 0 }
+    measure_observation(mut b, run, identity)
+}
+
+priv fn measure_observation(mut b: std.perf.Bencher, run: Run, identity: plasmaflow.activation.Identity) -> u64 {
     let sum = 0u64
     while b.step() {
         let .Ok(update) = try confirm_lookup(run, identity) else { return 0 }
@@ -46,4 +65,11 @@ pub fn bench_confirm_small(mut b: std.perf.Bencher) -> u64 {
 
 pub fn bench_confirm_64k(mut b: std.perf.Bencher) -> u64 {
     measure_confirmation(mut b, large_argument())
+}
+
+pub fn bench_task_confirmation_64k(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(run) = try claimed_lookup(large_argument()) else { return 0 }
+    defer run.close()
+    let .Some(identity) = run.task_identity(1) else { return 0 }
+    measure_observation(mut b, run, identity)
 }

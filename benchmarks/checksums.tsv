@@ -31,6 +31,7 @@ plasmaflow.dispatch.bench_registered_tasks_64	3
 plasmaflow.durable.bench_retry_preflight_64k	3
 plasmaflow.engine.bench_confirm_64k	9
 plasmaflow.engine.bench_confirm_small	9
+plasmaflow.engine.bench_task_confirmation_64k	12
 plasmaflow.extensions.bench_claim_release_64	385
 plasmaflow.extensions.bench_compare_256	768
 plasmaflow.inbox.measure.bench_inbox_match_1024	45
