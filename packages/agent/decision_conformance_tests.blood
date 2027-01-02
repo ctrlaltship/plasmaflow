@@ -1,0 +1,59 @@
+namespace plasmaflow.agent
+
+@derive(Copy)
+priv struct DecisionProbe {
+    priv state: DecisionResult = .Open,
+    priv substitute: Option<Visible> = .None,
+}
+
+impl verify.Sut<DecisionResult, DecisionCase> for DecisionProbe {
+    fn reset(mut probe: Self) { probe.state = .Open }
+    fn observe(probe: Self) -> DecisionResult { probe.state }
+
+    fn apply(mut probe: Self, item: DecisionCase) fails { verify.Refused } {
+        let reply = probe.substitute.unwrap_or(item.reply)
+        probe.state = exercise_decision(.{ reply, ..item })?
+    }
+}
+
+priv fn verify_decisions(domain: DecisionDomain, substitute: Option<Visible> = .None) -> verify.Proof<DecisionCase>
+    needs { std.test.Asserts } {
+    let spec = verify.spec<DecisionDomain, DecisionResult, DecisionCase>(domain)
+    let found = spec.try_explore(.{ name: "decision replies" })
+    found.verdict.assert_proved()
+    assert found.space.is_exhausted()
+    if domain is .Full {
+        assert found.verdict is .Proved { stats: .Graph { states: 3, edges: 551, depth: 1, .. } }
+    } else {
+        assert found.verdict is .Proved { stats: .Graph { states: 2, edges: 1, depth: 1, .. } }
+    }
+    let probe = DecisionProbe { substitute }
+    spec.try_conform(found.space, mut probe, .{ name: "worker decision checks" })
+}
+
+test "records, subscriptions and terminal replies match each possible host decision" {
+    let proof = verify_decisions(.Full)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states: 3, edges: 551, .. } }
+}
+
+priv fn decision_witness(command: Submitted, reply: Visible, substitute: Visible) needs { std.test.Asserts } {
+    let item = DecisionCase { command, reply }
+    let domain = DecisionDomain.Witness(item)
+    verify_decisions(domain).assert_proved()
+    let proof = verify_decisions(domain, .Some(substitute))
+    verify.breaks("decision drift", proof, op: .Some("$item"), kind: .Some(.ConformDrift)).assert_caught()
+}
+
+test "decision checks expose lost records, premature approvals, changed waits and substituted results" {
+    decision_witness(.Record, .Unchanged, .Recorded)
+    decision_witness(.Report, .AddedTask, .Recorded)
+    decision_witness(.PlainSignal, .Gate, .Waiting(.None))
+    decision_witness(.Approval(.Some(103)), .Recorded, .Waiting(.Some(103)))
+    decision_witness(.News(.Some(105)), .Waiting(.Some(104)), .Waiting(.Some(105)))
+    decision_witness(.Signal(.Some(105)), .Waiting(.Some(103)), .Waiting(.None))
+    decision_witness(.Return, .WrongResult, .Result)
+    decision_witness(.Return, .ExtraStep, .Result)
+    decision_witness(.Complete, .Result, .Null)
+    decision_witness(.Reject, .Cancelled, .Failed)
+}

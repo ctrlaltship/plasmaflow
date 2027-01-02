@@ -1,0 +1,102 @@
+namespace plasmaflow.agent
+
+priv const ASKED_AT: u64 = 100
+priv const REPLIED_AT: u64 = 102
+
+@derive(Copy, Eq, Show)
+priv enum Submitted {
+    Record, Clock, Report, Position, PlainSignal, Return, Complete, Reject,
+    Signal(Option<u64>), News(Option<u64>), Approval(Option<u64>),
+}
+
+@derive(Copy, Eq, Show)
+priv enum Visible {
+    Unchanged, Recorded, Waiting(Option<u64>), Sleeping, Gate, AddedTask,
+    Result, WrongResult, Null, ExtraStep, Failed, Cancelled,
+}
+
+@derive(Copy, Eq, Show)
+priv struct DecisionCase { priv command: Submitted, priv reply: Visible }
+
+@derive(Copy, Eq, Hash)
+priv enum DecisionResult { Open, Accepted, Rejected }
+
+// Enumerate concrete host choices. A timed-out subscription consumes no
+// message. A queued signal may schedule an earlier wake than its timeout.
+priv fn possible_signal(tick: u64, limit: Option<u64>, available: Option<u64>) -> Visible {
+    if limit is .Some(due) && due <= tick { return .Recorded }
+    if available is .Some(at) {
+        if at <= tick { return .Recorded }
+        if limit is .Some(due) && due < at { return .Waiting(limit) }
+        return .Waiting(available)
+    }
+    .Waiting(limit)
+}
+
+priv fn possible_subscription(command: Submitted, reply: Visible) -> bool {
+    for tick in ASKED_AT..=REPLIED_AT {
+        if command is .Signal(limit) {
+            if possible_signal(tick, limit, .None) == reply { return true }
+            for at in 99u64..=105 {
+                if possible_signal(tick, limit, .Some(at)) == reply { return true }
+            }
+        }
+        if command is .News(limit) {
+            // The cursor can be current or one publication behind.
+            if reply == .Recorded || possible_signal(tick, limit, .None) == reply { return true }
+        }
+        if command is .Approval(limit) && possible_signal(tick, limit, .None) == reply { return true }
+    }
+    false
+}
+
+priv fn possible_decision(item: DecisionCase) -> bool {
+    match item.command {
+        .Record | .Clock | .Report | .Position => item.reply == .Recorded,
+        .PlainSignal => item.reply == .Waiting(.None),
+        .Return => item.reply == .Result,
+        .Complete => item.reply == .Null,
+        .Reject => item.reply == .Failed,
+        _ => possible_subscription(item.command, item.reply),
+    }
+}
+
+priv fn decision_replies(command: Submitted, mut out: Vec<DecisionCase>) {
+    for reply in [Visible.Unchanged, .Recorded, .Sleeping, .Gate, .AddedTask, .Result, .WrongResult,
+        .Null, .ExtraStep, .Failed, .Cancelled, .Waiting(.None)] {
+        out.push(.{ command, reply })
+    }
+    for at in 99u64..=105 { out.push(.{ command, reply: .Waiting(.Some(at)) }) }
+}
+
+@derive(Copy)
+priv enum DecisionDomain { Full, Witness(DecisionCase) }
+
+impl verify.Named<DecisionCase> for DecisionDomain {
+    fn action_name(_model: Self, item: DecisionCase) -> str { "$item" }
+}
+
+impl verify.Model<DecisionResult, DecisionCase> for DecisionDomain {
+    fn init(_model: Self, mut out: Vec<DecisionResult>) { out.push(.Open) }
+
+    fn actions(model: Self, state: DecisionResult, mut out: Vec<DecisionCase>) {
+        if state != .Open { return }
+        if model is .Witness(item) { out.push(item); return }
+        for command in [Submitted.Record, .Clock, .Report, .Position, .PlainSignal, .Return, .Complete, .Reject] {
+            decision_replies(command, mut out)
+        }
+        let absent: Option<u64> = .None
+        for limit in [absent, .Some(99), .Some(100), .Some(101), .Some(102), .Some(103), .Some(105)] {
+            decision_replies(.Signal(limit), mut out)
+            decision_replies(.News(limit), mut out)
+            decision_replies(.Approval(limit), mut out)
+        }
+    }
+
+    fn step(_model: Self, state: DecisionResult, item: DecisionCase) -> Option<DecisionResult> {
+        if state != .Open { return .None }
+        if possible_decision(item) { .Some(.Accepted) } else { .Some(.Rejected) }
+    }
+
+    fn check(_model: Self, _state: DecisionResult, mut _bad: Vec<verify.FailureId>) {}
+}

@@ -1,0 +1,91 @@
+namespace plasmaflow.agent
+
+priv fn submit_step(move action: plasmaflow.definition.Action) -> plasmaflow.definition.Decision {
+    .Request(.{ name: "check", action })
+}
+
+priv fn decision_for(command: Submitted) -> plasmaflow.definition.Decision {
+    match command {
+        .Record => submit_step(.Record("1")),
+        .Clock => submit_step(.Now),
+        .Report => submit_step(.Publish(.Explain { scope: "", text: "ok" })),
+        .Position => submit_step(.Inbox(.Position("build"))),
+        .PlainSignal => submit_step(.Signal("approved")),
+        .Signal(limit) => submit_step(.Inbox(.Signal(.{ channel: "approved", deadline_ms: limit }))),
+        .News(limit) => submit_step(.Inbox(.News(.{ key: "build", after: 0, deadline_ms: limit }))),
+        .Approval(limit) => submit_step(.Inbox(.Approval(.{
+            id: "ship", reviewers: ["reviewer"], choices: ["ok", "deny"], deadline_ms: limit,
+        }))),
+        .Return => .Return("42"),
+        .Complete => .Complete,
+        .Reject => .Reject(.InvalidExit),
+    }
+}
+
+priv fn visible_state(reply: Visible) -> plasmaflow.tasks.State {
+    let state = ready()
+    append_frame(mut state)
+    state.now_ms = REPLIED_AT
+    match reply {
+        .Unchanged => (),
+        .Recorded => { state.view.steps += 1 },
+        .Waiting(due) => {
+            state.view.status = .Waiting
+            state.view.deadline_ms = due
+        },
+        .Sleeping => {
+            state.view.status = .Sleeping
+            state.view.deadline_ms = .Some(103)
+        },
+        .Gate => {
+            state.view.status = .Waiting
+            state.coordination = .Some(.Request)
+        },
+        .AddedTask => {
+            state.view.steps += 1
+            state.group = queued_task(.Claim).group.clone()
+        },
+        .Result | .WrongResult | .Null | .ExtraStep => {
+            state.view.status = .Complete
+            let value = if reply == .Null { "null" } else if reply == .WrongResult { "43" } else { "42" }
+            state.view.output = .Some(value)
+            if reply == .ExtraStep { state.view.steps += 1 }
+            state.lease = .None
+        },
+        .Failed | .Cancelled => {
+            state.view.status = if reply == .Failed { .Failed } else { .Cancelled }
+            state.lease = .None
+        },
+    }
+    move state
+}
+
+priv layer DecisionHost(item: DecisionCase): plasmaflow.transport.Workers {
+    fn dispatch(worker: u64, payload: str) -> str fails { plasmaflow.api.Error } {
+        if worker != WORKER { fail .Invalid }
+        let call = std.json.decode<plasmaflow.tasks.Request>(payload) catch { _ => fail .Invalid }
+        let .Act { expected, action: .Propose(decision) } = call.method else { fail .Invalid }
+        if expected != fence() || decision != decision_for(item.command) { fail .Invalid }
+        if decision is .Request(step) && !step.valid() { fail .Invalid }
+        std.json.encode(plasmaflow.tasks.Response.Receipt(.{ state: visible_state(item.reply) }))
+    }
+}
+
+priv fn exercise_decision(item: DecisionCase) -> DecisionResult fails { verify.Refused } {
+    provide { At(ASKED_AT), Running, DecisionHost(item) } {
+        let session = owner(ready()) catch { _ => fail verify.Refused {} }
+        defer session.close()
+        let permit = advance(mut session, .Propose(decision_for(item.command))) catch {
+            error => {
+                if error != .Corrupt || session.usable || session.state != ready() { fail verify.Refused {} }
+                return .Rejected
+            },
+        }
+        if move permit is .Some(work) {
+            let _ = plasmaflow.activation.Permit.consume(move work, .Inconclusive)
+            fail verify.Refused {}
+        }
+        if !session.usable || session.state != visible_state(item.reply) { fail verify.Refused {} }
+        .Accepted
+    }
+}
